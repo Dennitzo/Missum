@@ -1,5 +1,6 @@
 # Builds and tests Missum on every push and pull request and uploads the release assets
 # (installer, portable zip, AI stack sources, checksums) as a workflow artifact.
+# A green push to main also publishes these files as a release (tag build-<run number>).
 # A version tag (v*) is handled by release.yml instead.
 name: CI
 
@@ -116,3 +117,46 @@ jobs:
       - name: Speech und Image bauen
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_gpu_images }}
         run: docker compose --env-file "$RUNNER_TEMP/stack.env" -f deploy/missum-ai/compose.yaml --progress plain build speech image
+
+  release:
+    name: Release veröffentlichen
+    # Every green push to main becomes a published release (latest) on the Releases page.
+    # Version tags (v*) keep their reviewed draft flow in release.yml.
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: [windows, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # create the tag and release, upload assets
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            Directory.Build.props
+            windows/installer/release-notes.md
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: missum-${{ github.sha }}
+          path: ${{ runner.temp }}/release
+
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -1)
+          [ -n "$version" ] || { echo "Keine Version in Directory.Build.props"; exit 1; }
+          tag="build-${BUILD_NUMBER}"
+          mapfile -t assets < <(find "$RUNNER_TEMP/release" -type f | sort)
+          [ "${#assets[@]}" -gt 0 ] || { echo "Das CI-Artefakt enthält keine Dateien."; exit 1; }
+          sed "s/<Version>/${version}/g" windows/installer/release-notes.md > "$RUNNER_TEMP/release-notes.md"
+          printf '\n\nBuild %s aus Commit %s.\n' "$BUILD_NUMBER" "$GITHUB_SHA" >> "$RUNNER_TEMP/release-notes.md"
+          gh release create "$tag" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Missum ${version} (Build ${BUILD_NUMBER})" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --latest
