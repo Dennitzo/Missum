@@ -285,6 +285,7 @@ public sealed partial class MainWindow : Window
             nameof(NativeAssistantPage) => "AI Assistent",
             nameof(LogsPage) => "Logs",
             nameof(SettingsPage) => "Einstellungen",
+            nameof(MemoryPage) => "Gedächtnis",
             _ => "Missum Labs",
         };
     }
@@ -528,7 +529,8 @@ public sealed partial class MainWindow : Window
 
     private string GetSelectedRoute()
     {
-        if (ContentFrame.CurrentSourcePageType == typeof(SettingsPage)) return "settings";
+        // The memory page is a sub page of the settings and restores as the settings.
+        if (ContentFrame.CurrentSourcePageType == typeof(SettingsPage) || ContentFrame.CurrentSourcePageType == typeof(MemoryPage)) return "settings";
         if (ContentFrame.CurrentSourcePageType == typeof(LogsPage)) return "logs";
         return "assistant";
     }

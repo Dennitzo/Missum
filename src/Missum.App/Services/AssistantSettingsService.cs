@@ -63,7 +63,6 @@ public sealed class AssistantSettingsService : IDisposable
                 accentColor = current.AccentColor,
                 backgroundColor = current.BackgroundColor,
                 isLiquidGlassEnabled = current.IsLiquidGlassEnabled,
-                isCrossSessionMemoryEnabled = current.IsCrossSessionMemoryEnabled,
             },
             resolvedAppearance = appearance,
             resolvedTheme = appearance?.Theme ?? (current.Theme == AppTheme.System
@@ -332,7 +331,6 @@ public sealed class AssistantSettingsService : IDisposable
         AccentColor = patch.AccentColor ?? current.AccentColor,
         BackgroundColor = patch.BackgroundColor ?? current.BackgroundColor,
         IsLiquidGlassEnabled = patch.IsLiquidGlassEnabled ?? current.IsLiquidGlassEnabled,
-        IsCrossSessionMemoryEnabled = patch.IsCrossSessionMemoryEnabled ?? current.IsCrossSessionMemoryEnabled,
     };
 
     private static string NormalizeColor(string value)
@@ -367,9 +365,17 @@ public sealed class AssistantSettingsService : IDisposable
                 "accentColor" => patch with { AccentColor = StringValue(field.Value, field.Name) },
                 "backgroundColor" => patch with { BackgroundColor = StringValue(field.Value, field.Name) },
                 "isLiquidGlassEnabled" => patch with { IsLiquidGlassEnabled = BooleanValue(field.Value, field.Name) },
-                "isCrossSessionMemoryEnabled" => patch with { IsCrossSessionMemoryEnabled = BooleanValue(field.Value, field.Name) },
+                // Former switch: the extended memory of ChatGPT is always on. Older clients may still send it.
+                "isCrossSessionMemoryEnabled" => IgnoredBoolean(patch, field.Value, field.Name),
                 _ => throw new ArgumentException($"Nicht bearbeitbare Einstellung: {field.Name}"),
             };
+        return patch;
+    }
+
+    /// <summary>Validates a retired boolean field and leaves the patch unchanged.</summary>
+    private static AssistantSettingsPatch IgnoredBoolean(AssistantSettingsPatch patch, JsonElement value, string name)
+    {
+        _ = BooleanValue(value, name);
         return patch;
     }
 
@@ -411,7 +417,6 @@ public sealed record AssistantSettingsPatch
     public string? AccentColor { get; init; }
     public string? BackgroundColor { get; init; }
     public bool? IsLiquidGlassEnabled { get; init; }
-    public bool? IsCrossSessionMemoryEnabled { get; init; }
 }
 
 public sealed record AssistantSettingsResource(string Path, string ContentType, string FileName, DateTimeOffset ExpiresAt);

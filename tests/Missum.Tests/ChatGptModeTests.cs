@@ -56,13 +56,11 @@ public sealed class ChatGptModeTests
         Assert.DoesNotContain(ExtensionChatMode.General, BuiltInExtensionCatalog.ModesWithoutChatGpt);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ChatGptRunInsideAProjectSendsOnlyReadOnlyToolsAndNoWorkspace(bool memoryEnabled)
+    [Fact]
+    public async Task ChatGptRunInsideAProjectSendsOnlyReadOnlyToolsAndNoWorkspace()
     {
         await using var environment = await TestEnvironment.CreateAsync();
-        using var fixture = await RequestFixture.CreateAsync(environment, memoryEnabled);
+        using var fixture = await RequestFixture.CreateAsync(environment);
         var session = await fixture.CreateProjectSessionAsync("Projektchat", ChatMode.General);
 
         var request = await fixture.BuildAsync(session.Id, "Fasse den Stand des Projekts zusammen.", null);
@@ -75,13 +73,10 @@ public sealed class ChatGptModeTests
         Assert.Equal(MissumAiAssistantService.ChatGptServerTools, request.AllowedServerTools);
         Assert.DoesNotContain("image.generate", request.AllowedServerTools!);
         Assert.DoesNotContain("speech.synthesize", request.AllowedServerTools!);
-        if (memoryEnabled)
-        {
-            var memory = Assert.Single(request.ClientTools!);
-            Assert.Equal(SessionMemoryToolContract.Name, memory.Name);
-            Assert.Equal(ToolRiskClass.ReadOnly, memory.RiskClass);
-        }
-        else Assert.Null(request.ClientTools);
+        // The extended memory (searching earlier chats) is always part of a ChatGPT run.
+        var memory = Assert.Single(request.ClientTools!);
+        Assert.Equal(SessionMemoryToolContract.Name, memory.Name);
+        Assert.Equal(ToolRiskClass.ReadOnly, memory.RiskClass);
         // The project grouping itself is untouched.
         Assert.NotNull((await environment.Get<IChatRepository>().GetSessionAsync(session.Id))!.CodingWorkspacePath);
     }
@@ -90,7 +85,7 @@ public sealed class ChatGptModeTests
     public async Task ChatGptKeepsBrowserUseNextToTheMemorySearchButRefusesComputerControl()
     {
         await using var environment = await TestEnvironment.CreateAsync();
-        using var fixture = await RequestFixture.CreateAsync(environment, memoryEnabled: true);
+        using var fixture = await RequestFixture.CreateAsync(environment);
         var session = await fixture.CreateProjectSessionAsync("Recherche", ChatMode.General);
 
         var browser = await fixture.BuildAsync(session.Id, "Lies die Preisliste.",
@@ -108,7 +103,7 @@ public sealed class ChatGptModeTests
     public async Task ChatGptAudiobookInsideAProjectWritesTextOnlyAndNeverTouchesTheProjectFolder()
     {
         await using var environment = await TestEnvironment.CreateAsync();
-        using var fixture = await RequestFixture.CreateAsync(environment, memoryEnabled: true);
+        using var fixture = await RequestFixture.CreateAsync(environment);
         var session = await fixture.CreateProjectSessionAsync("Hörbuch im Projekt", ChatMode.General);
         const string prompt = "Erzähle ein Kapitel über einen Leuchtturmwärter.";
 
@@ -127,7 +122,7 @@ public sealed class ChatGptModeTests
     public async Task CodexInTheSameSetupKeepsItsWriteAndWorkspaceTools()
     {
         await using var environment = await TestEnvironment.CreateAsync();
-        using var fixture = await RequestFixture.CreateAsync(environment, memoryEnabled: true);
+        using var fixture = await RequestFixture.CreateAsync(environment);
         var session = await fixture.CreateProjectSessionAsync("Codex-Projekt", ChatMode.Coding);
         const string prompt = "Korrigiere den Fehler.";
 
@@ -311,36 +306,21 @@ public sealed class ChatGptModeTests
     }
 
     [Fact]
-    public async Task CrossSessionMemorySettingIsOnByDefaultAndPersists()
+    public async Task ExtendedMemoryHasNoSwitchAndOldClientsSendingTheRetiredFieldStillWork()
     {
-        Assert.True(new AppSettings().IsCrossSessionMemoryEnabled);
-        // Settings files written before the option existed keep it on.
-        Assert.True(JsonSerializer.Deserialize<AppSettings>("{}")!.IsCrossSessionMemoryEnabled);
         await using var environment = await TestEnvironment.CreateAsync();
+        // A settings file of an older version that had switched it off still loads.
+        await File.WriteAllTextAsync(Path.Combine(environment.Directory, "settings.json"), """{"isCrossSessionMemoryEnabled":false}""");
         using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
         await settings.InitializeAsync();
         using var connection = new MissumAiConnectionService(settings, NullLogger<MissumAiConnectionService>.Instance);
         using var service = new AssistantSettingsService(settings, connection, environment.Get<IBackupService>());
-        var viewModel = new SettingsViewModel(settings, connection,
-            environment.Get<IBackupService>(), new ShellViewModel(), new ModelCapabilityRegistry(), service);
-        viewModel.Initialize();
-        Assert.True(viewModel.IsCrossSessionMemoryEnabled);
-        Assert.False(viewModel.HasUnsavedChanges);
 
-        viewModel.IsCrossSessionMemoryEnabled = false;
-        Assert.True(viewModel.HasUnsavedChanges);
-        await viewModel.SavePreferencesAsync();
-
-        Assert.False(viewModel.HasUnsavedChanges);
-        Assert.False(settings.Current.IsCrossSessionMemoryEnabled);
-        using var reopened = new JsonSettingsStore(new MissumInfrastructureOptions { DataDirectory = environment.Directory });
-        Assert.False((await reopened.LoadAsync()).IsCrossSessionMemoryEnabled);
-
-        // The browser settings editor reads and writes the same preference.
+        // The browser settings editor of an older client may still send the retired field.
         var events = new List<(string Type, JsonElement Payload)>();
         await service.HandleAsync(new(2, "settings.update", "memory", JsonSerializer.SerializeToElement(new
         {
-            expectedRevision = settings.Current.PreferencesRevision, values = new { isCrossSessionMemoryEnabled = true },
+            expectedRevision = settings.Current.PreferencesRevision, values = new { isCrossSessionMemoryEnabled = false, theme = "dark" },
         })), (type, payload, _) =>
         {
             events.Add((type, JsonSerializer.SerializeToElement(payload, JsonSerializerOptions.Web)));
@@ -348,8 +328,8 @@ public sealed class ChatGptModeTests
         });
         var changed = Assert.Single(events);
         Assert.Equal("settings.changed", changed.Type);
-        Assert.True(changed.Payload.GetProperty("values").GetProperty("isCrossSessionMemoryEnabled").GetBoolean());
-        Assert.True(settings.Current.IsCrossSessionMemoryEnabled);
+        Assert.False(changed.Payload.GetProperty("values").TryGetProperty("isCrossSessionMemoryEnabled", out _));
+        Assert.Equal(AppTheme.Dark, settings.Current.Theme);
     }
 
     private static ToolProposal MemoryProposal(object arguments) => new(
@@ -392,7 +372,7 @@ public sealed class ChatGptModeTests
             _service = service;
         }
 
-        public static async Task<RequestFixture> CreateAsync(TestEnvironment environment, bool memoryEnabled)
+        public static async Task<RequestFixture> CreateAsync(TestEnvironment environment)
         {
             var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
             await settings.InitializeAsync();
@@ -400,7 +380,6 @@ public sealed class ChatGptModeTests
             {
                 MissumAiServerUrl = "http://127.0.0.1:65000",
                 SelectedModel = Model,
-                IsCrossSessionMemoryEnabled = memoryEnabled,
             });
             var chats = environment.Get<IChatRepository>();
             var documents = environment.Get<IDocumentIngestor>();

@@ -327,11 +327,6 @@ public sealed record AppSettings
     public string BackgroundColor { get; init; } = DefaultBackgroundColor;
     /// <summary>Optional translucent "Liquid Glass" window material; off keeps the opaque classic look.</summary>
     public bool IsLiquidGlassEnabled { get; init; }
-    /// <summary>
-    /// ChatGPT mode may recall earlier chats across sessions and projects (memory.sessions.search)
-    /// and is told to use it together with the memory profile. Off removes both from its runs.
-    /// </summary>
-    public bool IsCrossSessionMemoryEnabled { get; init; } = true;
     public string Language { get; init; } = "de-DE";
     public WindowPlacement Window { get; init; } = new();
     public double NavigationPaneWidth { get; init; } = 320;

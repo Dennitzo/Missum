@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+  x:Class="Missum.App.Pages.MemoryPage"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+  xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+  Background="Transparent"
+  Loaded="OnLoaded"
+  mc:Ignorable="d">
+
+  <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Padding="24" HorizontalAlignment="Stretch" Spacing="16">
+      <Grid ColumnSpacing="12">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Button
+          Width="40"
+          Height="40"
+          VerticalAlignment="Top"
+          AutomationProperties.Name="Zurück zu den Einstellungen"
+          Click="OnBack"
+          Foreground="{ThemeResource MissumIconNavigationBrush}"
+          Style="{StaticResource NavigationBackButtonNormalStyle}"
+          ToolTipService.ToolTip="Zurück zu den Einstellungen" />
+        <StackPanel Grid.Column="1">
+          <TextBlock Style="{StaticResource MissumPageTitleStyle}" Text="Gedächtnis" />
+          <TextBlock
+            Margin="0,4,0,0"
+            Foreground="{ThemeResource MissumMutedTextBrush}"
+            Text="Was Missum selbst aus deinen Chats über dich festgehalten hat. Missum pflegt diese Einträge automatisch: Sag in einem Chat, was sich ändern oder was Missum vergessen soll."
+            TextWrapping="Wrap" />
+        </StackPanel>
+      </Grid>
+
+      <InfoBar x:Name="StatusBar" IsClosable="True" IsOpen="False" Severity="Informational" Foreground="{ThemeResource MissumTextBrush}" />
+
+      <Border Style="{StaticResource MissumCardStyle}">
+        <StackPanel Spacing="14">
+          <StackPanel>
+            <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="Profil" />
+            <TextBlock
+              Margin="0,3,0,0"
+              Foreground="{ThemeResource MissumMutedTextBrush}"
+              Text="Gilt in allen Modi: Jeder neue Chat in ChatGPT, Codex, Claude Science, Webdesign und Meetings bekommt diese Einträge mit."
+              TextWrapping="Wrap" />
+          </StackPanel>
+          <StackPanel x:Name="ProfilePanel" Spacing="14" />
+        </StackPanel>
+      </Border>
+
+      <Border Style="{StaticResource MissumCardStyle}">
+        <StackPanel Spacing="14">
+          <StackPanel>
+            <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="Projekte" />
+            <TextBlock
+              Margin="0,3,0,0"
+              Foreground="{ThemeResource MissumMutedTextBrush}"
+              Text="Regeln, die nur innerhalb eines Projekts gelten. Chats dieses Projekts bekommen sie zusätzlich zum Profil, andere Projekte sehen sie nie."
+              TextWrapping="Wrap" />
+          </StackPanel>
+          <StackPanel x:Name="ProjectsPanel" Spacing="14" />
+        </StackPanel>
+      </Border>
+
+      <Border Style="{StaticResource MissumCardStyle}">
+        <StackPanel Spacing="14">
+          <StackPanel>
+            <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="Vorschläge" />
+            <TextBlock
+              Margin="0,3,0,0"
+              Foreground="{ThemeResource MissumMutedTextBrush}"
+              Text="Erkannt, aber noch nicht aktiv. Missum übernimmt einen Vorschlag, sobald ein späterer Chat ihn bestätigt."
+              TextWrapping="Wrap" />
+          </StackPanel>
+          <StackPanel x:Name="SuggestionsPanel" Spacing="14" />
+        </StackPanel>
+      </Border>
+
+    </StackPanel>
+  </ScrollViewer>
+</Page>

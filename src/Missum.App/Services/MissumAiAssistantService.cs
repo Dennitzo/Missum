@@ -3813,7 +3813,8 @@ public sealed partial class MissumAiAssistantService(
             && Directory.Exists(codingSession.CodingWorkspacePath)
             ? Path.GetFullPath(codingSession.CodingWorkspacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             : null;
-        var generalClientTools = isChatGpt && !audiobook && CurrentSettings.IsCrossSessionMemoryEnabled
+        // Extended memory: ChatGPT may always search earlier chats of every mode and project.
+        var generalClientTools = isChatGpt && !audiobook
             ? [.. extensionClientTools ?? [], ToClientToolDescriptor(SessionMemorySearchTool.Descriptor)]
             : extensionClientTools;
 
