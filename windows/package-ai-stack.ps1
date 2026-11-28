@@ -4,9 +4,9 @@
 Packages the sources the local Missum AI stack is built from on a user's PC.
 
 .DESCRIPTION
-The installer ships these files to %LOCALAPPDATA%\Missum\AiStack\<version>; the app's in-app setup
-then runs "docker compose build/up" there (no registry, no repository checkout, no .NET SDK on the
-host). The repository layout is kept, so deploy\missum-ai\compose.yaml builds unchanged with its
+The installer ships these files to %LOCALAPPDATA%\Missum\AiStack\<version>; its setup step
+(windows\installer\install-ai-stack.ps1) then runs "docker compose build/up" there (no registry, no
+repository checkout, no .NET SDK on the host). The repository layout is kept, so deploy\missum-ai\compose.yaml builds unchanged with its
 contexts ../.. (gateway) and ../../workers (speech, media, image).
 
 Only tracked files are packaged (git ls-files), so local secrets such as deploy\missum-ai\.env,

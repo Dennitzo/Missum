@@ -1,5 +1,5 @@
-# Builds and tests Missum on every push and pull request and uploads the release assets
-# (installer, portable zip, AI stack sources, checksums) as a workflow artifact.
+# Builds and tests Missum on every push and pull request and uploads the installer
+# (Missum-Setup-<version>.exe; sets up the app and the complete AI stack) as a workflow artifact.
 # A green push to main also publishes these files as a release (tag build-<run number>).
 # A version tag (v*) is handled by release.yml instead.
 name: CI
@@ -150,10 +150,12 @@ jobs:
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -1)
           [ -n "$version" ] || { echo "Keine Version in Directory.Build.props"; exit 1; }
           tag="build-${BUILD_NUMBER}"
-          mapfile -t assets < <(find "$RUNNER_TEMP/release" -type f | sort)
-          [ "${#assets[@]}" -gt 0 ] || { echo "Das CI-Artefakt enthält keine Dateien."; exit 1; }
+          # The release carries the installer only; it sets up Missum and the complete AI stack.
+          mapfile -t assets < <(find "$RUNNER_TEMP/release" -type f -name 'Missum-Setup-*.exe' | sort)
+          [ "${#assets[@]}" -eq 1 ] || { echo "Das CI-Artefakt enthält nicht genau einen Installer."; exit 1; }
           sed "s/<Version>/${version}/g" windows/installer/release-notes.md > "$RUNNER_TEMP/release-notes.md"
-          printf '\n\nBuild %s aus Commit %s.\n' "$BUILD_NUMBER" "$GITHUB_SHA" >> "$RUNNER_TEMP/release-notes.md"
+          printf '\n\nSHA-256 of `%s`: `%s`\n\nBuild %s from commit %s.\n' "$(basename "${assets[0]}")" \
+            "$(sha256sum "${assets[0]}" | cut -d' ' -f1)" "$BUILD_NUMBER" "$GITHUB_SHA" >> "$RUNNER_TEMP/release-notes.md"
           gh release create "$tag" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \

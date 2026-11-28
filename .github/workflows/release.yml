@@ -1,5 +1,5 @@
 # A version tag (v2.1.0, v2.1.0-rc1 …) builds Missum with that version and creates a release DRAFT
-# with installer, portable zip, AI stack sources and checksums. Check the draft on GitHub and
+# with the installer only (it sets up Missum and the complete local AI stack). Check the draft on GitHub and
 # publish it there; nothing becomes public automatically.
 name: Release
 
@@ -74,10 +74,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $directory = "artifacts/release/$env:MISSUM_VERSION"
+          # The release carries the installer only; it sets up Missum and the complete AI stack.
+          $installer = Get-Item -LiteralPath "$directory/Missum-Setup-$env:MISSUM_VERSION.exe"
+          $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           $notes = (Get-Content -LiteralPath windows/installer/release-notes.md -Raw -Encoding UTF8) -replace '<Version>', $env:MISSUM_VERSION
+          $notes += "`n`nSHA-256 of ``$($installer.Name)``: ``$hash```n"
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           [IO.File]::WriteAllText($notesFile, $notes, [Text.UTF8Encoding]::new($false))
-          $assets = @(Get-ChildItem -LiteralPath $directory -File | ForEach-Object FullName)
+          $assets = @($installer.FullName)
           $arguments = @('release', 'create', '${{ github.ref_name }}') + $assets + @(
             '--draft', '--verify-tag', '--title', "Missum $env:MISSUM_VERSION", '--notes-file', $notesFile, '--generate-notes')
           if ($env:MISSUM_VERSION -match '-') { $arguments += '--prerelease' }

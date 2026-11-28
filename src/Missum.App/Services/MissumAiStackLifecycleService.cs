@@ -16,9 +16,9 @@ public sealed partial class MissumAiStackLifecycleService : IDisposable
     public const string ComposeProject = "missum-ai-stack";
     public const string ProfileLabel = "com.missum.runtime.profile";
     public const string StackDataRootLabel = "com.missum.runtime.stack-data-root";
-    /// <summary>Shown when no stack exists yet: the in-app setup (Settings) replaces the repository deploy script.</summary>
+    /// <summary>Shown when no stack exists yet: the Missum installer sets it up completely.</summary>
     public const string NotInstalledMessage =
-        "Der lokale Missum-KI-Stack ist noch nicht eingerichtet. Öffne Einstellungen › Lokaler KI-Stack und wähle „Einrichten“; danach startet Missum die Dienste automatisch.";
+        "Der lokale Missum-KI-Stack ist noch nicht eingerichtet. Führe den Missum-Installer erneut aus; er richtet den KI-Stack vollständig ein, danach startet Missum die Dienste automatisch.";
     private const string ComposeProjectLabel = "com.docker.compose.project";
     private const string ComposeServiceLabel = "com.docker.compose.service";
     private static readonly Regex ContainerIdPattern = new("^[a-fA-F0-9]{12,64}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);

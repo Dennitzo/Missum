@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-Compiles the Missum installer (Inno Setup 6) from the portable build and the AI stack sources.
+Compiles the Missum installer (Inno Setup 6 or 7) from the portable build and the AI stack sources.
 
 .DESCRIPTION
 Inputs: artifacts\portable\win-x64 (windows\build.ps1) and artifacts\aistack\<x.y.z>
@@ -44,13 +44,16 @@ if (-not (Test-Path -LiteralPath (Join-Path $stackDirectory 'deploy\missum-ai\co
 if ([string]::IsNullOrWhiteSpace($InnoSetupCompiler)) {
     $candidates = @(
         (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1),
+        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 7\ISCC.exe'),
+        (Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe'),
         (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
         (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
         (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
     $InnoSetupCompiler = @($candidates)[0]
 }
-if (-not $InnoSetupCompiler) { throw 'Inno Setup 6 (ISCC.exe) was not found. Install it (winget install JRSoftware.InnoSetup) or pass -InnoSetupCompiler.' }
+if (-not $InnoSetupCompiler) { throw 'Inno Setup (ISCC.exe) was not found. Install it (winget install JRSoftware.InnoSetup) or pass -InnoSetupCompiler.' }
 
 New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
 $script = Resolve-MissumRepositoryPath -RelativePath 'windows\installer\Missum.iss'
