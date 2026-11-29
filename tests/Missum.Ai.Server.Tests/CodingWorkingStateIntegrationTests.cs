@@ -1367,6 +1367,58 @@ public sealed class CodingWorkingStateIntegrationTests
             continuedNative.EnumerateArray().Take(lastNative.GetArrayLength()).Select(m => m.GetRawText()));
     }
 
+    [Theory]
+    [InlineData("Cancelled", true, true)]
+    [InlineData("Cancelled", false, false)]
+    [InlineData("Completed", true, false)]
+    public async Task FortsetzenKeepsTheStoredPlanOfTheStoppedRunWithoutPlanningAgain(string terminal, bool resume, bool reusesPlan)
+    {
+        using var harness = new Harness();
+        var request = Request() with { SessionId = "session-resume", CodingOptions = new(WorkspacePath: "C:/project", ContinueSessionContext: true) };
+        var first = (await harness.Repository.CreateAsync(request, null)).Snapshot.RunId;
+        var stored = CodingWorkingState.Create("Original task") with
+        {
+            Sequence = 12, Phase = "editing", NextStep = "Phase 2 umsetzen",
+            Plan = [new("s1", "Phase 1: Analyse", "completed"), new("s2", "Phase 2: Umsetzung", "in_progress"), new("s3", "Phase 3: Prüfung", "pending")],
+            AcceptanceCriteria = [new("a1", "Build ist grün", "pending")],
+        };
+        await harness.Repository.SaveCheckpointAsync(first, new(
+            [new("system", "Old policy"), new("user", "Original task"), new("assistant", "Phase 1 erledigt.")],
+            3, 2, 100, 20, WorkingState: stored, SciencePlanInitialized: true, PlanFormatVersion: CodingPlanFormat.CurrentVersion));
+        if (terminal == "Completed") await harness.Repository.FinalizeConversationAsync(first, new(null, "qwen", 100, 20));
+        else await harness.Repository.UpdateStateAsync(first, RunState.Cancelled);
+        await harness.Repository.DeleteCheckpointAsync(first);
+
+        harness.PreserveNewRunStartup = true;
+        var continuation = request with { CodingOptions = request.CodingOptions! with { ResumeWorkingPlan = resume } };
+        var next = (await harness.Repository.CreateAsync(continuation, null)).Snapshot.RunId;
+        // The model goes straight to work: no coding.updatePlan first.
+        harness.Handler.CompletionOverride = (_, _) => Task.FromResult(harness.Handler.ReadResponse("resume-read"));
+        if (!reusesPlan)
+        {
+            // Without "Fortsetzen" of a stopped run the new run must plan first: the read is refused every time and
+            // never executed, so a model that keeps skipping the plan ends the run.
+            await Assert.ThrowsAsync<CodingInvalidToolLoopException>(() => harness.TickAsync(next));
+            Assert.DoesNotContain(await harness.Repository.GetEventsAfterAsync(next, 0), e => e.Type == RunEventTypes.ClientToolProposed);
+            return;
+        }
+        await harness.TickAsync(next);
+        var checkpoint = (await harness.Repository.GetCheckpointAsync(next))!;
+        var proposals = (await harness.Repository.GetEventsAfterAsync(next, 0)).Where(e => e.Type == RunEventTypes.ClientToolProposed).ToArray();
+        {
+            // The stored plan, position and task continue unchanged; the read runs without a plan round.
+            Assert.Single(proposals);
+            Assert.True(checkpoint.SciencePlanInitialized);
+            Assert.Equal(stored.Plan, checkpoint.WorkingState!.Plan);
+            Assert.Equal(stored.AcceptanceCriteria, checkpoint.WorkingState.AcceptanceCriteria);
+            Assert.Equal("editing", checkpoint.WorkingState.Phase);
+            Assert.Equal("Original task", checkpoint.WorkingState.OriginalTask);
+            var scope = Assert.Single(checkpoint.Messages, m => m.Content?.StartsWith(CodingSessionContext.ResumedPlanMarker, StringComparison.Ordinal) == true);
+            Assert.Contains("Phase 2: Umsetzung", scope.Content, StringComparison.Ordinal);
+            Assert.DoesNotContain(checkpoint.Messages, m => m.Content?.StartsWith(ScienceInitialPlanGuard.Marker, StringComparison.Ordinal) == true);
+        }
+    }
+
     [Fact]
     public async Task ToolRoundsAndFollowUpKeepExactNativePrefixAcrossClientWaits()
     {

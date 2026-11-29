@@ -75,7 +75,7 @@ public sealed partial class NativeAssistantPage
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
             row.Children.Add(CreateWorkingPlanTabIcon());
-            row.Children.Add(new TextBlock { Text = "Arbeitsplan", FontSize = 13 });
+            row.Children.Add(new TextBlock { Text = NativeText.Get("Arbeitsplan"), FontSize = 13 });
             _workingPlanTabButton = TabButton();
             _workingPlanTabButton.Content = row;
             _workingPlanTabButton.Height = 30;
@@ -206,7 +206,7 @@ public sealed partial class NativeAssistantPage
             _inspectorWorkingPlanHeader.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             _inspectorWorkingPlanHeader.Padding = new(0);
             _inspectorWorkingPlanHeader.MinHeight = 32;
-            _inspectorWorkingPlanHeader.Content = new TextBlock { Text = "Arbeitsplan", FontSize = 13,
+            _inspectorWorkingPlanHeader.Content = new TextBlock { Text = NativeText.Get("Arbeitsplan"), FontSize = 13,
                 MinHeight = 32, Padding = new(0, 6, 0, 6),
                 FontWeight = Microsoft.UI.Text.FontWeights.Normal, Foreground = NativeThemeBrushes.Text };
             _inspectorWorkingPlanHeader.Click += async (_, _) => await OpenWorkingPlanTabAsync();

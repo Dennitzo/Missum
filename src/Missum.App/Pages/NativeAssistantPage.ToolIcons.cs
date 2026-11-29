@@ -9,9 +9,9 @@ public sealed partial class NativeAssistantPage
     private static string ToolIconGlyph(string key) => key switch
     {
         "subagent" => "\uE8D4", "web" => "\uE774", "research" => "\uE721", "image" => "\uEB9F",
-        "audio" or "speech" or "audiobook" or "translate" => "\uE767",
+        "audio" or "speech" => "\uE767",
         "document" or "attachment" => "\uE8A5", "video" => "\uE714",
-        "pdf" => "\uEA90", "captions" => "\uE8F2", "plan" => "\uEA80",
+        "pdf" => "\uEA90", "plan" => "\uEA80",
         "project" or "folder" => "\uE8B7", "computer" => "\uE7F4", "browser" => "\uE909",
         "lean" => "\uE73E",
         "code" => "\uE943", "success" => "\uE768", _ => "\uEA86",
@@ -25,10 +25,9 @@ public sealed partial class NativeAssistantPage
         "coding.updatePlan" => "plan",
         "math.formalProof" => "lean",
         "web.deepResearch" or "research.deep" => "research",
-        "media.analyze" or "media.inspect" => "image",
+        "media.analyze" or "media.inspect" or "image.generate" or "image.edit" or "image.input" => "image",
         "context.embed" or "context.retrieve" => "research",
         "workspace.open" => "project",
-        "webdesign.serve" or "webdesign.preview" => "web",
         "browser.use" => "browser",
         "computer.session" or "computer.observe" or "computer.act" => "computer",
         "speech.translate" => "translate",
@@ -37,8 +36,6 @@ public sealed partial class NativeAssistantPage
         _ when tool.StartsWith("math.", StringComparison.OrdinalIgnoreCase) => "code",
         _ when tool.StartsWith("research.", StringComparison.OrdinalIgnoreCase) => "research",
         _ when tool.StartsWith("web.", StringComparison.OrdinalIgnoreCase) => "web",
-        _ when tool.Contains("audiobook", StringComparison.OrdinalIgnoreCase) => "audiobook",
-        _ when tool.Contains("caption", StringComparison.OrdinalIgnoreCase) => "captions",
         _ when tool.StartsWith("speech.", StringComparison.OrdinalIgnoreCase)
             || tool.Contains("transcription", StringComparison.OrdinalIgnoreCase) => "speech",
         _ when tool.Contains("image", StringComparison.OrdinalIgnoreCase) => "image",

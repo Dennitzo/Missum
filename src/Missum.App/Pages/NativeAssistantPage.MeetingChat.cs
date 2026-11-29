@@ -86,7 +86,7 @@ public sealed partial class NativeAssistantPage
         _meetingChatInput = PlainTextBox(14, "Nachricht an alle oder @Missum");
         _meetingChatInput.AcceptsReturn = true;
         _meetingChatInput.MaxHeight = 140;
-        AutomationProperties.SetName(_meetingChatInput, "Nachricht an alle Teilnehmer");
+        AutomationProperties.SetName(_meetingChatInput, NativeText.Get("Nachricht an alle Teilnehmer"));
         _meetingChatMention = new MentionAutocomplete(_meetingChatInput, MeetingMentionCandidates);
         _meetingChatInput.PreviewKeyDown += (_, args) =>
         {
@@ -101,8 +101,8 @@ public sealed partial class NativeAssistantPage
             Content = new FontIcon { Glyph = "", FontSize = 15, Foreground = NativeIconPalette.BrushFor("speech") },
             VerticalAlignment = VerticalAlignment.Bottom,
         };
-        ToolTipService.SetToolTip(_meetingChatMic, "Nachricht diktieren");
-        AutomationProperties.SetName(_meetingChatMic, "Nachricht diktieren");
+        ToolTipService.SetToolTip(_meetingChatMic, NativeText.Get("Nachricht diktieren"));
+        AutomationProperties.SetName(_meetingChatMic, NativeText.Get("Nachricht diktieren"));
         _meetingChatMic.Click += async (_, _) => await ToggleMeetingDictationAsync();
         var send = new Button
         {
@@ -111,8 +111,8 @@ public sealed partial class NativeAssistantPage
             Content = new FontIcon { Glyph = "", FontSize = 14, Foreground = ThemeBrush("MissumAccentTextBrush", 255) },
             VerticalAlignment = VerticalAlignment.Bottom,
         };
-        ToolTipService.SetToolTip(send, "Senden");
-        AutomationProperties.SetName(send, "Nachricht senden");
+        ToolTipService.SetToolTip(send, NativeText.Get("Senden"));
+        AutomationProperties.SetName(send, NativeText.Get("Nachricht senden"));
         send.Click += (_, _) => SendMeetingChat();
         var inputGrid = new Grid { ColumnSpacing = 4 };
         inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -149,7 +149,7 @@ public sealed partial class NativeAssistantPage
             Width = 28, Height = 28, Child = _meetingContextRing, VerticalAlignment = VerticalAlignment.Center,
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
         };
-        _meetingContextToolTip = new ToolTip { Content = "Kontext noch nicht verfügbar" };
+        _meetingContextToolTip = new ToolTip { Content = NativeText.Get("Kontext noch nicht verfügbar") };
         ToolTipService.SetToolTip(ringHost, _meetingContextToolTip);
         ringHost.PointerEntered += (_, _) => _meetingContextToolTip.IsOpen = true;
         ringHost.PointerExited += (_, _) => _meetingContextToolTip.IsOpen = false;
@@ -161,8 +161,8 @@ public sealed partial class NativeAssistantPage
         labels.Children.Add(new FontIcon { Glyph = "\uE70D", FontSize = 8, Foreground = ThemeBrush("MissumMutedTextBrush", 160) });
         _meetingModelButton = new Button { Content = labels, HorizontalAlignment = HorizontalAlignment.Right };
         if (Resources.TryGetValue("ComposerModelButtonStyle", out var style) && style is Style buttonStyle) _meetingModelButton.Style = buttonStyle;
-        ToolTipService.SetToolTip(_meetingModelButton, "Modell, Denkaufwand und Kontextlimit für Missum");
-        AutomationProperties.SetName(_meetingModelButton, "Modell für Missum auswählen");
+        ToolTipService.SetToolTip(_meetingModelButton, NativeText.Get("Modell, Denkaufwand und Kontextlimit für Missum"));
+        AutomationProperties.SetName(_meetingModelButton, NativeText.Get("Modell für Missum auswählen"));
         _meetingModelButton.Click += OnReasoningClick;
         Grid.SetColumn(_meetingModelButton, 1);
         _meetingModelFooter.Children.Add(ringHost);

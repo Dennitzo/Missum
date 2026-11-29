@@ -53,7 +53,7 @@ public sealed class AssistantCancellationRoutingTests
         var recent = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);
         using var service = new MissumAiAssistantService(connection, chats, environment.Get<IAssistantAttachmentRepository>(),
             environment.Get<IChatArtifactRepository>(), runs, environment.Get<IClientToolExecutionRepository>(),
-            environment.Get<IBinaryObjectStore>(), environment.Get<IDocumentIngestor>(), null!, null!, null!, null!, null!,
+            environment.Get<IBinaryObjectStore>(), environment.Get<IDocumentIngestor>(), null!, null!, null!, null!,
             settings, recent, NullLogger<MissumAiAssistantService>.Instance);
         await using var scheduler = new ProfileAssistantRunScheduler(NullLogger<ProfileAssistantRunScheduler>.Instance);
         var coordinator = new AssistantCoordinator(chats, environment.Get<IDocumentIngestor>(),
@@ -123,7 +123,7 @@ public sealed class AssistantCancellationRoutingTests
             Assert.Equal("run-stop", Assert.Single(JsonSerializer.Deserialize<string[]>(await File.ReadAllTextAsync(pendingPath, deadline.Token))!));
         using var reopened = new MissumAiAssistantService(connection, chats, environment.Get<IAssistantAttachmentRepository>(),
             environment.Get<IChatArtifactRepository>(), runs, environment.Get<IClientToolExecutionRepository>(),
-            environment.Get<IBinaryObjectStore>(), environment.Get<IDocumentIngestor>(), null!, null!, null!, null!, null!,
+            environment.Get<IBinaryObjectStore>(), environment.Get<IDocumentIngestor>(), null!, null!, null!, null!,
             settings, recent, NullLogger<MissumAiAssistantService>.Instance);
         await reopened.ResumePendingAsync(static _ => Task.CompletedTask, deadline.Token).WaitAsync(deadline.Token);
         Assert.Equal("cancelled", (await runs.GetAsync(run.Id))!.State);
@@ -168,7 +168,7 @@ public sealed class AssistantCancellationRoutingTests
         var recent = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);
         using var service = new MissumAiAssistantService(connection, chats, environment.Get<IAssistantAttachmentRepository>(),
             environment.Get<IChatArtifactRepository>(), runRepository, environment.Get<IClientToolExecutionRepository>(),
-            environment.Get<IBinaryObjectStore>(), environment.Get<IDocumentIngestor>(), null!, null!, null!, null!, null!,
+            environment.Get<IBinaryObjectStore>(), environment.Get<IDocumentIngestor>(), null!, null!, null!, null!,
             settings, recent, NullLogger<MissumAiAssistantService>.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using var oldPage = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);

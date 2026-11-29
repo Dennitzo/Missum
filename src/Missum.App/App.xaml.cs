@@ -119,7 +119,6 @@ public partial class App : Application
                 services.AddSingleton<MissumAiStackLifecycleService>();
                 services.AddSingleton<MissumAiConnectionService>();
                 services.AddSingleton<ModelCapabilityRegistry>();
-                services.AddSingleton<SystemAudioCaptionService>();
                 services.AddSingleton<MicrophoneTranscriptionService>();
                 services.AddSingleton<SystemAudioAnalysisCaptureService>();
                 services.AddSingleton<DesktopScreenshotService>();
@@ -169,7 +168,6 @@ public partial class App : Application
                 services.AddSingleton<LocalToolBroker>();
                 services.AddSingleton<MissumAiAssistantService>();
                 services.AddSingleton<MeetingHostService>();
-                services.AddSingleton<Missum.App.Services.Webdesign.WebdesignServeService>();
                 services.AddSingleton(provider => new Missum.App.Services.ModelHub.ModelDownloadService(
                     provider.GetRequiredService<ILogger<Missum.App.Services.ModelHub.ModelDownloadService>>(),
                     DataDirectory,
@@ -286,14 +284,13 @@ public partial class App : Application
             _appInstance.Activated += OnAppInstanceActivated;
             TryRegisterSessionProtocol();
             await _host.StartAsync();
-            // Codex runs reach webdesign.* through WebdesignServeService.Instance before any website tab exists.
-            _ = GetService<Missum.App.Services.Webdesign.WebdesignServeService>();
             var database = GetService<IMissumDatabase>();
             await database.InitializeAsync();
             await GetService<IProjectMemoryStore>().InitializeAsync();
             _ = await GetService<IChatRepository>().MarkStreamingMessagesInterruptedAsync();
             var settings = GetService<SettingsCoordinator>();
             await settings.InitializeAsync();
+            NativeText.Initialize(Resources, settings.Current.Language);
             await settings.UpdateAsync(current => ApplyRuntimeProfile(current, RuntimeProfile));
             _lifecycleGateway = Uri.TryCreate(settings.Current.MissumAiServerUrl, UriKind.Absolute, out var gateway)
                 && gateway.Scheme is "http" or "https" ? gateway : RuntimeProfile.GatewayUri;
@@ -886,9 +883,6 @@ public partial class App : Application
                 await GetService<MeetingTranscriptionHub>().DisposeAsync();
                 GetService<MeetingAgentService>().Dispose();
             }, TimeSpan.FromSeconds(10));
-            // Project dev servers run in job objects; stopping them here ends their process trees.
-            await RunShutdownStepAsync("webdesign", async _ =>
-                await GetService<Missum.App.Services.Webdesign.WebdesignServeService>().DisposeAsync(), TimeSpan.FromSeconds(10));
             // Running model downloads stop here and continue from their part files on the next start.
             await RunShutdownStepAsync("modelhub", async _ =>
                 await GetService<Missum.App.Services.ModelHub.ModelDownloadService>().DisposeAsync(), TimeSpan.FromSeconds(8));

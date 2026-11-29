@@ -64,7 +64,7 @@ public sealed class LongRunningScienceClientTests
             environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
             environment.Get<IMissumAiRunRepository>(), environment.Get<IClientToolExecutionRepository>(),
             environment.Get<IBinaryObjectStore>(), documents, new DocumentContextPreparationService(documents),
-            new SessionContextPreparationService(chats), broker, null!, null!, settings, recent,
+            new SessionContextPreparationService(chats), broker, null!, settings, recent,
             NullLogger<MissumAiAssistantService>.Instance, scientificResearch: environment.Get<IScientificResearchRepository>(),
             sciencePublications: publications);
         using var client = await connection.CreateClientAsync();

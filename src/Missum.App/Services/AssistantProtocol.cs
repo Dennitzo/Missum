@@ -18,7 +18,7 @@ public static class AssistantProtocol
         "artifact.save", "artifact.preview", "artifact.open", "screen.capture", "screenClip.start", "screenClip.stop", "screenClip.cancel",
         "audioCapture.start", "audioCapture.stop", "audioCapture.cancel",
         "microphone.start", "microphone.audio", "microphone.speak", "microphone.stopSpeech", "microphone.toggleSpeechPause", "microphone.stop", "microphone.cancel",
-        "liveCaption.start", "liveCaption.stop", "ui.sessionPane", "external.open",
+        "ui.sessionPane", "external.open",
     };
     private static readonly HashSet<string> AllowedOutgoingTypes = new(StringComparer.Ordinal)
     {

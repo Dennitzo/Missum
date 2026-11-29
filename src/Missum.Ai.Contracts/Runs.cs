@@ -11,10 +11,10 @@ public enum RunMode
 
 public enum ConversationProfile
 {
-    General,
-    Audiobook,
-    ContextPreparation,
-    PlanMode,
+    General = 0,
+    // 1 belonged to the removed audiobook.
+    ContextPreparation = 2,
+    PlanMode = 3,
 }
 
 public enum RunState
@@ -175,7 +175,9 @@ public sealed record CodingRunOptions(
     bool UseWorkingState = true,
     string ReasoningPolicy = "maximum",
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WorkspacePath = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ContinueSessionContext = false);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ContinueSessionContext = false,
+    // "Fortsetzen" of a stopped or failed run: the stored working plan of that run stays valid as it is.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ResumeWorkingPlan = false);
 
 public sealed record DocumentContextDescriptor(
     DocumentContextMode Mode,

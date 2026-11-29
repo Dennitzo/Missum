@@ -29,14 +29,10 @@ public sealed class AssistantHostTests
         var session = await fixture.Environment.Get<IChatRepository>().CreateSessionAsync("Ordinary prompt");
         var repository = fixture.Environment.Get<IPromptTriggerRepository>();
         var now = DateTimeOffset.UtcNow;
-        await repository.CreateAsync(new PromptTrigger(Guid.NewGuid(), PromptTriggerAction.TextToSpeech,
-            "test-vorlesen", "", PromptTriggerMatchMode.Prefix, true, 1000, 0, now, now));
         await repository.CreateAsync(new PromptTrigger(Guid.NewGuid(), PromptTriggerAction.ImageAnalysis,
             "test-bild", "", PromptTriggerMatchMode.Prefix, true, 1000, 0, now, now));
 
-        var speech = JsonSerializer.SerializeToElement(new { sessionId = session.Id, prompt = "test-vorlesen diesen Satz" });
         var image = JsonSerializer.SerializeToElement(new { sessionId = session.Id, prompt = "test-bild diese Szene" });
-        Assert.False(await fixture.Coordinator.IsSpeechRequestAsync(speech));
         Assert.Null(await fixture.Coordinator.GetRequiredMediaCaptureAsync(image));
 
         var events = new Events();
@@ -495,7 +491,7 @@ public sealed class AssistantHostTests
             BlockingChats.Inner = environment.Get<IChatRepository>();
             _connection = new(settings, NullLogger<MissumAiConnectionService>.Instance, () => new GatewayHandler(Gateway));
             if (reasoning) _ai = new(_connection, null!, null!, null!, null!, null!, null!, null!, null!,
-                null!, null!, null!, null!, settings, null!, NullLogger<MissumAiAssistantService>.Instance);
+                null!, null!, null!, settings, null!, NullLogger<MissumAiAssistantService>.Instance);
             _preferences = new(settings, _connection, environment.Get<IBackupService>());
             _science = new(null!);
             _previews = new(environment.Get<IChatArtifactRepository>(), environment.Get<IBinaryObjectStore>(), Path.Combine(environment.Directory, "Previews"));

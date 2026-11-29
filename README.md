@@ -1,4 +1,6 @@
-﻿![Missum – Vorschau der Benutzeroberfläche](Missum.png)
+﻿![Missum in Liquid Glass with an English example chat, tool calls, work plan, and open menus](Missum.png)
+
+*Product preview from the Windows Portable build using sample data. The panels below the chat show separate captures of the mode and tool menus.*
 
 # Missum
 

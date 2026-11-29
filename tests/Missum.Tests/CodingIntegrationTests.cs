@@ -271,7 +271,7 @@ public sealed class CodingIntegrationTests
         var chats = environment.Get<IChatRepository>();
         var first = await chats.CreateSessionAsync("Coding-Sitzung A", ChatMode.Coding);
         var second = await chats.CreateSessionAsync("General-Sitzung B", ChatMode.General);
-        await chats.SetPersistentExtensionActionIdAsync(second.Id, BuiltInActionIds.CreateAudiobook);
+        await chats.SetPersistentExtensionActionIdAsync(second.Id, BuiltInActionIds.PlanMode);
         using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
         await settings.InitializeAsync();
         await settings.UpdateAsync(current => current with { ActiveSessionId = second.Id });
@@ -290,7 +290,7 @@ public sealed class CodingIntegrationTests
 
         Assert.NotNull(snapshot);
         Assert.Null((await chats.GetSessionAsync(first.Id))?.PersistentExtensionActionId);
-        Assert.Equal(BuiltInActionIds.CreateAudiobook, (await chats.GetSessionAsync(second.Id))?.PersistentExtensionActionId);
+        Assert.Equal(BuiltInActionIds.PlanMode, (await chats.GetSessionAsync(second.Id))?.PersistentExtensionActionId);
         Assert.Equal(first.Id, snapshot.Value.GetProperty("activeSessionId").GetGuid());
         Assert.Equal("coding", snapshot.Value.GetProperty("chatMode").GetString());
         Assert.Equal(JsonValueKind.Null, snapshot.Value.GetProperty("selectedToolAction").ValueKind);
@@ -307,7 +307,7 @@ public sealed class CodingIntegrationTests
         var secondRoot = Path.Combine(environment.Directory, "projekt-b");
         Directory.CreateDirectory(firstRoot);
         await chats.SetCodingWorkspacePathAsync(second.Id, secondRoot);
-        await chats.SetPersistentExtensionActionIdAsync(second.Id, BuiltInActionIds.CreateAudiobook);
+        await chats.SetPersistentExtensionActionIdAsync(second.Id, BuiltInActionIds.PlanMode);
         using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
         await settings.InitializeAsync();
         await settings.UpdateAsync(current => current with { ActiveSessionId = first.Id });
@@ -320,7 +320,7 @@ public sealed class CodingIntegrationTests
         Assert.Equal(firstRoot, (await chats.GetSessionAsync(first.Id))?.CodingWorkspacePath);
         Assert.Null((await chats.GetSessionAsync(first.Id))?.PersistentExtensionActionId);
         Assert.Equal(secondRoot, (await chats.GetSessionAsync(second.Id))?.CodingWorkspacePath);
-        Assert.Equal(BuiltInActionIds.CreateAudiobook, (await chats.GetSessionAsync(second.Id))?.PersistentExtensionActionId);
+        Assert.Equal(BuiltInActionIds.PlanMode, (await chats.GetSessionAsync(second.Id))?.PersistentExtensionActionId);
         Assert.Equal(second.Id, settings.Current.ActiveSessionId);
 
         await chats.DeleteSessionAsync(first.Id);
@@ -337,7 +337,7 @@ public sealed class CodingIntegrationTests
         var original = Path.Combine(environment.Directory, "existing");
         Directory.CreateDirectory(original);
         await chats.SetCodingWorkspacePathAsync(session.Id, original);
-        await chats.SetPersistentExtensionActionIdAsync(session.Id, BuiltInActionIds.CreateAudiobook);
+        await chats.SetPersistentExtensionActionIdAsync(session.Id, BuiltInActionIds.PlanMode);
         using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
         await settings.InitializeAsync();
         var coordinator = CreateCoordinator(environment, settings);
@@ -347,7 +347,7 @@ public sealed class CodingIntegrationTests
 
         var restored = await chats.GetSessionAsync(session.Id);
         Assert.Equal(original, restored?.CodingWorkspacePath);
-        Assert.Equal(BuiltInActionIds.CreateAudiobook, restored?.PersistentExtensionActionId);
+        Assert.Equal(BuiltInActionIds.PlanMode, restored?.PersistentExtensionActionId);
     }
 
     [Fact]
@@ -361,7 +361,7 @@ public sealed class CodingIntegrationTests
         Directory.CreateDirectory(original);
         Directory.CreateDirectory(replacement);
         await chats.SetCodingWorkspacePathAsync(session.Id, original);
-        await chats.SetPersistentExtensionActionIdAsync(session.Id, BuiltInActionIds.CreateAudiobook);
+        await chats.SetPersistentExtensionActionIdAsync(session.Id, BuiltInActionIds.PlanMode);
         using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
         await settings.InitializeAsync();
         var coordinator = CreateCoordinator(environment, settings);
@@ -370,7 +370,7 @@ public sealed class CodingIntegrationTests
 
         var restored = await chats.GetSessionAsync(session.Id);
         Assert.Equal(replacement, restored?.CodingWorkspacePath);
-        Assert.Equal(BuiltInActionIds.CreateAudiobook, restored?.PersistentExtensionActionId);
+        Assert.Equal(BuiltInActionIds.PlanMode, restored?.PersistentExtensionActionId);
         Assert.False(File.Exists(Path.Combine(replacement, "README.md")));
         Assert.False(File.Exists(Path.Combine(replacement, ".gitignore")));
     }
@@ -384,14 +384,14 @@ public sealed class CodingIntegrationTests
         var original = Path.Combine(environment.Directory, "original");
         var replacement = Path.Combine(environment.Directory, "replacement");
         await chats.SetCodingWorkspacePathAsync(session.Id, original);
-        await chats.SetPersistentExtensionActionIdAsync(session.Id, BuiltInActionIds.CreateAudiobook);
+        await chats.SetPersistentExtensionActionIdAsync(session.Id, BuiltInActionIds.PlanMode);
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => chats.SetCodingWorkspacePathAsync(
             session.Id, replacement, activateCoding: true, cancellation.Token));
         var restored = await chats.GetSessionAsync(session.Id);
         Assert.Equal(original, restored?.CodingWorkspacePath);
-        Assert.Equal(BuiltInActionIds.CreateAudiobook, restored?.PersistentExtensionActionId);
+        Assert.Equal(BuiltInActionIds.PlanMode, restored?.PersistentExtensionActionId);
 
         await chats.DeleteSessionAsync(session.Id);
         await Assert.ThrowsAsync<InvalidOperationException>(() => chats.SetCodingWorkspacePathAsync(session.Id, replacement, activateCoding: true));

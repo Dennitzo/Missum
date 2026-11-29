@@ -111,16 +111,6 @@ public sealed partial class LocalToolBroker(
                 return Result(proposal, "completed", Bounded(extensionResult));
             }
 
-            if (WorkspaceTools.IsWebdesign(proposal.Name))
-            {
-                var serve = Webdesign.WebdesignServeService.Instance
-                    ?? throw new InvalidOperationException("Der Webdesign-Server ist in dieser Missum-Instanz nicht verfügbar.");
-                WorkspaceTools.Validate(proposal.Name, proposal.Arguments);
-                await EnsureWebdesignToolAsync(proposal, sessionId, codingWorkspacePath, cancellationToken).ConfigureAwait(false);
-                var webdesignResult = await new Webdesign.WebdesignToolService(connection, serve).ExecuteAsync(
-                    proposal, codingWorkspacePath, gatewayOverride, cancellationToken).ConfigureAwait(false);
-                return Result(proposal, "completed", webdesignResult);
-            }
             if (WorkspaceTools.IsLocal(proposal.Name))
             {
                 var workspaceResult = await new WorkspaceToolService(connection).ExecuteAsync(
@@ -413,12 +403,11 @@ public sealed partial class LocalToolBroker(
             "coding.list" or "coding.search" or "coding.read" or "coding.gitDiff"
                 or "coding.searchHistory" or "coding.searchKnowledge" or "coding.renderHtml"
                 or "coding.readOutput" or "coding.searchRunEvidence" => ToolRiskClass.ReadOnly,
-            "coding.write" or "coding.edit" or "coding.undo" => ToolRiskClass.LocalMutation,
+            "coding.write" or "coding.edit" or "coding.undo" or WorkspaceTools.ImageEdit => ToolRiskClass.LocalMutation,
             "coding.command" or WorkspaceTools.Open => ToolRiskClass.Process,
             ClientToolNames.MathSymbolic or ClientToolNames.MathNumeric or ClientToolNames.MathSmt
                 or ClientToolNames.MathFormalProof => ToolRiskClass.Process,
-            WorkspaceTools.ImageInput or WorkspaceTools.WebdesignPreview => ToolRiskClass.ReadOnly,
-            WorkspaceTools.WebdesignServe => ToolRiskClass.Process,
+            WorkspaceTools.ImageInput => ToolRiskClass.ReadOnly,
             "computer.observe" => ToolRiskClass.ReadOnly,
             "computer.act" => ToolRiskClass.LocalMutation,
             ClientToolNames.DocumentRead or ClientToolNames.DocumentsList

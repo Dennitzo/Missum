@@ -37,16 +37,6 @@ public sealed class ProtocolTests
         Assert.Contains("keine technische Titelzeile", GeneralAgentPolicies.FinalResponseContract, StringComparison.Ordinal);
         Assert.DoesNotContain("Ã", GeneralAgentPolicies.GeneralCoordinator, StringComparison.Ordinal);
         Assert.DoesNotContain("Ã", GeneralAgentPolicies.FinalResponseContract, StringComparison.Ordinal);
-        Assert.Contains("eintausendfünfhundert bis", GeneralAgentPolicies.AudiobookAuthor, StringComparison.Ordinal);
-        Assert.Contains("jede Zahl als natürlich ausgeschriebenes deutsches Wort", GeneralAgentPolicies.AudiobookAuthor, StringComparison.Ordinal);
-        Assert.Contains("zwei Prozent", GeneralAgentPolicies.AudiobookAuthor, StringComparison.Ordinal);
-        Assert.Contains("CONTINUATION_ANCHOR", GeneralAgentPolicies.AudiobookAuthor, StringComparison.Ordinal);
-        Assert.Contains("unbegrenzt fortlaufende Serie", GeneralAgentPolicies.AudiobookAuthor, StringComparison.Ordinal);
-        Assert.Contains("mindestens eine klar ausgearbeitete Hauptfigur", GeneralAgentPolicies.AudiobookAuthor, StringComparison.Ordinal);
-        Assert.Contains("noch nicht eingetretenen Serienhandlungen", GeneralAgentPolicies.AudiobookAuthor, StringComparison.Ordinal);
-        Assert.Contains("Der Beginn eines neuen AI-Laufs ist", GeneralAgentPolicies.AudiobookAuthor, StringComparison.Ordinal);
-        Assert.Contains("tatsächlich ein neues Kapitel beginnt", GeneralAgentPolicies.AudiobookAuthor, StringComparison.Ordinal);
-        Assert.Contains("# Kapitel eins – Titel", GeneralAgentPolicies.AudiobookAuthor, StringComparison.Ordinal);
     }
 
     [Theory]

@@ -927,7 +927,6 @@ public sealed class SqliteMissumAiRunRepository(SqliteDatabase database) : IMiss
                 """;
             Bind(command, run);
             await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-            await PersistSessionExtensionActionAsync(connection, transaction, run, token).ConfigureAwait(false);
         }, cancellationToken).ConfigureAwait(false);
         return run;
     }
@@ -994,7 +993,6 @@ public sealed class SqliteMissumAiRunRepository(SqliteDatabase database) : IMiss
                     """;
                 Bind(command, run);
                 await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-                await PersistSessionExtensionActionAsync(connection, transaction, run, token).ConfigureAwait(false);
             }
 
             await using (var resetAnchor = connection.CreateCommand())
@@ -1163,28 +1161,6 @@ public sealed class SqliteMissumAiRunRepository(SqliteDatabase database) : IMiss
         command.Parameters.AddWithValue("$created", SqlitePromptTriggerRepository.Format(run.CreatedAt));
         command.Parameters.AddWithValue("$updated", SqlitePromptTriggerRepository.Format(run.UpdatedAt));
         command.Parameters.AddWithValue("$workspace", (object?)run.WorkspacePath ?? DBNull.Value);
-    }
-
-    private static async Task PersistSessionExtensionActionAsync(
-        SqliteConnection connection,
-        SqliteTransaction transaction,
-        MissumAiRunRecord run,
-        CancellationToken cancellationToken)
-    {
-        if (!string.Equals(run.ExtensionActionId, BuiltInActionIds.CreateAudiobook, StringComparison.Ordinal)) return;
-
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = """
-            UPDATE chat_sessions
-            SET persistent_extension_action_id=$extensionActionId,
-                updated_at=$updated
-            WHERE id=$session;
-            """;
-        command.Parameters.AddWithValue("$session", run.SessionId.ToString("D"));
-        command.Parameters.AddWithValue("$extensionActionId", run.ExtensionActionId);
-        command.Parameters.AddWithValue("$updated", SqlitePromptTriggerRepository.Format(run.UpdatedAt));
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static string? NormalizeWorkspace(string? workspace)

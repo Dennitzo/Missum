@@ -33,13 +33,13 @@ public sealed partial class NativeAssistantPage
         {
             var row = new Grid();
             var text = new StackPanel { Spacing = 2 };
-            text.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            text.Children.Add(new TextBlock { Text = NativeText.Get(title), FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             row.Children.Add(text);
             if (_mode == mode) row.Children.Add(new FontIcon { Glyph = "\uE73E", FontSize = 14, Foreground = NativeIconPalette.BrushFor("success"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new(0, 5, 0, 0) });
             var button = new Button { Content = row, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new(0), HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new(8, 8, 8, 8), CornerRadius = new(12) };
             // Long descriptions are trimmed at rest and scroll through while hovered.
-            text.Children.Add(MarqueeText.Create(description, 13, ThemeBrush("MissumMutedTextBrush", 160), button));
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, title);
+            text.Children.Add(MarqueeText.Create(NativeText.Get(description), 13, ThemeBrush("MissumMutedTextBrush", 160), button));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, NativeText.Get(title));
             button.Click += async (_, _) => { flyout.Hide(); await NavigateAsync("mode.switch", new { chatMode = mode }); };
             panel.Children.Add(button);
         }
@@ -56,7 +56,7 @@ public sealed partial class NativeAssistantPage
         try
         {
             // Persist mode-like tools before sending so switching chats keeps their selection.
-            // Selecting another tool also releases an earlier persistent Plan/Hörbuch mode.
+            // Selecting another tool also releases an earlier persistent Plan mode.
             if (!string.IsNullOrEmpty(_persistentAction) && _persistentAction != actionId
                 && !await CommandAsync("action.invoke", new { sessionId, actionId = _persistentAction, enabled = false })) return;
             if (actionId is not null && !await CommandAsync("action.invoke", new { sessionId, actionId, enabled = true })) return;
@@ -99,8 +99,9 @@ public sealed partial class NativeAssistantPage
         // Program integration chips must remain their static action name, including for future
         // integrations. Connection, project and review status belong outside the composer chip.
         var text = _selectedAction == BuiltInActionIds.PlanMode ? "Planmodus" : label;
-        SelectedToolChip.SetTool(text, glyph, ComposerGroupIconBrush(S(action, "groupId", BuiltInExtensionCatalog.GroupIntegrations)));
+        SelectedToolChip.SetTool(NativeText.Get(text), glyph, ComposerGroupIconBrush(S(action, "groupId", BuiltInExtensionCatalog.GroupIntegrations)));
         SelectedToolChip.Visibility = Visibility.Visible;
+        UpdateImageSettingsChip();
     }
 
     private SolidColorBrush ComposerGroupIconBrush(string groupId)
@@ -110,8 +111,8 @@ public sealed partial class NativeAssistantPage
             BuiltInExtensionCatalog.GroupFiles => 0,
             BuiltInExtensionCatalog.GroupPlanning => 1,
             BuiltInExtensionCatalog.GroupResearch => 2,
-            BuiltInExtensionCatalog.GroupVisual => 3,
-            BuiltInExtensionCatalog.GroupSpeech => 4,
+            BuiltInExtensionCatalog.GroupAnalysis => 3,
+            BuiltInExtensionCatalog.GroupGeneration => 4,
             _ => 5,
         };
         var surface = ThemeBrush("MissumLayerStrongBrush", 44).Color;
@@ -163,6 +164,7 @@ public sealed partial class NativeAssistantPage
             string actionId = "", bool enabled = true)
         {
             var group = GroupFor(groupId, fallbackGroupOrder, fallbackGroupLabel);
+            name = NativeText.Get(name);
             var content = new Grid { ColumnSpacing = 8 };
             content.ColumnDefinitions.Add(new() { Width = new(16) });
             content.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -174,11 +176,11 @@ public sealed partial class NativeAssistantPage
                 Padding = new(8, 5, 8, 5), MinHeight = 28, CornerRadius = new(15), IsEnabled = enabled, BorderThickness = new(0), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
             // Long descriptions are trimmed at rest and scroll through while the row is hovered or
             // keyboard-focused, so no tooltip covers the next rows.
-            var detail = MarqueeText.Create(description, 14, menuForeground, button);
+            var detail = MarqueeText.Create(NativeText.Get(description), 14, menuForeground, button);
             detail.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(detail, 2); content.Children.Add(detail);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, name);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(button, description);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(button, NativeText.Get(description));
             button.Click += (_, _) => { menu.Hide(); action(); };
             _ = iconKey; _ = actionId;
             entries.Add(new ComposerToolEntry(group.Order, groupId, group.Label, itemOrder, button));
@@ -191,10 +193,10 @@ public sealed partial class NativeAssistantPage
             // scene is open or that the editor is still missing. Same text color as every note.
             var note = Services.ProgramIntegrationStatusReader.Find(actionId)?.MenuNote;
             var description = note is null
-                ? S(descriptor, "description")
-                : $"{S(descriptor, "description")} · {note}";
+                ? NativeText.Get(S(descriptor, "description"))
+                : $"{NativeText.Get(S(descriptor, "description"))} · {NativeText.Get(note)}";
             if (S(descriptor, "disabledReason") is { Length: > 0 } disabledReason)
-                description += " · " + disabledReason;
+                description += " · " + NativeText.Get(disabledReason);
             AddEntry(S(descriptor, "groupId", BuiltInExtensionCatalog.GroupIntegrations),
                 IntField(descriptor, "groupOrder", 60), "Erweiterungen",
                 IntField(descriptor, "itemOrder", fallbackItemOrder),
@@ -225,19 +227,15 @@ public sealed partial class NativeAssistantPage
             !_running && !_manualCompactionBusy && Items(_snapshot, "messages").Length > 0);
         if (plan.ValueKind == JsonValueKind.Object)
             AddCatalogEntry(plan, id => () => SelectComposerTool(id, S(plan, "displayName")), 10);
-        // Webdesign is a switch beside the selected tool (own chip): Plan mode or another tool stays selected.
-        var webdesign = actions.FirstOrDefault(a => S(a, "actionId") == BuiltInActionIds.Webdesign);
-        if (webdesign.ValueKind == JsonValueKind.Object)
-            AddCatalogEntry(webdesign, webdesignId => () => _ = ChooseWebdesignToolAsync(), 20);
         foreach (var action in actions.Where(a => !S(a, "actionId").StartsWith("builtin.", StringComparison.Ordinal)
-                     || (S(a, "actionId") is not (BuiltInActionIds.PlanMode or BuiltInActionIds.Webdesign)
+                     || (S(a, "actionId") is not BuiltInActionIds.PlanMode
                          && S(a, "iconKey") != "document")))
             AddCatalogEntry(action, id => () => SelectComposerTool(id, S(action, "displayName")));
         foreach (var action in descriptors.Where(a =>
                      S(a, "actionKind") == "immediate"
                      && S(a, "actionId") != BuiltInActionIds.AttachFilesAndFolders
                      && (!S(a, "actionId").StartsWith("builtin.", StringComparison.Ordinal)
-                         || S(a, "actionId") is BuiltInActionIds.ExportChatPdf or BuiltInActionIds.LiveCaptions)))
+                         || S(a, "actionId") is BuiltInActionIds.ExportChatPdf)))
             AddCatalogEntry(action, id => () => _ = InvokeImmediateActionAsync(id));
 
         // A group heading appears only when the current chat mode actually offers an entry for it.
@@ -248,7 +246,7 @@ public sealed partial class NativeAssistantPage
         {
             rows.Children.Add(new TextBlock
             {
-                Text = group.First().GroupLabel,
+                Text = NativeText.Get(group.First().GroupLabel),
                 FontSize = 13,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 Foreground = menuForeground,
@@ -291,9 +289,9 @@ public sealed partial class NativeAssistantPage
     {
         var menu = new MenuFlyout();
         var menuForeground = ThemeBrush("MissumTextBrush", 220);
-        var files = new MenuFlyoutItem { Text = "Dateien hinzufügen", Foreground = menuForeground, Icon = new FontIcon { Glyph = "\uE8A5", Foreground = menuForeground } };
+        var files = new MenuFlyoutItem { Text = NativeText.Get("Dateien hinzufügen"), Foreground = menuForeground, Icon = new FontIcon { Glyph = "\uE8A5", Foreground = menuForeground } };
         files.Click += OnAttach;
-        var folder = new MenuFlyoutItem { Text = "Projektordner auswählen", Foreground = menuForeground, Icon = new FontIcon { Glyph = "\uE8B7", Foreground = menuForeground } };
+        var folder = new MenuFlyoutItem { Text = NativeText.Get("Projektordner auswählen"), Foreground = menuForeground, Icon = new FontIcon { Glyph = "\uE8B7", Foreground = menuForeground } };
         folder.Click += OnAddProject;
         menu.Items.Add(files);
         if (!IsChatGptMode) menu.Items.Add(folder);
@@ -323,10 +321,10 @@ public sealed partial class NativeAssistantPage
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Skizze zeichnen",
+            Title = NativeText.Get("Skizze zeichnen"),
             Content = editor.View,
-            PrimaryButtonText = "An Chat anhängen",
-            CloseButtonText = "Abbrechen",
+            PrimaryButtonText = NativeText.Get("An Chat anhängen"),
+            CloseButtonText = NativeText.Get("Abbrechen"),
             IsPrimaryButtonEnabled = false,
             DefaultButton = ContentDialogButton.Primary,
         };

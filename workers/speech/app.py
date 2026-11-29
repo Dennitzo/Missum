@@ -400,7 +400,7 @@ class SpeechRequest(StrictModel):
 
 class SpeechSessionRequest(StrictModel):
     sessionId: str = Field(pattern=r"^speech-[a-f0-9]{32}$")
-    profile: Literal["prepared", "audiobook"] = "prepared"
+    profile: Literal["prepared"] = "prepared"
 
 
 class SpeechParagraphPart(StrictModel):

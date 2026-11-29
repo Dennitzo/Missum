@@ -14,12 +14,12 @@ Missum erzeugt das einzige Inhaltsverzeichnis automatisch aus den fachlichen Üb
 In Publikation.md kein eigenes Inhaltsverzeichnis und keinen zusätzlichen Navigationsabschnitt wie
 „Aufbau dieser Arbeit“, „Gliederung der Arbeit“ oder eine Kapitelübersicht anlegen; keine Kapitellisten
 als Ersatzverzeichnis. Keine manuellen Kapitelnummern anlegen.
-Verlangte oder hilfreiche Plots direkt beim zugehörigen Thema einbetten und fachlich auswerten:
-relative Bildpfade, Einheiten, Beschriftung und Erklärung; ein bloßer Anhang genügt nicht.
+Verlangte oder hilfreiche Plots unter figures/ speichern, direkt beim zugehörigen Thema einbetten und fachlich
+auswerten: relativer Bildpfad figures/…, Einheiten, Beschriftung und Erklärung; ein bloßer Anhang genügt nicht.
 Geprüfte Lean-Beweise wie in einer Mathematikvorlesung darstellen: Voraussetzungen, Satz, nachvollziehbare
-Beweisschritte und Folgerung. Kein Lean-Code im Fließtext; geprüfte .lean-Datei separat verlinken.
-Tatsächlich verwendete Belegquellen und verfügbare Originaldokumente im vorhandenen Projektordner inputs/
-speichern und wiederverwenden. Keinen zusätzlichen Quellen-Ordner anlegen.
+Beweisschritte und Folgerung. Kein Lean-Code im Fließtext; geprüfte .lean-Datei aus work/lean/ separat verlinken.
+Tatsächlich verwendete Belegquellen und verfügbare Originaldokumente in inputs/ speichern und wiederverwenden,
+Skripte in work/, Ergebnisdaten in artifacts/. Keine zusätzlichen Ordner für Quellen, Skripte, Plots oder Beweise anlegen.
 Herkunft, Abrufdatum und verwendete Originalstellen festhalten. Für nicht abrufbare Dokumente die Lücke nennen;
 keinen Download, Volltextzugriff oder Quelleninhalt erfinden. Vorhandene gleiche Quellen wiederverwenden.
 ## Literatur und Daten mit ### Fachliteratur und ### Forschungsdaten pflegen; Quellen, Daten, Skripte und

@@ -293,6 +293,8 @@ public sealed class ClientContinuationTests
         Assert.Equal("xhigh", request.ReasoningEffort);
         Assert.Equal(originalWorkspace, request.CodingOptions!.WorkspacePath);
         Assert.True(request.CodingOptions.ContinueSessionContext);
+        // Fortsetzen keeps the stored working plan of the stopped run instead of planning again.
+        Assert.True(request.CodingOptions.ResumeWorkingPlan);
         var persisted = (await environment.Get<IMissumAiRunRepository>().GetByAssistantMessageIdAsync(seeded.Message.Id))!;
         Assert.Equal(originalWorkspace, persisted.WorkspacePath);
         Assert.Equal(PromptTriggerAction.Coding, persisted.Action);
@@ -325,6 +327,7 @@ public sealed class ClientContinuationTests
         var request = Assert.Single(handler.Requests);
         Assert.Equal(selectedLimit, request.Limits!.MaximumContextTokens);
         Assert.True(request.CodingOptions!.ContinueSessionContext);
+        Assert.True(request.CodingOptions.ResumeWorkingPlan);
         var transmittedCharacters = request.Messages.Sum(message => message.Content.Sum(part => part.Text?.Length ?? 0));
         // Includes the actual publication/workspace prompt and recent history;
         // the rest of the shared working budget remains available for tools.
@@ -892,7 +895,7 @@ public sealed class ClientContinuationTests
             var service = new MissumAiAssistantService(connection, chats, environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
                 environment.Get<IMissumAiRunRepository>(), environment.Get<IClientToolExecutionRepository>(), environment.Get<IBinaryObjectStore>(), documents,
                 new DocumentContextPreparationService(documents), new SessionContextPreparationService(chats), new LocalToolBroker(connection, documents, null!, chats),
-                null!, microphone, settings, new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance),
+                microphone, settings, new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance),
                 NullLogger<MissumAiAssistantService>.Instance,
                 scientificResearch: includeScientificRepository ? environment.Get<IScientificResearchRepository>() : null,
                 userMemory: userMemory, userMemoryRecognition: recognition);

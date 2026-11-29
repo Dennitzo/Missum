@@ -8,7 +8,8 @@ internal static class CodingSessionContext
 {
     internal const string StateMarker = "MISSUM_CODING_PREVIOUS_WORKING_STATE\n";
 
-    internal static IReadOnlyList<LmChatMessage> Continue(AgentRunCheckpoint previous, IReadOnlyList<LmChatMessage> initial, bool science = false)
+    internal static IReadOnlyList<LmChatMessage> Continue(AgentRunCheckpoint previous, IReadOnlyList<LmChatMessage> initial, bool science = false,
+        bool resumePlan = false)
     {
         // An evaluated conversation owns its exact system prefix as well. Rebuilding
         // equivalent policy sections in another order invalidates all native KV tokens.
@@ -37,7 +38,9 @@ internal static class CodingSessionContext
                 + "Nutze bestätigte Befunde weiter, prüfe betroffene Dateien vor Änderungen erneut. "
                 + "Nicht abgeschlossene Aufrufe haben einen unbekannten Ausgang und dürfen nicht blind wiederholt werden. "
                 + "Der folgende neue Nutzerauftrag ist maßgeblich.\n" + CodingEvidenceContext.Build(state).Content));
-        result.Add(new LmChatMessage("user", "MISSUM_CODING_RUN_PLAN_SCOPE\n"
+        if (resumePlan && RestoreWorkingState(previous) is { } resumed)
+            result.Add(new LmChatMessage("user", ResumedPlanScope(resumed)));
+        else result.Add(new LmChatMessage("user", "MISSUM_CODING_RUN_PLAN_SCOPE\n"
             + (science && RestoreWorkingState(previous) is { } prior && PreserveSciencePlan(prior) ? "Science-Fortsetzung: Der gespeicherte Etappenplan derselben Sitzung bleibt gültig. Verwende dessen IDs; prüfe offene Fragen und den aktuellen Ergebnisstand. "
                 : "Aktueller Lauf: steps und acceptanceCriteria starten leer. Plan-IDs und Planbestätigungen oben gehören zum vorherigen Lauf. ")
             + "Bestätige oder erstelle zu Beginn dieses Hauptlaufs verpflichtend den Arbeitsplan. Sende pro übermitteltem Eintrag id und title; status ist optional: neue Einträge pending, gespeicherte unverändert. "
@@ -86,9 +89,37 @@ internal static class CodingSessionContext
         return state;
     }
 
-    internal static CodingWorkingState? ContinueWorkingState(AgentRunCheckpoint previous, string task, bool science = false)
+    internal const string ResumedPlanMarker = "MISSUM_CODING_RESUMED_PLAN\n";
+
+    /// <summary>
+    /// "Fortsetzen" after a stopped or failed run continues the same task: its stored plan (steps, criteria, status,
+    /// phase, next step and original task) stays exactly as it was, as if the run had never been interrupted.
+    /// </summary>
+    internal static bool CanResumePlan(AgentRunCheckpoint previous) => RestoreWorkingState(previous) is { Plan.Count: > 0 };
+
+    /// <summary>Tells the model that the stored plan is still valid and must not be sent again.</summary>
+    internal static string ResumedPlanScope(CodingWorkingState state) => ResumedPlanMarker
+        + "Fortsetzung desselben Auftrags nach einer Unterbrechung: Der gespeicherte Arbeitsplan gilt unverändert weiter und ist bereits bestätigt. "
+        + "Sende ihn nicht erneut und lege keinen neuen Plan an. Arbeite direkt an der ersten offenen Etappe weiter (in_progress, sonst pending) "
+        + "und aktualisiere den Plan wie gewohnt erst, wenn sich ein Status tatsächlich ändert. Prüfe offene oder unbekannte Werkzeugausgänge, "
+        + "bevor du eine Änderung erneut ausführst. Dies beschreibt den Speicherzustand und ändert den Nutzerauftrag nicht.\n"
+        + JsonSerializer.Serialize(new
+        {
+            originalTask = state.OriginalTask, phase = state.Phase, nextStep = state.NextStep,
+            storedSteps = state.Plan, storedAcceptanceCriteria = state.AcceptanceCriteria,
+        }, Missum.Ai.Contracts.MissumAiProtocol.CreateJsonOptions());
+
+    internal static CodingWorkingState? ContinueWorkingState(AgentRunCheckpoint previous, string task, bool science = false, bool resumePlan = false)
     {
         if (RestoreWorkingState(previous) is not { } state) return null;
+        // The interrupted task continues: keep its plan and position untouched; only the failure counter of the
+        // plan tool starts fresh, so an earlier rejected update cannot block this run.
+        if (resumePlan && state.Plan.Count > 0)
+            return state with
+            {
+                ConsecutivePlanNoOps = 0,
+                Failures = state.Failures.Where(static failure => failure.Tool != CodingWorkingStateTools.PlanTool).ToArray(),
+            };
         var retain = science && PreserveSciencePlan(state);
         var scienceState = science ? state.Science : null;
         if (!retain && scienceState is not null) scienceState = scienceState with { Stages = [] };

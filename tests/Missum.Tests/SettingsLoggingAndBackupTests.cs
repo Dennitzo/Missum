@@ -13,6 +13,22 @@ public sealed class SettingsLoggingAndBackupTests
 {
     private static readonly Action<ILogger, string, string, Exception?> SensitiveLog = LoggerMessage.Define<string, string>(
         LogLevel.Information, new EventId(9000, nameof(SensitiveLog)), "Prompt {Prompt} für Modell {Model}");
+
+    [Theory]
+    [InlineData(null, "en-US")]
+    [InlineData("{}", "en-US")]
+    [InlineData("{\"language\":\" \"}", "en-US")]
+    [InlineData("{\"language\":\"de-DE\"}", "de-DE")]
+    public async Task MissingLanguageDefaultsToEnglishAndExplicitLanguageIsPreserved(string? json, string expectedLanguage)
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var store = environment.Get<ISettingsStore>();
+        if (json is not null)
+            await File.WriteAllTextAsync(store.SettingsPath, json);
+
+        Assert.Equal(expectedLanguage, (await store.LoadAsync()).Language);
+    }
+
     [Fact]
     public async Task SettingsAreAtomicAndNormalized()
     {

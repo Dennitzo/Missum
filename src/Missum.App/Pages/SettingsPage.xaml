@@ -23,20 +23,20 @@
           Width="40"
           Height="40"
           VerticalAlignment="Top"
-          AutomationProperties.Name="Zurück zum AI Assistenten"
+          AutomationProperties.Name="{StaticResource UiBackToAIAssistant}"
           Click="OnBackToAssistant"
           Foreground="{ThemeResource MissumIconNavigationBrush}"
           Style="{StaticResource NavigationBackButtonNormalStyle}"
-          ToolTipService.ToolTip="Zurück zum AI Assistenten" />
+          ToolTipService.ToolTip="{StaticResource UiBackToAIAssistant}" />
         <StackPanel Grid.Column="1">
-          <TextBlock Style="{StaticResource MissumPageTitleStyle}" Text="Einstellungen" />
+          <TextBlock Style="{StaticResource MissumPageTitleStyle}" Text="{StaticResource UiSettings}" />
           <TextBlock
             Margin="0,4,0,0"
             Foreground="{ThemeResource MissumMutedTextBrush}"
-            Text="Docker-Gateway, lokale Werkzeuge, Darstellung und Datensicherung konfigurieren."
+            Text="{StaticResource UiConfigureTheDockerGatewayLocal}"
             TextWrapping="Wrap" />
         </StackPanel>
-        <Button Grid.Column="2" Click="OnSave" Content="Speichern" Style="{StaticResource MissumPrimaryButtonStyle}" />
+        <Button Grid.Column="2" Click="OnSave" Content="{StaticResource UiSave}" Style="{StaticResource MissumPrimaryButtonStyle}" />
       </Grid>
 
       <InfoBar x:Name="StatusBar" IsClosable="True" IsOpen="False" Severity="Informational" Foreground="{ThemeResource MissumTextBrush}">
@@ -55,11 +55,11 @@
               <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <StackPanel>
-              <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="AI-Verbindung" />
+              <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="{StaticResource UiAIConnection}" />
               <TextBlock
                 Margin="0,3,0,0"
                 Foreground="{ThemeResource MissumMutedTextBrush}"
-                Text="Direkte Verbindung zum Docker-Gateway auf dem GPU-Server. Es werden keine Schlüssel, Zertifikate oder Fingerprints benötigt."
+                Text="{StaticResource UiConnectDirectlyToTheDocker}"
                 TextWrapping="Wrap" />
             </StackPanel>
             <Border Grid.Column="1" Style="{StaticResource MissumStatusPillStyle}">
@@ -71,10 +71,10 @@
           </Grid>
 
           <ToggleSwitch
-            Header="Neue AI-Antworten automatisch vorlesen"
+            Header="{StaticResource UiAutomaticallyReadNewAIResponses}"
             IsOn="{x:Bind ViewModel.IsAutomaticSpeechEnabled, Mode=TwoWay}"
-            OffContent="Aus"
-            OnContent="Ein" />
+            OffContent="{StaticResource UiOff}"
+            OnContent="{StaticResource UiOn}" />
 
           <Grid ColumnSpacing="10">
             <Grid.ColumnDefinitions>
@@ -82,21 +82,21 @@
               <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBox
-              Header="Docker-Gatewayadresse"
+              Header="{StaticResource UiDockerGatewayAddress}"
               PlaceholderText="http://127.0.0.1:8080"
               Text="{x:Bind ViewModel.MissumAiServerUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
             <Button
               Grid.Column="1"
               Margin="0,24,0,0"
               Click="OnRefreshModels"
-              Content="Verbindung testen und Fähigkeiten laden"
+              Content="{StaticResource UiTestConnectionAndLoadCapabilities}"
               Style="{StaticResource MissumPrimaryButtonStyle}" />
           </Grid>
 
-          <ComboBox x:Name="CaptionLanguageBox" Header="Sprache für Untertitel" SelectionChanged="OnCaptionLanguageChanged">
-            <ComboBoxItem Content="Deutsch" Tag="de" />
-            <ComboBoxItem Content="Englisch" Tag="en" />
-            <ComboBoxItem Content="Automatisch" Tag="auto" />
+          <ComboBox x:Name="CaptionLanguageBox" Header="{StaticResource UiCaptionLanguage}" SelectionChanged="OnCaptionLanguageChanged">
+            <ComboBoxItem Content="{StaticResource UiGerman}" Tag="de" />
+            <ComboBoxItem Content="{StaticResource UiEnglishCaption}" Tag="en" />
+            <ComboBoxItem Content="{StaticResource UiAutomatic}" Tag="auto" />
           </ComboBox>
 
         </StackPanel>
@@ -104,15 +104,15 @@
 
       <Border Style="{StaticResource MissumCardStyle}">
         <StackPanel Spacing="10">
-          <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="AI-Modellordner" />
+          <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="{StaticResource UiAIModelFolder}" />
           <Grid ColumnSpacing="10">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*" />
               <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBox AutomationProperties.Name="Lokaler AI-Modellordner"
+            <TextBox AutomationProperties.Name="{StaticResource UiLocalAIModelFolder}"
                      Text="{x:Bind ViewModel.NativeModelRoot, Mode=OneWay}" IsReadOnly="True" />
-            <Button Grid.Column="1" Click="OnSelectModelRoot" Content="Ordner auswählen" />
+            <Button Grid.Column="1" Click="OnSelectModelRoot" Content="{StaticResource UiChooseFolder}" />
           </Grid>
         </StackPanel>
       </Border>
@@ -120,43 +120,43 @@
       <Border Style="{StaticResource MissumCardStyle}">
         <StackPanel Spacing="14">
           <StackPanel>
-            <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="Darstellung" />
-            <TextBlock Margin="0,3,0,0" Foreground="{ThemeResource MissumMutedTextBrush}" Text="Akzentfarbe und Hintergrundoptik lassen sich unabhängig für Missum und den AI-Assistenten einstellen." TextWrapping="Wrap" />
+            <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="{StaticResource UiAppearance}" />
+            <TextBlock Margin="0,3,0,0" Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiChooseTheAccentColorAnd}" TextWrapping="Wrap" />
           </StackPanel>
           <StackPanel Spacing="10">
-            <ComboBox x:Name="ThemeBox" Header="App-Theme" SelectionChanged="OnThemeChanged">
-              <ComboBoxItem Content="Windows-Systemeinstellung" Tag="System" />
-              <ComboBoxItem Content="Hell" Tag="Light" />
-              <ComboBoxItem Content="Dunkel" Tag="Dark" />
+            <ComboBox x:Name="ThemeBox" Header="{StaticResource UiAppTheme}" SelectionChanged="OnThemeChanged">
+              <ComboBoxItem Content="{StaticResource UiFollowWindowsSettings}" Tag="System" />
+              <ComboBoxItem Content="{StaticResource UiLight}" Tag="Light" />
+              <ComboBoxItem Content="{StaticResource UiDark}" Tag="Dark" />
             </ComboBox>
-            <ComboBox x:Name="LanguageBox" Header="Sprache" SelectionChanged="OnLanguageChanged">
-              <ComboBoxItem Content="Deutsch" Tag="de-DE" />
+            <ComboBox x:Name="LanguageBox" Header="{StaticResource UiLanguage}" SelectionChanged="OnLanguageChanged">
+              <ComboBoxItem Content="{StaticResource UiGerman}" Tag="de-DE" />
               <ComboBoxItem Content="English" Tag="en-US" />
             </ComboBox>
             <ToggleSwitch
               x:Name="LiquidGlassToggle"
               Header="Liquid Glass"
-              OffContent="Aus"
-              OnContent="Ein"
+              OffContent="{StaticResource UiOff}"
+              OnContent="{StaticResource UiOn}"
               Toggled="OnLiquidGlassToggled"
               AutomationProperties.Name="Liquid Glass" />
-            <TextBlock Margin="0,-6,0,0" Foreground="{ThemeResource MissumMutedTextBrush}" Text="Native Glasoptik für Fenster, Seitenleisten, Schaltflächen und Steuerelemente. Akzent- und Hintergrundfarbe tönen das Glas; bei hohem Kontrast bleibt die Optik deckend. Wirksam nach einem Neustart von Missum." TextWrapping="Wrap" />
+            <TextBlock Margin="0,-6,0,0" Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiUseAGlassAppearanceFor}" TextWrapping="Wrap" />
           </StackPanel>
           <StackPanel Spacing="7">
-            <TextBlock FontWeight="SemiBold" Text="Akzentfarbe" />
+            <TextBlock FontWeight="SemiBold" Text="{StaticResource UiAccentColor}" />
             <ListView x:Name="AccentColorList" HorizontalAlignment="Stretch" ItemsSource="{x:Bind AccentColors}" SelectionChanged="OnAccentColorChanged" SelectionMode="Single">
               <ListView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" ItemWidth="190" /></ItemsPanelTemplate></ListView.ItemsPanel>
               <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="MinWidth" Value="118" /><Setter Property="Margin" Value="0,0,8,8" /><Setter Property="Padding" Value="8" /><Setter Property="HorizontalContentAlignment" Value="Stretch" /></Style></ListView.ItemContainerStyle>
-              <ListView.ItemTemplate><DataTemplate x:DataType="local:SettingsAccentColorOption"><StackPanel Orientation="Horizontal" Spacing="8"><Ellipse Width="24" Height="24" Fill="{x:Bind PreviewBrush}" Stroke="{ThemeResource MissumStrokeBrush}" StrokeThickness="1" /><TextBlock VerticalAlignment="Center" Text="{x:Bind Name}" /></StackPanel></DataTemplate></ListView.ItemTemplate>
+              <ListView.ItemTemplate><DataTemplate x:DataType="local:SettingsAccentColorOption"><StackPanel Orientation="Horizontal" Spacing="8"><Ellipse Width="24" Height="24" Fill="{x:Bind PreviewBrush}" Stroke="{ThemeResource MissumStrokeBrush}" StrokeThickness="1" /><TextBlock VerticalAlignment="Center" Text="{x:Bind DisplayName}" /></StackPanel></DataTemplate></ListView.ItemTemplate>
             </ListView>
           </StackPanel>
           <StackPanel Spacing="7">
-            <TextBlock FontWeight="SemiBold" Text="Hintergrundfarbe" />
-            <TextBlock Foreground="{ThemeResource MissumMutedTextBrush}" Text="Standard, Grau, Dunkel und Schwarz erzeugen eine neutrale Hell-/Dunkelmodus-Optik; weitere Farben tönen die Flächen ein." TextWrapping="Wrap" />
+            <TextBlock FontWeight="SemiBold" Text="{StaticResource UiBackgroundColor}" />
+            <TextBlock Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiDefaultGrayDarkAndBlack}" TextWrapping="Wrap" />
             <ListView x:Name="BackgroundColorList" HorizontalAlignment="Stretch" ItemsSource="{x:Bind BackgroundColors}" SelectionChanged="OnBackgroundColorChanged" SelectionMode="Single">
               <ListView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" ItemWidth="190" /></ItemsPanelTemplate></ListView.ItemsPanel>
               <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="MinWidth" Value="118" /><Setter Property="Margin" Value="0,0,8,8" /><Setter Property="Padding" Value="8" /><Setter Property="HorizontalContentAlignment" Value="Stretch" /></Style></ListView.ItemContainerStyle>
-              <ListView.ItemTemplate><DataTemplate x:DataType="local:SettingsAccentColorOption"><StackPanel Orientation="Horizontal" Spacing="8"><Ellipse Width="24" Height="24" Fill="{x:Bind PreviewBrush}" Stroke="{ThemeResource MissumStrokeBrush}" StrokeThickness="1" /><TextBlock VerticalAlignment="Center" Text="{x:Bind Name}" /></StackPanel></DataTemplate></ListView.ItemTemplate>
+              <ListView.ItemTemplate><DataTemplate x:DataType="local:SettingsAccentColorOption"><StackPanel Orientation="Horizontal" Spacing="8"><Ellipse Width="24" Height="24" Fill="{x:Bind PreviewBrush}" Stroke="{ThemeResource MissumStrokeBrush}" StrokeThickness="1" /><TextBlock VerticalAlignment="Center" Text="{x:Bind DisplayName}" /></StackPanel></DataTemplate></ListView.ItemTemplate>
             </ListView>
           </StackPanel>
         </StackPanel>
@@ -164,19 +164,19 @@
 
       <Border Style="{StaticResource MissumCardStyle}">
         <StackPanel Spacing="12">
-          <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="Gedächtnis" />
-          <TextBlock Foreground="{ThemeResource MissumMutedTextBrush}" Text="Was Missum aus deinen Chats festgehalten hat: dein Profil für alle Modi und Regeln einzelner Projekte. ChatGPT durchsucht zusätzlich frühere Chats, wenn du dich auf sie beziehst." TextWrapping="Wrap" />
-          <Button Click="OnOpenMemory" Content="Gedächtnis anzeigen" HorizontalAlignment="Left" AutomationProperties.Name="Gedächtnis anzeigen" />
+          <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="{StaticResource UiMemory}" />
+          <TextBlock Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiViewProfileMemoriesAndProject}" TextWrapping="Wrap" />
+          <Button Click="OnOpenMemory" Content="{StaticResource UiViewMemory}" HorizontalAlignment="Left" AutomationProperties.Name="{StaticResource UiViewMemory}" />
         </StackPanel>
       </Border>
 
       <Border Style="{StaticResource MissumCardStyle}">
         <StackPanel Spacing="12">
-          <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="Sicherung" />
-          <TextBlock Foreground="{ThemeResource MissumMutedTextBrush}" Text="Chats, Projekte, Dateien und Einstellungen in einer .missumbackup-Datei sichern. Backups sind nicht verschlüsselt." TextWrapping="Wrap" />
+          <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="{StaticResource UiBackup}" />
+          <TextBlock Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiSaveChatsProjectsFilesAnd}" TextWrapping="Wrap" />
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Click="OnCreateBackup" Content="Backup erstellen" Style="{StaticResource MissumPrimaryButtonStyle}" />
-            <Button Click="OnRestoreBackup" Content="Backup wiederherstellen" />
+            <Button Click="OnCreateBackup" Content="{StaticResource UiCreateBackup}" Style="{StaticResource MissumPrimaryButtonStyle}" />
+            <Button Click="OnRestoreBackup" Content="{StaticResource UiRestoreBackup}" />
           </StackPanel>
         </StackPanel>
       </Border>

@@ -158,7 +158,7 @@ public sealed partial class NativeAssistantPage
             Missum.App.Controls.NativeIconPalette.BrushFor("source");
         button.Padding = new(0, 6, 0, 6); button.MinHeight = 32;
         ToolTipService.SetToolTip(button, action.Title);
-        var menu = new MenuFlyout(); var remove = new MenuFlyoutItem { Text = "Anhang entfernen" };
+        var menu = new MenuFlyout(); var remove = new MenuFlyoutItem { Text = NativeText.Get("Anhang entfernen") };
         remove.Click += async (_, _) => await CommandAsync(document ? "document.remove" : "attachment.remove",
             document ? new { documentId = id } : (object)new { attachmentId = id });
         menu.Items.Add(remove); button.ContextFlyout = menu;
@@ -287,7 +287,7 @@ public sealed partial class NativeAssistantPage
         var offset = _sourcesContentOwner == _session && _sourcesHost.Content is ScrollViewer previous ? previous.VerticalOffset : 0;
         _sourcesContentSignature = signature; _sourcesContentOwner = _session;
         var body = new StackPanel { Spacing = 16, Padding = new Thickness(24) };
-        body.Children.Add(new TextBlock { Text = "Quellen", FontSize = 24 });
+        body.Children.Add(new TextBlock { Text = NativeText.Get("Quellen"), FontSize = 24 });
         if (_sourceIndexLoading.Contains(_session))
             body.Children.Add(new TextBlock { Text = "Quellen werden geladen …", Foreground = ThemeBrush("MissumMutedTextBrush", 145) });
         foreach (var item in sources)
@@ -317,7 +317,7 @@ public sealed partial class NativeAssistantPage
             _sourcesTabButton = TabButton();
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
             content.Children.Add(CreateTabIcon("\uE774"));
-            content.Children.Add(new TextBlock { Text = "Quellen", FontSize = 13 });
+            content.Children.Add(new TextBlock { Text = NativeText.Get("Quellen"), FontSize = 13 });
             _sourcesTabButton.Content = content;
             _sourcesTabButton.Height = 30;
             _sourcesTabButton.Padding = new Thickness(10, 0, 5, 0);

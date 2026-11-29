@@ -19,7 +19,7 @@ public sealed class NativeToolResultView : StackPanel
         // paragraphs/cards avoid recursive JSON trees and wrap at chat width.
         var blocks = content.GetEnumerator();
         NativeToolResultFormatter.Block? next = blocks.MoveNext() ? blocks.Current : null;
-        var more = new Button { Content = "Weitere Ergebnisse anzeigen", HorizontalAlignment = HorizontalAlignment.Left };
+        var more = new Button { Content = NativeText.Get("Weitere Ergebnisse anzeigen"), HorizontalAlignment = HorizontalAlignment.Left };
         void AppendBatch()
         {
             Children.Remove(more);
@@ -70,8 +70,8 @@ public sealed class NativeToolResultView : StackPanel
             var pages = new List<int> { 0 };
             var current = 0;
             var nextOffset = 0;
-            var previous = new Button { Content = "Zurück", FontSize = 12 };
-            var next = new Button { Content = "Weitere Zeilen", FontSize = 12 };
+            var previous = new Button { Content = NativeText.Get("Zurück"), FontSize = 12 };
+            var next = new Button { Content = NativeText.Get("Weitere Zeilen"), FontSize = 12 };
             var position = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Foreground = NativeThemeBrushes.MutedText };
             var pager = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new(12, 6, 12, 10) };
             pager.Children.Add(previous); pager.Children.Add(position); pager.Children.Add(next);

@@ -113,7 +113,8 @@ public sealed partial class MissumAiConnectionService(
             if (!string.Equals(live.ProtocolVersion, settings.Current.MissumAiProtocolVersion, StringComparison.Ordinal))
             {
                 return new(false, false,
-                    $"Protokollabweichung: Gateway {live.ProtocolVersion}, Missum {settings.Current.MissumAiProtocolVersion}.",
+                    NativeText.Format("Protokollabweichung: Gateway {0}, Missum {1}.",
+                        "Protocol mismatch: gateway {0}, Missum {1}.", live.ProtocolVersion, settings.Current.MissumAiProtocolVersion),
                     Health: live);
             }
 
@@ -122,14 +123,17 @@ public sealed partial class MissumAiConnectionService(
             return health.Status switch
             {
                 "ready" => new(true, true,
-                    $"Verbunden · Modell bereit · {capabilities.ServerTools.Count} Servertools",
+                    NativeText.Format("Verbunden · Modell bereit · {0} Servertools",
+                        "Connected · Model ready · {0} server tools", capabilities.ServerTools.Count),
                     capabilities, health),
                 "modelLoading" => new(true, true,
-                    $"Verbunden · Modell wird geladen · {health.Reason}", capabilities, health),
+                    NativeText.Format("Verbunden · Modell wird geladen · {0}",
+                        "Connected · Loading model · {0}", health.Reason), capabilities, health),
                 "modelNotLoaded" => new(true, true,
-                    "Verbunden · Modell wird beim ersten AI-Lauf geladen", capabilities, health),
+                    NativeText.Get("Verbunden · Modell wird beim ersten AI-Lauf geladen"), capabilities, health),
                 _ => new(true, false,
-                    $"Verbunden · Eingeschränkt · {NativeRuntimeError ?? health.Reason ?? "Dienstfehler"}", capabilities, health),
+                    NativeText.Format("Verbunden · Eingeschränkt · {0}", "Connected · Limited availability · {0}",
+                        NativeRuntimeError ?? health.Reason ?? NativeText.Select("Dienstfehler", "Service error")), capabilities, health),
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -148,9 +152,8 @@ public sealed partial class MissumAiConnectionService(
     private static string FriendlyConnectionError(Exception exception) => exception switch
     {
         MissumAiApiException apiException => apiException.Problem?.Detail ?? apiException.Message,
-        HttpRequestException => "Der Missum Docker-Gatewaystack ist nicht erreichbar.",
-        TaskCanceledException => "Die Verbindung zum Docker-Gateway hat das Zeitlimit überschritten.",
-        OperationCanceledException => "Die Verbindung zum Docker-Gateway hat das Zeitlimit überschritten.",
+        HttpRequestException => NativeText.Get("Der Missum Docker-Gatewaystack ist nicht erreichbar."),
+        OperationCanceledException => NativeText.Get("Die Verbindung zum Docker-Gateway hat das Zeitlimit überschritten."),
         _ => exception.Message,
     };
 

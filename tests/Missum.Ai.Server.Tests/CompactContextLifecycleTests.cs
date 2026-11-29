@@ -45,7 +45,7 @@ public sealed class CompactContextLifecycleTests
                 ContextProfileVersion = ToolContextProfiles.Current }));
         Assert.Equal(ToolContextProfiles.Current,
             RunProcessor.ResolveNewContextProfile(science with { ContextProfileVersion = ToolContextProfiles.Current }));
-        Assert.Null(RunProcessor.ResolveNewContextProfile(Request() with { ConversationProfile = ConversationProfile.Audiobook }));
+        Assert.Null(RunProcessor.ResolveNewContextProfile(Request() with { ConversationProfile = ConversationProfile.ContextPreparation }));
     }
 
     [Fact]

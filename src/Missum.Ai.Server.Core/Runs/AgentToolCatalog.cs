@@ -66,9 +66,8 @@ public sealed partial class AgentToolCatalog
             names.UnionWith([ClientToolNames.DocumentsList, ClientToolNames.DocumentsSearch, ClientToolNames.DocumentsReadPages]);
         }
         if (HasCapability(capabilities, "visual-tools")) names.Add(WorkspaceTools.ImageInput);
+        if (HasCapability(capabilities, "workspace") && HasCapability(capabilities, "image.edit")) names.Add(WorkspaceTools.ImageEdit);
         if (HasCapability(capabilities, "workspace") && HasCapability(capabilities, "workspace.open")) names.Add(WorkspaceTools.Open);
-        if (HasCapability(capabilities, "workspace") && HasCapability(capabilities, "webdesign"))
-            names.UnionWith([WorkspaceTools.WebdesignServe, WorkspaceTools.WebdesignPreview]);
         // PDF bytes are never model-generated. document.create edits a bounded
         // canonical source and delegates rendering to Missum's deterministic path.
         var result = names
@@ -377,6 +376,8 @@ public sealed partial class AgentToolCatalog
                 OptionalDimension(value, "height");
                 OptionalInteger(value, "seed", 0, int.MaxValue);
                 OptionalInteger(value, "count", 1, 4);
+                OptionalString(value, "name", 1, 80);
+                ImageSettings.Validate(value);
                 break;
             case "math.evaluate":
                 var operation = RequireString(value, "operation", 1, 32);
@@ -417,7 +418,10 @@ public sealed partial class AgentToolCatalog
                 """)),
             Server("media.inspect", "Extrahiere sichere Metadaten, Audio und zeitcodierte Frames eines Uploads.", ToolRiskClass.ReadOnly, MediaSchema()),
             Server("media.analyze", "Analysiere einen Bild- oder Video-Upload mit dem ausgewählten Vision-Modell. Die Analyse erhält das tatsächliche Bild und protokolliert die verwendete Modell-ID. Trenne sichtbare Merkmale klar von Annahmen und beantworte die konkrete Prüffrage.", ToolRiskClass.ReadOnly, MediaSchema()),
-            Server("image.generate", "Erzeuge Bilder mit Z-Image-Turbo.", ToolRiskClass.ReadOnly, ImageSchema()),
+            Server("image.generate", "Bild erstellen mit Z-Image-Turbo. Einstellungen: format (Seitenverhältnis statt width/height), resolution (längste Kante 1024|2048|4096), "
+                + "upscale (2|4) und filter (grayscale|sepia|warm|cool|contrast|soft); setze nur, was Auftrag oder Nutzer verlangen. Über 1536 px, Upscale und Filter "
+                + "wendet Missum beim Speichern an. In einem Projekt legt Missum jedes Bild unter assets/images/ ab; der Pfad steht in projectFiles. "
+                + "Ein vorhandenes Projektbild bearbeitest du mit image.edit.", ToolRiskClass.ReadOnly, ImageSchema()),
             Server("math.evaluate", "Führe deterministische skalare, Vektor- oder Matrixoperationen ohne Skriptausführung aus. Skalare sind Ein-Element-Arrays [x]. add/subtract/multiply/divide verknüpfen left und right elementweise; ein Skalar wird auf die Gegenseite verteilt. Ein Array [a,b] ist keine Faktorenkette. Mehrere Faktoren deshalb schrittweise mit Einzelwerten berechnen. dot bildet das Skalarprodukt.", ToolRiskClass.ReadOnly, MathSchema()),
             Server("context.embed", "Erzeuge BGE-M3-Embeddings für begrenzte Textlisten.", ToolRiskClass.ReadOnly, ArraySchema("inputs")),
             Server("context.retrieve", "Ordne Dokumenttexte über BGE-M3 semantisch zu einer Anfrage.", ToolRiskClass.ReadOnly, RetrieveSchema()),
@@ -464,7 +468,7 @@ public sealed partial class AgentToolCatalog
         """);
 
     private static JsonElement ImageSchema() => Parse("""
-        {"type":"object","properties":{"prompt":{"type":"string"},"width":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"height":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"seed":{"type":"integer","minimum":0},"count":{"type":"integer","minimum":1,"maximum":4}},"required":["prompt"],"additionalProperties":false}
+        {"type":"object","properties":{"prompt":{"type":"string"},"width":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"height":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"seed":{"type":"integer","minimum":0},"count":{"type":"integer","minimum":1,"maximum":4},"name":{"type":"string","description":"Kurzer, sprechender Dateiname ohne Endung (z. B. sommerfest-plakat); in Projekten speichert Missum das Bild unter assets/images/<name>-<zeit>.png"},"format":{"type":"string","enum":["1:1","4:5","3:2","16:9","9:16","3:1"],"description":"Seitenverhältnis; ersetzt width/height"},"resolution":{"type":"integer","enum":[1024,2048,4096],"description":"Längste Kante in Pixel"},"upscale":{"type":"integer","enum":[2,4]},"filter":{"type":"string","enum":["grayscale","sepia","warm","cool","contrast","soft"]}},"required":["prompt"],"additionalProperties":false}
         """);
 
     private static JsonElement MediaSchema() => Parse("""

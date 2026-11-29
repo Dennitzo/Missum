@@ -350,8 +350,10 @@ public sealed class AssistantClientStateTests
         using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
         await settings.InitializeAsync();
         var chats = environment.Get<IChatRepository>();
-        // Hörbuch is not offered in ChatGPT; Meetings keeps it without a project folder.
-        var session = await chats.CreateSessionAsync("Persistent tool", ChatMode.ClaudeMeetings);
+        // Plan mode is the persistent tool; Claude Science offers it.
+        var session = await chats.CreateSessionAsync("Persistent tool", ChatMode.ClaudeScience);
+        await chats.SetCodingWorkspacePathAsync(session.Id,
+            Directory.CreateDirectory(Path.Combine(environment.Directory, "Forschung")).FullName, activateCoding: false);
         using var views = new AssistantClientStateStore(environment.Directory);
         await using var scheduler = new ProfileAssistantRunScheduler(NullLogger<ProfileAssistantRunScheduler>.Instance);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -362,15 +364,16 @@ public sealed class AssistantClientStateTests
         var coordinator = CreateCoordinator(environment, settings, scheduler);
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using (AssistantClientExecutionScope.Enter(views, "mac"))
-            await coordinator.HandleAsync(ChatEnvelope(session.Id, "create a new story", BuiltInActionIds.CreateAudiobook),
+            await coordinator.HandleAsync(ChatEnvelope(session.Id, "create a new story", BuiltInActionIds.PlanMode),
                 (type, _, _) => { if (type == "host.error") completion.TrySetResult(); return Task.CompletedTask; }, timeout.Token);
-        Assert.Equal(BuiltInActionIds.CreateAudiobook, (await chats.GetSessionAsync(session.Id))?.PersistentExtensionActionId);
-        await chats.SetPersistentExtensionActionIdAsync(session.Id, BuiltInActionIds.PlanMode);
+        Assert.Equal(BuiltInActionIds.PlanMode, (await chats.GetSessionAsync(session.Id))?.PersistentExtensionActionId);
+        // The user switches the tool off while the prompt still waits.
+        await chats.SetPersistentExtensionActionIdAsync(session.Id, null);
         release.SetResult();
         Assert.True(await blocker.Completion.WaitAsync(timeout.Token));
         await completion.Task.WaitAsync(timeout.Token);
 
-        Assert.Equal(BuiltInActionIds.PlanMode, (await chats.GetSessionAsync(session.Id))?.PersistentExtensionActionId);
+        Assert.Null((await chats.GetSessionAsync(session.Id))?.PersistentExtensionActionId);
     }
 
     private static AssistantCoordinator CreateCoordinator(TestEnvironment environment, SettingsCoordinator settings,

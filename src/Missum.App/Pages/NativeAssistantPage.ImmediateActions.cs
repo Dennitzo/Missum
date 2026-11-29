@@ -39,9 +39,6 @@ public sealed partial class NativeAssistantPage
                 case BuiltInActionIds.ExportChatPdf:
                     await ExportNativeChatPdfAsync(sessionId);
                     break;
-                case BuiltInActionIds.LiveCaptions:
-                    await ShowNativeLiveCaptionsAsync(sessionId);
-                    break;
                 default:
                     if (actionId.StartsWith("builtin.", StringComparison.Ordinal))
                         throw new InvalidOperationException("Für diese integrierte Aktion fehlt der native Handler.");
@@ -140,89 +137,5 @@ public sealed partial class NativeAssistantPage
             await RefreshForExternalActivationAsync();
             DispatcherQueue.TryEnqueue(() => OnScrollToBottom(this, new RoutedEventArgs()));
         }
-    }
-
-    private readonly SemaphoreSlim _captionUpdateGate = new(1, 1);
-    private Guid? _captionSessionId, _captionMessageId;
-    private bool _captionSubscribed;
-    private bool _captionActive;
-    private JsonElement _captionMessage;
-    private DateTimeOffset _captionStartedAt;
-
-    private async Task ShowNativeLiveCaptionsAsync(Guid sessionId)
-    {
-        var service = App.Current.GetService<SystemAudioCaptionService>();
-        if (service.IsRunning) { await service.StopAsync(CancellationToken.None); return; }
-        if (!_captionSubscribed)
-        {
-            service.Changed += OnNativeCaptionChanged;
-            _captionSubscribed = true;
-        }
-        var message = await App.Current.GetService<IChatRepository>().AddMessageAsync(
-            sessionId, ChatRole.Assistant, "", MessageStatus.Streaming, cancellationToken: _lifetime.Token);
-        _captionSessionId = sessionId;
-        _captionMessageId = message.Id;
-        _captionStartedAt = DateTimeOffset.UtcNow;
-        _captionActive = true;
-        await PresentNativeCaptionAsync(new(true, "transcribe", "Live-Untertitel werden gestartet", "", null, null, null));
-        try { await service.StartAsync(LiveCaptionMode.Transcribe, _lifetime.Token); }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            await PresentNativeCaptionAsync(service.Current with { IsActive = false, Error = exception.Message });
-        }
-    }
-
-    private void OnNativeCaptionChanged(object? sender, SystemAudioCaptionSnapshot snapshot)
-    {
-        var owner = _captionMessageId;
-        DispatcherQueue.TryEnqueue(async () =>
-        {
-            if (owner != _captionMessageId || _disposed) return;
-            try { await PresentNativeCaptionAsync(snapshot); }
-            catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError(exception.Message); }
-        });
-    }
-
-    private async Task PresentNativeCaptionAsync(SystemAudioCaptionSnapshot snapshot)
-    {
-        var sessionId = _captionSessionId;
-        var messageId = _captionMessageId;
-        if (sessionId is null || messageId is null) return;
-        await _captionUpdateGate.WaitAsync();
-        try
-        {
-            _captionActive = snapshot.IsActive;
-
-            var text = snapshot.Transcript.Trim();
-            if (!snapshot.IsActive && text.Length == 0 && string.IsNullOrWhiteSpace(snapshot.Error))
-                text = "Es wurde kein Sprachinhalt erkannt.";
-            var status = snapshot.IsActive ? MessageStatus.Streaming : snapshot.Error is { Length: > 0 } ? MessageStatus.Failed : MessageStatus.Completed;
-            await App.Current.GetService<IChatRepository>().UpdateMessageAsync(messageId.Value, text, status, snapshot.Error, CancellationToken.None);
-            _captionMessage = JsonSerializer.SerializeToElement(new
-            {
-                id = messageId, sessionId, role = "assistant", content = text,
-                status = status.ToString().ToLowerInvariant(), error = snapshot.Error,
-                liveStatus = snapshot.IsActive ? snapshot.Status : "", model = "Live-Untertitel",
-                createdAt = _captionStartedAt, updatedAt = DateTimeOffset.UtcNow,
-            }, JsonOptions);
-            if (_disposed || _session != sessionId) return;
-            _messages[messageId.Value.ToString()] = _captionMessage;
-            UpdateCaptionChip();
-            SetRunning();
-            RenderMessages();
-        }
-        finally { _captionUpdateGate.Release(); }
-    }
-
-    private void UpdateCaptionChip()
-    {
-        CaptionChip.SetTool("Live-Untertitel", "\uE7F4", ComposerGroupIconBrush(Missum.Core.Extensions.BuiltInExtensionCatalog.GroupSpeech));
-        CaptionChip.Visibility = _captionActive && _captionSessionId == _session ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private async void OnStopCaptions(object sender, RoutedEventArgs e)
-    {
-        try { await App.Current.GetService<SystemAudioCaptionService>().StopAsync(CancellationToken.None); }
-        catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError(exception.Message); }
     }
 }

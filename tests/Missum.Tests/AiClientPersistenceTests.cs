@@ -18,7 +18,6 @@ public sealed class AiClientPersistenceTests
         var seeded = await repository.ListAsync();
 
         Assert.Contains(seeded, item => item.Action == PromptTriggerAction.ImageGeneration && item.Phrase == "Erstelle ein Bild");
-        Assert.Contains(seeded, item => item.Action == PromptTriggerAction.LiveTranslation && item.Phrase == "Live übersetzen");
         Assert.Contains(seeded, item => item.Action == PromptTriggerAction.VoiceInput && item.Phrase == "Sprachsteuerung");
         Assert.Contains(seeded, item => item.Action == PromptTriggerAction.VideoAnalysis && item.Phrase == "Video analysieren");
         var match = await repository.MatchAsync("Führe Websuche durch: energieeffiziente RLT-Anlagen");
@@ -40,66 +39,6 @@ public sealed class AiClientPersistenceTests
         Assert.Equal(PromptTriggerAction.ImageAnalysis, imageMatch.Trigger.Action);
         Assert.Equal("Was ist zu sehen?", imageMatch.RemainingPrompt);
         Assert.Null(await repository.MatchAsync("Vorlesender Text ist kein Sprachbefehl"));
-    }
-
-    [Fact]
-    public void SystemAudioWindowsAreEncodedAsValidClampedPcm16Wave()
-    {
-        var wave = SystemAudioCaptionService.CreatePcm16Wave([-2f, -1f, 0f, 0.5f, 1f, 2f]);
-
-        Assert.Equal("RIFF", System.Text.Encoding.ASCII.GetString(wave, 0, 4));
-        Assert.Equal("WAVE", System.Text.Encoding.ASCII.GetString(wave, 8, 4));
-        Assert.Equal("data", System.Text.Encoding.ASCII.GetString(wave, 36, 4));
-        Assert.Equal(wave.Length - 8, BitConverter.ToInt32(wave, 4));
-        Assert.Equal(16_000, BitConverter.ToInt32(wave, 24));
-        Assert.Equal(12, BitConverter.ToInt32(wave, 40));
-        Assert.Equal(short.MinValue, BitConverter.ToInt16(wave, 44));
-        Assert.Equal(short.MinValue, BitConverter.ToInt16(wave, 46));
-        Assert.Equal((short)0, BitConverter.ToInt16(wave, 48));
-        Assert.Equal(short.MaxValue, BitConverter.ToInt16(wave, 52));
-        Assert.Equal(short.MaxValue, BitConverter.ToInt16(wave, 54));
-    }
-
-    [Fact]
-    public async Task FinalCaptureBacklogIsSplitIntoBoundedOverlappingWindows()
-    {
-        // A slow translation can leave a full 20-second WASAPI buffer at stop.
-        var samples = Enumerable.Range(0, 16_000 * 20).Select(index => (float)index).ToList();
-        var windows = new List<float[]>();
-        Assert.True(await SystemAudioCaptionService.SendCompleteWindowsAsync(samples, (window, _) =>
-        {
-            windows.Add(window.ToArray());
-            Assert.Equal(44 + 64_000 * 2, SystemAudioCaptionService.CreatePcm16Wave(window).Length);
-            return Task.CompletedTask;
-        }, CancellationToken.None));
-        Assert.Equal(5, windows.Count);
-        Assert.Equal(40_000, samples.Count);
-        for (var index = 1; index < windows.Count; index++)
-            Assert.Equal(windows[index - 1][^8_000..], windows[index][..8_000]);
-        Assert.Equal(280_000f, samples[0]);
-        Assert.Equal(319_999f, samples[^1]);
-    }
-
-    [Fact]
-    public async Task CaptionDrainExtendsDeadlineWhenWindowsComplete()
-    {
-        var processor = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var observations = 0;
-        await SystemAudioCaptionService.WaitForCaptionDrainAsync(processor.Task, () =>
-        {
-            if (++observations == 1) return 0;
-            processor.TrySetResult();
-            return 1;
-        }, TimeSpan.FromMilliseconds(20), CancellationToken.None);
-        Assert.True(processor.Task.IsCompletedSuccessfully);
-    }
-
-    [Fact]
-    public async Task CaptionDrainStillTimesOutWithoutProgress()
-    {
-        var processor = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await Assert.ThrowsAsync<TimeoutException>(() => SystemAudioCaptionService.WaitForCaptionDrainAsync(
-            processor.Task, () => 0, TimeSpan.FromMilliseconds(20), CancellationToken.None));
     }
 
     [Fact]

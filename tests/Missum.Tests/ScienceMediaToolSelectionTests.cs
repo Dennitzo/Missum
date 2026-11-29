@@ -37,12 +37,4 @@ public sealed class ScienceMediaToolSelectionTests
         Assert.Contains("media.analyze", tools);
     }
 
-    [Fact]
-    public void AudiobookRemainsWithoutServerToolsEvenInScience()
-    {
-        var tools = MissumAiAssistantService.GetAllowedServerTools(PromptTriggerAction.Audiobook,
-            "Lies den Bericht vor.", ChatMode.ClaudeScience);
-
-        Assert.Empty(tools);
-    }
 }

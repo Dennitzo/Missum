@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Skills/claude-science/*.md" LogicalName="Missum.Science.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Skills/image/*.md" LogicalName="Missum.Image.%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

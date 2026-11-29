@@ -37,23 +37,14 @@ public sealed partial class NativeAssistantPage
             await WaitForBrowserUseSmokeAsync(() => shell.IsAiServerReady, TimeSpan.FromMinutes(20), "Die lokale AI wurde nicht bereit.");
             // MISSUM_SMOKE_UI_COMPUTERUSE_TOOL=none sends a plain ChatGPT prompt (e.g. a cold model start check);
             // Computersteuerung belongs to Codex and runs in a scratch project there.
-            // TOOL = menu entry name (default Computer-Use, e.g. "Browser-Use"); WEBDESIGN=1 turns the
-            // Webdesign tool on first, with a small test page in the scratch project.
+            // TOOL = menu entry name (default Computer-Use, e.g. "Browser-Use").
             var toolName = Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE_TOOL") is { Length: > 0 } named ? named : "Computer-Use";
             var withTool = toolName != "none";
-            var webdesign = Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE_WEBDESIGN") == "1";
-            var mode = withTool && toolName != "Browser-Use" || webdesign ? "coding" : "general";
+            var mode = withTool && toolName != "Browser-Use" ? "coding" : "general";
             if (mode == "coding")
             {
                 var project = Path.Combine(directory, "project");
                 Directory.CreateDirectory(project);
-                if (webdesign)
-                    await File.WriteAllTextAsync(Path.Combine(project, "index.html"), """
-                        <!doctype html><html lang="de"><head><meta charset="utf-8"><title>Testladen</title></head>
-                        <body><h1>Testladen</h1><label>Name <input id="name"></label>
-                        <button id="send" onclick="document.getElementById('out').textContent='Danke, '+document.getElementById('name').value+'!'">Absenden</button>
-                        <p id="out"></p></body></html>
-                        """);
                 await NavigateAsync("session.projectCreate", new { workspacePath = project, chatMode = mode });
             }
             else if (_mode != mode) await NavigateAsync("mode.switch", new { chatMode = mode });
@@ -78,7 +69,6 @@ public sealed partial class NativeAssistantPage
                 }
                 finally { menu.Hide(); }
             }
-            if (webdesign) await SelectToolAsync("Webdesign", () => WebdesignToolChip.Visibility == Visibility.Visible);
             if (withTool)
             {
                 await SelectToolAsync(toolName, () => SelectedToolChip.Visibility == Visibility.Visible

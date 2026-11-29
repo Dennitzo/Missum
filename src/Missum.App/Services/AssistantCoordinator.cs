@@ -148,16 +148,6 @@ public sealed partial class AssistantCoordinator(
         await chats.SetCodingWorkspacePathAsync(session.Id, fullPath, activateCoding: false, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<bool> HasAudiobookVoiceContextAsync(CancellationToken cancellationToken = default)
-    {
-        var session = await EnsureActiveSessionAsync(cancellationToken).ConfigureAwait(false);
-        return string.Equals(
-                ActivePersistentActionId(session),
-                BuiltInActionIds.CreateAudiobook,
-                StringComparison.Ordinal)
-            || await HasAudiobookContentAsync(session.Id, cancellationToken).ConfigureAwait(false);
-    }
-
     public async Task<PromptTriggerAction?> GetRequiredMediaCaptureAsync(
         JsonElement payload,
         CancellationToken cancellationToken = default)
@@ -186,24 +176,6 @@ public sealed partial class AssistantCoordinator(
         return HasMediaAnalysisContext(action.Value, hasDocuments, sessionAttachments)
             ? null
             : action;
-    }
-
-    public async Task<bool> IsSpeechRequestAsync(
-        JsonElement payload,
-        CancellationToken cancellationToken = default)
-    {
-        var prompt = GetOptionalString(payload, "prompt", 100_000) ?? string.Empty;
-        var sessionId = GetOptionalGuid(payload, "sessionId")
-            ?? (await EnsureActiveSessionAsync(cancellationToken).ConfigureAwait(false)).Id;
-        var session = await chats.GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("Die AI-Sitzung wurde nicht gefunden.");
-        var explicitExtensionActionId = GetExplicitExtensionActionId(payload);
-        var match = await ResolvePromptMatchAsync(
-            session,
-            prompt,
-            explicitExtensionActionId,
-            cancellationToken).ConfigureAwait(false);
-        return match?.Trigger.Action == PromptTriggerAction.TextToSpeech;
     }
 
     internal static bool HasMediaAnalysisContext(
@@ -251,51 +223,6 @@ public sealed partial class AssistantCoordinator(
         }
 
         await cancelActive.ConfigureAwait(false);
-    }
-
-    public async Task AddLiveCaptionResultAsync(
-        string? transcript,
-        string? error,
-        CancellationToken cancellationToken = default)
-    {
-        var normalizedTranscript = FormatLiveCaptionText(transcript);
-        var normalizedError = error?.Trim() ?? string.Empty;
-        var title = normalizedError.Length == 0 ? "Live-Untertitel" : "Live-Untertitel fehlgeschlagen";
-        var details = normalizedTranscript.Length > 0
-            ? normalizedTranscript
-            : normalizedError.Length > 0
-                ? normalizedError
-                : "Es wurde kein Sprachinhalt erkannt.";
-        if (normalizedError.Length > 0 && normalizedTranscript.Length > 0)
-        {
-            details += $"\n\n**Fehler:** {normalizedError}";
-        }
-        var session = await EnsureActiveSessionAsync(cancellationToken).ConfigureAwait(false);
-        await chats.AddMessageAsync(
-            session.Id,
-            ChatRole.Assistant,
-            $"**{title}**\n\n{details}",
-            MessageStatus.Completed,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-        await recentActivity.RecordAsync(
-            $"Live-Untertitel in AI-Sitzung „{session.Title}“ gespeichert",
-            CancellationToken.None).ConfigureAwait(false);
-    }
-
-    private static string FormatLiveCaptionText(string? value)
-    {
-        var normalized = (value ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').Trim();
-        if (normalized.Length == 0)
-        {
-            return string.Empty;
-        }
-
-        // Markdown paragraphs preserve the speaker/segment boundaries in the
-        // rendered chat. A single newline inside a paragraph would otherwise
-        // be collapsed by HTML whitespace handling.
-        var lines = normalized
-            .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        return string.Join("\n\n", lines);
     }
 
     public Task<object> BuildSnapshotAsync(CancellationToken cancellationToken = default) =>
@@ -415,8 +342,6 @@ public sealed partial class AssistantCoordinator(
             contextMessageId = display?.ContextUsed is not null ? display.MessageId : (Guid?)null,
             selectedExtensionActionId = ActivePersistentActionId(session),
             selectedToolAction = LegacyToolAliasFor(ActivePersistentActionId(session)),
-            // The Codex tool "Webdesign" is a switch next to the selected tool: chip and "Webseite" tab.
-            webdesignEnabled = IsWebdesignToolActive(session),
             reasoningModelId = selectedModel,
             reasoningRole = isCodingSession ? "coding" : "general",
             workspacePath = session.CodingWorkspacePath,
@@ -442,7 +367,6 @@ public sealed partial class AssistantCoordinator(
             ChatMode.Coding => ExtensionChatMode.Coding,
             ChatMode.ClaudeScience => ExtensionChatMode.ClaudeScience,
             ChatMode.ClaudeMeetings => ExtensionChatMode.ClaudeMeetings,
-            ChatMode.Webdesign => ExtensionChatMode.Webdesign,
             ChatMode.ModelHub => ExtensionChatMode.ModelHub,
             _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
         };
@@ -488,7 +412,6 @@ public sealed partial class AssistantCoordinator(
                     ExtensionChatMode.Coding => "coding",
                     ExtensionChatMode.ClaudeScience => "claudescience",
                     ExtensionChatMode.ClaudeMeetings => "claudemeetings",
-                    ExtensionChatMode.Webdesign => "webdesign",
                     ExtensionChatMode.ModelHub => "modelhub",
                     _ => throw new InvalidOperationException("Der Extension-Chatmodus ist ungültig."),
                 }),
@@ -526,7 +449,6 @@ public sealed partial class AssistantCoordinator(
             ChatMode.Coding => ExtensionChatMode.Coding,
             ChatMode.ClaudeScience => ExtensionChatMode.ClaudeScience,
             ChatMode.ClaudeMeetings => ExtensionChatMode.ClaudeMeetings,
-            ChatMode.Webdesign => ExtensionChatMode.Webdesign,
             ChatMode.ModelHub => ExtensionChatMode.ModelHub,
             _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
         };
@@ -987,12 +909,6 @@ public sealed partial class AssistantCoordinator(
                 ActiveClaudeMeetingsSessionId = session.Id,
                 ActiveSessionId = session.Id,
             },
-            ChatMode.Webdesign => current with
-            {
-                SelectedChatMode = ChatMode.Webdesign,
-                ActiveWebdesignSessionId = session.Id,
-                ActiveSessionId = session.Id,
-            },
             ChatMode.ModelHub => current with
             {
                 SelectedChatMode = ChatMode.ModelHub,
@@ -1008,7 +924,6 @@ public sealed partial class AssistantCoordinator(
         ChatMode.Coding => settingsValue.ActiveCodingSessionId,
         ChatMode.ClaudeScience => settingsValue.ActiveClaudeScienceSessionId,
         ChatMode.ClaudeMeetings => settingsValue.ActiveClaudeMeetingsSessionId,
-        ChatMode.Webdesign => settingsValue.ActiveWebdesignSessionId,
         ChatMode.ModelHub => settingsValue.ActiveModelHubSessionId,
         _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
     };
@@ -1104,7 +1019,6 @@ public sealed partial class AssistantCoordinator(
         var extensionActionId = requestedAction?.Trim() switch
         {
             null or "" => null,
-            "audiobook" => BuiltInActionIds.CreateAudiobook,
             "planMode" => BuiltInActionIds.PlanMode,
             _ => throw new InvalidOperationException("Die angeforderte persistente Tool-Aktion ist unbekannt."),
         };
@@ -1135,7 +1049,7 @@ public sealed partial class AssistantCoordinator(
         }
         var extensionMode = ToExtensionChatMode(session.ChatMode);
         // Releasing a selection is always allowed: an older ChatGPT chat may still hold a
-        // persistent Hörbuch mode that ChatGPT no longer offers.
+        // persistent tool mode that ChatGPT no longer offers.
         if (enabled && !descriptor.SupportedChatModes.Contains(extensionMode))
             throw new InvalidOperationException("Die Erweiterungsaktion unterstützt den aktuellen Chatmodus nicht.");
         if (enabled && session.ChatMode == ChatMode.General && descriptor.ActionKind == ExtensionActionKind.SelectableTool
@@ -1143,15 +1057,6 @@ public sealed partial class AssistantCoordinator(
             throw new InvalidOperationException(ChatGptExtensionToolsUnavailable);
         if (!string.IsNullOrWhiteSpace(descriptor.DisabledReason))
             throw new InvalidOperationException(descriptor.DisabledReason);
-        if (string.Equals(actionId, BuiltInActionIds.Webdesign, StringComparison.Ordinal))
-        {
-            // A switch beside the selected tool, not a selection: Plan mode or another tool stays as it is.
-            // It may change during a run; that run keeps its tools, the tab follows at once.
-            await chats.SetWebdesignEnabledAsync(session.Id, enabled, cancellationToken).ConfigureAwait(false);
-            await emit("action.completed", new { actionId, toolToggle = "webdesign", enabled }, envelope.RequestId).ConfigureAwait(false);
-            await emit("session.changed", await BuildSnapshotAsync(cancellationToken).ConfigureAwait(false), envelope.RequestId).ConfigureAwait(false);
-            return;
-        }
         if (descriptor.ActionKind == ExtensionActionKind.SelectableTool) EnsureContextCanChange(sessionId);
         if (!actionId.StartsWith("builtin.", StringComparison.Ordinal))
         {
@@ -1206,11 +1111,11 @@ public sealed partial class AssistantCoordinator(
         }
 
         if (!PromptActionExtensionIds.TryGetPromptAction(actionId, out var promptAction)
-            || promptAction is PromptTriggerAction.Coding or PromptTriggerAction.LiveCaptions)
+            || promptAction is PromptTriggerAction.Coding)
             throw new InvalidOperationException($"Die integrierte Aktion '{actionId}' muss vom nativen UI-Host ausgeführt werden.");
 
         var toolAction = PromptToolActionName(promptAction);
-        if (promptAction is PromptTriggerAction.Audiobook or PromptTriggerAction.PlanMode)
+        if (promptAction is PromptTriggerAction.PlanMode)
         {
             await SetSessionToolAsync(
                 session.Id,
@@ -1238,10 +1143,7 @@ public sealed partial class AssistantCoordinator(
         PromptTriggerAction.VideoAnalysis => "videoAnalysis",
         PromptTriggerAction.ImageAnalysis => "imageAnalysis",
         PromptTriggerAction.ImageGeneration => "imageGeneration",
-        PromptTriggerAction.Audiobook => "audiobook",
         PromptTriggerAction.DocumentCreate => "documentCreate",
-        PromptTriggerAction.TextToSpeech => "textToSpeech",
-        PromptTriggerAction.Translation => "translation",
         PromptTriggerAction.WebSearch => "webSearch",
         PromptTriggerAction.PlanMode => "planMode",
         PromptTriggerAction.Lean => "lean",
@@ -1272,11 +1174,8 @@ public sealed partial class AssistantCoordinator(
         "audioAnalysis" => BuiltInActionIds.AudioAnalysis,
         "imageAnalysis" => BuiltInActionIds.ImageAnalysis,
         "imageGeneration" => BuiltInActionIds.GenerateImage,
-        "audiobook" => BuiltInActionIds.CreateAudiobook,
         "coding" => PromptActionExtensionIds.CodingRun,
         "documentCreate" => BuiltInActionIds.CreateDocument,
-        "textToSpeech" => BuiltInActionIds.ReadAloud,
-        "translation" => BuiltInActionIds.Translate,
         "videoAnalysis" => BuiltInActionIds.VideoAnalysis,
         "webSearch" => BuiltInActionIds.WebSearch,
         "lean" => BuiltInActionIds.Lean,
@@ -1349,11 +1248,6 @@ public sealed partial class AssistantCoordinator(
                 {
                     ActiveClaudeMeetingsSessionId = null,
                     ActiveSessionId = current.SelectedChatMode == ChatMode.ClaudeMeetings ? null : current.ActiveSessionId,
-                },
-                ChatMode.Webdesign => current with
-                {
-                    ActiveWebdesignSessionId = null,
-                    ActiveSessionId = current.SelectedChatMode == ChatMode.Webdesign ? null : current.ActiveSessionId,
                 },
                 ChatMode.ModelHub => current with
                 {
@@ -1446,11 +1340,6 @@ public sealed partial class AssistantCoordinator(
             {
                 ActiveClaudeMeetingsSessionId = null,
                 ActiveSessionId = current.SelectedChatMode == ChatMode.ClaudeMeetings ? null : current.ActiveSessionId,
-            },
-            ChatMode.Webdesign => current with
-            {
-                ActiveWebdesignSessionId = null,
-                ActiveSessionId = current.SelectedChatMode == ChatMode.Webdesign ? null : current.ActiveSessionId,
             },
             ChatMode.ModelHub => current with
             {
@@ -1665,7 +1554,6 @@ public sealed partial class AssistantCoordinator(
                 ChatMode = queuedInput.Session.ChatMode,
                 CodingWorkspacePath = queuedInput.Session.CodingWorkspacePath,
                 PersistentExtensionActionId = queuedInput.Session.PersistentExtensionActionId,
-                WebdesignEnabled = queuedInput.Session.WebdesignEnabled,
             };
         if (IsCodingAgentSession(session.ChatMode)
             && (string.IsNullOrWhiteSpace(session.CodingWorkspacePath)
@@ -1680,42 +1568,7 @@ public sealed partial class AssistantCoordinator(
         var match = queuedInput is not null ? queuedInput.Match
             : await ResolveRequestedMatchAsync(session, prompt, envelope.Payload, cancellationToken).ConfigureAwait(false);
         await ActivateSessionAsync(session, cancellationToken).ConfigureAwait(false);
-        var speechMessageId = GetOptionalGuid(envelope.Payload, "speechMessageId");
-        if (match?.Trigger.Action == PromptTriggerAction.TextToSpeech)
-        {
-            var serverAssistant = missumAi
-                ?? throw new InvalidOperationException("Der Missum-AI-Clientdienst ist nicht verfügbar.");
-            await serverAssistant.SpeakAsync(
-                sessionId,
-                match.RemainingPrompt,
-                speechMessageId,
-                speech => emit("speech.status", new
-                {
-                    sessionId,
-                    isPromptRequest = true,
-                    active = speech.IsActive,
-                    status = speech.Status,
-                    detail = speech.Detail,
-                    model = speech.Model,
-                    directionModel = speech.DirectionModel,
-                    error = speech.Error,
-                    cacheHit = speech.CacheHit,
-                }, envelope.RequestId),
-                playback => emit(
-                    "speech.progress",
-                    SpeechPlaybackProgressBridge.ToPayload(playback),
-                    envelope.RequestId),
-                cancellationToken: cancellationToken).ConfigureAwait(false);
-            return;
-        }
         var requestedPersistentActionId = PersistentExtensionActionIdFor(match?.Trigger.Action);
-        if (string.Equals(requestedPersistentActionId, BuiltInActionIds.CreateAudiobook, StringComparison.Ordinal)
-            && IsAudiobookContinuationRequest(prompt, match)
-            && !await HasAudiobookContentAsync(session.Id, cancellationToken).ConfigureAwait(false))
-        {
-            throw new InvalidOperationException(
-                "In dieser Sitzung ist noch keine Hörbuchgeschichte vorhanden. Starte zuerst mit „Hörbuch erstellen“.");
-        }
         if (queuedInput is null && requestedPersistentActionId is { } persistentActionId
             && !string.Equals(session.PersistentExtensionActionId, persistentActionId, StringComparison.Ordinal))
         {
@@ -1840,9 +1693,6 @@ public sealed partial class AssistantCoordinator(
         string? explicitExtensionActionId,
         CancellationToken cancellationToken)
     {
-        // Webdesign is a session switch, never the prompt's tool: the session flag adds its tools.
-        if (string.Equals(explicitExtensionActionId, BuiltInActionIds.Webdesign, StringComparison.Ordinal))
-            explicitExtensionActionId = null;
         if (!string.IsNullOrWhiteSpace(explicitExtensionActionId))
         {
             if (!_extensionActions.TryGetAction(explicitExtensionActionId, out var descriptor) || descriptor is null
@@ -1881,7 +1731,7 @@ public sealed partial class AssistantCoordinator(
             if (computerUse && session.ChatMode == ChatMode.General)
                 throw new InvalidOperationException("Computer-Use ist im ChatGPT-Modus nicht verfügbar. Wechsle für Desktop-Aufgaben zu Codex.");
             // Computer-Use always runs as a Codex run (the gateway's desktop loop) in the modes offering it.
-            if ((session.ChatMode is ChatMode.Coding or ChatMode.Webdesign || computerUse)
+            if ((session.ChatMode is ChatMode.Coding || computerUse)
                 && match.Trigger.Action == PromptTriggerAction.Extension)
                 match = match with { Trigger = match.Trigger with { Action = PromptTriggerAction.Coding } };
             return match;
@@ -1890,13 +1740,6 @@ public sealed partial class AssistantCoordinator(
         // Typed and dictated prompts both reach this path as ordinary text.
         // Words alone never activate a previously configured trigger.
         var persistentActionId = ActivePersistentActionId(session);
-        if (string.Equals(
-            persistentActionId,
-            BuiltInActionIds.CreateAudiobook,
-            StringComparison.Ordinal))
-        {
-            return CreateToolMatch("audiobook", prompt);
-        }
         if (string.Equals(
             persistentActionId,
             BuiltInActionIds.PlanMode,
@@ -1909,53 +1752,19 @@ public sealed partial class AssistantCoordinator(
             : null;
     }
 
-    private async Task<bool> HasAudiobookContentAsync(Guid sessionId, CancellationToken cancellationToken)
-    {
-        ConversationCursor? before = null;
-        while (true)
-        {
-            var page = await chats.ListContextMessagesAsync(sessionId, 256, before, cancellationToken).ConfigureAwait(false);
-            if (page.Any(static message => message.Role == ChatRole.Assistant
-                && message.ContentProfile == MessageContentProfile.Audiobook && !string.IsNullOrWhiteSpace(message.Content)
-                && message.Status is MessageStatus.Completed or MessageStatus.Cancelled or MessageStatus.Interrupted)) return true;
-            if (page.Count < 256) return false;
-            before = new(page[0].CreatedAt, page[0].Id);
-        }
-    }
-
-    private static bool IsAudiobookContinuationRequest(string prompt, PromptTriggerMatch? match)
-    {
-        if (match?.Trigger.Action != PromptTriggerAction.Audiobook)
-        {
-            return false;
-        }
-        var normalized = prompt.Trim();
-        return normalized.StartsWith("Hörbuch fortsetzen", StringComparison.OrdinalIgnoreCase)
-            || normalized.StartsWith("Hoerbuch fortsetzen", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("Fortsetzen", StringComparison.OrdinalIgnoreCase)
-            || normalized.StartsWith("Fortsetzen:", StringComparison.OrdinalIgnoreCase);
-    }
-
     private static string? PersistentExtensionActionIdFor(PromptTriggerAction? action) => action switch
     {
-        PromptTriggerAction.Audiobook => BuiltInActionIds.CreateAudiobook,
         PromptTriggerAction.PlanMode => BuiltInActionIds.PlanMode,
         _ => null,
     };
 
     private static string? LegacyToolAliasFor(string? extensionActionId) => extensionActionId switch
     {
-        BuiltInActionIds.CreateAudiobook => "audiobook",
         BuiltInActionIds.PlanMode => "planMode",
         _ => null,
     };
 
-    // ChatMode.Webdesign is legacy (migrated to Codex with the Webdesign tool) and still runs as Codex.
-    internal static bool IsCodingAgentSession(ChatMode? mode) => mode is ChatMode.Coding or ChatMode.ClaudeScience or ChatMode.Webdesign;
-
-    /// <summary>The Codex tool "Webdesign" is on for this session (website tab, webdesign.* tools).</summary>
-    internal static bool IsWebdesignToolActive(ChatSession? session) =>
-        session is { ChatMode: ChatMode.Webdesign } or { ChatMode: ChatMode.Coding, WebdesignEnabled: true };
+    internal static bool IsCodingAgentSession(ChatMode? mode) => mode is ChatMode.Coding or ChatMode.ClaudeScience;
 
     internal const string ChatGptExtensionToolsUnavailable =
         "Im ChatGPT-Modus nicht verfügbar. Programmintegrationen und Erweiterungswerkzeuge laufen in Codex.";
@@ -1977,7 +1786,6 @@ public sealed partial class AssistantCoordinator(
         ChatMode.Coding => ExtensionChatMode.Coding,
         ChatMode.ClaudeScience => ExtensionChatMode.ClaudeScience,
         ChatMode.ClaudeMeetings => ExtensionChatMode.ClaudeMeetings,
-        ChatMode.Webdesign => ExtensionChatMode.Webdesign,
         ChatMode.ModelHub => ExtensionChatMode.ModelHub,
         _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
     };
@@ -1988,7 +1796,6 @@ public sealed partial class AssistantCoordinator(
         ChatMode.Coding => "coding",
         ChatMode.ClaudeScience => "claudescience",
         ChatMode.ClaudeMeetings => "claudemeetings",
-        ChatMode.Webdesign => "webdesign",
         ChatMode.ModelHub => "modelhub",
         _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
     };
@@ -1999,8 +1806,6 @@ public sealed partial class AssistantCoordinator(
         "coding" => ChatMode.Coding,
         "claudescience" or "claude-science" or "science" => ChatMode.ClaudeScience,
         "claudemeetings" or "claude-meetings" or "meetings" => ChatMode.ClaudeMeetings,
-        // The former Webdesign mode is the Codex tool "Webdesign"; old links and clients land in Codex.
-        "webdesign" or "web-design" or "web" => ChatMode.Coding,
         "modelhub" or "model-hub" or "models" or "hub" => ChatMode.ModelHub,
         _ => throw new ArgumentException("Die angeforderte Chatansicht ist unbekannt."),
     };

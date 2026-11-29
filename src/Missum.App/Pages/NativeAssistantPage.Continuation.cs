@@ -157,7 +157,7 @@ public sealed partial class NativeAssistantPage
     {
         private readonly TextBlock _title = new()
         {
-            Text = "Fortsetzen", FontSize = 14, Foreground = ThemeBrush("MissumMutedTextBrush", 160),
+            Text = NativeText.Get("Fortsetzen"), FontSize = 14, Foreground = ThemeBrush("MissumMutedTextBrush", 160),
             TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
         };
         internal Button ContinueButton { get; }
@@ -181,8 +181,8 @@ public sealed partial class NativeAssistantPage
                 BorderThickness = new(0), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                 IsTabStop = true,
             };
-            AutomationProperties.SetName(ContinueButton, "AI-Antwort fortsetzen");
-            ToolTipService.SetToolTip(ContinueButton, "Unterbrochene AI-Antwort fortsetzen");
+            AutomationProperties.SetName(ContinueButton, NativeText.Get("AI-Antwort fortsetzen"));
+            ToolTipService.SetToolTip(ContinueButton, NativeText.Get("Unterbrochene AI-Antwort fortsetzen"));
             Children.Add(ContinueButton);
         }
 

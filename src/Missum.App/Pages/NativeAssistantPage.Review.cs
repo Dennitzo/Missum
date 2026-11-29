@@ -104,7 +104,7 @@ public sealed partial class NativeAssistantPage
         var close = TabButton(); close.Content = CreateTabIcon("\uE711", 11);
         close.Width = 24; close.Height = 24; close.Margin = new Thickness(0, 0, 3, 0);
         close.VerticalAlignment = VerticalAlignment.Center;
-        ToolTipService.SetToolTip(close, "Änderungs-Tab schließen");
+        ToolTipService.SetToolTip(close, NativeText.Get("Änderungs-Tab schließen"));
         var row = new Grid();
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -157,7 +157,6 @@ public sealed partial class NativeAssistantPage
         HideSubagentOverview();
         _activeSourcesSession = null; _sourcesHost.Visibility = Visibility.Collapsed;
         HideResearchView();
-        HideWebsiteView();
         SaveReviewScrollOffset();
         _activeReviewRunId = tab.RunId;
         BodyGrid.Visibility = Visibility.Collapsed;
@@ -173,7 +172,6 @@ public sealed partial class NativeAssistantPage
         HideSubagentOverview();
         _activeSourcesSession = null; _sourcesHost.Visibility = Visibility.Collapsed;
         HideResearchView();
-        HideWebsiteView();
         SaveReviewScrollOffset();
         _activeReviewRunId = null;
         ReviewScroll.Visibility = Visibility.Collapsed;
@@ -259,8 +257,8 @@ public sealed partial class NativeAssistantPage
         if (pageCount > 1)
         {
             var pager = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-            var previous = new Button { Content = "Zurück", IsEnabled = tab.FilePage > 0 };
-            var next = new Button { Content = "Weiter", IsEnabled = tab.FilePage + 1 < pageCount };
+            var previous = new Button { Content = NativeText.Get("Zurück"), IsEnabled = tab.FilePage > 0 };
+            var next = new Button { Content = NativeText.Get("Weiter"), IsEnabled = tab.FilePage + 1 < pageCount };
             pager.Children.Add(previous);
             pager.Children.Add(new TextBlock { Text = $"Dateiseite {tab.FilePage + 1:N0} / {pageCount:N0}", VerticalAlignment = VerticalAlignment.Center });
             pager.Children.Add(next);
@@ -283,14 +281,14 @@ public sealed partial class NativeAssistantPage
             var binary = S(file, "isBinary") == "True";
             card.Open.IsEnabled = !binary;
             card.Counts.Inlines.Clear();
-            if (binary) card.Counts.Text = "Binärdatei";
+            if (binary) card.Counts.Text = NativeText.Get("Binärdatei");
             else if (TryReviewLineCount(file, "addedLines", out var added) && TryReviewLineCount(file, "removedLines", out var removed))
             {
                 card.Counts.Text = "";
                 card.Counts.Inlines.Add(new Run { Text = $"+{added:N0}", Foreground = ThemeBrush("MissumSuccessBrush", 160) });
                 card.Counts.Inlines.Add(new Run { Text = $"  −{removed:N0}", Foreground = ThemeBrush("MissumDangerBrush", 160) });
             }
-            else card.Counts.Text = "Zeilenzahlen nicht verfügbar";
+            else card.Counts.Text = NativeText.Get("Zeilenzahlen nicht verfügbar");
             if (card.IsExpanded) UpdateReviewFileContent(card);
             ReviewChangesPanel.Children.Add(card.Container);
         }
@@ -317,7 +315,7 @@ public sealed partial class NativeAssistantPage
         var label = new TextBlock { Text = path, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         var counts = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
-        var open = new Button { Content = "Diff anzeigen" };
+        var open = new Button { Content = NativeText.Get("Diff anzeigen") };
         var body = new StackPanel { Visibility = Visibility.Collapsed };
         header.Children.Add(label); Grid.SetColumn(counts, 1); header.Children.Add(counts);
         Grid.SetColumn(open, 2); header.Children.Add(open);
@@ -334,7 +332,7 @@ public sealed partial class NativeAssistantPage
     {
         foreach (var other in tab.Files.Values.Where(other => other.IsExpanded && (!ReferenceEquals(other, card) || !expanded)))
         {
-            other.IsExpanded = false; other.Open.Content = "Diff anzeigen";
+            other.IsExpanded = false; other.Open.Content = NativeText.Get("Diff anzeigen");
             other.Diff?.Dispose();
             other.Body.Children.Clear(); other.Body.Visibility = Visibility.Collapsed; other.Diff = null;
         }

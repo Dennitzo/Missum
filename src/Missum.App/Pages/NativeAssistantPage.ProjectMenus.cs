@@ -19,19 +19,19 @@ public sealed partial class NativeAssistantPage
     private MenuFlyout ProjectMenu(string path, string name, string[]? sessions = null, string? groupId = null)
     {
         var menu = new MenuFlyout();
-        var open = new MenuFlyoutItem { Text = "Im Explorer öffnen", Icon = new FontIcon { Glyph = "\uE8B7", Foreground = NativeIconPalette.BrushFor("folder") }, IsEnabled = Directory.Exists(path) };
+        var open = new MenuFlyoutItem { Text = NativeText.Get("Im Explorer öffnen"), Icon = new FontIcon { Glyph = "\uE8B7", Foreground = NativeIconPalette.BrushFor("folder") }, IsEnabled = Directory.Exists(path) };
         open.Click += async (_, _) => await OpenProjectFolderAsync(path);
         menu.Items.Add(open);
         if (sessions is not null && groupId is not null)
         {
-            var delete = new MenuFlyoutItem { Text = "Projekt löschen", Icon = new FontIcon { Glyph = "\uE74D", Foreground = NativeIconPalette.BrushFor("danger") } };
+            var delete = new MenuFlyoutItem { Text = NativeText.Get("Projekt löschen"), Icon = new FontIcon { Glyph = "\uE74D", Foreground = NativeIconPalette.BrushFor("danger") } };
             delete.Click += async (_, _) =>
             {
                 try
                 {
-                    var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "Projekt löschen?",
+                    var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = NativeText.Get("Projekt löschen?"),
                         Content = $"„{name}“ und seine {sessions.Length} Sitzungen werden aus Missum gelöscht. Der Ordner und seine Dateien bleiben erhalten.",
-                        PrimaryButtonText = "Projekt löschen", CloseButtonText = "Abbrechen", DefaultButton = ContentDialogButton.Close };
+                        PrimaryButtonText = NativeText.Get("Projekt löschen"), CloseButtonText = NativeText.Get("Abbrechen"), DefaultButton = ContentDialogButton.Close };
                     if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
                     foreach (var session in sessions)
                         if (!await CommandAsync("session.delete", new { sessionId = session })) return;
@@ -52,7 +52,7 @@ public sealed partial class NativeAssistantPage
             Width = 32, Height = 32, MinWidth = 32, MinHeight = 32, Padding = new(0), Opacity = 1,
             VerticalAlignment = VerticalAlignment.Center };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "Projektoptionen für " + name);
-        ToolTipService.SetToolTip(button, "Projektoptionen");
+        ToolTipService.SetToolTip(button, NativeText.Get("Projektoptionen"));
         button.Flyout = ProjectMenu(path, name, sessions, groupId);
         return button;
     }

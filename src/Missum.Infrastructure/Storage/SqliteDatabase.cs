@@ -8,7 +8,7 @@ namespace Missum.Infrastructure.Storage;
 
 public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
 {
-    public const int CurrentSchemaVersion = 62;
+    public const int CurrentSchemaVersion = 64;
     private static readonly Action<ILogger, string, Exception?> DatabaseInitialized = LoggerMessage.Define<string>(
         LogLevel.Information, new EventId(1000, nameof(DatabaseInitialized)), "SQLite-Datenbank {DatabasePath} wurde initialisiert.");
     private static readonly Action<ILogger, string?, Exception?> IntegrityCheckFailed = LoggerMessage.Define<string?>(
@@ -120,6 +120,10 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
             await ApplyMigrationSixtyOneAsync(connection, cancellationToken).ConfigureAwait(false);
             await BackupBeforeMigrationAsync(connection, 62, cancellationToken).ConfigureAwait(false);
             await ApplyMigrationSixtyTwoAsync(connection, cancellationToken).ConfigureAwait(false);
+            await BackupBeforeMigrationAsync(connection, 63, cancellationToken).ConfigureAwait(false);
+            await ApplyMigrationSixtyThreeAsync(connection, cancellationToken).ConfigureAwait(false);
+            await BackupBeforeMigrationAsync(connection, 64, cancellationToken).ConfigureAwait(false);
+            await ApplyMigrationSixtyFourAsync(connection, cancellationToken).ConfigureAwait(false);
             // A full scan belongs to migrations/recovery and explicit diagnostics, not every ordinary launch.
             if (previousVersion != CurrentSchemaVersion
                 || previousSchema != await ReadSchemaCookieAsync(connection, cancellationToken).ConfigureAwait(false))
@@ -2962,6 +2966,165 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
             UPDATE chat_sessions SET chat_mode='coding' WHERE chat_mode='webdesign' AND session_group_id IS NULL;
             INSERT INTO schema_migrations(version,applied_at) VALUES(62,$now);
             """;
+        command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The Codex tool "Webdesign" became the mode Claude Design, stored with the former mode value
+    /// 'webdesign'. Every Codex session with the tool switched on moves there. A Codex project whose
+    /// members all used the tool becomes a Claude Design project (same id, name and folder); a mixed
+    /// project keeps its Codex chats and gets a Claude Design project for the same folder, which takes
+    /// the Webdesign chats. Messages, drafts and updated_at stay untouched. As in migration 62 the
+    /// mode-equality triggers hold at every step.
+    /// </summary>
+    private static async Task ApplyMigrationSixtyThreeAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version=63;";
+        if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) != 0)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var projects = new List<(string Id, string Name, string? Path, int Design, int Others)>();
+        command.CommandText = """
+            SELECT g.id,g.name,g.workspace_path,
+                   SUM(CASE WHEN s.webdesign_enabled=1 THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN s.webdesign_enabled=0 THEN 1 ELSE 0 END)
+            FROM chat_session_groups g JOIN chat_sessions s ON s.session_group_id=g.id
+            WHERE g.chat_mode='coding'
+            GROUP BY g.id,g.name,g.workspace_path
+            HAVING SUM(CASE WHEN s.webdesign_enabled=1 THEN 1 ELSE 0 END) > 0
+            ORDER BY g.created_at,g.id;
+            """;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                projects.Add((reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.GetInt32(3), reader.GetInt32(4)));
+        }
+
+        var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        foreach (var (sourceId, name, path, _, others) in projects)
+        {
+            command.Parameters.Clear();
+            command.Parameters.AddWithValue("$source", sourceId);
+            if (others > 0)
+            {
+                // Mixed project: the Webdesign chats get their own Claude Design project for the folder.
+                var designId = Guid.NewGuid().ToString("D");
+                command.CommandText = """
+                    INSERT INTO chat_session_groups(id,name,is_collapsed,created_at,workspace_path,chat_mode)
+                    VALUES($design,$name,0,$now,$path,'webdesign');
+                    UPDATE chat_sessions SET chat_mode='webdesign',session_group_id=$design
+                    WHERE session_group_id=$source AND webdesign_enabled=1;
+                    """;
+                command.Parameters.AddWithValue("$design", designId);
+                command.Parameters.AddWithValue("$name", name);
+                command.Parameters.AddWithValue("$now", now);
+                command.Parameters.AddWithValue("$path", (object?)path ?? DBNull.Value);
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            // Only Webdesign chats: the project itself becomes Claude Design. Members leave it briefly
+            // so its mode may change, then return with the new mode in one statement each.
+            var members = new List<string>();
+            command.CommandText = "SELECT id FROM chat_sessions WHERE session_group_id=$source;";
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) members.Add(reader.GetString(0));
+            }
+            command.CommandText = """
+                UPDATE chat_sessions SET session_group_id=NULL WHERE session_group_id=$source;
+                UPDATE chat_session_groups SET chat_mode='webdesign' WHERE id=$source;
+                """;
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            command.CommandText = "UPDATE chat_sessions SET chat_mode='webdesign',session_group_id=$source WHERE id=$member;";
+            var member = command.Parameters.Add("$member", SqliteType.Text);
+            foreach (var id in members)
+            {
+                member.Value = id;
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        command.Parameters.Clear();
+        command.CommandText = """
+            UPDATE chat_sessions SET chat_mode='webdesign'
+            WHERE chat_mode='coding' AND webdesign_enabled=1 AND session_group_id IS NULL;
+            INSERT INTO schema_migrations(version,applied_at) VALUES(63,$now);
+            """;
+        command.Parameters.AddWithValue("$now", now);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Claude Design (mode value 'webdesign'), Live-Untertitel, Hörbuch and the tools Übersetzen and Vorlesen were
+    /// removed. Claude Design chats and projects are not moved into another mode: they are removed from Missum
+    /// together with their documents, and the project folders on disk stay untouched (the user adds a folder again
+    /// where needed). Prompt triggers of the removed tools go; earlier runs forget their action; audiobook chapters
+    /// stay as ordinary messages. The backup taken before this migration keeps everything.
+    /// </summary>
+    private static async Task ApplyMigrationSixtyFourAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version=64;";
+        if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) != 0)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var blobIds = new List<string>();
+        command.CommandText = """
+            SELECT d.blob_id FROM documents d JOIN chat_sessions s ON s.id=d.session_id WHERE s.chat_mode='webdesign';
+            """;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) blobIds.Add(reader.GetString(0));
+        }
+        command.CommandText = """
+            DELETE FROM chat_sessions WHERE chat_mode='webdesign';
+            DELETE FROM chat_session_groups WHERE chat_mode='webdesign';
+            UPDATE chat_sessions SET webdesign_enabled=0 WHERE webdesign_enabled<>0;
+            DELETE FROM prompt_triggers
+            WHERE action IN ('translation','textToSpeech','liveCaptions','liveTranslation','audiobook')
+               OR extension_action_id IN ('builtin.speech/translate','builtin.speech/read-aloud','builtin.speech/live-captions',
+                                          'builtin.speech/live-translation','builtin.audiobook/create');
+            UPDATE missum_ai_runs SET action=NULL,extension_action_id=NULL
+            WHERE action IN ('translation','textToSpeech','liveCaptions','liveTranslation','audiobook')
+               OR extension_action_id IN ('builtin.speech/translate','builtin.speech/read-aloud','builtin.speech/live-captions',
+                                          'builtin.speech/live-translation','builtin.audiobook/create');
+            UPDATE chat_sessions SET persistent_extension_action_id=NULL
+            WHERE persistent_extension_action_id IN ('builtin.speech/translate','builtin.speech/read-aloud',
+                                                     'builtin.speech/live-captions','builtin.audiobook/create');
+            UPDATE chat_messages SET content_profile='general' WHERE content_profile='audiobook';
+            DELETE FROM session_context_preparations WHERE profile='audiobook';
+            """;
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var blobId in blobIds.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            command.Parameters.Clear();
+            command.CommandText = """
+                DELETE FROM binary_objects WHERE id=$id
+                  AND NOT EXISTS(SELECT 1 FROM documents WHERE blob_id=$id)
+                  AND NOT EXISTS(SELECT 1 FROM project_assets WHERE blob_id=$id)
+                  AND NOT EXISTS(SELECT 1 FROM project_asset_thumbnails WHERE blob_id=$id);
+                """;
+            command.Parameters.AddWithValue("$id", blobId);
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        command.Parameters.Clear();
+        command.CommandText = "INSERT INTO schema_migrations(version,applied_at) VALUES(64,$now);";
         command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);

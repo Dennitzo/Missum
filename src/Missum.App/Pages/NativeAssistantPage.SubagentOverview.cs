@@ -85,7 +85,7 @@ public sealed partial class NativeAssistantPage
         _subagentOverviewContentOwner = _session;
         _subagentOverviewContentSignature = signature;
         var body = new StackPanel { Spacing = 16, Padding = new Thickness(24) };
-        body.Children.Add(new TextBlock { Text = "Subagenten", FontSize = 24 });
+        body.Children.Add(new TextBlock { Text = NativeText.Get("Subagenten"), FontSize = 24 });
         if (children.Length == 0)
             body.Children.Add(new TextBlock { Text = "Noch keine Subagenten in dieser Sitzung", FontSize = 14,
                 Foreground = ThemeBrush("MissumMutedTextBrush", 145), TextWrapping = TextWrapping.Wrap });
@@ -133,7 +133,7 @@ public sealed partial class NativeAssistantPage
             _subagentOverviewTabButton = TabButton();
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
             content.Children.Add(SubagentIcon("subagent-overview", 13));
-            content.Children.Add(new TextBlock { Text = "Subagenten", FontSize = 13 });
+            content.Children.Add(new TextBlock { Text = NativeText.Get("Subagenten"), FontSize = 13 });
             _subagentOverviewTabButton.Content = content;
             _subagentOverviewTabButton.Height = 30; _subagentOverviewTabButton.Padding = new(10, 0, 5, 0);
             _subagentOverviewTabButton.Click += (_, _) => OpenSubagentOverview();

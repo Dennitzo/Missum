@@ -7,7 +7,7 @@ using Microsoft.UI.Xaml.Media;
 namespace Missum.App.Controls;
 
 /// <summary>
-/// Floating tool pill as in the Webdesign tab: styled like the Codex prompt window, translucent so
+/// Floating tool pill: styled like the Codex prompt window, translucent so
 /// the content stays visible behind it, draggable by its grip (double-click resets), collapsible
 /// to a small label. The control is a transparent canvas laid over its host; only the pill takes
 /// pointer input.

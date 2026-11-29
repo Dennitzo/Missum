@@ -906,7 +906,7 @@ components:
         sessionContext:
           $ref: "#/components/schemas/SessionContextDescriptor"
         conversationProfile:
-          enum: [general, audiobook]
+          enum: [general, contextPreparation, planMode]
         deepResearch:
           type: boolean
           default: false
@@ -1837,7 +1837,7 @@ components:
       additionalProperties: false
       properties:
         profile:
-          enum: [prepared, audiobook]
+          enum: [prepared]
           default: prepared
         language:
           type: string
@@ -1853,7 +1853,7 @@ components:
         state:
           type: string
         profile:
-          enum: [prepared, audiobook]
+          enum: [prepared]
         provider:
           type: string
         generalModelEjected:

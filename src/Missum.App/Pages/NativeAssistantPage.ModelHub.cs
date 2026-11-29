@@ -225,7 +225,6 @@ public sealed partial class NativeAssistantPage
         HideSubagentOverview();
         _activeSourcesSession = null; _sourcesHost.Visibility = Visibility.Collapsed;
         HideResearchView();
-        HideWebsiteView();
         SaveReviewScrollOffset();
         _activeReviewRunId = null;
         ReviewScroll.Visibility = Visibility.Collapsed;
@@ -257,7 +256,7 @@ public sealed partial class NativeAssistantPage
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        grid.Children.Add(new TextBlock { Text = "Download-Ordner", FontSize = 12, Foreground = ThemeBrush("MissumMutedTextBrush", 160), VerticalAlignment = VerticalAlignment.Center });
+        grid.Children.Add(new TextBlock { Text = NativeText.Get("Download-Ordner"), FontSize = 12, Foreground = ThemeBrush("MissumMutedTextBrush", 160), VerticalAlignment = VerticalAlignment.Center });
         // The current path is the most visible thing in the header.
         var path = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         path.Children.Add(new FontIcon { Glyph = "", FontSize = 15, Foreground = ThemeBrush("MissumTextBrush", 230) });
@@ -272,14 +271,14 @@ public sealed partial class NativeAssistantPage
             BorderBrush = ThemeBrush("MissumStrokeBrush", 70),
             BorderThickness = new Thickness(1),
         };
-        AutomationProperties.SetName(pathBorder, "Aktueller Download-Ordner");
+        AutomationProperties.SetName(pathBorder, NativeText.Get("Aktueller Download-Ordner"));
         Grid.SetColumn(pathBorder, 1);
         grid.Children.Add(pathBorder);
-        var change = new Button { Content = "Ändern …", CornerRadius = new CornerRadius(10) };
+        var change = new Button { Content = NativeText.Get("Ändern …"), CornerRadius = new CornerRadius(10) };
         change.Click += async (_, _) => await ChooseHubFolderAsync();
         Grid.SetColumn(change, 2);
         grid.Children.Add(change);
-        var open = new Button { Content = "Öffnen", CornerRadius = new CornerRadius(10) };
+        var open = new Button { Content = NativeText.Get("Öffnen"), CornerRadius = new CornerRadius(10) };
         open.Click += (_, _) => OpenFolder(HubFolder);
         Grid.SetColumn(open, 3);
         grid.Children.Add(open);
@@ -290,11 +289,11 @@ public sealed partial class NativeAssistantPage
         status.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _hubGatewayChip = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 3, 9, 4) };
         status.Children.Add(_hubGatewayChip);
-        _hubUseAsModelFolder = new Button { Content = "Als AI-Modellordner verwenden", CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 3, 10, 4), FontSize = 12 };
+        _hubUseAsModelFolder = new Button { Content = NativeText.Get("Als AI-Modellordner verwenden"), CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 3, 10, 4), FontSize = 12 };
         _hubUseAsModelFolder.Click += async (_, _) => await UseHubFolderForGatewayAsync();
         Grid.SetColumn(_hubUseAsModelFolder, 1);
         status.Children.Add(_hubUseAsModelFolder);
-        _hubSystemText = new TextBlock { FontSize = 12, Foreground = ThemeBrush("MissumMutedTextBrush", 160), VerticalAlignment = VerticalAlignment.Center, Text = "System wird erkannt …", TextTrimming = TextTrimming.CharacterEllipsis };
+        _hubSystemText = new TextBlock { FontSize = 12, Foreground = ThemeBrush("MissumMutedTextBrush", 160), VerticalAlignment = VerticalAlignment.Center, Text = NativeText.Get("System wird erkannt …"), TextTrimming = TextTrimming.CharacterEllipsis };
         Grid.SetColumn(_hubSystemText, 2);
         status.Children.Add(_hubSystemText);
         Grid.SetRow(status, 1);
@@ -396,8 +395,8 @@ public sealed partial class NativeAssistantPage
         ProjectsPanel.Children.Clear();
         if (_hubSearchBox is null)
         {
-            _hubSearchBox = new TextBox { PlaceholderText = "Unsloth-Modelle suchen", CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 8, 0, 4) };
-            AutomationProperties.SetName(_hubSearchBox, "Unsloth-Modelle suchen");
+            _hubSearchBox = new TextBox { PlaceholderText = NativeText.Get("Unsloth-Modelle suchen"), CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 8, 0, 4) };
+            AutomationProperties.SetName(_hubSearchBox, NativeText.Get("Unsloth-Modelle suchen"));
             _hubSearchBox.TextChanged += (_, _) =>
             {
                 _hubSearchDebounce ??= new DispatcherTimerLike(DispatcherQueue, TimeSpan.FromMilliseconds(350), () =>
@@ -422,8 +421,8 @@ public sealed partial class NativeAssistantPage
             Foreground = ThemeBrush("MissumMutedTextBrush", 160),
         });
         var refresh = new Button { Style = (Style)Resources["RoundIconButtonStyle"], Content = new FontIcon { Glyph = "", FontSize = 12 } };
-        ToolTipService.SetToolTip(refresh, "Aktualisieren");
-        AutomationProperties.SetName(refresh, "Modellliste aktualisieren");
+        ToolTipService.SetToolTip(refresh, NativeText.Get("Aktualisieren"));
+        AutomationProperties.SetName(refresh, NativeText.Get("Modellliste aktualisieren"));
         refresh.Click += (_, _) => _ = LoadHubModelsAsync(reset: true);
         Grid.SetColumn(refresh, 1);
         header.Children.Add(refresh);
@@ -441,7 +440,7 @@ public sealed partial class NativeAssistantPage
         {
             var localHeader = new TextBlock
             {
-                Text = "Im Download-Ordner", FontSize = 13, Margin = new Thickness(10, 6, 0, 2),
+                Text = NativeText.Get("Im Download-Ordner"), FontSize = 13, Margin = new Thickness(10, 6, 0, 2),
                 Foreground = ThemeBrush("MissumMutedTextBrush", 160),
             };
             ProjectsPanel.Children.Insert(ProjectsPanel.Children.IndexOf(header), localHeader);
@@ -601,7 +600,7 @@ public sealed partial class NativeAssistantPage
         _hubBody.Children.Clear();
         if (_hubSelectedId is null)
         {
-            _hubBody.Children.Add(new TextBlock { Text = "Wähle links ein Modell.", Foreground = ThemeBrush("MissumMutedTextBrush", 160), Margin = new Thickness(0, 40, 0, 0), HorizontalAlignment = HorizontalAlignment.Center });
+            _hubBody.Children.Add(new TextBlock { Text = NativeText.Get("Wähle links ein Modell."), Foreground = ThemeBrush("MissumMutedTextBrush", 160), Margin = new Thickness(0, 40, 0, 0), HorizontalAlignment = HorizontalAlignment.Center });
             return;
         }
         var name = new HubModel(_hubSelectedId, default, null, false).Name;
@@ -622,17 +621,17 @@ public sealed partial class NativeAssistantPage
         {
             var loading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             loading.Children.Add(new ProgressRing { IsActive = true, Width = 16, Height = 16 });
-            loading.Children.Add(new TextBlock { Text = "Lade Modellinformationen …", Foreground = ThemeBrush("MissumMutedTextBrush", 160) });
+            loading.Children.Add(new TextBlock { Text = NativeText.Get("Lade Modellinformationen …"), Foreground = ThemeBrush("MissumMutedTextBrush", 160) });
             _hubBody.Children.Add(loading);
             return;
         }
 
-        _hubBody.Children.Add(new TextBlock { Text = "GGUF-Quantisierungen", FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
+        _hubBody.Children.Add(new TextBlock { Text = NativeText.Get("GGUF-Quantisierungen"), FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
         _hubQuantPanel = new StackPanel { Spacing = 6 };
         _hubBody.Children.Add(_hubQuantPanel);
         RenderHubQuantizations();
 
-        _hubBody.Children.Add(new TextBlock { Text = "Beschreibung", FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 0) });
+        _hubBody.Children.Add(new TextBlock { Text = NativeText.Get("Beschreibung"), FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 0) });
         if (_hubReadme is null)
         {
             _hubReadme = new ModelHubReadmeView();
@@ -653,7 +652,7 @@ public sealed partial class NativeAssistantPage
         _hubQuantSignature = HubQuantSignature();
         if (_hubQuantizations.Count == 0)
         {
-            _hubQuantPanel.Children.Add(new TextBlock { Text = "Dieses Repository enthält keine ladbaren GGUF-Dateien.", Foreground = ThemeBrush("MissumMutedTextBrush", 160) });
+            _hubQuantPanel.Children.Add(new TextBlock { Text = NativeText.Get("Dieses Repository enthält keine ladbaren GGUF-Dateien."), Foreground = ThemeBrush("MissumMutedTextBrush", 160) });
             return;
         }
         foreach (var quantization in _hubQuantizations) _hubQuantPanel.Children.Add(HubQuantizationRow(_hubDetails, quantization));
@@ -774,10 +773,10 @@ public sealed partial class NativeAssistantPage
             var dialog = new ContentDialog
             {
                 XamlRoot = XamlRoot,
-                Title = "Reicht der Speicher nicht?",
+                Title = NativeText.Get("Reicht der Speicher nicht?"),
                 Content = new TextBlock { Text = fit.Detail + "\n\nTrotzdem herunterladen?", TextWrapping = TextWrapping.Wrap },
-                PrimaryButtonText = "Trotzdem laden",
-                CloseButtonText = "Abbrechen",
+                PrimaryButtonText = NativeText.Get("Trotzdem laden"),
+                CloseButtonText = NativeText.Get("Abbrechen"),
                 DefaultButton = ContentDialogButton.Close,
             };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
@@ -790,7 +789,7 @@ public sealed partial class NativeAssistantPage
             await new ContentDialog
             {
                 XamlRoot = XamlRoot,
-                Title = "Nicht genug Speicherplatz",
+                Title = NativeText.Get("Nicht genug Speicherplatz"),
                 Content = new TextBlock
                 {
                     Text = $"{quantization.Label} braucht noch {ModelHubFormat.Gigabytes(needed)}"
@@ -887,7 +886,7 @@ public sealed partial class NativeAssistantPage
             .Take(12)
             .ToList();
         if (visible.Count == 0)
-            stack.Children.Add(new TextBlock { Text = "Noch keine Downloads. Wähle links ein Modell und eine Quantisierung.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = ThemeBrush("MissumMutedTextBrush", 150) });
+            stack.Children.Add(new TextBlock { Text = NativeText.Get("Noch keine Downloads. Wähle links ein Modell und eine Quantisierung."), TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = ThemeBrush("MissumMutedTextBrush", 150) });
         foreach (var job in visible) stack.Children.Add(HubJobCard(job));
 
         var failed = jobs.Where(j => j.State == ModelDownloadState.Failed).OrderByDescending(j => j.FailedAt).ToList();
@@ -895,7 +894,7 @@ public sealed partial class NativeAssistantPage
             stack.Children.Add(new TextBlock { Text = _hubNotice, TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = ThemeBrush("MissumMutedTextBrush", 170) });
         if (failed.Count > 0)
         {
-            stack.Children.Add(new TextBlock { Text = "Fehler", FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 0), Foreground = new SolidColorBrush(FitRed) });
+            stack.Children.Add(new TextBlock { Text = NativeText.Get("Fehler"), FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 0), Foreground = new SolidColorBrush(FitRed) });
             foreach (var job in failed) stack.Children.Add(HubErrorCard(job));
         }
         _hubPanel.Content = new ScrollViewer { Content = stack, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 12, 0) };
@@ -1014,10 +1013,10 @@ public sealed partial class NativeAssistantPage
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Download abbrechen?",
+            Title = NativeText.Get("Download abbrechen?"),
             Content = new TextBlock { Text = $"{job.Name} {job.Label}: Die bisher geladenen {ModelHubFormat.Gigabytes(job.DoneBytes)} werden gelöscht. Mit „Pausieren“ bleiben sie erhalten.", TextWrapping = TextWrapping.Wrap },
-            PrimaryButtonText = "Abbrechen und löschen",
-            CloseButtonText = "Weiterladen",
+            PrimaryButtonText = NativeText.Get("Abbrechen und löschen"),
+            CloseButtonText = NativeText.Get("Weiterladen"),
             DefaultButton = ContentDialogButton.Close,
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary) Downloads.Cancel(job.Id);

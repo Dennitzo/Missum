@@ -48,8 +48,9 @@ public sealed class NativeComposerToolChip : Button
         if (_label.Text != label)
         {
             _label.Text = label;
-            ToolTipService.SetToolTip(this, label + " entfernen");
-            AutomationProperties.SetName(this, label + " entfernen");
+            var remove = NativeText.Format("{0} entfernen", "Remove {0}", label);
+            ToolTipService.SetToolTip(this, remove);
+            AutomationProperties.SetName(this, remove);
         }
         _icon.Glyph = glyph;
         _icon.Foreground = iconBrush ?? NativeIconPalette.BrushFor("tool");

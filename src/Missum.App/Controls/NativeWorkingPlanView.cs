@@ -18,7 +18,7 @@ public sealed class NativeWorkingPlanView : ContentControl
     private readonly Border _criteriaSection;
     private readonly TextBlock _empty = new()
     {
-        Text = "Noch kein Arbeitsplan vorhanden.", TextWrapping = TextWrapping.Wrap,
+        Text = NativeText.Get("Noch kein Arbeitsplan vorhanden."), TextWrapping = TextWrapping.Wrap,
         Foreground = NativeThemeBrushes.Text, Margin = new(14), FontSize = 13,
     };
     private bool _runActive;
@@ -36,8 +36,8 @@ public sealed class NativeWorkingPlanView : ContentControl
             _rows.Margin = new(0, 5, 0, 5); _rows.Spacing = 7;
             _criteriaRows.Margin = new(0, 5, 0, 5); _criteriaRows.Spacing = 7;
         }
-        _stepsSection = CreateSection(compact ? null : "Arbeitsschritte", _rows);
-        _criteriaSection = CreateSection("Annahmekriterien", _criteriaRows);
+        _stepsSection = CreateSection(compact ? null : NativeText.Select("Arbeitsschritte", "Steps"), _rows);
+        _criteriaSection = CreateSection(NativeText.Select("Annahmekriterien", "Acceptance criteria"), _criteriaRows);
         var content = new StackPanel { Spacing = compact ? 10 : 14 };
         content.Children.Add(_empty);
         content.Children.Add(_stepsSection);

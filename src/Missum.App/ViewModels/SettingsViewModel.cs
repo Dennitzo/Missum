@@ -80,10 +80,10 @@ public sealed partial class SettingsViewModel(
     public partial bool IsLiquidGlassEnabled { get; set; }
 
     [ObservableProperty]
-    public partial string Language { get; set; } = "de-DE";
+    public partial string Language { get; set; } = AppSettings.DefaultLanguage;
 
     [ObservableProperty]
-    public partial string ConnectionStatus { get; set; } = "Nicht geprüft";
+    public partial string ConnectionStatus { get; set; } = NativeText.Get("Nicht geprüft");
 
     [ObservableProperty]
     public partial bool IsServerReady { get; set; }
@@ -110,7 +110,7 @@ public sealed partial class SettingsViewModel(
         IsLiquidGlassEnabled = current.IsLiquidGlassEnabled;
         Language = current.Language;
         IsServerReady = shell.IsAiServerReady;
-        ConnectionStatus = "Nicht geprüft";
+        ConnectionStatus = NativeText.Get("Nicht geprüft");
     }
 
     public Task InitializeAsync(CancellationToken cancellationToken = default)
@@ -250,13 +250,14 @@ public sealed partial class SettingsViewModel(
         {
             if (status?.IsReachable == true)
             {
-                ConnectionStatus = $"Verbunden · Modellstatus nicht verfügbar · {exception.Message}";
+                ConnectionStatus = NativeText.Format("Verbunden · Modellstatus nicht verfügbar · {0}",
+                    "Connected · Model status unavailable · {0}", exception.Message);
                 shell.ApplyAiConnectionState(true, status.IsReady);
             }
             else
             {
                 ConnectionStatus = string.IsNullOrWhiteSpace(exception.Message)
-                    ? "Missum AI Server nicht erreichbar"
+                    ? NativeText.Get("Missum AI Server nicht erreichbar")
                     : exception.Message;
                 IsServerReady = false;
                 shell.ApplyAiConnectionState(false, false);

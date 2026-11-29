@@ -273,7 +273,7 @@ public sealed partial class NativeArtifactLinks : StackPanel
         {
             if (IsCurrent(id, view))
             {
-                _error.Title = "Datei konnte nicht geöffnet werden";
+                _error.Title = NativeText.Get("Datei konnte nicht geöffnet werden");
                 _error.Message = DescribeImageFailure(exception);
                 _error.IsOpen = true;
             }
@@ -313,7 +313,7 @@ public sealed partial class NativeArtifactLinks : StackPanel
             var labels = new StackPanel { Spacing = 3 };
             labels.Children.Add(_name); labels.Children.Add(_details);
             Grid.SetColumn(labels, 1); row.Children.Add(labels);
-            var open = new TextBlock { Text = "Öffnen", FontSize = 12, Foreground = NativeThemeBrushes.MutedText, VerticalAlignment = VerticalAlignment.Center };
+            var open = new TextBlock { Text = NativeText.Get("Öffnen"), FontSize = 12, Foreground = NativeThemeBrushes.MutedText, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(open, 2); row.Children.Add(open);
             var content = new Grid();
             content.RowDefinitions.Add(new() { Height = GridLength.Auto });

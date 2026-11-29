@@ -26,13 +26,14 @@ public sealed partial class NativeAssistantPage
             ["modelhub"] = [],
         };
 
-    // Codex with the Webdesign tool switched on (and a project): the website sits next to the chat.
-    private static readonly SessionViewKind[] CodexWebdesignLayout = [SessionViewKind.Chat, SessionViewKind.Website];
+    // The Science publication uses the full width: opening it hides the right sidebar until the chat is shown
+    // again. The saved sidebar preference stays untouched.
+    private bool _fullWidthHidesInspector = true;
+
+    private bool FullWidthViewActive => _activeResearchSessionId is { } research && research == _session;
 
     private SessionViewKind[] CurrentSessionViewLayout() =>
-        WebdesignTabAvailable ? CodexWebdesignLayout
-        : SessionViewLayouts.TryGetValue(_mode, out var configured) ? configured
-        : SessionViewLayouts["general"];
+        SessionViewLayouts.TryGetValue(_mode, out var configured) ? configured : SessionViewLayouts["general"];
 
     /// <summary>Call after assigning the active session and its complete coordinator snapshot.</summary>
     private void SyncSessionTabs()
@@ -106,8 +107,6 @@ public sealed partial class NativeAssistantPage
         var layout = CurrentSessionViewLayout();
         if (!layout.Contains(SessionViewKind.Research) && _researchTabButton is not null)
             SessionTabsPanel.Children.Remove(_researchTabButton);
-        if (!layout.Contains(SessionViewKind.Website) && _websiteTabButton is not null)
-            SessionTabsPanel.Children.Remove(_websiteTabButton);
 
         if (!layout.Contains(SessionViewKind.Meeting))
             foreach (var button in _meetingTabButtons.Values) SessionTabsPanel.Children.Remove(button);
@@ -122,15 +121,6 @@ public sealed partial class NativeAssistantPage
                 position = RenderMeetingTab(view, position);
                 continue;
             }
-            if (view == SessionViewKind.Website)
-            {
-                if (_session != Guid.Empty)
-                {
-                    RenderWebsiteTab(position);
-                    position++;
-                }
-                continue;
-            }
             if (view == SessionViewKind.Research)
             {
                 if (_session != Guid.Empty)
@@ -143,12 +133,12 @@ public sealed partial class NativeAssistantPage
 
             var tab = _sessionTabs.FirstOrDefault(item => item.Id == _session);
             if (tab is null) continue;
-            var active = ActiveSubagent is null && tab.Id == _session && _activeReviewRunId is null && _activeResearchSessionId is null && _activeSourcesSession is null && _activeSubagentOverviewSession is null && _activeToolTab is null && _activeWorkingPlanSession is null && _activePlanModeTab is null && !_websiteViewActive;
-            SetTabText(tab.Label, tab.Title);
+            var active = ActiveSubagent is null && tab.Id == _session && _activeReviewRunId is null && _activeResearchSessionId is null && _activeSourcesSession is null && _activeSubagentOverviewSession is null && _activeToolTab is null && _activeWorkingPlanSession is null && _activePlanModeTab is null;
+            SetTabText(tab.Label, DisplaySessionTitle(tab.Title));
             ApplyTabAppearance(tab.Container, tab.Select, active);
             SetTabEnabled(tab.Select, !_sessionTabNavigationBusy);
             SetTabToolTip(tab.Select, tab.Title);
-            SetTabName(tab.Select, $"Chat-Tab: {tab.Title}");
+            SetTabName(tab.Select, NativeText.Format("Chat-Tab: {0}", "Chat tab: {0}", DisplaySessionTitle(tab.Title)));
             SetTabHelp(tab.Select, active ? "Aktiver Chat" : "Chat öffnen");
             PositionTab(tab.Container, position);
             position++;
@@ -270,6 +260,8 @@ public sealed partial class NativeAssistantPage
 
     private static string NormalizeTabTitle(string? title) => string.IsNullOrWhiteSpace(title) ? "Neue Sitzung" : title;
 
+    private static string DisplaySessionTitle(string title) => title == "Neue Sitzung" ? NativeText.Get(title) : title;
+
     private enum SessionViewKind
     {
         Chat,
@@ -277,7 +269,6 @@ public sealed partial class NativeAssistantPage
         Meeting,
         Notes,
         Whiteboard,
-        Website,
         Transcript,
     }
 

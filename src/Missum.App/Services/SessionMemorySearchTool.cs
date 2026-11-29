@@ -165,7 +165,6 @@ internal static partial class SessionMemorySearchTool
         ChatMode.Coding => "Codex",
         ChatMode.ClaudeScience => "Claude Science",
         ChatMode.ClaudeMeetings => "Claude Meetings",
-        ChatMode.Webdesign => "Webdesign",
         ChatMode.ModelHub => "Modell Hub",
         _ => mode.ToString(),
     };

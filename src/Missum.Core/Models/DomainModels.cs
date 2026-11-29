@@ -2,11 +2,14 @@ namespace Missum.Core.Models;
 
 public enum ChatRole { System, User, Assistant }
 public enum MessageStatus { Pending, Streaming, Completed, Cancelled, Failed, Interrupted }
-// Webdesign is a legacy value (stored data, old settings): the former mode is the Codex tool
-// "Webdesign" now. It keeps its number so ModelHub and stored integers stay valid.
-public enum ChatMode { General, Coding, ClaudeScience, ClaudeMeetings, Webdesign, ModelHub }
-public enum MessageContentProfile { General, Audiobook }
-public enum SessionContextProfile { General, Audiobook }
+/// <summary>
+/// Chat modes. The numbers are stored (settings, client state); 4 belonged to the removed Claude Design mode and
+/// stays unused so ModelHub keeps its value.
+/// </summary>
+public enum ChatMode { General = 0, Coding = 1, ClaudeScience = 2, ClaudeMeetings = 3, ModelHub = 5 }
+// Stored profiles; 'audiobook' belonged to the removed audiobook tool (migration 64 converts it to 'general').
+public enum MessageContentProfile { General }
+public enum SessionContextProfile { General }
 public enum ProjectStatus { Active, Archived }
 public enum AssetCategory { Pdf, Drawing, Image, Meeting, Other, Cpdb, Ifc }
 public enum AppTheme { System, Light, Dark }
@@ -21,10 +24,7 @@ public sealed record ChatSession(
     string? PersistentExtensionActionId = null,
     long ConversationRevision = 0,
     string? CodingWorkspacePath = null,
-    Guid? SessionGroupId = null,
-    // The Codex tool "Webdesign" (website tab, webdesign.serve/preview). Stored next to the
-    // persistent tool so it can stay on while Plan mode or another tool is selected.
-    bool WebdesignEnabled = false);
+    Guid? SessionGroupId = null);
 
 public sealed record ChatSessionGroup(
     Guid Id,
@@ -299,6 +299,7 @@ public sealed record AppSettings
     public const int CurrentVersion = 21;
     public const string DefaultSelectedModel = "gpt-oss-120b";
     public const string DefaultAccentColor = "#B0B0B0";
+    public const string DefaultLanguage = "en-US";
     public const string CyberpunkAccentColor = "#FCEE0A";
     public const string LegacyCyberpunkMintAccentColor = "#00FF9C";
     public const string DefaultBackgroundColor = "#181818";
@@ -327,7 +328,7 @@ public sealed record AppSettings
     public string BackgroundColor { get; init; } = DefaultBackgroundColor;
     /// <summary>Optional translucent "Liquid Glass" window material; off keeps the opaque classic look.</summary>
     public bool IsLiquidGlassEnabled { get; init; }
-    public string Language { get; init; } = "de-DE";
+    public string Language { get; init; } = DefaultLanguage;
     public WindowPlacement Window { get; init; } = new();
     public double NavigationPaneWidth { get; init; } = 320;
     public bool IsNavigationPaneOpen { get; init; } = true;
@@ -338,8 +339,6 @@ public sealed record AppSettings
     public Guid? ActiveCodingSessionId { get; init; }
     public Guid? ActiveClaudeScienceSessionId { get; init; }
     public Guid? ActiveClaudeMeetingsSessionId { get; init; }
-    /// <summary>Legacy pointer of the former Webdesign mode; loading moves it to <see cref="ActiveCodingSessionId"/>.</summary>
-    public Guid? ActiveWebdesignSessionId { get; init; }
     public Guid? ActiveModelHubSessionId { get; init; }
     /// <summary>Model Hub download folder; null means %USERPROFILE%\.cache\huggingface.</summary>
     public string? ModelHubDownloadDirectory { get; init; }

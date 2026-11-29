@@ -25,21 +25,23 @@ public sealed partial class NativeAssistantPage
         // Retire older extended presets in favour of the single 1M option.
         if (extended && !_running) selected = options.MaximumContextTokens;
         var changed = selected != options.SelectedContextTokens;
-        var caption = new TextBlock { Text = $"Kontextlimit: {selected:N0}", FontSize = 13,
+        static string ContextLabel(int count) => NativeText.Format("Kontextlimit: {0:N0}", "Context limit: {0:N0}", count);
+        var caption = new TextBlock { Text = ContextLabel(selected), FontSize = 13,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center,
             Foreground = ThemeBrush("MissumTextBrush", 248), Margin = new(0, 12, 0, 0) };
         panel.Children.Add(caption);
-        panel.Children.Add(new TextBlock { Text = $"Modellmaximum: {nativeMaximum:N0}", FontSize = 12,
+        panel.Children.Add(new TextBlock { Text = NativeText.Format("Modellmaximum: {0:N0}", "Model maximum: {0:N0}", nativeMaximum), FontSize = 12,
             Foreground = ThemeBrush("MissumMutedTextBrush", 185), HorizontalAlignment = HorizontalAlignment.Center });
         var slider = new Slider { Minimum = 2048, Maximum = experimental && !extended ? nativeMaximum : options.MaximumContextTokens,
             Value = experimental && extended ? options.MaximumContextTokens : selected,
             StepFrequency = 1, IsThumbToolTipEnabled = false, IsEnabled = !_running && !extended };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(slider, "Kontexttoken-Limit");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(slider, NativeText.Get("Kontexttoken-Limit"));
         panel.Children.Add(new NativeComposerSlider(slider));
         if (experimental)
         {
-            const string extensionLabel = "Kontextvorgabe auf 1.048.576 Token erhöhen";
-            static TextBlock CreateExtensionLabel() => new()
+            var extensionLabel = NativeText.Select("Kontextvorgabe auf 1.048.576 Token erhöhen",
+                "Increase context limit to 1,048,576 tokens");
+            TextBlock CreateExtensionLabel() => new()
             {
                 Text = extensionLabel, FontSize = 12, MaxWidth = 176, TextWrapping = TextWrapping.Wrap,
             };
@@ -56,7 +58,7 @@ public sealed partial class NativeAssistantPage
                 if (syncing || toggle.IsOn) return;
                 selected = lastNative = (int)Math.Round(args.NewValue);
                 changed = true;
-                caption.Text = $"Kontextlimit: {selected:N0}";
+                caption.Text = ContextLabel(selected);
             };
             toggle.Toggled += (_, _) =>
             {
@@ -78,15 +80,15 @@ public sealed partial class NativeAssistantPage
                 }
                 slider.IsEnabled = !_running && !toggle.IsOn;
                 syncing = false;
-                caption.Text = $"Kontextlimit: {selected:N0}";
+                caption.Text = ContextLabel(selected);
             };
             panel.Children.Add(toggle);
         }
         else
         {
-            slider.ValueChanged += (_, args) => { selected = (int)Math.Round(args.NewValue); changed = true; caption.Text = $"Kontextlimit: {selected:N0}"; };
+            slider.ValueChanged += (_, args) => { selected = (int)Math.Round(args.NewValue); changed = true; caption.Text = ContextLabel(selected); };
         }
-        if (_running) panel.Children.Add(new TextBlock { Text = "Nach Ende des laufenden Auftrags änderbar.", TextWrapping = TextWrapping.Wrap, FontSize = 12 });
+        if (_running) panel.Children.Add(new TextBlock { Text = NativeText.Get("Nach Ende des laufenden Auftrags änderbar."), TextWrapping = TextWrapping.Wrap, FontSize = 12 });
         var lastRequested = options.SelectedContextTokens;
         Task<bool>? lastCommit = null;
         async Task<bool> SaveAsync(int value)

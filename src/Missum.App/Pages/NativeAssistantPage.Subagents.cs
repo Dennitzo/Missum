@@ -64,7 +64,7 @@ public sealed partial class NativeAssistantPage
         var modelId = child is not null ? S(child.Snapshot, "model", S(child.Snapshot, "modelId"))
             : !string.IsNullOrWhiteSpace(selectedModel) ? selectedModel : S(_snapshot, "reasoningModelId");
         ModelLabel.Text = string.IsNullOrWhiteSpace(modelId)
-            ? child is null ? "Modell auswählen" : child.IsDeepResearch ? "Recherchemodell" : "Subagent-Modell"
+            ? NativeText.Get(child is null ? "Modell auswählen" : child.IsDeepResearch ? "Recherchemodell" : "Subagent-Modell")
             : modelId.Split('/').Last().Split('~')[0];
         // Only explicit child metadata may describe its reasoning. Parent options
         // can arrive asynchronously while this readonly child tab is visible.
@@ -72,8 +72,8 @@ public sealed partial class NativeAssistantPage
         ReasoningLabel.Text = child is not null ? childEffort.Length > 0 ? EffortLabel(childEffort) : ""
             : _reasoning?.Available == true ? EffortLabel(_reasoning.Selected) : "";
         ModelButton.IsEnabled = child is null;
-        ToolTipService.SetToolTip(ModelButton, child is null ? "Aufwand auswählen"
-            : (child.IsDeepResearch ? "Modell der Recherche: " : "Modell des Subagenten: ") + ModelLabel.Text);
+        ToolTipService.SetToolTip(ModelButton, child is null ? NativeText.Get("Aufwand auswählen")
+            : NativeText.Get(child.IsDeepResearch ? "Modell der Recherche: " : "Modell des Subagenten: ") + ModelLabel.Text);
         RefreshModelPickerTrigger();
         UpdateMeetingModelFooter();
     }
@@ -568,7 +568,7 @@ public sealed partial class NativeAssistantPage
         SaveConversationOffset(); _activeSubagentId = null;
         _rendering = true;
         Composer.Text = _parentComposerDraft ?? S(_snapshot, "draft");
-        Composer.PlaceholderText = _parentComposerPlaceholder ?? (_mode is "coding" ? "Leg einfach los" : "Frag etwas");
+        Composer.PlaceholderText = _parentComposerPlaceholder ?? NativeText.Get(_mode is "coding" ? "Leg einfach los" : "Frag etwas");
         _rendering = false;
         _parentComposerDraft = _parentComposerPlaceholder = null;
         RefreshConversationTab();

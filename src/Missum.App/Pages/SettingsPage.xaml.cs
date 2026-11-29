@@ -14,8 +14,10 @@ namespace Missum.App.Pages;
 public sealed partial class SettingsPage : Page
 {
     private readonly ILogger<SettingsPage> _logger;
+    private readonly AssistantSettingsService _sharedSettings;
     private bool _synchronizing;
     private bool _sharedSettingsSubscribed;
+    private bool _saving;
     internal const string LiquidGlassRestartHint = "Liquid Glass wird beim nächsten Start von Missum wirksam.";
 
     public SettingsPage()
@@ -24,6 +26,7 @@ public sealed partial class SettingsPage : Page
         NativeNotice.Attach(StatusBar);
         ViewModel = App.Current.GetService<SettingsViewModel>();
         _logger = App.Current.GetService<ILogger<SettingsPage>>();
+        _sharedSettings = App.Current.GetService<AssistantSettingsService>();
     }
 
     public SettingsViewModel ViewModel { get; }
@@ -74,7 +77,7 @@ public sealed partial class SettingsPage : Page
             SynchronizeControls();
             if (!_sharedSettingsSubscribed)
             {
-                App.Current.GetService<AssistantSettingsService>().Changed += OnSharedSettingsChanged;
+                _sharedSettings.Changed += OnSharedSettingsChanged;
                 _sharedSettingsSubscribed = true;
             }
             await ViewModel.RefreshModelsAsync();
@@ -84,16 +87,16 @@ public sealed partial class SettingsPage : Page
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         if (!_sharedSettingsSubscribed) return;
-        App.Current.GetService<AssistantSettingsService>().Changed -= OnSharedSettingsChanged;
+        _sharedSettings.Changed -= OnSharedSettingsChanged;
         _sharedSettingsSubscribed = false;
     }
 
     private void OnSharedSettingsChanged(object? sender, EventArgs args) => DispatcherQueue.TryEnqueue(async () =>
     {
-        if (!_sharedSettingsSubscribed) return;
+        if (!_sharedSettingsSubscribed || _saving) return;
         if (ViewModel.HasUnsavedChanges)
         {
-            ShowStatus("Einstellungen wurden auf einem anderen Gerät geändert. Dein Entwurf bleibt erhalten; beim Speichern wird ein Konflikt gemeldet.", InfoBarSeverity.Informational);
+            ShowStatus(NativeText.Get("Einstellungen wurden auf einem anderen Gerät geändert. Dein Entwurf bleibt erhalten; beim Speichern wird ein Konflikt gemeldet."), InfoBarSeverity.Informational);
             return;
         }
         await RunActionAsync(async () =>
@@ -125,13 +128,24 @@ public sealed partial class SettingsPage : Page
 
     private async void OnSave(object sender, RoutedEventArgs e)
     {
-        await RunActionAsync(async () =>
+        if (_saving) return;
+        _saving = true;
+        try
         {
-            await ViewModel.SaveAsync();
-            ShowStatus(ViewModel.IsLiquidGlassEnabled != App.Current.IsLiquidGlassEnabled
-                ? "Einstellungen gespeichert. " + LiquidGlassRestartHint
-                : "Einstellungen gespeichert.", InfoBarSeverity.Success);
-        });
+            await RunActionAsync(async () =>
+            {
+                await ViewModel.SaveAsync();
+                var message = NativeText.Get("Einstellungen gespeichert.");
+                if (ViewModel.IsLiquidGlassEnabled != App.Current.IsLiquidGlassEnabled)
+                    message += " " + NativeText.Get(LiquidGlassRestartHint);
+                if (NativeText.UsesEnglish(ViewModel.Language) != NativeText.IsEnglish)
+                    message += " " + NativeText.Select(
+                        "Die Oberflächensprache wird beim nächsten Start von Missum übernommen.",
+                        "Restart Missum to apply the interface language.");
+                ShowStatus(message, InfoBarSeverity.Success);
+            });
+        }
+        finally { _saving = false; }
     }
 
     private async void OnSelectModelRoot(object sender, RoutedEventArgs e)
@@ -214,7 +228,7 @@ public sealed partial class SettingsPage : Page
         // Liquid Glass applies after a restart; the switch only edits the saved preference.
         ViewModel.IsLiquidGlassEnabled = LiquidGlassToggle.IsOn;
         if (LiquidGlassToggle.IsOn != App.Current.IsLiquidGlassEnabled)
-            ShowStatus(LiquidGlassRestartHint, InfoBarSeverity.Informational);
+            ShowStatus(NativeText.Get(LiquidGlassRestartHint), InfoBarSeverity.Informational);
         else StatusBar.IsOpen = false;
     }
 
@@ -237,7 +251,7 @@ public sealed partial class SettingsPage : Page
             }
 
             var result = await ViewModel.CreateBackupAsync(file.Path);
-            ShowStatus($"Backup erstellt · SHA-256 {result.Sha256[..12]}…", InfoBarSeverity.Success);
+            ShowStatus(NativeText.Format("Backup erstellt · SHA-256 {0}…", "Backup created · SHA-256 {0}…", result.Sha256[..12]), InfoBarSeverity.Success);
         });
     }
 
@@ -246,10 +260,10 @@ public sealed partial class SettingsPage : Page
         var warning = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Backup wiederherstellen?",
-            Content = "Der aktuelle Zustand wird zuerst gesichert und anschließend durch das Backup ersetzt. Missum muss danach neu gestartet werden.",
-            PrimaryButtonText = "Wiederherstellen",
-            CloseButtonText = "Abbrechen",
+            Title = NativeText.Get("Backup wiederherstellen?"),
+            Content = NativeText.Get("Der aktuelle Zustand wird zuerst gesichert und anschließend durch das Backup ersetzt. Missum muss danach neu gestartet werden."),
+            PrimaryButtonText = NativeText.Get("Wiederherstellen"),
+            CloseButtonText = NativeText.Get("Abbrechen"),
             DefaultButton = ContentDialogButton.Close,
         };
         if (await warning.ShowAsync() != ContentDialogResult.Primary)
@@ -272,9 +286,9 @@ public sealed partial class SettingsPage : Page
                 return;
             }
 
-            ShowStatus("Wiederherstellung wartet gegebenenfalls auf den Abschluss aktiver Aufträge.", InfoBarSeverity.Informational);
+            ShowStatus(NativeText.Get("Wiederherstellung wartet gegebenenfalls auf den Abschluss aktiver Aufträge."), InfoBarSeverity.Informational);
             await App.Current.GetService<AssistantHost>().RestoreBackupFileAsync(file.Path);
-            ShowStatus("Backup wiederhergestellt. Missum wird neu gestartet.", InfoBarSeverity.Success);
+            ShowStatus(NativeText.Get("Backup wiederhergestellt. Missum wird neu gestartet."), InfoBarSeverity.Success);
             _ = AppInstance.Restart("--restored-backup");
         });
     }

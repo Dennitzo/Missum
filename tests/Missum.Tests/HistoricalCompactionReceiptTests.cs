@@ -172,7 +172,7 @@ public sealed class HistoricalCompactionReceiptTests
                 environment.Get<IChatArtifactRepository>(), environment.Get<IMissumAiRunRepository>(),
                 environment.Get<IClientToolExecutionRepository>(), environment.Get<IBinaryObjectStore>(), documents,
                 new DocumentContextPreparationService(documents), new SessionContextPreparationService(Chats),
-                broker, null!, null!, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
+                broker, null!, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
             _client = new(new HttpClient(Gateway) { BaseAddress = new("http://fixture.test/") }, ownsHttpClient: true);
         }
 

@@ -45,7 +45,7 @@ internal sealed class MentionAutocomplete
             Translation = new System.Numerics.Vector3(0, 0, 24),
             Child = _list,
         };
-        AutomationProperties.SetName(_popup, "Erwähnungen");
+        AutomationProperties.SetName(_popup, NativeText.Get("Erwähnungen"));
         box.TextChanged += (_, _) => Update();
         box.SelectionChanged += (_, _) => { if (IsOpen) Update(); };
         box.LostFocus += (_, _) => Close();

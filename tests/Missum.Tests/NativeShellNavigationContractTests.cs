@@ -18,7 +18,10 @@ public sealed class NativeShellNavigationContractTests
         Assert.Contains("NavigationBackButtonNormalStyle", settingsXaml, StringComparison.Ordinal);
         Assert.Contains("Click=\"OnBackToAssistant\"", settingsXaml, StringComparison.Ordinal);
         Assert.Contains("mainWindow.OpenAssistantSessionAsync(refreshSession: false)", settingsCode, StringComparison.Ordinal);
-        Assert.Contains("Text=\"AI Assistent\" Click=\"OnMenuAssistant\"", mainXaml, StringComparison.Ordinal);
+        // The menu text is localized (NativeText.Xaml.cs): German "AI Assistent", English "AI Assistant".
+        Assert.Contains("Text=\"{StaticResource UiAIAssistant}\" Click=\"OnMenuAssistant\"", mainXaml, StringComparison.Ordinal);
+        var localizedTexts = File.ReadAllText(Path.Combine(root, "src", "Missum.App", "NativeText.Xaml.cs"));
+        Assert.Contains("(\"UiAIAssistant\", \"AI Assistent\", \"AI Assistant\")", localizedTexts, StringComparison.Ordinal);
         Assert.Contains("await OpenAssistantSessionAsync(refreshSession: false)", mainCode, StringComparison.Ordinal);
         Assert.Contains("await NavigateToAsync(\"assistant\")", mainCode, StringComparison.Ordinal);
     }

@@ -120,15 +120,14 @@ public sealed partial class NativeAssistantPage
         HidePlanModeTab();
         HideToolView();
         HideSubagentOverview();
-        HideWebsiteView();
         _activeSourcesSession = null; _sourcesHost.Visibility = Visibility.Collapsed;
         SaveReviewScrollOffset();
         _activeReviewRunId = null;
         ReviewScroll.Visibility = Visibility.Collapsed;
         BodyGrid.Visibility = Visibility.Collapsed;
         _activeResearchSessionId = _session;
-        // Like the website tab, the publication hides the right sidebar until the chat is shown again.
-        _websiteHidesInspector = true;
+        // The publication hides the right sidebar until the chat is shown again.
+        _fullWidthHidesInspector = true;
         UpdateResponsiveLayout();
         // A retained PDF may have been replaced at its stable path while the
         // tab was hidden. Revalidate it on every explicit tab selection.
@@ -161,14 +160,14 @@ public sealed partial class NativeAssistantPage
         {
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
             content.Children.Add(CreateTabIcon("\uE9CE"));
-            content.Children.Add(new TextBlock { Text = "Publikation", FontSize = 13 });
+            content.Children.Add(new TextBlock { Text = NativeText.Get("Publikation"), FontSize = 13 });
             _researchTabButton = TabButton();
             _researchTabButton.Content = content;
             _researchTabButton.Height = 32;
             _researchTabButton.Padding = new Thickness(10, 0, 10, 0);
             _researchTabButton.Click += (_, _) => QueueResearchTabSelection();
-            AutomationProperties.SetName(_researchTabButton, "Publikation dieser Sitzung öffnen");
-            ToolTipService.SetToolTip(_researchTabButton, "Wissenschaftliche Publikation · PDF mit mathematischen Formeln");
+            AutomationProperties.SetName(_researchTabButton, NativeText.Get("Publikation dieser Sitzung öffnen"));
+            ToolTipService.SetToolTip(_researchTabButton, NativeText.Get("Wissenschaftliche Publikation · PDF mit mathematischen Formeln"));
         }
         var active = _activeResearchSessionId == _session && _activeReviewRunId is null;
         ApplyTabAppearance(_researchTabButton, active);

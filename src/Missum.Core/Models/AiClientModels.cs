@@ -7,18 +7,15 @@ public enum AiProviderKind
 
 public enum PromptTriggerAction
 {
+    // Stored by name (prompt_triggers.action, missum_ai_runs.action). Translation, TextToSpeech, LiveCaptions,
+    // LiveTranslation and Audiobook were removed; migration 64 clears their stored rows.
     ImageGeneration,
-    Translation,
-    TextToSpeech,
     Transcription,
     AudioAnalysis,
     VideoAnalysis,
     ImageAnalysis,
     WebSearch,
     VoiceInput,
-    LiveCaptions,
-    LiveTranslation,
-    Audiobook,
     Coding,
     DocumentCreate,
     Extension,

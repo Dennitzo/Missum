@@ -249,7 +249,7 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
         var language = new TextBlock { FontSize = 12, Foreground = NativeThemeBrushes.MutedText, VerticalAlignment = VerticalAlignment.Center };
         var copy = new Button
         {
-            Content = "Code kopieren",
+            Content = NativeText.Get("Code kopieren"),
             HorizontalAlignment = HorizontalAlignment.Right,
             FontSize = 12,
             Padding = new Thickness(8, 4, 8, 4),

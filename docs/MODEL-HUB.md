@@ -1,6 +1,6 @@
 # Model Hub
 
-Der sechste Modus neben ChatGPT, Codex, Claude Science, Claude Meetings und Webdesign. Er zeigt die neuesten
+Der fünfte Modus neben ChatGPT, Codex, Claude Science und Claude Meetings. Er zeigt die neuesten
 **unsloth-GGUF-Modelle** von Hugging Face und lädt sie so herunter, dass Missums lokaler Modellserver sie findet.
 Es gibt kein Eingabefeld und keine Sitzungen (der Modus hält intern eine verborgene Platzhalter-Sitzung, Migration 61).
 

@@ -21,12 +21,13 @@ public sealed partial class NativeAssistantPage
         var preparing = DisplayChatStatus.StartsWith("AI-Modell und Dienste werden vorbereitet", StringComparison.Ordinal)
             || DisplayChatStatus.StartsWith("Modell wird geladen", StringComparison.Ordinal)
             || DisplayChatStatus.StartsWith("Coding-Modell wird geladen", StringComparison.Ordinal);
-        StatusText.Text = DisplayChatStatus;
+        StatusText.Text = NativeText.Status(DisplayChatStatus);
         StatusText.Visibility = string.IsNullOrWhiteSpace(DisplayChatStatus) || (DisplayRunning && hasActiveHeader && !preparing) ? Visibility.Collapsed : Visibility.Visible;
         _refreshingChatNotices = true;
         try
         {
-            ErrorBar.Message = ActiveSubagent is { } child ? S(child.Snapshot, "error") : _chatErrors.GetValueOrDefault(_session, "");
+            ErrorBar.Message = NativeText.Get(ActiveSubagent is { } child
+                ? S(child.Snapshot, "error") : _chatErrors.GetValueOrDefault(_session, ""));
             ErrorBar.IsOpen = !string.IsNullOrEmpty(ErrorBar.Message);
             if (StatusText.Visibility == Visibility.Visible || ErrorBar.IsOpen) WelcomePanel.Visibility = Visibility.Collapsed;
         }

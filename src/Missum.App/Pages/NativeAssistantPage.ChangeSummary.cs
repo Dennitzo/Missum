@@ -78,8 +78,9 @@ public sealed partial class NativeAssistantPage
             removed += removals;
         }
 
-        var label = files.Length == 0 ? (partial ? "Änderungsübersicht unvollständig" : "Keine Dateiänderungen")
-            : files.Length == 1 ? "1 Datei geändert" : $"{files.Length:N0} Dateien geändert";
+        var label = files.Length == 0 ? NativeText.Get(partial ? "Änderungsübersicht unvollständig" : "Keine Dateiänderungen")
+            : files.Length == 1 ? NativeText.Get("1 Datei geändert")
+            : NativeText.Format("{0:N0} Dateien geändert", "{0:N0} files changed", files.Length);
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right };
         var layout = new Grid { ColumnSpacing = 10 };
         layout.ColumnDefinitions.Add(new() { Width = new GridLength(16) });
@@ -91,7 +92,7 @@ public sealed partial class NativeAssistantPage
                   Stroke="{ThemeResource MissumTextBrush}" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                   Data="M3,1 L11,1 Q13,1 13,3 L13,11 Q13,13 11,13 L3,13 Q1,13 1,11 L1,3 Q1,1 3,1 Z M5,5 L9,5 M7,3 L7,7 M5,10 L9,10"/>
             """));
-        var title = Label("Änderungen", NativeThemeBrushes.Text);
+        var title = Label(NativeText.Get("Änderungen"), NativeThemeBrushes.Text);
         Grid.SetColumn(title, 1); layout.Children.Add(title);
         Grid.SetColumn(row, 2); layout.Children.Add(row);
         var description = label;
@@ -101,11 +102,12 @@ public sealed partial class NativeAssistantPage
             var removals = $"−{removed:N0}";
             row.Children.Add(Label(additions, NativeThemeBrushes.Resource("MissumSuccessBrush", Microsoft.UI.Colors.SeaGreen)));
             row.Children.Add(Label(removals, NativeThemeBrushes.Resource("MissumDangerBrush", Microsoft.UI.Colors.Firebrick)));
-            description += $", {added:N0} Zeilen hinzugefügt, {removed:N0} Zeilen entfernt";
+            description += NativeText.Format(", {0:N0} Zeilen hinzugefügt, {1:N0} Zeilen entfernt",
+                ", {0:N0} lines added, {1:N0} lines removed", added, removed);
         }
         else if (textFiles > 0 || partial)
         {
-            description += ", Zeilenzahlen nicht verfügbar";
+            description += NativeText.Select(", Zeilenzahlen nicht verfügbar", ", line counts unavailable");
         }
         if (partial && files.Length > 0)
         {
@@ -116,7 +118,8 @@ public sealed partial class NativeAssistantPage
         ChangesSummaryButton.IsEnabled = true;
         ChangesSummaryButton.Visibility = Visibility.Visible;
         AutomationProperties.SetName(ChangesSummaryButton, description);
-        ToolTipService.SetToolTip(ChangesSummaryButton, description + "\nÄnderungen des aktuellen AI-Laufs" + (notice.Length > 0 ? "\n" + notice : ""));
+        ToolTipService.SetToolTip(ChangesSummaryButton, description + "\n" +
+            NativeText.Select("Änderungen des aktuellen AI-Laufs", "Changes from the current AI run") + (notice.Length > 0 ? "\n" + notice : ""));
 
         static bool ReadCount(JsonElement file, string property, out long count)
         {

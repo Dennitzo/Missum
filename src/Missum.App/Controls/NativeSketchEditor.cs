@@ -39,8 +39,8 @@ public sealed class NativeSketchEditor : IDisposable
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_canvas,
             "Skizzenfläche: mit Maus, Stift oder Finger zeichnen");
 
-        _undoButton = new Button { Content = "Rückgängig", IsEnabled = false };
-        _clearButton = new Button { Content = "Leeren", IsEnabled = false };
+        _undoButton = new Button { Content = NativeText.Get("Rückgängig"), IsEnabled = false };
+        _clearButton = new Button { Content = NativeText.Get("Leeren"), IsEnabled = false };
         var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         toolbar.Children.Add(_undoButton);
         toolbar.Children.Add(_clearButton);
@@ -54,7 +54,7 @@ public sealed class NativeSketchEditor : IDisposable
         var content = new StackPanel { Spacing = 12 };
         content.Children.Add(new TextBlock
         {
-            Text = "Zeichne mit Maus, Stift oder Finger. Die Skizze wird erst nach „An Chat anhängen“ gespeichert.",
+            Text = NativeText.Get("Zeichne mit Maus, Stift oder Finger. Die Skizze wird erst nach „An Chat anhängen“ gespeichert."),
             TextWrapping = TextWrapping.Wrap,
         });
         content.Children.Add(toolbar);

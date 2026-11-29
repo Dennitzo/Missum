@@ -43,7 +43,7 @@ public sealed record ComputerAfter(string ForegroundTitle, string ForegroundProc
 
 internal sealed record ComputerFrame(ComputerObservation Public, byte[] PhysicalPixels,
     ComputerWindow? Foreground, nint FocusHandle, ComputerElement? FocusedElement, DateTimeOffset CapturedAt,
-    WebViewFrameState? WebView = null, IReadOnlyList<ComputerUiTarget>? Targets = null, ComputerWindow? Subject = null);
+    IReadOnlyList<ComputerUiTarget>? Targets = null, ComputerWindow? Subject = null);
 
 internal interface IComputerDesktopPlatform
 {
@@ -79,13 +79,11 @@ public sealed class ComputerDesktopBroker : IDisposable
         public ComputerFrame? Frame { get; set; }
         public IComputerForegroundMonitor Monitor { get; } = monitor;
         public long FrameRevision { get; set; }
-        public WebViewComputerPlatform? WebPlatform { get; set; }
     }
 
     private readonly IComputerActionApproval _approval;
     private readonly IComputerDesktopPlatform _desktop;
     private readonly Func<IComputerForegroundMonitor> _monitorFactory;
-    private readonly Func<WebViewComputerPlatform?> _webViewFactory;
     private readonly ConcurrentDictionary<(Guid, string), Session> _sessions = new();
     private readonly HashSet<(Guid, string)> _endedRuns = [];
     private readonly object _lifecycle = new();
@@ -96,13 +94,11 @@ public sealed class ComputerDesktopBroker : IDisposable
         : this(approval, new WindowsComputerDesktopPlatform(screenshots), static () => new WindowsComputerForegroundMonitor()) { }
 
     internal ComputerDesktopBroker(IComputerActionApproval approval, IComputerDesktopPlatform desktop,
-        Func<IComputerForegroundMonitor>? monitorFactory = null, Func<WebViewComputerPlatform?>? webViewFactory = null)
+        Func<IComputerForegroundMonitor>? monitorFactory = null)
     {
         _approval = approval;
         _desktop = desktop;
         _monitorFactory = monitorFactory ?? (static () => new NoComputerForegroundMonitor());
-        _webViewFactory = webViewFactory ?? (static () => Webdesign.WebdesignPreviewRegistry.Current is { } surface
-            ? new WebViewComputerPlatform(surface) : null);
     }
 
     public void Begin(Guid sessionId, string runId)
@@ -123,7 +119,7 @@ public sealed class ComputerDesktopBroker : IDisposable
 
     public async Task<ComputerObservation> ObserveAsync(Guid sessionId, string runId, string scope, CancellationToken cancellationToken = default)
     {
-        if (scope is not ("desktop" or "window" or "webview")) throw new ArgumentException("Beobachtungsbereich muss desktop, window oder webview sein.", nameof(scope));
+        if (scope is not ("desktop" or "window")) throw new ArgumentException("Beobachtungsbereich muss desktop oder window sein.", nameof(scope));
         var session = GetSession(sessionId, runId);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.Lifetime.Token);
         await _gate.WaitAsync(linked.Token).ConfigureAwait(false);
@@ -137,18 +133,6 @@ public sealed class ComputerDesktopBroker : IDisposable
                     throw new UnauthorizedAccessException("Computer-Use wurde nicht freigegeben.");
                 linked.Token.ThrowIfCancellationRequested();
                 session.Activated = true;
-            }
-            session.WebPlatform = null;
-            if (scope == "webview")
-            {
-                // The website tab lives inside Missum and does not depend on the foreground window.
-                var web = _webViewFactory() ?? throw new InvalidOperationException(
-                    "Der Tab Webseite ist nicht geöffnet. Öffne eine Webdesign-Sitzung mit Projekt in Missum.");
-                var webFrame = await web.CaptureAsync(linked.Token).ConfigureAwait(false);
-                linked.Token.ThrowIfCancellationRequested();
-                session.Frame = webFrame;
-                session.WebPlatform = web;
-                return webFrame.Public;
             }
             var frame = scope == "window" ? await _desktop.CaptureWindowAsync(linked.Token).ConfigureAwait(false)
                 : await _desktop.CaptureAsync(linked.Token).ConfigureAwait(false);
@@ -177,8 +161,6 @@ public sealed class ComputerDesktopBroker : IDisposable
                 throw new InvalidOperationException("Die Beobachtung ist nicht mehr gültig. Beobachte den Desktop erneut.");
             if (DateTimeOffset.UtcNow - frame.CapturedAt > ObservationLifetime)
                 throw new InvalidOperationException("Die Beobachtung ist abgelaufen. Beobachte den Desktop erneut.");
-            if (frame.WebView is not null)
-                return await ExecuteWebViewAsync(session, frame, action, linked.Token).ConfigureAwait(false);
             action = NormalizeCoordinates(action, frame.Public);
             ValidateAction(action, frame.Public, frame.Targets?.Count ?? 0);
             var kind = action.Kind.ToLowerInvariant();
@@ -202,28 +184,6 @@ public sealed class ComputerDesktopBroker : IDisposable
             return new("completed", "Aktion ausgeführt. Prüfe after und beobachte den Desktop erneut, bevor du fortfährst.", null, after);
         }
         finally { session.Monitor.AllowMissum(false); _gate.Release(); }
-    }
-
-    /// <summary>
-    /// An action in the website tab: same coordinate and validity rules as on the desktop, but
-    /// the page itself is the target. Actions run directly, like on the desktop.
-    /// </summary>
-    private static async Task<ComputerActionResult> ExecuteWebViewAsync(Session session, ComputerFrame frame, ComputerAction action,
-        CancellationToken cancellationToken)
-    {
-        var web = session.WebPlatform ?? throw new InvalidOperationException("Die Webseiten-Beobachtung ist nicht mehr gültig. Beobachte erneut.");
-        action = ResolveWebElement(NormalizeCoordinates(action, frame.Public), frame.Public);
-        ValidateAction(action, frame.Public);
-        if (action.Kind.ToLowerInvariant() is "right_click" or "middle_click" or "set_value" or "window" or "launch")
-            throw new ArgumentException("Diese Aktion ist im Tab Webseite nicht verfügbar; nutze click, type, keypress, scroll oder drag.");
-        var kind = action.Kind.ToLowerInvariant();
-        if (kind == "inspect")
-        {
-            var element = await web.InspectAsync(frame, action, cancellationToken).ConfigureAwait(false);
-            return new("completed", "Element der Webseite gelesen. Beobachte erneut, bevor du fortfährst.", element);
-        }
-        await web.ExecuteAsync(frame, action, true, cancellationToken).ConfigureAwait(false);
-        return new("completed", "Aktion in der Webseite ausgeführt. Beobachte erneut, bevor du fortfährst.");
     }
 
     public void End(Guid sessionId, string runId)
@@ -320,18 +280,5 @@ public sealed class ComputerDesktopBroker : IDisposable
             if (vertical == 0 && horizontal == 0 || Math.Abs((long)vertical) > 2400 || Math.Abs((long)horizontal) > 2400)
                 throw new ArgumentException("Ungültiger Scrollwert: scrollY oder scrollX zwischen -2400 und 2400, ungleich 0.");
         }
-    }
-
-    /// <summary>In the website tab an elementIndex selects the n-th listed page element (its center).</summary>
-    internal static ComputerAction ResolveWebElement(ComputerAction action, ComputerObservation frame)
-    {
-        if (action.ElementIndex is not { } index) return action;
-        if (frame.Elements is not { ValueKind: System.Text.Json.JsonValueKind.Array } elements || index < 1 || index > elements.GetArrayLength())
-            throw new ArgumentOutOfRangeException(nameof(action), "elementIndex gehört nicht zur aktuellen Beobachtung.");
-        var element = elements[index - 1];
-        double Read(string name) => element.TryGetProperty(name, out var value) && value.TryGetDouble(out var number) ? number : 0;
-        var x = Math.Clamp(Read("x") + Read("width") / 2, 0, frame.Width - 1);
-        var y = Math.Clamp(Read("y") + Read("height") / 2, 0, frame.Height - 1);
-        return action with { ElementIndex = null, X = x, Y = y, CoordinateSpace = "pixels" };
     }
 }

@@ -50,7 +50,7 @@ public sealed class DeepResearchClientIntegrationTests
             environment.Get<IChatArtifactRepository>(), environment.Get<IMissumAiRunRepository>(),
             environment.Get<IClientToolExecutionRepository>(), environment.Get<IBinaryObjectStore>(), documents,
             new DocumentContextPreparationService(documents), new SessionContextPreparationService(chats),
-            broker, null!, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
+            broker, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
         var coordinator = new AssistantCoordinator(chats, documents,
             environment.Get<IContextAssembler>(), environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
             environment.Get<IConversationSnapshotRepository>(), service, settings, recent);
@@ -122,7 +122,7 @@ public sealed class DeepResearchClientIntegrationTests
             environment.Get<IChatArtifactRepository>(), environment.Get<IMissumAiRunRepository>(),
             environment.Get<IClientToolExecutionRepository>(), environment.Get<IBinaryObjectStore>(), documents,
             new DocumentContextPreparationService(documents), new SessionContextPreparationService(chats),
-            broker, null!, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
+            broker, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
         var coordinator = new AssistantCoordinator(chats, documents,
             environment.Get<IContextAssembler>(), environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
             environment.Get<IConversationSnapshotRepository>(), service, settings, recent);

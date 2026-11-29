@@ -101,6 +101,9 @@ if (-not [string]::Equals([IO.Path]::GetDirectoryName($smokeRoot), $smokeBase, [
 if (Test-Path -LiteralPath $smokeRoot) { throw "Smoke directory already exists: $smokeRoot" }
 New-Item -ItemType Directory -Path $smokeRoot | Out-Null
 $smokeData = Join-Path $smokeRoot 'Data'
+$null = New-Item -ItemType Directory -Path $smokeData
+# The existing native fixture assertions reference the German controls.
+'{"language":"de-DE"}' | Set-Content -LiteralPath (Join-Path $smokeData 'settings.json') -Encoding utf8
 $smokeInstance = [Guid]::NewGuid().ToString('N')
 # Keep the smoke isolated from the user's database and model runtime.
 $smokeEnvironment = @{

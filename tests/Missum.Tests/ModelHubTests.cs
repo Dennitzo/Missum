@@ -70,6 +70,56 @@ public sealed class ModelHubTests
     }
 
     [Fact]
+    public void ModelVariantsWithTheSameQuantizationGetOneDistinctEntryEach()
+    {
+        // The real unsloth/LTX-2.5-GGUF layout: the dev model at the root, the distilled one in a
+        // folder, the same eleven quantizations for both (equal sizes, different SHA-256), plus
+        // safetensors side files (transformer, VAE, text encoder) that are no GGUF quantization.
+        string[] quants = ["BF16", "Q2_K", "Q3_K_M", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_XL", "UD-Q5_K_XL"];
+        var files = new List<HubFile>
+        {
+            new("README.md", 33_795, null),
+            new("diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors", 42_018_190_584, "s1"),
+            new("text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors", 26_263_858_182, "s2"),
+            new("vae/ltx-2.5-video-vae-conv-bf16.safetensors", 1_452_269_922, "s3"),
+        };
+        for (var index = 0; index < quants.Length; index++)
+        {
+            files.Add(new HubFile($"ltx-2.5-22b-dev-{quants[index]}.gguf", (index + 1) * Gb, "dev" + quants[index]));
+            files.Add(new HubFile($"distilled/ltx-2.5-22b-distilled-{quants[index]}.gguf", (index + 1) * Gb, "distilled" + quants[index]));
+        }
+
+        var groups = ModelHubQuantizations.Group(files);
+
+        // Download jobs and status rows are keyed by the label, so no two entries may share one.
+        Assert.Equal(groups.Count, groups.Select(g => g.Label).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(quants.Length * 2, groups.Count);
+        var q4 = groups.Where(g => g.Label.StartsWith("Q4_K_M", StringComparison.Ordinal)).ToList();
+        Assert.Equal(["Q4_K_M · dev", "Q4_K_M · distilled"], q4.Select(g => g.Label));
+        Assert.Equal(["ltx-2.5-22b-dev-Q4_K_M.gguf", "distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf"], q4.Select(g => g.Primary.Path));
+        // UD-Q4_K_XL must not be mistaken for Q4_K_M's sibling or lose its UD prefix.
+        Assert.Contains(groups, g => g.Label == "UD-Q4_K_XL · distilled");
+    }
+
+    [Fact]
+    public void ByteIdenticalCopiesOfOneQuantizationAreListedOnce()
+    {
+        // The same file mirrored into a folder (same SHA-256 and size), and a differently cased label:
+        // one quantization, kept at the shallowest path.
+        var files = new[]
+        {
+            new HubFile("Q4_K_M/model-q4_k_m.gguf", 5 * Gb, "abc"),
+            new HubFile("model-Q4_K_M.gguf", 5 * Gb, "ABC"),
+            new HubFile("model-Q8_0.gguf", 9 * Gb, "def"),
+        };
+
+        var groups = ModelHubQuantizations.Group(files);
+
+        Assert.Equal(["Q4_K_M", "Q8_0"], groups.Select(g => g.Label));
+        Assert.Equal("model-Q4_K_M.gguf", groups[0].Primary.Path);
+    }
+
+    [Fact]
     public void CatalogIdMatchesTheNativeRuntime()
     {
         // Known id of the model already on this PC: coding/Qwen3.8-Flash-Next-UD-Q2_K_XL~8838fac19bdc.

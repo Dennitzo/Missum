@@ -159,15 +159,13 @@ public static class BuiltInExtensionIds
     public const string Speech = "builtin.speech";
     public const string Documents = "builtin.documents";
     public const string Workspace = "builtin.workspace";
-    public const string Audiobook = "builtin.audiobook";
     public const string Math = "builtin.math";
     public const string Computer = "builtin.computer";
     public const string Browser = "builtin.browser";
-    public const string Webdesign = "builtin.webdesign";
 
     public static IReadOnlyList<string> All { get; } =
     [
-        Coding, Web, Media, Image, Speech, Documents, Workspace, Audiobook, Math, Computer, Browser, Webdesign,
+        Coding, Web, Media, Image, Speech, Documents, Workspace, Math, Computer, Browser,
     ];
 }
 
@@ -181,21 +179,11 @@ public static class BuiltInActionIds
     public const string VideoAnalysis = BuiltInExtensionIds.Media + "/video-analysis";
     public const string CreateDocument = BuiltInExtensionIds.Documents + "/create";
     public const string GenerateImage = BuiltInExtensionIds.Image + "/generate";
-    public const string CreateAudiobook = BuiltInExtensionIds.Audiobook + "/create";
     public const string ExportChatPdf = BuiltInExtensionIds.Documents + "/export-chat-pdf";
-    public const string Translate = BuiltInExtensionIds.Speech + "/translate";
-    public const string ReadAloud = BuiltInExtensionIds.Speech + "/read-aloud";
-    public const string LiveCaptions = BuiltInExtensionIds.Speech + "/live-captions";
     public const string PlanMode = BuiltInExtensionIds.Coding + "/plan-mode";
     public const string Lean = BuiltInExtensionIds.Math + "/lean";
     public const string ComputerUse = BuiltInExtensionIds.Computer + "/use";
     public const string BrowserUse = BuiltInExtensionIds.Browser + "/use";
-    /// <summary>
-    /// Codex tool "Webdesign": the live "Webseite" tab with local hosting. It is a per-session switch
-    /// stored next to the selected tool (chat_sessions.webdesign_enabled), so Plan mode, Browser-Use or
-    /// Computersteuerung can be selected while it stays on.
-    /// </summary>
-    public const string Webdesign = BuiltInExtensionIds.Webdesign + "/website";
     public const string SelfImprovement = "builtin.self-improvement/build";
 }
 

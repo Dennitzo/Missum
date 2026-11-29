@@ -12,7 +12,6 @@ public static class PromptActionExtensionIds
 {
     public const string Transcribe = BuiltInExtensionIds.Speech + "/transcribe";
     public const string VoiceInput = BuiltInExtensionIds.Speech + "/voice-input";
-    public const string LiveTranslation = BuiltInExtensionIds.Speech + "/live-translation";
     public const string CodingRun = BuiltInExtensionIds.Coding + "/run";
 
     /// <summary>
@@ -28,17 +27,12 @@ public static class PromptActionExtensionIds
     public static string FromPromptAction(PromptTriggerAction action) => action switch
     {
         PromptTriggerAction.ImageGeneration => BuiltInActionIds.GenerateImage,
-        PromptTriggerAction.Translation => BuiltInActionIds.Translate,
-        PromptTriggerAction.TextToSpeech => BuiltInActionIds.ReadAloud,
         PromptTriggerAction.Transcription => Transcribe,
         PromptTriggerAction.AudioAnalysis => BuiltInActionIds.AudioAnalysis,
         PromptTriggerAction.VideoAnalysis => BuiltInActionIds.VideoAnalysis,
         PromptTriggerAction.ImageAnalysis => BuiltInActionIds.ImageAnalysis,
         PromptTriggerAction.WebSearch => BuiltInActionIds.WebSearch,
         PromptTriggerAction.VoiceInput => VoiceInput,
-        PromptTriggerAction.LiveCaptions => BuiltInActionIds.LiveCaptions,
-        PromptTriggerAction.LiveTranslation => LiveTranslation,
-        PromptTriggerAction.Audiobook => BuiltInActionIds.CreateAudiobook,
         PromptTriggerAction.Coding => CodingRun,
         PromptTriggerAction.DocumentCreate => BuiltInActionIds.CreateDocument,
         PromptTriggerAction.PlanMode => BuiltInActionIds.PlanMode,
@@ -51,17 +45,12 @@ public static class PromptActionExtensionIds
         action = extensionActionId switch
         {
             BuiltInActionIds.GenerateImage => PromptTriggerAction.ImageGeneration,
-            BuiltInActionIds.Translate => PromptTriggerAction.Translation,
-            BuiltInActionIds.ReadAloud => PromptTriggerAction.TextToSpeech,
             Transcribe => PromptTriggerAction.Transcription,
             BuiltInActionIds.AudioAnalysis => PromptTriggerAction.AudioAnalysis,
             BuiltInActionIds.VideoAnalysis => PromptTriggerAction.VideoAnalysis,
             BuiltInActionIds.ImageAnalysis => PromptTriggerAction.ImageAnalysis,
             BuiltInActionIds.WebSearch => PromptTriggerAction.WebSearch,
             VoiceInput => PromptTriggerAction.VoiceInput,
-            BuiltInActionIds.LiveCaptions => PromptTriggerAction.LiveCaptions,
-            LiveTranslation => PromptTriggerAction.LiveTranslation,
-            BuiltInActionIds.CreateAudiobook => PromptTriggerAction.Audiobook,
             CodingRun => PromptTriggerAction.Coding,
             BuiltInActionIds.CreateDocument => PromptTriggerAction.DocumentCreate,
             BuiltInActionIds.PlanMode => PromptTriggerAction.PlanMode,
@@ -69,17 +58,12 @@ public static class PromptActionExtensionIds
             _ => default,
         };
         return extensionActionId is BuiltInActionIds.GenerateImage
-            or BuiltInActionIds.Translate
-            or BuiltInActionIds.ReadAloud
             or Transcribe
             or BuiltInActionIds.AudioAnalysis
             or BuiltInActionIds.VideoAnalysis
             or BuiltInActionIds.ImageAnalysis
             or BuiltInActionIds.WebSearch
             or VoiceInput
-            or BuiltInActionIds.LiveCaptions
-            or LiveTranslation
-            or BuiltInActionIds.CreateAudiobook
             or CodingRun
             or BuiltInActionIds.CreateDocument
             or BuiltInActionIds.PlanMode

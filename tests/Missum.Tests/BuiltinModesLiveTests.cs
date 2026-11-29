@@ -58,7 +58,7 @@ public sealed class BuiltinModesLiveTests(ITestOutputHelper output)
         using var service = new MissumAiAssistantService(connection, chats, environment.Get<IAssistantAttachmentRepository>(),
             artifacts, environment.Get<IMissumAiRunRepository>(), environment.Get<IClientToolExecutionRepository>(), blobs,
             documents, new DocumentContextPreparationService(documents), new SessionContextPreparationService(chats), broker,
-            null!, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance, extensionActions: catalog);
+            microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance, extensionActions: catalog);
         var coordinator = new AssistantCoordinator(chats, documents,
             environment.Get<IContextAssembler>(), environment.Get<IAssistantAttachmentRepository>(),
             artifacts, environment.Get<IConversationSnapshotRepository>(), service, settings, recent, profile, catalog);
@@ -68,8 +68,8 @@ public sealed class BuiltinModesLiveTests(ITestOutputHelper output)
         {
             await Command("mode.switch", new { chatMode = "general" });
             var general = await SessionId();
-            await Command("action.invoke", new { sessionId = general, actionId = BuiltInActionIds.Translate, enabled = true });
-            await Command("chat.send", new { sessionId = general, extensionActionId = BuiltInActionIds.Translate,
+            // Translation needs no tool: the AI translates when the prompt asks for it.
+            await Command("chat.send", new { sessionId = general,
                 prompt = "Übersetze ausschließlich diesen Satz ins Englische: Der rote Apfel liegt auf dem Tisch." });
             var translation = (await chats.ListMessagesAsync(general, ct)).Last(item => item.Role == ChatRole.Assistant);
             Assert.True(translation.Status == MessageStatus.Completed, translation.Error);

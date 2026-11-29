@@ -12,8 +12,6 @@ public sealed class ComputerActionApprovalServiceTests
         var catalog = ExtensionActionCatalog.CreateWithBuiltIns();
         foreach (var mode in new[] { ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.ClaudeMeetings })
             Assert.Contains(catalog.GetActions(mode), action => action.ActionId == BuiltInActionIds.ComputerUse);
-        // The former Webdesign mode is the Codex tool Webdesign; its legacy mode offers nothing.
-        Assert.Empty(catalog.GetActions(ExtensionChatMode.Webdesign));
         // ChatGPT never controls the computer.
         Assert.DoesNotContain(catalog.GetActions(ExtensionChatMode.General), action => action.ActionId == BuiltInActionIds.ComputerUse);
         Assert.True(catalog.TryGetTools(BuiltInActionIds.ComputerUse, out var tools));

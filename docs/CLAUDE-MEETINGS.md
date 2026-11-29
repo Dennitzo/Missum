@@ -120,9 +120,9 @@ Meeting, Gespräch, Chat, Notizen und Whiteboard teilen sich einen Kontext. Jede
 - Hat Missum Änderungen spürbar übertragen, sagt es das höchstens alle 2 Minuten mit einem Satz im Chat. Die Kamera-Kachel zeigt z. B. „Übernehme Whiteboard in die anderen Bereiche …“.
 - Eigene Änderungen von Missum lösen keinen neuen Durchgang aus; scheitert ein Durchgang, gehen die Änderungen in den nächsten über.
 
-## Werkzeug-Overlays, Titel und Autoren (Stand Webdesign-Runde)
+## Werkzeug-Overlays, Titel und Autoren
 
-- Notes und Whiteboard tragen ihre Werkzeuge in einem schwebenden, halbtransparenten Overlay wie im Webdesign-Tab
+- Notes und Whiteboard tragen ihre Werkzeuge in einem schwebenden, halbtransparenten Overlay
   (`Controls/FloatingToolbar.cs`): verschiebbar am Griff, einklappbar. Die Kopfzeilen zeigen nur noch den Titel.
 - Notes: „Zusammenfassen“ sitzt kompakt im Overlay. Vor jedem Block steht ein Balken in der Farbe seines Autors
   (Missum in seiner eigenen, mehrere Autoren als Segmente); eine Autorenspalte gibt es nicht. Beim Überfahren nennt

@@ -67,7 +67,7 @@ public sealed partial class NativeAssistantPage
                 content.Children.Add(new TextBlock { Text = state.SelectedProjectId is null
                     ? "Öffne ein Projekt und beginne im Chat." : "Noch keine Publikation vorhanden.", FontSize = 20,
                     TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
-                content.Children.Add(new TextBlock { Text = "Die Publikation wird direkt im Projekt bearbeitet. Hier erscheint ihre aktuelle PDF-Ansicht.",
+                content.Children.Add(new TextBlock { Text = NativeText.Get("Die Publikation wird direkt im Projekt bearbeitet. Hier erscheint ihre aktuelle PDF-Ansicht."),
                     FontSize = 14, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
                 body = new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                     VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -209,7 +209,7 @@ public sealed partial class NativeAssistantPage
         content.Children.Add(_scienceBusyDetail);
         _scienceBusy = new Grid { Visibility = Visibility.Collapsed };
         _scienceBusy.Children.Add(content);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_scienceBusy, "Publikation wird vorbereitet");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_scienceBusy, NativeText.Get("Publikation wird vorbereitet"));
         Grid.SetRow(_scienceBusy, 1);
         return _scienceBusy;
     }

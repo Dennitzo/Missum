@@ -339,7 +339,7 @@ public sealed class CodingChangesIntegrationTests
         await settings.UpdateAsync(current => current with { ActiveSessionId = session.Id });
         Assert.Equal(Path.GetFullPath(environment.Directory), settings.DataDirectory);
         using var service = new MissumAiAssistantService(null!, chats, null!, null!, runs, null!, null!, null!, null!, null!,
-            null!, null!, null!, settings, null!, NullLogger<MissumAiAssistantService>.Instance);
+            null!, null!, settings, null!, NullLogger<MissumAiAssistantService>.Instance);
         var activity = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);
         var coordinator = new AssistantCoordinator(chats, environment.Get<IDocumentIngestor>(),
             environment.Get<IContextAssembler>(), environment.Get<IAssistantAttachmentRepository>(),

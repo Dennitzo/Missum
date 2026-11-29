@@ -107,7 +107,7 @@ public sealed class ClientRestartRequestTests
             provider.GetRequiredService<IAssistantAttachmentRepository>(), provider.GetRequiredService<IChatArtifactRepository>(),
             provider.GetRequiredService<IMissumAiRunRepository>(), provider.GetRequiredService<IClientToolExecutionRepository>(),
             provider.GetRequiredService<IBinaryObjectStore>(), documents, new DocumentContextPreparationService(documents),
-            new SessionContextPreparationService(chats), broker, null!, null!, settings, recent,
+            new SessionContextPreparationService(chats), broker, null!, settings, recent,
             NullLogger<MissumAiAssistantService>.Instance);
         // The same history maintenance executed by App.OnLaunched must leave
         // completed/stopped turns intact, including their timestamps and receipts.

@@ -108,9 +108,9 @@ public sealed class AssistantSettingsServiceTests
         settings.Changed += (_, _) => changes++;
 
         await Assert.ThrowsAsync<IOException>(() => settings.UpdatePreferencesAsync(
-            current => current with { Language = "en-US" }, 0));
+            current => current with { Language = "de-DE" }, 0));
 
-        Assert.Equal("de-DE", settings.Current.Language);
+        Assert.Equal("en-US", settings.Current.Language);
         Assert.Equal(0, settings.Current.PreferencesRevision);
         Assert.Equal(0, changes);
     }
@@ -157,20 +157,20 @@ public sealed class AssistantSettingsServiceTests
         await settings.InitializeAsync();
         using var connection = Connection(settings);
         using var service = Service(environment, settings, connection);
-        await service.UpdatePreferencesAsync(new() { Language = "en-US" }, 0);
+        await service.UpdatePreferencesAsync(new() { Language = "de-DE" }, 0);
         // Navigation changes do not invalidate a preferences editor.
         await settings.UpdateAsync(current => current with { NavigationPaneWidth = 350 });
         Assert.Equal(1, settings.Current.PreferencesRevision);
         var events = new List<(string Type, JsonElement Payload)>();
 
         await service.HandleAsync(Envelope("settings.update", new { expectedRevision = 0,
-            values = new { language = "de-DE" } }), Capture(events));
+            values = new { language = "en-US" } }), Capture(events));
 
         var result = Assert.Single(events);
         Assert.Equal("settings.conflict", result.Type);
-        Assert.Equal("en-US", settings.Current.Language);
+        Assert.Equal("de-DE", settings.Current.Language);
         Assert.Equal(1, result.Payload.GetProperty("snapshot").GetProperty("revision").GetInt64());
-        Assert.Equal("en-US", result.Payload.GetProperty("snapshot").GetProperty("values").GetProperty("language").GetString());
+        Assert.Equal("de-DE", result.Payload.GetProperty("snapshot").GetProperty("values").GetProperty("language").GetString());
     }
 
     [Fact]
@@ -185,12 +185,12 @@ public sealed class AssistantSettingsServiceTests
             environment.Get<IBackupService>(), new ShellViewModel(), new ModelCapabilityRegistry(), service);
         viewModel.Initialize();
         viewModel.AccentColor = "#A970FF";
-        await service.UpdatePreferencesAsync(new() { Language = "en-US" }, 0);
+        await service.UpdatePreferencesAsync(new() { Language = "de-DE" }, 0);
 
         await Assert.ThrowsAsync<AssistantSettingsConflictException>(() => viewModel.SavePreferencesAsync());
 
         Assert.Equal("#A970FF", viewModel.AccentColor);
-        Assert.Equal("en-US", settings.Current.Language);
+        Assert.Equal("de-DE", settings.Current.Language);
         Assert.Equal(AppSettings.DefaultAccentColor, settings.Current.AccentColor);
     }
 
@@ -304,13 +304,13 @@ public sealed class AssistantSettingsServiceTests
         Assert.False(snapshot.TryGetProperty("triggers", out _));
         Assert.False(snapshot.TryGetProperty("triggerActions", out _));
         await service.HandleAsync(Envelope("settings.update", new {
-            expectedRevision = 0, values = new { language = "en-US" },
+            expectedRevision = 0, values = new { language = "de-DE" },
             deletedTriggers = new[] { new { id = existing.Id, revision = existing.Revision } },
         }), Capture(events));
 
         Assert.Equal("settings.error", Assert.Single(events).Type);
         Assert.NotNull(await repository.GetAsync(existing.Id));
-        Assert.Equal("de-DE", settings.Current.Language);
+        Assert.Equal("en-US", settings.Current.Language);
     }
 
     [Fact]

@@ -48,7 +48,7 @@ internal sealed class NativeArtifactImagePreview : Grid
         _aspectRatio = 0;
         Height = 144;
         Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        _status.Text = "Bildvorschau wird geladen …";
+        _status.Text = NativeText.Get("Bildvorschau wird geladen …");
         _status.Visibility = Visibility.Visible;
     }
 

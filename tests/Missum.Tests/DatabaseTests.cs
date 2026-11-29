@@ -48,7 +48,7 @@ public sealed class DatabaseTests
             ChatRole.User,
             "Dieser Inhalt muss die Migration überstehen.",
             MessageStatus.Completed);
-        await chats.SetPersistentExtensionActionIdAsync(audiobook.Id, BuiltInActionIds.CreateAudiobook);
+        await chats.SetPersistentExtensionActionIdAsync(audiobook.Id, BuiltInActionIds.PlanMode);
 
         await using (var connection = new SqliteConnection($"Data Source={environment.Get<IMissumDatabase>().DatabasePath}"))
         {
@@ -99,7 +99,8 @@ public sealed class DatabaseTests
         Assert.Equal(workspace, migratedCoding.CodingWorkspacePath);
         Assert.Equal("Ungesendeter Coding-Entwurf", migratedCoding.Draft);
         Assert.Equal(message.Content, (await repository.GetMessageAsync(message.Id))?.Content);
-        Assert.Equal(BuiltInActionIds.CreateAudiobook, (await repository.GetSessionAsync(audiobook.Id))?.PersistentExtensionActionId);
+        // Migration 44 writes the historical action id; migration 64 (already applied here) later clears it.
+        Assert.Equal("builtin.audiobook/create", (await repository.GetSessionAsync(audiobook.Id))?.PersistentExtensionActionId);
         Assert.Equal(ChatMode.General, (await repository.GetSessionAsync(audiobook.Id))?.ChatMode);
         Assert.Equal(ChatMode.General, (await repository.GetSessionAsync(general.Id))?.ChatMode);
         Assert.Equal(3, (await repository.ListSessionsAsync()).Count);

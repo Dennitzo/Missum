@@ -96,7 +96,7 @@ public sealed partial class MemoryPage : Page
             SuggestionsPanel.Children.Add(Group(title, scope.Select(suggestion => Item(suggestion.Entry.Content, Meta(suggestion.Entry, withKind: true)))));
         }
         if (SuggestionsPanel.Children.Count == 0)
-            SuggestionsPanel.Children.Add(Empty("Keine offenen Vorschläge."));
+            SuggestionsPanel.Children.Add(Empty(NativeText.Get("Keine offenen Vorschläge.")));
     }
 
     private void OnBack(object sender, RoutedEventArgs e)

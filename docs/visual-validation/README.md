@@ -1,111 +1,94 @@
-# Visueller Abgleich – Missum / ChatGPT
+# Visual comparison of Missum and ChatGPT
 
-[Aktuelle portable Missum-Oberfläche](missum-final.jpg)
+[Current portable Missum interface](missum-final.jpg)
 
-Die Aufnahmen der laufenden Windows-Anwendungen sind unverändert. Die Referenz
-stammt sowohl aus den bereitgestellten Bildern als auch aus direkten Aufnahmen der
-ChatGPT-Anwendung. Inhalte und Sitzungen unterscheiden sich; ein globaler Pixel-Diff
-wäre deshalb keine sinnvolle Messung der Oberflächenübereinstimmung.
+The screenshots of the running Windows applications are unedited. The reference
+includes both the supplied images and direct captures of the ChatGPT app. The
+content and sessions differ, so a whole-image pixel diff would be a poor measure
+of layout similarity.
 
-## Etappen
+## Stages
 
-| Etappe | Aufnahme | Befund / Korrektur |
+| Stage | Screenshot | Finding or correction |
 | --- | --- | --- |
-| Referenz | [Nutzervorlage](reference.png), [laufende ChatGPT-App](reference-live.jpg) | Dunkle native Fensterfläche, schmale Hauptnavigation, Chat-Seitenleiste, zentrale 736-Pixel-Spalte, Ausgaben rechts. |
-| 1 | [Erster nativer Aufbau](missum-stage-1.jpg), [echte Chat-Antwort](missum-stage-1-chat.jpg) | WinUI-Renderer und echter Modellaufruf. Zentrierung und horizontales Clipping anschließend korrigiert. |
-| 2 | [Zentrierte Oberfläche](missum-stage-2.jpg), [Werkzeuglauf](missum-stage-2-tools.jpg) | Echter Lese-/Schreibauftrag. Werkzeugnamen und große Standard-Expander wichen noch ab. |
-| 3 | [Reasoning](missum-stage-3-reasoning.jpg), [Werkzeugliste](missum-stage-3-tools.jpg) | Funktionierende Auswahl; schmales Standardmenü und dünner Standard-Slider entsprachen noch nicht den Detailvorlagen. |
-| 4 | [Neue ChatGPT-Aufnahme](reference-stage-4.jpg), [Modusmenü](missum-stage-4-mode.jpg), [Reasoning-Regler](missum-stage-4-reasoning.jpg), [Plus-Menü](missum-stage-4-tools.jpg) | Gleiche Grundgeometrie, blauer Reasoning-Regler und detaillierte Menüzeilen. Sichtbare Standardrahmen und WinUI-Breitenbegrenzung wurden im nächsten Schritt entfernt. |
-| Streaming | [Modell laden](missum-stage-4-stream-a.jpg), [Token-Fortschritt](missum-stage-4-stream-b.jpg), [Antwort](missum-stage-4-stream-c.jpg) | Gleiche Position der Statuszeile und des Composers. Der noch sichtbare Spinner nach „Fertig“ führte zur Korrektur der verspäteten Status-Snapshots. |
-| 5 | [Neue ChatGPT-Aufnahme](reference-stage-5.jpg), [breites Plus-Menü](missum-stage-5-tools.jpg), [Skizze](missum-stage-5-sketch.jpg), [Git-Diff](missum-stage-5-diff.jpg), [Antwortabschluss](missum-stage-5-completed.jpg) | Plus-Menü in voller Composer-Breite, native PNG-Skizze exportiert und angehängt, echte Dateiänderung farbig. Neuer echter Antwortlauf endet ohne weiterlaufenden Spinner. |
-| 6 | [Aktuelle ChatGPT-App](reference-stage-6.jpg), [Kontext-Tooltip](missum-stage-6-tooltip.jpg), [äußerer Scrollbalken](missum-stage-6-scrollbar.jpg), [Änderungsanzeige](missum-stage-6-changes.jpg), [Tabs](missum-stage-6-tabs.jpg), [Modus](missum-stage-6-mode.jpg), [Reasoning](missum-stage-6-reasoning.jpg) | Umlaufender Rahmen, offene Ausgaben, Tooltip, Mikrofonabstand, transparente Eingabe, Projektchats und echte Tabs. Live-Schreibauftrag lieferte „1 Datei geändert +1 −1“. Tabwechsel stellte Diff und Zusammenfassung wieder her; Tab-Schließen ließ den Chat in der Seitenleiste erhalten. |
+| Reference | [User-supplied reference](reference.png), [Live ChatGPT app](reference-live.jpg) | Dark native window surface, narrow main navigation, chat sidebar, a central 736-pixel column, and outputs on the right. |
+| 1 | [Initial native layout](missum-stage-1.jpg), [Live chat response](missum-stage-1-chat.jpg) | WinUI renderer and a live model request. Centering and horizontal clipping were corrected afterward. |
+| 2 | [Centered interface](missum-stage-2.jpg), [Tool run](missum-stage-2-tools.jpg) | A live read and write task. Tool names and the large default expanders still differed from the reference. |
+| 3 | [Reasoning](missum-stage-3-reasoning.jpg), [Tool list](missum-stage-3-tools.jpg) | Selection worked. The narrow default menu and thin default slider still differed from the detail references. |
+| 4 | [New ChatGPT capture](reference-stage-4.jpg), [Mode menu](missum-stage-4-mode.jpg), [Reasoning slider](missum-stage-4-reasoning.jpg), [Plus menu](missum-stage-4-tools.jpg) | Matching basic geometry, a blue reasoning slider, and detailed menu rows. The next stage removed the visible default borders and WinUI width limit. |
+| Streaming | [Model loading](missum-stage-4-stream-a.jpg), [Token progress](missum-stage-4-stream-b.jpg), [Response](missum-stage-4-stream-c.jpg) | The status line and composer occupied the same positions. A spinner remained after completion, prompting a fix for late status snapshots. |
+| 5 | [New ChatGPT capture](reference-stage-5.jpg), [Wide plus menu](missum-stage-5-tools.jpg), [Sketch](missum-stage-5-sketch.jpg), [Git diff](missum-stage-5-diff.jpg), [Completed response](missum-stage-5-completed.jpg) | The plus menu spanned the composer. Missum exported and attached a native PNG sketch and showed a real file change in color. A new live response finished and cleared the spinner. |
+| 6 | [Current ChatGPT app](reference-stage-6.jpg), [Context tooltip](missum-stage-6-tooltip.jpg), [Outer scrollbar](missum-stage-6-scrollbar.jpg), [Changes display](missum-stage-6-changes.jpg), [Tabs](missum-stage-6-tabs.jpg), [Mode](missum-stage-6-mode.jpg), [Reasoning](missum-stage-6-reasoning.jpg) | A surrounding border, open outputs, a tooltip, microphone spacing, a transparent input, project chats, and working tabs. A live write task reported “1 file changed +1 −1”. Switching tabs restored the diff and summary. Closing the tab kept the chat in the sidebar. |
 
-## Aktuelle Umsetzung (nach Etappe 6 weiterentwickelt)
+## Implementation after stage 6
 
-- Native WinUI-3-Steuerelemente; die aktive Chat-Seite erstellt keine WebView.
-- Hauptnavigation 52 px, Chat-Seitenleiste 288 px, Titelbereich 44 px.
-- Chat in voller verfügbarer Breite; Eingabe zentriert und auf 900 px begrenzt.
-  Eingabefeld Radius 22 px, Ausgaben als darüberliegendes Popup mit Radius 24 px.
-- Header und linke Seitenleiste verwenden dieselbe dunkle Fläche. Eine vertikale
-  1-Pixel-Linie trennt die Seitenleiste vom Assistenten.
-- Der Chat-Scrollbalken liegt außen rechts. Mausrad,
-  Ziehen und Tastatur greifen auf denselben Chat-Scrollzustand zu.
-- Der Assistent hat einen umlaufenden, abgerundeten Rahmen. Ausgaben sind beim
-  Start geöffnet; Modellwahl und Mikrofon haben einen zusätzlichen Abstand.
-- Sitzungstabs ersetzen den einzelnen Titel. Plus erstellt einen Chat; ein Tab
-  lässt sich wechseln oder schließen, ohne den gespeicherten Chat zu löschen.
-- Projektchats stehen eingerückt unter ihrem Ordner, mit aktiver Markierung und
-  Fortschrittskreis. Leere Projekte zeigen „Keine Chats“.
-- Der Kontextkreis zeigt verwendete/maximale Tokens im Tooltip und kennzeichnet
-  Schätzungen. Das Textfeld bleibt bei Hover und Fokus transparent.
-- Über dem Eingabefeld stehen Werkzeug-, Ziel- und Änderungs-Chips nebeneinander.
-  Der Änderungen-Chip zeigt Text und Zahlen ohne Symbol; Klick öffnet einen eigenen
-  Tab mit sämtlichen gespeicherten Git-Diffs dieses Laufs.
-- Streaming wird in 80-ms-Schritten zusammengefasst. Nachrichten, Textblöcke,
-  Inline-Knoten und Werkzeugzeilen bleiben erhalten; nur veränderte Inhalte werden
-  aktualisiert. Statushöhe und Kontextkreis bleiben konstant.
-- Git-Diffs haben alte/neue Zeilennummern, grüne Ergänzungen und rote Entfernungen,
-  auswählbaren Text und horizontales Scrollen. Das gilt auch für Diff-Codeblöcke.
+- The active chat page uses native WinUI 3 controls and runs without a WebView.
+- The main navigation is 52 px wide, the chat sidebar is 288 px wide, and the title area is 44 px high.
+- The chat uses the available width. The centered composer is capped at 900 px and has a 22 px corner radius. The outputs popup above it has a 24 px radius.
+- The header and left sidebar use the same dark surface. A 1 px vertical line separates the sidebar from the assistant.
+- The chat scrollbar sits at the far right. The mouse wheel, scrollbar drag, and keyboard share the same scroll position.
+- A rounded border surrounds the assistant. Outputs open at startup, and there is extra space between the model selector and microphone.
+- Session tabs replace the single title. The plus button starts a new chat, and saved chats remain available when users switch or close tabs.
+- Project chats are indented under their folders and show the active selection and a progress ring. Empty projects display “No chats”.
+- The context ring tooltip shows used and maximum tokens and flags estimates. The input remains transparent on hover and focus.
+- Tool, goal, and changes chips appear side by side above the input. The changes chip displays text and counts without an icon. Clicking it opens a separate tab with all saved Git diffs for the run.
+- Streaming updates are batched every 80 ms. Missum retains messages, text blocks, inline nodes, and tool rows and updates changed content in place. The status row height and context ring remain steady.
+- Git diffs show old and new line numbers, green additions, and red removals. Text selection and horizontal scrolling also work in diff code blocks.
 
-## Funktionsgrenzen der lokalen Implementierung
+## Scope of the local implementation
 
-Die Oberfläche nutzt die lokalen Missum-Dienste und Modelle. Ein ChatGPT-Konto
-oder dort installierte Plugins werden dadurch nicht übernommen. Die vier Einträge
-Documents, PDF, Spreadsheets und Presentations steuern die lokalen Dokumentwerkzeuge.
-DOCX, XLSX und PPTX werden als native Office-Pakete erstellt, gelesen und versioniert.
-Excel-Formeln werden beim Öffnen neu berechnet; ihre Ergebnisse werden hier nicht
-als bereits berechnet dargestellt. Verfügbare externe Missum-Erweiterungen erscheinen
-zusätzlich aus dem echten Aktionskatalog. Die Qualität erzeugter Office-Dateien
-hängt vom gewählten Modell und den verfügbaren lokalen Werkzeugen ab.
+The interface uses local Missum services and models. ChatGPT accounts and plugins
+installed in ChatGPT remain separate. The Documents, PDF, Spreadsheets, and
+Presentations entries control local document tools. Missum creates, reads, and
+versions DOCX, XLSX, and PPTX as native Office packages. Excel recalculates
+formulas when the workbook opens. Missum does not present their results as
+already calculated. Available third-party Missum extensions also appear through
+the action catalog. The quality of generated Office files depends on the
+selected model and available local tools.
 
-„Ziel“ speichert einen Auftrag pro Chat und führt ihn in Folgeprompts mit; es startet
-keinen zeitgesteuerten Hintergrundlauf. „Zeichnen“ öffnet eine native Zeichenfläche
-und hängt die bestätigte PNG-Skizze an. „Projekt anhängen“ fügt Pfad und die erste
-Verzeichnisebene als Projektkontext hinzu, nicht heimlich alle Dateiinhalte.
+“Goal” stores one objective per chat and carries it into follow-up prompts.
+It does not start a scheduled background run. “Draw” opens a native canvas and
+attaches the confirmed PNG sketch. “Attach project” adds the path and the
+top-level directory listing as project context. File contents are excluded.
 
-## Bereits geprüfte Laufzeitpfade
+## Verified runtime paths
 
-- Echter General-Chat mit sichtbarer Antwort und Wiederherstellung nach Neustart.
-- Echter Codex-Auftrag: `sample.txt` gelesen, ausschließlich `result.txt` angelegt,
-  anschließend den gespeicherten Inhalt erneut gelesen und bestätigt.
-- Reasoning über den Slider verändert und nach Schließen wieder angezeigt.
-- Neuer Antwortlauf mit laufender Kontext-/Tokenanzeige und vollständiger Antwort.
-- Portabler Start in einem separaten Datenordner samt Hashprüfung, nativer Sitzung,
-  SQLite und gebündelter Modellunterstützung bestanden. Der erste Prüflauf nutzte
-  fälschlich einen nicht unterstützten Profilnamen; das Skript verwendet nun das
-  unterstützte Stable-Profil mit weiterhin getrennten Testdaten.
-- Separate Missum-Daten unter `%LOCALAPPDATA%\Missum`; das ursprüngliche Vorlagen-Repository blieb unverändert.
+- A live General chat showed a response and restored the chat after restart.
+- A live Codex task read `sample.txt`, created only `result.txt`, then read back and confirmed the saved contents.
+- The reasoning slider was adjusted and its value was shown again after closing the menu.
+- A new response run displayed live context and token progress and produced a complete answer.
+- Portable startup passed with an isolated data directory, hash verification, a
+  native session, SQLite, and bundled model support. The first check used an
+  unsupported profile name. The script now uses the supported Stable profile
+  with separate test data.
+- Missum kept its own data under `%LOCALAPPDATA%\Missum` and preserved the original template repository.
 
-## Historischer Prüfstand bis Etappe 6 (28. September 2026)
+## Historical validation through stage 6 (September 28, 2026)
 
-- Client-Suite: **767 bestanden**, keine Fehler oder übersprungenen Tests.
-- Server-Suite: **719 bestanden**, keine Fehler oder übersprungenen Tests.
-- Echter aktueller Codex-Auftrag änderte ausschließlich `result.txt` im isolierten
-  Testprojekt von „Native WinUI 3 Werkzeugtest erfolgreich“ zu „Native WinUI 3
-  Diff-Prüfung erfolgreich“. Persistierte Git-Quittung: eine Ergänzung, eine Entfernung.
-- Tooltip erschien sichtbar mit verwendetem/maximalem Kontext und Schätz-Hinweis.
-- Ziehen des äußeren Scrollbalkens änderte den Chat-Offset von 1180 auf rund 485,
-  während Ausgaben und Eingabe an ihrer Position blieben.
-- Neuer Tab, Rückwechsel und Tab-Schließen wurden über die native UI ausgeführt.
-- Die vorübergehend reduzierte Reasoning-Stufe wurde auf „Sehr hoch“ zurückgesetzt.
-- Protokolle: `artifacts-client-final.log`, `artifacts-server-tests.log`,
-  `artifacts-publish-final.log`; portable Datei unter `artifacts/portable/win-x64/`.
-- Letzte portable Veröffentlichung samt erneuter Start- und Hashprüfung bestanden;
-  die Anwendung wurde anschließend mit dem normalen Missum-Profil geöffnet.
+- Client suite: **767 passed** with zero failed or skipped tests.
+- Server suite: **719 passed** with zero failed or skipped tests.
+- A live Codex task changed only `result.txt` in the isolated test project. It
+  replaced “Native WinUI 3 Werkzeugtest erfolgreich” with “Native WinUI 3
+  Diff-Prüfung erfolgreich”. The saved Git record showed one addition and one removal.
+- The tooltip displayed used and maximum context values and identified estimates.
+- Dragging the outer scrollbar moved the chat offset from 1180 to about 485 while the outputs and composer stayed in place.
+- Opening a new tab, switching back, and closing a tab were tested through the native UI.
+- The temporarily reduced reasoning level was restored to “Very high”.
+- Logs include `artifacts-client-final.log`, `artifacts-server-tests.log`, and
+  `artifacts-publish-final.log`. The portable build is under `artifacts/portable/win-x64/`.
+- The last portable publish passed a fresh startup and hash check. The application then opened with the normal Missum profile.
 
-Die Screenshots belegen Layoutzustände. Eine garantierte Bildrate oder vollständige
-Funktionsgleichheit mit sämtlichen Cloud-Funktionen von ChatGPT wird daraus nicht
-abgeleitet.
+The screenshots document layout states. They establish neither a guaranteed
+frame rate nor full coverage of ChatGPT cloud features.
 
-## Etappe 7 und aktueller Stand
+## Stage 7 and current status
 
-Die [erneut aufgenommene Referenz](reference-stage-7.jpg) sowie die vom Nutzer
-gelieferten Detailbilder wurden für die weiteren Korrekturen herangezogen. Der
-Dateiänderungs-Tab wurde noch vor der letzten Layoutkorrektur in der laufenden
-Missum-Oberfläche geöffnet. Ein abschließender Screenshot dieser Version fehlt:
-Die Desktop-Steuerung meldet auch nach erneuter Freigabe weiterhin die zuvor
-ausgelöste Escape-Sperre. Maximierung, Hover, das Ausgaben-Popup und die neue
-Forschungsansicht gelten deshalb noch nicht als visuell abgenommen.
+The [updated reference capture](reference-stage-7.jpg) and user-supplied
+detail images guided further corrections. The file changes tab was opened in
+the running Missum interface before the last layout correction. There is no
+final screenshot of that version. Desktop control continued to report the
+previous Escape lockout after access was granted again. Maximization, hover,
+the outputs popup, and the new research view still need visual verification.
 
-Der aktuelle Funktions- und Migrationsstand wird gesondert in
-[MISSUM-VALIDATION-2026-09-28.md](../MISSUM-VALIDATION-2026-09-28.md) dokumentiert.
+The current implementation and migration status is documented separately in
+[MISSUM-VALIDATION-2026-09-28.md](../MISSUM-VALIDATION-2026-09-28.md).

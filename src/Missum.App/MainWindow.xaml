@@ -59,16 +59,16 @@
           FontWeight="SemiBold"
           Text="Missum Labs" />
         <MenuBar x:Name="WorkspaceSubtitle" Grid.Column="1" VerticalAlignment="Center">
-          <MenuBarItem Title="Datei">
-            <MenuFlyoutItem Text="AI Assistent" Click="OnMenuAssistant" />
+          <MenuBarItem Title="{StaticResource UiFile}">
+            <MenuFlyoutItem Text="{StaticResource UiAIAssistant}" Click="OnMenuAssistant" />
             <MenuFlyoutSeparator />
-            <MenuFlyoutItem Text="Einstellungen" Click="OnMenuSettings" />
+            <MenuFlyoutItem Text="{StaticResource UiSettings}" Click="OnMenuSettings" />
             <MenuFlyoutSeparator />
-            <MenuFlyoutItem Text="Beenden" Click="OnMenuClose" />
+            <MenuFlyoutItem Text="{StaticResource UiExit}" Click="OnMenuClose" />
           </MenuBarItem>
-          <MenuBarItem Title="Bearbeiten"><MenuFlyoutItem Text="Nachricht schreiben" Click="OnMenuCompose"/></MenuBarItem>
-          <MenuBarItem Title="Ansicht"><MenuFlyoutItem Text="Seitenleiste umschalten" Click="OnMenuSidebar"/><MenuFlyoutItem Text="Ausgaben und Quellen" Click="OnMenuInspector"/></MenuBarItem>
-          <MenuBarItem Title="Hilfe"><MenuFlyoutItem Text="Über Missum" Click="OnMenuAbout"/></MenuBarItem>
+          <MenuBarItem Title="{StaticResource UiEdit}"><MenuFlyoutItem Text="{StaticResource UiWriteAMessage}" Click="OnMenuCompose"/></MenuBarItem>
+          <MenuBarItem Title="{StaticResource UiView}"><MenuFlyoutItem Text="{StaticResource UiToggleSidebar}" Click="OnMenuSidebar"/><MenuFlyoutItem Text="{StaticResource UiOutputsAndSources}" Click="OnMenuInspector"/></MenuBarItem>
+          <MenuBarItem Title="{StaticResource UiHelp}"><MenuFlyoutItem Text="{StaticResource UiAboutMissum}" Click="OnMenuAbout"/></MenuBarItem>
         </MenuBar>
       </Grid>
 

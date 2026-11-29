@@ -33,14 +33,14 @@ public sealed partial class NativeAssistantPage
             await VerifyLiquidGlassHoverAsync();
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_TOOLMENU") == "1")
+        {
+            await VerifyToolMenuSmokeAsync();
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MODELHUB") == "1")
         {
             await VerifyModelHubSmokeAsync();
-            return 0;
-        }
-        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_WEBDESIGN") == "1")
-        {
-            await VerifyWebdesignSmokeAsync();
             return 0;
         }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MEETINGS") is "live-host" or "live-guest")
@@ -586,7 +586,7 @@ public sealed partial class NativeAssistantPage
                 ("research.code.execute", "code"), ("research.deep", "research"), ("math.formalProof", "lean"),
                 ("math.smt", "code"), ("assistant.reasoning", "research"), ("assistant.progress", "research"),
                 ("document.create", "document"), ("image.generate", "image"), ("speech.synthesize", "speech"),
-                ("audiobook.generate", "audiobook"), ("captions.stream", "captions"), ("extension.custom", "tool") })
+                ("extension.custom", "tool") })
             {
                 var step = new ToolStepView(); preview.Children.Add(step);
                 foreach (var status in new[] { "running", "completed" })
@@ -873,10 +873,7 @@ public sealed partial class NativeAssistantPage
             Composer.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
             SelectedToolChip.SetKeyboardFocusState(false);
             SelectedToolChip.SetTool("Ein sehr langer Werkzeugname für die Platzprüfung", "\uE8A5", Missum.App.Controls.NativeIconPalette.BrushFor("document"));
-            CaptionChip.SetTool("Live-Untertitel", "\uE7F4", Missum.App.Controls.NativeIconPalette.BrushFor("speech"));
             VerifyChipColor(SelectedToolChip, "document");
-            VerifyChipColor(CaptionChip, "speech");
-            CaptionChip.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
             ComposerSurface.Width = 460;
             ComposerSurface.UpdateLayout();
             if (Grid.GetRow(ComposerChipsScroll) != 0 || ComposerChipsScroll.ActualWidth < 250
@@ -902,7 +899,7 @@ public sealed partial class NativeAssistantPage
             _session = originalSession; _running = originalRunning;
             _chatErrors.Remove(_session); ChatStatus = originalStatus;
             ComposerSurface.Width = originalWidth;
-            ClearToolSelection(); CaptionChip.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
+            ClearToolSelection();
         }
         static void VerifyChipColor(Missum.App.Controls.NativeComposerToolChip chip, string key) =>
             VerifyIconBrush(((Grid)((Grid)chip.Content).Children[0]).Children.OfType<FontIcon>().Single().Foreground, key);

@@ -12,7 +12,7 @@ public sealed partial class RunProcessor
         // Missing profile means the established representation. The client opts in
         // only after capability negotiation; an existing checkpoint wins on resume.
         if (request.ContextProfileVersion != ToolContextProfiles.Current
-            || request.ConversationProfile is ConversationProfile.Audiobook or ConversationProfile.ContextPreparation)
+            || request.ConversationProfile is ConversationProfile.ContextPreparation)
             return null;
         return ToolContextProfiles.Current;
     }

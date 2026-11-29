@@ -386,17 +386,31 @@ public sealed partial class AgentToolExecutor
         string runId,
         CancellationToken cancellationToken)
     {
+        // Format and Auflösung shape the generation; Upscale, Filter and sizes beyond the model limit are
+        // carried as artifact metadata and applied by Missum when it saves the image.
+        var settings = ImageSettings.FromArguments(arguments);
+        var (width, height) = settings.GenerationSize(GetInt(arguments, "width", 1024), GetInt(arguments, "height", 1024));
         var request = new ImageGenerationRequest(
             arguments.GetProperty("prompt").GetString()!,
-            GetInt(arguments, "width", 1024),
-            GetInt(arguments, "height", 1024),
+            width,
+            height,
             GetNullableInt(arguments, "seed"),
             GetInt(arguments, "count", 1));
-        var artifacts = await _workers.GenerateImagesAsync(request, runId, cancellationToken).ConfigureAwait(false);
+        var artifacts = (await _workers.GenerateImagesAsync(request, runId, cancellationToken).ConfigureAwait(false))
+            .Select(artifact => settings.IsEmpty ? artifact : artifact with
+            {
+                Metadata = new Dictionary<string, string>(artifact.Metadata ?? new Dictionary<string, string>(), StringComparer.Ordinal)
+                    .Concat(settings.Metadata()).GroupBy(static pair => pair.Key).ToDictionary(static group => group.Key, static group => group.Last().Value, StringComparer.Ordinal),
+            }).ToList();
         return Result(new
         {
             provider = "stable-diffusion.cpp",
             model = "Z-Image-Turbo Q4_K",
+            generated = new { width, height },
+            settings = settings.IsEmpty ? null : settings.Describe(),
+            note = settings.NeedsPostProcessing
+                ? "Missum wendet " + settings.Describe() + " beim Speichern an; die gespeicherte Datei hat diese Einstellungen."
+                : null,
             artifacts,
         }, artifacts);
     }

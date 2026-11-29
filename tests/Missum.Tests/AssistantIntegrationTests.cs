@@ -121,39 +121,12 @@ public sealed class AssistantIntegrationTests
     [Theory]
     [InlineData("webSearch", PromptTriggerAction.WebSearch)]
     [InlineData("imageGeneration", PromptTriggerAction.ImageGeneration)]
-    [InlineData("audiobook", PromptTriggerAction.Audiobook)]
-    [InlineData("textToSpeech", PromptTriggerAction.TextToSpeech)]
     [InlineData("documentCreate", PromptTriggerAction.DocumentCreate)]
     public void ExplicitComposerToolCreatesOneShotTrigger(string tool, PromptTriggerAction expected)
     {
         var match = AssistantCoordinator.CreateToolMatch(tool, "Aufgabe ohne Präfix");
         Assert.Equal(expected, match.Trigger.Action);
         Assert.Equal("Aufgabe ohne Präfix", match.RemainingPrompt);
-    }
-
-    [Fact]
-    public async Task ReadAloudPromptIsClassifiedWithoutBecomingAChatRun()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
-        await settings.InitializeAsync();
-        var coordinator = CreateCoordinator(environment, settings, CreateRecentActivity(settings));
-        var session = await environment.Get<IChatRepository>().CreateSessionAsync("Parallel vorlesen");
-
-        using var speechPayload = JsonDocument.Parse(JsonSerializer.Serialize(new
-        {
-            sessionId = session.Id,
-            prompt = "Vorlesen",
-            toolAction = "textToSpeech",
-        }));
-        using var chatPayload = JsonDocument.Parse(JsonSerializer.Serialize(new
-        {
-            sessionId = session.Id,
-            prompt = "Analysiere den nächsten Fall.",
-        }));
-
-        Assert.True(await coordinator.IsSpeechRequestAsync(speechPayload.RootElement));
-        Assert.False(await coordinator.IsSpeechRequestAsync(chatPayload.RootElement));
     }
 
     [Fact]
@@ -915,60 +888,6 @@ public sealed class AssistantIntegrationTests
     }
 
     [Fact]
-    public void AudiobookContextIncludesInterruptedStoryTextButExcludesEarlierGeneralConversation()
-    {
-        var sessionId = Guid.NewGuid();
-        var now = DateTimeOffset.UtcNow;
-        var generalUser = new ChatMessage(Guid.NewGuid(), sessionId, ChatRole.User, "Allgemeine Frage", MessageStatus.Completed, now, now);
-        var generalAnswer = new ChatMessage(Guid.NewGuid(), sessionId, ChatRole.Assistant, "Allgemeine Antwort", MessageStatus.Completed, now, now);
-        var storyPrompt = new ChatMessage(Guid.NewGuid(), sessionId, ChatRole.User, "Eine Geschichte im Maschinenraum", MessageStatus.Completed, now.AddSeconds(1), now.AddSeconds(1));
-        var firstChapter = new ChatMessage(
-            Guid.NewGuid(), sessionId, ChatRole.Assistant, "Im Maschinenraum begann die Reise.", MessageStatus.Completed,
-            now.AddSeconds(2), now.AddSeconds(2), ContentProfile: MessageContentProfile.Audiobook);
-        var direction = new ChatMessage(Guid.NewGuid(), sessionId, ChatRole.User, "Fortsetzen: Ein Alarm ertönt.", MessageStatus.Completed, now.AddSeconds(3), now.AddSeconds(3));
-        var interrupted = new ChatMessage(
-            Guid.NewGuid(), sessionId, ChatRole.Assistant, "Plötzlich heulte die Sirene", MessageStatus.Interrupted,
-            now.AddSeconds(4), now.AddSeconds(4), ContentProfile: MessageContentProfile.Audiobook);
-
-        var eligible = SessionContextPreparationService.SelectEligibleHistory(
-            [generalUser, generalAnswer, storyPrompt, firstChapter, direction, interrupted],
-            SessionContextProfile.Audiobook);
-
-        Assert.Equal([storyPrompt.Id, firstChapter.Id, direction.Id, interrupted.Id], eligible.Select(static item => item.Id));
-    }
-
-    [Fact]
-    public void AudiobookPromptCreatesOneChapterAndContinuationStartsAtTheLatestScene()
-    {
-        var first = AssistantCoordinator.CreateToolMatch(
-            "audiobook",
-            "Eine Ingenieurin entdeckt unter Berlin einen verlassenen Maschinenraum.");
-        var continuation = AssistantCoordinator.CreateToolMatch(
-            "audiobook",
-            "Fortsetzen: Der Generator springt unerwartet an.");
-
-        var firstPrompt = MissumAiAssistantService.BuildAudiobookPrompt(first, first.OriginalPrompt, hasAudiobookHistory: false);
-        var nextPrompt = MissumAiAssistantService.BuildAudiobookPrompt(continuation, continuation.OriginalPrompt, hasAudiobookHistory: true);
-
-        Assert.Contains("erste Kapitel", firstPrompt, StringComparison.Ordinal);
-        Assert.Contains("# Kapitel eins – Titel", firstPrompt, StringComparison.Ordinal);
-        Assert.Contains("eintausendfünfhundert bis zweitausendfünfhundert Wörter", firstPrompt, StringComparison.Ordinal);
-        Assert.Contains("zwei Prozent", firstPrompt, StringComparison.Ordinal);
-        Assert.Contains("Hauptfigur", firstPrompt, StringComparison.Ordinal);
-        Assert.Contains("langfristigen Leitfaden", firstPrompt, StringComparison.Ordinal);
-        Assert.Contains("zukünftige Handlungsfäden", firstPrompt, StringComparison.Ordinal);
-        Assert.Contains("unmittelbar letzte Szene", nextPrompt, StringComparison.Ordinal);
-        Assert.Contains("langfristigen Serienleitfaden", nextPrompt, StringComparison.Ordinal);
-        Assert.Contains("Perspektive der Hauptfigur", nextPrompt, StringComparison.Ordinal);
-        Assert.Contains("neuer AI-Lauf ist ausdrücklich keine Kapitelgrenze", nextPrompt, StringComparison.Ordinal);
-        Assert.Contains("ohne neue Kapitelüberschrift", nextPrompt, StringComparison.Ordinal);
-        Assert.Contains("tatsächlich ein neues Kapitel beginnt", nextPrompt, StringComparison.Ordinal);
-        Assert.Contains("zwei Prozent", nextPrompt, StringComparison.Ordinal);
-        Assert.Contains("Der Generator springt unerwartet an.", nextPrompt, StringComparison.Ordinal);
-        Assert.DoesNotContain("Fortsetzen:", nextPrompt, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void LegacySpeechToolMessagesAreExcludedFromPersistentSessionContext()
     {
         var sessionId = Guid.NewGuid();
@@ -1041,32 +960,6 @@ public sealed class AssistantIntegrationTests
     private static ChatMessage Message(Guid sessionId, string content) => new(
         Guid.NewGuid(), sessionId, ChatRole.Assistant, content, MessageStatus.Completed,
         DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
-
-    [Theory]
-    [InlineData("Person 1: Die Lüftungsanlage läuft.", null, "**Live-Untertitel**", "Die Lüftungsanlage läuft")]
-    [InlineData("Person 1: Die Lüftungsanlage läuft.\nPerson 2: Ich prüfe den Volumenstrom.", null, "**Live-Untertitel**", "Person 1: Die Lüftungsanlage läuft.\n\nPerson 2: Ich prüfe den Volumenstrom.")]
-    [InlineData("", "Missum AI Server ist nicht erreichbar.", "**Live-Untertitel fehlgeschlagen**", "Missum AI Server ist nicht erreichbar")]
-    [InlineData("", null, "**Live-Untertitel**", "Es wurde kein Sprachinhalt erkannt")]
-    public async Task CompletedCaptionStatesBecomePersistentChatMessages(
-        string transcript,
-        string? error,
-        string expectedTitle,
-        string expectedDetail)
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
-        await settings.InitializeAsync();
-        var coordinator = CreateCoordinator(environment, settings, CreateRecentActivity(settings));
-
-        await coordinator.AddLiveCaptionResultAsync(transcript, error);
-
-        var sessionId = Assert.IsType<Guid>(settings.Current.ActiveSessionId);
-        var message = Assert.Single(await environment.Get<IChatRepository>().ListMessagesAsync(sessionId));
-        Assert.Equal(ChatRole.Assistant, message.Role);
-        Assert.Equal(MessageStatus.Completed, message.Status);
-        Assert.Contains(expectedTitle, message.Content, StringComparison.Ordinal);
-        Assert.Contains(expectedDetail, message.Content, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task BuildingSessionSnapshotUsesMissumAiServerStateOnly()

@@ -42,8 +42,10 @@ public sealed partial class NativeAssistantPage
         var end = active ? DateTimeOffset.UtcNow : DateTimeOffset.TryParse(S(message, "updatedAt"), out var finished) ? finished : start;
         var duration = FormatMessageDuration(MessageActiveDuration(message, end), afterSince: active);
         var text = active
-            ? $"In Bearbeitung seit {duration}"
-            : start.ToLocalTime().ToString("dd.MM.yyyy · HH:mm 'Uhr'", CultureInfo.CurrentCulture) + " · " + duration + " lang gearbeitet";
+            ? NativeText.Format("In Bearbeitung seit {0}", "Working for {0}", duration)
+            : NativeText.Format("{0} · {1} lang gearbeitet", "{0} · {1} of work",
+                start.ToLocalTime().ToString(NativeText.Select("dd.MM.yyyy · HH:mm 'Uhr'", "MMM d, yyyy · h:mm tt"),
+                    NativeText.FormatCulture), duration);
         if (active && (header.Tag is not double displayedTokens || displayedTokens != DisplayContextUsed)) header.Tag = DisplayContextUsed;
         var label = (TextBlock)((StackPanel)header).Children[0];
         if (label.Text != text) label.Text = text;
@@ -408,10 +410,14 @@ public sealed partial class NativeAssistantPage
         internal bool IsActivity => _activity;
         internal string ActivityLabel => _thinkingLabel.Text;
         internal bool HasActivityDisclosure => _toggle.Visibility == Visibility.Visible;
-        private readonly TextBlock _thinkingLabel = new() { Text = NativeChatActivityState.DefaultThinkingLabel, FontSize = 14,
+        private readonly TextBlock _thinkingLabel = new() { Text = NativeText.Get(NativeChatActivityState.DefaultThinkingLabel), FontSize = 14,
             Foreground = ThemeBrush("MissumMutedTextBrush", 160), VerticalAlignment = VerticalAlignment.Center };
         internal void SetThinkingLabel(string label)
         {
+            if (NativeText.IsEnglish && label.StartsWith("Denke nach · ", StringComparison.Ordinal)
+                && label.EndsWith("% verarbeitet", StringComparison.Ordinal))
+                label = "Thinking · " + label["Denke nach · ".Length..^" verarbeitet".Length] + " processed";
+            else label = NativeText.Get(label);
             if (_activity && _thinkingLabel.Text != label) _thinkingLabel.Text = label;
         }
         private readonly StackPanel _activityHeader = new() { Orientation = Orientation.Horizontal, Spacing = 8,
@@ -526,7 +532,7 @@ public sealed partial class NativeAssistantPage
             _detailsDirty = true;
             var tool = S(step, "tool");
             _fileMutation = tool is "coding.write" or "coding.edit" or "coding.undo";
-            _label = tool switch {
+            _label = NativeText.Get(tool switch {
                 "subagent" or "subagent.spawn" => "Subagent", "subagent.wait" => "Subagent-Ergebnis",
                 "coding.read" => "Datei lesen", "coding.write" or "coding.edit" or "coding.undo" => "Datei bearbeiten",
                 "coding.command" => "Befehl ausgeführt", "coding.list" => "Dateien aufgelistet", "coding.search" => "Dateien durchsucht",
@@ -550,13 +556,14 @@ public sealed partial class NativeAssistantPage
                     "cancelled" or "interrupted" => "Fortsetzung abgebrochen", _ => "Fortsetzung wird vorbereitet",
                 },
                 "web.search" => "Websuche", "web.fetch" => "Webseite lesen", "web.deepResearch" => "Deep Research",
-                "browser.use" => "Browser-Use", _ => S(step, "label", tool) };
+                "browser.use" => "Browser-Use", "image.generate" => "Bild erstellen", "image.edit" => "Bild bearbeiten",
+                _ => S(step, "label", tool) });
             _running = S(step, "status") is "running" or "pending";
             var iconKey = ToolStepIconKey(tool);
             _compactIcon.Glyph = ToolIconGlyph(iconKey);
             _compactIcon.Foreground = ToolGlyphBrush(iconKey, tool);
             _reasoning = tool == "assistant.reasoning";
-            _status.Text = S(step, "status") switch { "completed" => "Abgeschlossen", "failed" => "Fehlgeschlagen", "denied" => "Abgelehnt", "cancelled" => "Abgebrochen", "interrupted" => "Unterbrochen", "steered" => "Umgelenkt", "pending" => "Wartet", _ => "In Bearbeitung" };
+            _status.Text = NativeText.Get(S(step, "status") switch { "completed" => "Abgeschlossen", "failed" => "Fehlgeschlagen", "denied" => "Abgelehnt", "cancelled" => "Abgebrochen", "interrupted" => "Unterbrochen", "steered" => "Umgelenkt", "pending" => "Wartet", _ => "In Bearbeitung" });
             if (IsResearchNavigation)
             {
                 // This receipt opens the real research transcript. Its nested
@@ -594,7 +601,7 @@ public sealed partial class NativeAssistantPage
             {
                 _filePath = _diff = _summary = "";
                 _hasCounts = false;
-                if (_running) _status.Text = "Denkt nach";
+                if (_running) _status.Text = NativeText.Get("Denkt nach");
                 if (IsExpanded) RenderDetails();
                 UpdateHeader();
                 return;
@@ -636,14 +643,14 @@ public sealed partial class NativeAssistantPage
             // A newer receipt may need a refresh while this detail is being
             // read. Retain its height and controls until replacement arrives.
             if (_details.Children.Count == 0)
-                _details.Children.Add(new TextBlock { Text = "Werkzeugschritt wird geladen …", FontSize = 14,
+                _details.Children.Add(new TextBlock { Text = NativeText.Get("Werkzeugschritt wird geladen …"), FontSize = 14,
                     Foreground = ThemeBrush("MissumMutedTextBrush", 160), TextWrapping = TextWrapping.Wrap });
             try
             {
                 if (!await LoadDetails() && IsExpanded)
                 {
                     _details.Children.Clear();
-                    _details.Children.Add(new TextBlock { Text = "Details konnten nicht geladen werden. Den Werkzeug-Tab zum Wiederholen erneut öffnen.", TextWrapping = TextWrapping.Wrap });
+                    _details.Children.Add(new TextBlock { Text = NativeText.Get("Details konnten nicht geladen werden. Den Werkzeug-Tab zum Wiederholen erneut öffnen."), TextWrapping = TextWrapping.Wrap });
                 }
             }
             finally

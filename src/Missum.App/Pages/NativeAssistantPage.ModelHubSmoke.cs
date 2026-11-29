@@ -52,10 +52,10 @@ public sealed partial class NativeAssistantPage
         report["fits"] = _hubQuantizations.Select(q => $"{q.Label} {ModelHubFormat.Gigabytes(q.TotalBytes)} → {ModelFitEstimator.Estimate(q, _hubDetails!.Parameters, _hubSystem).Label}").ToList();
         checks["panelOnlyDownloads"] = _hubPanel is { Visibility: Visibility.Visible } && InspectorScroll.Visibility == Visibility.Collapsed && MeetingChatHost.Visibility == Visibility.Collapsed;
         await Task.Delay(600);
-        report["dark"] = await CaptureWebdesignAsync("modelhub-1-dark.png");
+        report["dark"] = await CaptureWindowAsync("modelhub-1-dark.png");
         App.Current.ApplyTheme(Missum.Core.Models.AppTheme.Light);
         await Task.Delay(1500);
-        report["light"] = await CaptureWebdesignAsync("modelhub-2-light.png");
+        report["light"] = await CaptureWindowAsync("modelhub-2-light.png");
         App.Current.ApplyTheme(Missum.Core.Models.AppTheme.Dark);
         await Task.Delay(800);
 
@@ -85,7 +85,7 @@ public sealed partial class NativeAssistantPage
             report["pausedAt"] = HubJobLine(job);
             RenderModelHubPanel();
             await Task.Delay(400);
-            report["pausedShot"] = await CaptureWebdesignAsync("modelhub-3-paused.png");
+            report["pausedShot"] = await CaptureWindowAsync("modelhub-3-paused.png");
             Downloads.Resume(job.Id);
         }
         await WaitForLongAsync(() => job.State is ModelDownloadState.Completed or ModelDownloadState.Failed, 300, "Download wurde nicht fertig");
@@ -107,7 +107,7 @@ public sealed partial class NativeAssistantPage
                 .Any(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == smallest.Label + ": Vorhanden" && !b.IsEnabled);
         RenderModelHubPanel();
         await Task.Delay(600);
-        report["done"] = await CaptureWebdesignAsync("modelhub-4-downloaded.png");
+        report["done"] = await CaptureWindowAsync("modelhub-4-downloaded.png");
 
         // Real copies in the default folder (if any): which quantizations are present or need an update.
         await SetHubFolderAsync(ModelHubCatalogId.DefaultFolder);
@@ -119,7 +119,7 @@ public sealed partial class NativeAssistantPage
             report["existingStates"] = _hubQuantizations.Select(q => q.Label + " " + HubQuantizationStatus(_hubDetails, q).State)
                 .Where(line => !line.EndsWith(" Missing", StringComparison.Ordinal)).ToList();
             await Task.Delay(800);
-            report["existingShot"] = await CaptureWebdesignAsync("modelhub-5-existing.png");
+            report["existingShot"] = await CaptureWindowAsync("modelhub-5-existing.png");
         }
 
         // Back to ChatGPT: the prompt window and the normal sidebar return.

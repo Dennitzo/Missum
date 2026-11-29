@@ -140,7 +140,7 @@ public sealed class NativeIconPaletteTests
         [
             ["navigation", "settings", "add", "link", "folder", "project", "changes"], ["web", "source"],
             ["research", "subagent"], ["code", "lean"],
-            ["speech", "audio", "captions", "translate", "audiobook"], ["image", "video"],
+            ["speech", "audio"], ["image", "video"],
             ["document", "pdf", "attachment", "plan"], ["danger", "delete", "stop"],
         ];
         foreach (var group in aliases)

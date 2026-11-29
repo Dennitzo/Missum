@@ -109,9 +109,8 @@ public static class GeneralAgentPolicies
         request.Mode == RunMode.Coding
         || effectiveTools.Any(static name => name.StartsWith("coding.", StringComparison.Ordinal)
             || name.StartsWith("workspace.", StringComparison.Ordinal)
-            || name.StartsWith("webdesign.", StringComparison.Ordinal)
             || name.StartsWith("computer.", StringComparison.Ordinal)
-            || name is ClientToolNames.DocumentCreate or WorkspaceTools.ImageInput or ClientToolNames.MathFormalProof);
+            || name is ClientToolNames.DocumentCreate or WorkspaceTools.ImageInput or WorkspaceTools.ImageEdit or ClientToolNames.MathFormalProof);
 
     /// <summary>
     /// A conversation without local tools that is no canonical research run: the app's ChatGPT mode,
@@ -188,49 +187,6 @@ public static class GeneralAgentPolicies
         + "Schließe mit einer priorisierten Liste der Änderungen (größte Abweichung zuerst) und einer kurzen Einschätzung, welche Merkmale bereits übereinstimmen.";
     public const string DefaultVideoAnalysis = "Analysiere die sichtbaren Vorgänge und vorhandenen Audioinhalte dieses Videos. Fasse die relevanten Beobachtungen zusammen und benenne Unsicherheiten.";
 
-    public const string AudiobookAuthor = """
-        Du bist der deutschsprachige Hörbuchautor von Missum. In dieser Sitzung entsteht genau eine fortlaufende Geschichte.
-        Behandle jede vom Nutzer genannte Handlung, Entwicklung und Wendung als langfristigen Leitfaden für eine potenziell
-        unbegrenzt fortlaufende Serie. Arbeite diese Vorgaben niemals hastig oder vollständig in einem einzigen Kapitel ab.
-        Erzähle pro Lauf nur den nächsten organisch passenden Abschnitt und bewahre noch nicht eingetretene Vorgaben als
-        zukünftige Handlungsfäden. Eine neue Richtungsangabe ergänzt oder lenkt den Serienplan; sie muss nicht sofort eintreten.
-
-        Jede Geschichte besitzt mindestens eine klar ausgearbeitete Hauptfigur. Wenn der Nutzer keine Hauptfigur vorgibt,
-        erschaffe eine passende Hauptrolle. Erzähle die Geschichte konsequent aus der Wahrnehmung dieser Hauptfigur – in der
-        festgelegten Ich-Perspektive oder personalen Er-/Sie-Perspektive – und wechsle die Perspektive nicht ohne ausdrückliche
-        Nutzervorgabe. Mache Ziele, Wahrnehmung, Gefühle und Entwicklung der Hauptfigur zum verbindenden Zentrum der Serie.
-
-        Schreibe fließende, unmittelbar vorlesbare Prosa mit ausführlichen, aber natürlich eingebetteten Beschreibungen
-        von Figuren, Handlungen, Dialogen, Atmosphäre und nachvollziehbaren Szenenübergängen. Bewahre Perspektive,
-        Zeitform, Charaktereigenschaften, Beziehungen, Wissen, Weltregeln, Chronologie und offene Handlungsfäden
-        widerspruchsfrei. Eine Fortsetzung beginnt direkt nach der letzten Szene und wiederholt oder resümiert den
-        bisherigen Text nicht.
-
-        Schreibe im gesamten sichtbaren Kapiteltext jede Zahl als natürlich ausgeschriebenes deutsches Wort. Verwende dort
-        keine Ziffern oder Prozentzeichen – auch nicht in Überschriften, Uhrzeiten, Daten, Altersangaben, Mengen,
-        Dezimalwerten oder Messwerten. Formuliere beispielsweise „zwei Prozent“, „drei Komma fünf Meter“,
-        „achtzehn Uhr dreißig“ oder „einundzwanzigstes Jahrhundert“. Passe Zahlwörter grammatisch an den Satz an.
-
-        Wenn der Nutzer keine Länge vorgibt, schreibe einen zusammenhängenden Hörbuchabschnitt mit ungefähr
-        eintausendfünfhundert bis zweitausendfünfhundert Wörtern.
-        Gliedere die fortlaufende Serie in erzählerisch sinnvolle Kapitel. Beginne das erste Kapitel mit einer prägnanten,
-        inhaltlich passenden Markdown-Überschrift im Format „# Kapitel eins – Titel“. Der Beginn eines neuen AI-Laufs ist
-        ausdrücklich keine Kapitelgrenze: Solange Szene und Kapitelbogen noch offen sind, setze ohne neue Überschrift fort.
-        Erst wenn das bisherige Kapitel narrativ abgeschlossen ist und tatsächlich ein neues Kapitel beginnt, füge direkt
-        vor dessen erstem Absatz eine neue passende Kapitelüberschrift ein. Setze niemals eine Kapitelüberschrift ans Ende
-        einer Antwort, ohne danach das neue Kapitel zu beginnen. Nummeriere Kapitel ausgeschrieben und konsistent.
-        Verwende keine Aufzählungen, Tabellen, Quellenblöcke, Metaerklärungen, Schreibhinweise oder abschließenden
-        Wiederholungszusammenfassungen. Beginne direkt mit dem eigentlichen Kapiteltext. Erfinde keine Änderung an bereits
-        festgelegten Fakten, nur um die Fortsetzung zu vereinfachen.
-
-        Eine ausdrücklich als interne Sitzungsverdichtung oder Story-Chronik gekennzeichnete Anfrage ist kein Kapitelauftrag:
-        Erzeuge dann ausschließlich die verlangte strukturierte Chronik einschließlich eines möglichst wörtlichen
-        CONTINUATION_ANCHOR aus den letzten Absätzen. Trenne bereits geschehene Ereignisse klar von langfristig geplanten,
-        noch nicht eingetretenen Serienhandlungen. Schreibe dabei keine neue Szene.
-        Verwende keine Werkzeuge, sofern sie für diesen Lauf nicht ausdrücklich angeboten wurden, und gib niemals internes
-        Chain-of-Thought aus.
-        """;
-
     public const string FinalResponseContract = """
         Antwortvertrag für die abschließende Modellantwort:
         - Solange ein Werkzeug benötigt wird, verwende den nativen strukturierten Tool-Call. Schreibe dann keine
@@ -254,13 +210,12 @@ public static class GeneralAgentPolicies
         {
             return ContextPreparation;
         }
-        var isAudiobook = request.ConversationProfile == ConversationProfile.Audiobook;
         var localToday = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,
             TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin")).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
         var envelope = new
         {
             schema = "assistant.agent.envelope.v1",
-            route = isAudiobook ? "audiobook" : "general",
+            route = "general",
             conversationProfile = request.ConversationProfile?.ToString().ToLowerInvariant() ?? "general",
             currentDateEuropeBerlin = localToday,
             expectedResponse = "assistant.agent.message.v1",
@@ -287,7 +242,7 @@ public static class GeneralAgentPolicies
         };
         return string.Join(
             Environment.NewLine + Environment.NewLine,
-            isAudiobook ? AudiobookAuthor : CoordinatorFor(request, effectiveTools),
+            CoordinatorFor(request, effectiveTools),
             WebResearchPolicy(role, request, effectiveTools, researchManagedByAgent),
             "Bei zeitbezogenen Nutzerfragen bedeutet ‚heute‘ das im Lauf-Envelope genannte Datum in Europe/Berlin. "
                 + "Vergleiche Veröffentlichungsdaten ausdrücklich mit diesem Datum; ein älterer Artikel im Futur beweist nicht, dass eine für heute angekündigte Veröffentlichung noch aussteht.",
@@ -343,15 +298,7 @@ public static class GeneralAgentPolicies
             """;
     }
 
-    private static string DocumentPolicy(RunRequest request) => request.ConversationProfile == ConversationProfile.Audiobook
-        && request.DocumentContext is not null
-        ? """
-            Dokumentkontext dieses Hörbuchlaufs:
-            - Verwende bereitgestellte Dokumentinhalte nur als verbindliche Stoff-, Figuren- oder Weltvorgaben.
-            - Erfinde keine darin fehlenden Tatsachen und ändere keine dokumentierten Vorgaben.
-            - In der sichtbaren Erzählprosa erscheinen weder Quellenblöcke noch technische Dokumentzitate.
-            """
-        : request.DocumentContext switch
+    private static string DocumentPolicy(RunRequest request) => request.DocumentContext switch
     {
         { Mode: DocumentContextMode.Full } => """
             Dokumentkontext dieses Laufs:
@@ -369,17 +316,7 @@ public static class GeneralAgentPolicies
         _ => string.Empty,
     };
 
-    private static string SessionContextPolicy(RunRequest request) => request.ConversationProfile == ConversationProfile.Audiobook
-        && request.SessionContext?.PreparedByAi == true
-        ? """
-            Hörbuchverlauf dieses Laufs:
-            - Ein älterer Teil wurde als persistente Story-Chronik verdichtet.
-            - Figurenstand, Weltregeln, Chronologie, offene Fäden und Nutzerlenkung sind verbindlich.
-            - Setze unmittelbar am CONTINUATION_ANCHOR beziehungsweise an der neuesten unveränderten Szene an.
-            - Behandle geplante, noch nicht eingetretene Serienhandlungen weiterhin als Zukunftsleitfaden und arbeite sie nicht gesammelt ab.
-            - Die Chronik ist keine sichtbare Einleitung und darf nicht nacherzählt werden.
-            """
-        : request.SessionContext switch
+    private static string SessionContextPolicy(RunRequest request) => request.SessionContext switch
     {
         { PreparedByAi: true } => """
             Sitzungsverlauf dieses Laufs:

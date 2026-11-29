@@ -23,13 +23,12 @@ public static class NativeIconPalette
 
     internal static string RoleFor(string key, string actionId) => key.ToLowerInvariant() switch
     {
-        _ when actionId.Contains("audiobook", StringComparison.OrdinalIgnoreCase) => "speech",
         "danger" or "delete" or "stop" or "warning" => "caution",
         "folder" or "project" or "changes" => "controls",
         "web" or "source" => "web",
         "research" or "subagent" => "research",
         "code" or "lean" => "code",
-        "speech" or "audio" or "captions" or "translate" or "audiobook" => "speech",
+        "speech" or "audio" => "speech",
         "image" or "video" => "visual",
         "pdf" or "document" or "attachment" or "plan" => "documents",
         _ => "controls",

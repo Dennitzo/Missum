@@ -104,7 +104,7 @@ public sealed class CodingRunWorkspaceTests
         using var connection = new MissumAiConnectionService(settings, NullLogger<MissumAiConnectionService>.Instance,
             () => new CancelOnlyHandler(requests));
         using var service = new MissumAiAssistantService(connection, chats, null!, null!, runs, null!, null!, null!, null!, null!,
-            null!, null!, null!, settings, null!, NullLogger<MissumAiAssistantService>.Instance);
+            null!, null!, settings, null!, NullLogger<MissumAiAssistantService>.Instance);
         var updates = new List<MissumAiAssistantUpdate>();
 
         await service.ResumePendingAsync(update => { updates.Add(update); return Task.CompletedTask; });

@@ -34,12 +34,12 @@ public sealed partial class NativeAssistantPage
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
             if (pending is not null)
             {
-                var show = new Button { Content = "Anzeigen", CornerRadius = new CornerRadius(8) };
+                var show = new Button { Content = NativeText.Get("Anzeigen"), CornerRadius = new CornerRadius(8) };
                 show.Click += (_, _) => OnScrollToBottom(this, new RoutedEventArgs());
                 actions.Children.Add(show);
             }
-            var stop = new Button { Content = "Stoppen", CornerRadius = new CornerRadius(8) };
-            AutomationProperties.SetName(stop, "Computer-Use und Lauf stoppen");
+            var stop = new Button { Content = NativeText.Get("Stoppen"), CornerRadius = new CornerRadius(8) };
+            AutomationProperties.SetName(stop, NativeText.Get("Computer-Use und Lauf stoppen"));
             var runId = state.ActiveRun ?? pending!.RunId;
             var session = _session;
             stop.Click += async (_, _) => await StopComputerUseAsync(session, runId);

@@ -137,6 +137,9 @@ public sealed partial class MissumAiAssistantService
                 };
                 var request = recoveredRequest ?? await BuildRunRequestAsync(client, sessionId, continuationInstruction, requestTrigger,
                     attachmentsForRun, history, uploaded, assistant, update, token).ConfigureAwait(false);
+                // The stored working plan of the stopped run stays valid: the gateway continues it instead of planning again.
+                if (request.CodingOptions is { } codingOptions && !codingOptions.ResumeWorkingPlan)
+                    request = request with { CodingOptions = codingOptions with { ResumeWorkingPlan = true } };
                 var workspace = persisted?.WorkspacePath ?? session.CodingWorkspacePath;
                 if (UsesCodingAgent(_activeRunAction) && (string.IsNullOrWhiteSpace(workspace) || !Directory.Exists(workspace)))
                     throw new InvalidOperationException("Der gespeicherte Projektordner ist nicht mehr vorhanden.");
@@ -344,15 +347,14 @@ public sealed partial class MissumAiAssistantService
         {
             var match = AssistantCoordinator.CreateExtensionMatch(extension, "Fortsetzen");
             var coding = run?.Action == PromptTriggerAction.Coding
-                || (run?.Action is null && session.ChatMode is ChatMode.Coding or ChatMode.Webdesign);
+                || (run?.Action is null && session.ChatMode is ChatMode.Coding);
             return coding && match.Trigger.Action == PromptTriggerAction.Extension
                 ? match with { Trigger = match.Trigger with { Action = PromptTriggerAction.Coding } }
                 : match;
         }
-        var action = run?.Action ?? (session.ChatMode is ChatMode.Coding or ChatMode.Webdesign ? PromptTriggerAction.Coding
-            : assistant.ContentProfile == MessageContentProfile.Audiobook ? PromptTriggerAction.Audiobook : (PromptTriggerAction?)null);
+        var action = run?.Action ?? (session.ChatMode is ChatMode.Coding ? PromptTriggerAction.Coding : (PromptTriggerAction?)null);
         if (action is null) return null;
-        if (action is PromptTriggerAction.Transcription or PromptTriggerAction.VoiceInput or PromptTriggerAction.LiveCaptions or PromptTriggerAction.LiveTranslation)
+        if (action is PromptTriggerAction.Transcription or PromptTriggerAction.VoiceInput)
             throw new InvalidOperationException("Starte die Sprachaufnahme erneut über das betreffende Werkzeug.");
         var now = DateTimeOffset.UtcNow;
         return new(new PromptTrigger(Guid.Empty, action.Value, "Fortsetzen", "Gespeichertes Werkzeug des ursprünglichen Auftrags.",

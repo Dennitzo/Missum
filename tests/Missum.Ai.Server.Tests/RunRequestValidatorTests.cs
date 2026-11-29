@@ -160,21 +160,20 @@ public sealed class RunRequestValidatorTests
     }
 
     [Fact]
-    public void AudiobookConversationProfileIsAcceptedAndUnknownProfilesAreRejected()
+    public void UnknownAndRemovedConversationProfilesAreRejected()
     {
         var request = new RunRequest(
             MissumAiProtocol.Version,
             RunMode.General,
             [new RunMessage("user", [new ContentPart("text", "Setze die Geschichte fort.")])],
-            AllowedServerTools: [],
-            ConversationProfile: ConversationProfile.Audiobook);
+            AllowedServerTools: []);
 
         RunRequestValidator.Validate(request);
-
         Assert.Throws<ArgumentException>(() => RunRequestValidator.Validate(
             request with { ConversationProfile = (ConversationProfile)999 }));
+        // 1 was the removed audiobook profile.
         Assert.Throws<ArgumentException>(() => RunRequestValidator.Validate(
-            request with { AllowedServerTools = null }));
+            request with { ConversationProfile = (ConversationProfile)1 }));
     }
 
     [Fact]

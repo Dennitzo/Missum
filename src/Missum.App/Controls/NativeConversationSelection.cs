@@ -188,7 +188,7 @@ internal sealed class NativeConversationSelection
             {
                 if (HasSelection)
                 {
-                    var copy = new MenuFlyoutItem { Text = "Auswahl kopieren" };
+                    var copy = new MenuFlyoutItem { Text = NativeText.Get("Auswahl kopieren") };
                     copy.Click += async (_, _) => await CopySelectionAsync(); menu.Items.Insert(0, copy);
                 }
                 _menus.Add((node, node.View.ContextFlyout, node.SelectionFlyout));
@@ -388,7 +388,7 @@ internal sealed class NativeConversationSelection
         {
             _menus.Add((node, node.View.ContextFlyout, node.SelectionFlyout));
             var menu = new MenuFlyout();
-            var copy = new MenuFlyoutItem { Text = "Auswahl kopieren" };
+            var copy = new MenuFlyoutItem { Text = NativeText.Get("Auswahl kopieren") };
             copy.Click += async (_, _) => await CopySelectionAsync(); menu.Items.Add(copy);
             node.View.ContextFlyout = menu; node.SelectionFlyout = menu;
         }
@@ -419,7 +419,7 @@ internal sealed class NativeConversationSelection
             var node = Collect(_messages).FirstOrDefault(n => IsDescendant(args.OriginalSource as DependencyObject, n.View));
             var menu = node is not null && args.TryGetPosition(node.View, out var local)
                 ? ReadFromMenuFactory?.Invoke(node.View, local) ?? new MenuFlyout() : new MenuFlyout();
-            var copy = new MenuFlyoutItem { Text = "Auswahl kopieren" };
+            var copy = new MenuFlyoutItem { Text = NativeText.Get("Auswahl kopieren") };
             copy.Click += async (_, _) => await CopySelectionAsync(); menu.Items.Insert(0, copy);
             if (args.TryGetPosition(_host, out var point)) menu.ShowAt(_host, new FlyoutShowOptions { Position = point });
             else menu.ShowAt(_host);
@@ -561,7 +561,7 @@ internal sealed class NativeConversationSelection
         if (node.IsFormula) return; // Formula buttons already expose their own source-copy menu.
         if (_nativeMenus.TryGetValue(node.View, out _)) return;
         var menu = new MenuFlyout();
-        var copy = new MenuFlyoutItem { Text = "Auswahl kopieren" };
+        var copy = new MenuFlyoutItem { Text = NativeText.Get("Auswahl kopieren") };
         copy.Click += async (_, _) => await CopySelectionAsync(); menu.Items.Add(copy);
         node.SelectionFlyout = menu;
         if (node.View is TextBlock text) text.SelectionChanged += (_, _) => OnNativeSelectionChanged(node);

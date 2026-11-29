@@ -310,10 +310,15 @@ public sealed partial class RunProcessor : BackgroundService
                 var previous = codingPrevious.Checkpoint;
                 if ((previous.WorkingState?.Science is not null) != ScienceSkill.Enabled(request))
                     previous = previous with { PreserveSessionPromptPrefix = false, ContextTools = null, ToolCatalogSignature = null };
+                // "Fortsetzen" of a stopped or failed run keeps its stored plan instead of planning again.
+                var resumePlan = request.CodingOptions?.ResumeWorkingPlan == true && codingPrevious.WasInterrupted
+                    && CodingSessionContext.CanResumePlan(previous);
                 checkpoint = checkpoint with
                 {
-                    Messages = CodingSessionContext.Continue(previous, checkpoint.Messages, ScienceSkill.Enabled(request)),
-                    WorkingState = CodingSessionContext.ContinueWorkingState(previous, ExtractOriginalTask(request), ScienceSkill.Enabled(request)) ?? checkpoint.WorkingState,
+                    Messages = CodingSessionContext.Continue(previous, checkpoint.Messages, ScienceSkill.Enabled(request), resumePlan),
+                    WorkingState = CodingSessionContext.ContinueWorkingState(previous, ExtractOriginalTask(request), ScienceSkill.Enabled(request), resumePlan)
+                        ?? checkpoint.WorkingState,
+                    SciencePlanInitialized = resumePlan,
                     PreserveSessionPromptPrefix = previous.PreserveSessionPromptPrefix,
                     ContextProfileVersion = previous.PreserveSessionPromptPrefix ? previous.ContextProfileVersion : contextProfileVersion,
                     ContextTools = previous.PreserveSessionPromptPrefix ? previous.ContextTools : null,
@@ -322,7 +327,8 @@ public sealed partial class RunProcessor : BackgroundService
                         ? previous.UseStableSubagentToolCatalog : useStableSubagentToolCatalog,
                 };
                 if (codingPrevious.WasInterrupted) subagentContinuationParent = codingPrevious.SourceRunId;
-                _runtime.WriteLog("Information", "coding.session.context.restored", $"Run {runId}: {previous.Messages.Count} gespeicherte Kontextnachrichten derselben Sitzung übernommen.");
+                _runtime.WriteLog("Information", "coding.session.context.restored", $"Run {runId}: {previous.Messages.Count} gespeicherte Kontextnachrichten derselben Sitzung übernommen"
+                    + (resumePlan ? "; gespeicherter Arbeitsplan wird unverändert fortgeführt." : "."));
             }
             else if (!isCoding && await _repository.GetGeneralSessionContextAsync(runId, request, cancellationToken).ConfigureAwait(false) is { } generalPrevious
                 && GeneralSessionContext.TryContinue(generalPrevious, request, checkpoint.Messages, out var continued))
@@ -355,7 +361,7 @@ public sealed partial class RunProcessor : BackgroundService
                 }
             }
             if (!checkpoint.PreserveSessionPromptPrefix
-                && request.ConversationProfile is not (ConversationProfile.Audiobook or ConversationProfile.ContextPreparation))
+                && request.ConversationProfile is not ConversationProfile.ContextPreparation)
             {
                 // Upgrade narration only at a new run boundary. Continued sessions may
                 // retain an older system prefix; an active checkpoint must stay stable.
@@ -430,6 +436,8 @@ public sealed partial class RunProcessor : BackgroundService
             checkpoint = checkpoint with { PreserveSessionPromptPrefix = false };
         RetiredRepositoryInstructions.RemoveFrom(messages, originalUserTexts);
         if (ScienceSkill.Enabled(request)) ScienceSkill.RemoveRetiredStartupInstructions(messages, originalUserTexts);
+        // A continued chat gets the "Bild erstellen" skill once an image tool is offered.
+        ImageSkill.Ensure(messages, availableTools.Select(static tool => tool.Name));
         if (!ScienceSkill.Enabled(request) && !checkpoint.PreserveSessionPromptPrefix && !compactContext && isCoding && request.Subagent is null)
             CodingAgentPolicy.EnsureCurrentInstructions(messages);
         if (!checkpoint.PreserveSessionPromptPrefix && !compactContext && useStableSubagentToolCatalog && request.Subagent is null)
@@ -745,6 +753,7 @@ public sealed partial class RunProcessor : BackgroundService
                         if (isCoding && htmlRenderUsed && call.Name == ClientToolNames.CodingRenderHtml)
                             throw new ArgumentException("coding.renderHtml darf höchstens einmal pro Lauf ausgeführt werden; die vorhandene Vorschau bleibt erhalten.");
                         if (isCoding) CodingLoopGuard.ThrowIfRenderAlreadyUsed(messages, call);
+                        if (isCoding && ScienceProjectLayout.Applies(request)) ScienceProjectLayout.Validate(call.Name, call.Arguments);
                     }
                     catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or JsonException or AgentRunLimitException)
                     {
@@ -922,6 +931,9 @@ public sealed partial class RunProcessor : BackgroundService
                                 selection.ModelId, request.ReasoningEffort, request.UploadIds,
                                 request.Subagent?.RuntimeInstanceId, cancellationToken).ConfigureAwait(false);
                         }
+                        // Generated images belong to the open project: a fixed, readable path in assets/images/.
+                        if (tool.Name == "image.generate" && !string.IsNullOrWhiteSpace(request.CodingOptions?.WorkspacePath))
+                            result = ProjectImageFiles.Assign(result, call.Arguments, DateTimeOffset.UtcNow);
                         foreach (var artifact in result.Artifacts)
                         {
                             await _repository.AppendEventAsync(
@@ -2769,6 +2781,7 @@ public sealed partial class RunProcessor : BackgroundService
         // the real order instead of a merged instruction.
         if (UserProfileContext.CreateMessage(request.UserProfile) is { } profileMessage) messages.Add(profileMessage);
         if (ScienceSkill.Enabled(request)) messages.Add(new("system", ScienceSkill.Instructions));
+        ImageSkill.Ensure(messages, effectiveTools);
         if (effectiveTools.Contains(ClientToolNames.MathFormalProof, StringComparer.Ordinal))
             messages[0] = messages[0] with { Content = messages[0].Content + "\n\n" + LeanAgentPolicy.Instructions };
         foreach (var message in request.Messages)

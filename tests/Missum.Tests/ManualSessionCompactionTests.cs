@@ -263,7 +263,7 @@ public sealed class ManualSessionCompactionTests
                 environment.Get<IChatArtifactRepository>(), environment.Get<IMissumAiRunRepository>(),
                 environment.Get<IClientToolExecutionRepository>(), environment.Get<IBinaryObjectStore>(), documents,
                 new DocumentContextPreparationService(documents), new SessionContextPreparationService(Chats),
-                broker, null!, null!, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
+                broker, null!, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
             CreateClient = _ => Task.FromResult(NewClient());
         }
 

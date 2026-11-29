@@ -37,7 +37,7 @@ public sealed partial class NativeAssistantPage
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(0), Background = TransparentBrush() };
         AutomationProperties.SetName(open, "Vollständigen Plan öffnen: " + title);
-        ToolTipService.SetToolTip(open, "Vollständigen Plan im Tab öffnen");
+        ToolTipService.SetToolTip(open, NativeText.Get("Vollständigen Plan im Tab öffnen"));
         open.Click += (_, _) => OpenPlanModeTab(session, messageId, title, fullPlan);
         return open;
     }

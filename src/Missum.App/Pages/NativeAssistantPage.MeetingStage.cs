@@ -282,7 +282,7 @@ public sealed partial class NativeAssistantPage
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         // The name is set before joining: it sits right above the invitation link.
         _hostLobbyName = AccentTextBox("Dein Name im Meeting");
-        _hostLobbyName.Header = "Dein Name im Meeting";
+        _hostLobbyName.Header = NativeText.Get("Dein Name im Meeting");
         _hostLobbyName.Text = Meetings.DisplayName;
         _hostLobbyName.MaxLength = 60;
         _hostLobbyName.Margin = new Thickness(0, 0, 0, 2);

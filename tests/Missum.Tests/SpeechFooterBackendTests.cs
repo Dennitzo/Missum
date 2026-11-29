@@ -44,7 +44,7 @@ public sealed class SpeechFooterBackendTests
         // Deliberately unavailable repositories: the accepted live prompt may not
         // yet be committed, and a document reference must remain literal text.
         using var service = new MissumAiAssistantService(connection, null!, null!, null!, null!, null!, null!,
-            null!, null!, null!, null!, null!, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
+            null!, null!, null!, null!, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
         var sessionId = Guid.NewGuid();
         var parentId = Guid.NewGuid();
         const string stepId = "steering-accepted-before-persistence";
@@ -111,7 +111,7 @@ public sealed class SpeechFooterBackendTests
         using var service = new MissumAiAssistantService(connection, chats, environment.Get<IAssistantAttachmentRepository>(),
             environment.Get<IChatArtifactRepository>(), environment.Get<IMissumAiRunRepository>(), environment.Get<IClientToolExecutionRepository>(),
             environment.Get<IBinaryObjectStore>(), documents, new DocumentContextPreparationService(documents),
-            new SessionContextPreparationService(chats), broker, null!, microphone, settings, recent,
+            new SessionContextPreparationService(chats), broker, microphone, settings, recent,
             NullLogger<MissumAiAssistantService>.Instance);
         var session = await chats.CreateSessionAsync("Footer ohne Audioanforderung");
         var turn = await chats.AddTurnAsync(session.Id, "Noch keinen Antworttext liefern.");
@@ -206,7 +206,7 @@ public sealed class SpeechFooterBackendTests
         using var microphone = new MicrophoneTranscriptionService(connection, settings, NullLogger<MicrophoneTranscriptionService>.Instance);
         var recent = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);
         using var service = new MissumAiAssistantService(connection, null!, null!, null!, null!, null!, null!,
-            null!, null!, null!, null!, null!, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
+            null!, null!, null!, null!, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
         using var frozen = AssistantClientExecutionScope.EnterFrozen(settings.Current);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

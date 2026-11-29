@@ -101,7 +101,7 @@ public sealed partial class NativeAssistantPage
 
             var start = new MessageSpeechStart(text, offset, anchor.StepId);
             var menu = new MenuFlyout();
-            var read = new MenuFlyoutItem { Text = "Ab hier vorlesen" };
+            var read = new MenuFlyoutItem { Text = NativeText.Get("Ab hier vorlesen") };
             var owner = ConversationViewKey;
             read.Click += async (_, _) =>
             {
@@ -525,6 +525,6 @@ public sealed partial class NativeAssistantPage
         public MenuFlyoutItem CopyMenu { get; } = new() { Text = "Nachricht kopieren", Icon = new FontIcon { Glyph = "\uE8C8", Foreground = NativeIconPalette.BrushFor("link") } };
         public MenuFlyoutItem ReadMenu { get; } = new() { Text = "Nachricht vorlesen", Icon = new FontIcon { Glyph = "\uE767", Foreground = NativeIconPalette.BrushFor("speech") } };
         public MenuFlyoutItem PauseMenu { get; } = new() { Text = "Vorlesen pausieren", Icon = new FontIcon { Glyph = "\uE769", Foreground = NativeIconPalette.BrushFor("speech") } };
-        public MenuFlyoutItem StopMenu { get; } = new() { Text = "Vorlesen beenden", Icon = new FontIcon { Glyph = "\uE71A", Foreground = NativeIconPalette.BrushFor("danger") } };
+        public MenuFlyoutItem StopMenu { get; } = new() { Text = NativeText.Get("Vorlesen beenden"), Icon = new FontIcon { Glyph = "\uE71A", Foreground = NativeIconPalette.BrushFor("danger") } };
     }
 }

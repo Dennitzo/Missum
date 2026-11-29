@@ -38,14 +38,14 @@ public sealed partial class NativeAssistantPage
         {
             FontSize = 30, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 14),
         };
-        AutomationProperties.SetName(_notesTitle, "Titel der Sitzung");
+        AutomationProperties.SetName(_notesTitle, NativeText.Get("Titel der Sitzung"));
         ToolTipService.SetToolTip(_notesTitle, "Name der Sitzung · Missum hält ihn aktuell, der Host benennt ihn in der Seitenleiste um");
         page.Children.Add(_notesTitle);
         _notesBlocks = new StackPanel { Spacing = 0 };
         page.Children.Add(_notesBlocks);
         _notesAddBlock = new HyperlinkButton
         {
-            Content = new TextBlock { Text = "+ Absatz hinzufügen", FontSize = 13, Foreground = ThemeBrush("MissumMutedTextBrush", 150) },
+            Content = new TextBlock { Text = NativeText.Get("+ Absatz hinzufügen"), FontSize = 13, Foreground = ThemeBrush("MissumMutedTextBrush", 150) },
             Margin = new Thickness(-6, 10, 0, 0),
         };
         _notesAddBlock.Click += (_, _) => InsertBlockAfter(LastBlockId(), "p");

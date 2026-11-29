@@ -123,13 +123,13 @@ public sealed class GatewayToolsLiveTests(ITestOutputHelper output)
             await File.WriteAllTextAsync(Path.Combine(root, "transcription.json"), JsonSerializer.Serialize(text, Json), ct);
         });
 
-        await Check("audiobook-paragraph-and-session-lifecycle", async () =>
+        await Check("speech-paragraph-and-session-lifecycle", async () =>
         {
-            var session = await client.CreateSpeechSessionAsync(new(SpeechContentProfile.Audiobook, "de"), ct);
+            var session = await client.CreateSpeechSessionAsync(new(SpeechContentProfile.Prepared, "de"), ct);
             var ended = false;
             try
             {
-                Assert.Equal(SpeechContentProfile.Audiobook, session.Profile);
+                Assert.Equal(SpeechContentProfile.Prepared, session.Profile);
                 Assert.Equal(SpeechProviderIds.SupertonicF5Cuda, session.Provider);
                 var paragraph = await client.SynthesizeSpeechParagraphAsync(session.SessionId,
                     new("Kapitel eins. Im Garten stand ein kleiner Apfelbaum.", 0), ct);

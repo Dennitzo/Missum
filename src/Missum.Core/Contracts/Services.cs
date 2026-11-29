@@ -25,8 +25,6 @@ public interface IChatRepository
         Guid id,
         string? extensionActionId,
         CancellationToken cancellationToken = default);
-    /// <summary>Turns the Codex tool "Webdesign" on or off for one session; it persists like the selected tool.</summary>
-    Task SetWebdesignEnabledAsync(Guid id, bool enabled, CancellationToken cancellationToken = default);
     Task SetCodingWorkspacePathAsync(Guid id, string? path, CancellationToken cancellationToken = default);
     Task SetCodingWorkspacePathAsync(Guid id, string? path, bool activateCoding, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ChatSessionGroup>> ListSessionGroupsAsync(CancellationToken cancellationToken = default);

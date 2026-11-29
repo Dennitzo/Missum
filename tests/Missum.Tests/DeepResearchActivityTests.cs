@@ -44,7 +44,7 @@ public sealed class DeepResearchActivityTests
         using var service = new MissumAiAssistantService(connection, chats, environment.Get<IAssistantAttachmentRepository>(),
             environment.Get<IChatArtifactRepository>(), environment.Get<IMissumAiRunRepository>(), environment.Get<IClientToolExecutionRepository>(),
             environment.Get<IBinaryObjectStore>(), documents, new DocumentContextPreparationService(documents),
-            new SessionContextPreparationService(chats), broker, null!, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
+            new SessionContextPreparationService(chats), broker, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
         var coordinator = new AssistantCoordinator(chats, documents, environment.Get<IContextAssembler>(), environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(), environment.Get<IConversationSnapshotRepository>(),
             service, settings, recent);
         var observations = new List<JsonElement>();

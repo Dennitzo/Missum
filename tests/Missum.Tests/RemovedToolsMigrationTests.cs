@@ -1,0 +1,98 @@
+using System.Text;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
+using Missum.Core.Contracts;
+using Missum.Core.Models;
+using Missum.Infrastructure;
+using Missum.Infrastructure.Repositories;
+using Missum.Infrastructure.Settings;
+using Missum.Infrastructure.Storage;
+
+namespace Missum.Tests;
+
+/// <summary>
+/// Migration 64: Claude Design chats and projects leave Missum (folders on disk stay), prompt triggers and run actions
+/// of the removed tools go, audiobook chapters stay as ordinary messages; settings that pointed at Claude Design open Codex.
+/// </summary>
+public sealed class RemovedToolsMigrationTests
+{
+    [Fact]
+    public async Task ClaudeDesignChatsAndRemovedToolsAreClearedWhileOtherChatsStay()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var keep = await chats.CreateSessionAsync("Codex bleibt", ChatMode.Coding);
+        var story = await chats.CreateSessionAsync("Geschichte", ChatMode.General);
+        var chapter = await chats.AddMessageAsync(story.Id, ChatRole.Assistant, "Kapitel eins", MessageStatus.Completed);
+        var folder = Directory.CreateDirectory(Path.Combine(environment.Directory, "MissumDomain")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(folder, "index.html"), "<h1>bleibt</h1>");
+        var designGroup = Guid.NewGuid();
+        var designSession = Guid.NewGuid();
+        var trigger = Guid.NewGuid();
+
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = environment.DatabasePath,
+            Pooling = false,
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                DELETE FROM schema_migrations WHERE version=64;
+                INSERT INTO chat_session_groups(id,name,is_collapsed,created_at,workspace_path,chat_mode)
+                VALUES($group,'MissumDomain',0,$now,$folder,'webdesign');
+                INSERT INTO chat_sessions(id,title,created_at,updated_at,chat_mode,session_group_id,webdesign_enabled)
+                VALUES($design,'Design',$now,$now,'webdesign',$group,1);
+                INSERT INTO prompt_triggers(id,extension_action_id,action,phrase,description,match_mode,is_enabled,priority,revision,created_at,updated_at)
+                VALUES($trigger,'builtin.audiobook/create','audiobook','Hörbuch erstellen','alt','prefix',1,190,1,$now,$now);
+                UPDATE chat_messages SET content_profile='audiobook' WHERE id=$chapter;
+                UPDATE chat_sessions SET persistent_extension_action_id='builtin.audiobook/create' WHERE id=$story;
+                """;
+            command.Parameters.AddWithValue("$group", designGroup.ToString("D"));
+            command.Parameters.AddWithValue("$design", designSession.ToString("D"));
+            command.Parameters.AddWithValue("$trigger", trigger.ToString("D"));
+            command.Parameters.AddWithValue("$chapter", chapter.Id.ToString("D"));
+            command.Parameters.AddWithValue("$story", story.Id.ToString("D"));
+            command.Parameters.AddWithValue("$folder", folder);
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using var reopened = new SqliteDatabase(new MissumInfrastructureOptions { DataDirectory = environment.Directory }, NullLogger<SqliteDatabase>.Instance);
+        await reopened.InitializeAsync();
+        var restored = new SqliteChatRepository(reopened);
+        var sessions = await restored.ListSessionsAsync();
+        Assert.DoesNotContain(sessions, session => session.Id == designSession);
+        Assert.Contains(sessions, session => session.Id == keep.Id);
+        Assert.DoesNotContain(await restored.ListSessionGroupsAsync(), group => group.Id == designGroup);
+        Assert.True(File.Exists(Path.Combine(folder, "index.html")));
+        var migratedChapter = Assert.IsType<ChatMessage>(await restored.GetMessageAsync(chapter.Id));
+        Assert.Equal("Kapitel eins", migratedChapter.Content);
+        Assert.Equal(MessageContentProfile.General, migratedChapter.ContentProfile);
+        Assert.Null((await restored.GetSessionAsync(story.Id))!.PersistentExtensionActionId);
+        Assert.DoesNotContain(await new SqlitePromptTriggerRepository(reopened).ListAsync(), item => item.Id == trigger);
+        Assert.True(await reopened.CheckIntegrityAsync());
+    }
+
+    [Fact]
+    public async Task SettingsThatOpenedClaudeDesignOpenCodex()
+    {
+        var directory = Directory.CreateTempSubdirectory("missum-settings-").FullName;
+        try
+        {
+            var options = new MissumInfrastructureOptions { DataDirectory = directory };
+            var path = Path.Combine(directory, options.SettingsFileName);
+            await File.WriteAllTextAsync(path,
+                """{"selectedChatMode":"webdesign","activeWebdesignSessionId":"c1d96913-b922-417b-ab03-bd4b64c41af2","language":"en"}""",
+                Encoding.UTF8);
+            using var store = new JsonSettingsStore(options);
+            var settings = await store.LoadAsync();
+            // Without the migration the unknown mode would fail and Missum would fall back to default settings.
+            Assert.Equal(ChatMode.Coding, settings.SelectedChatMode);
+            Assert.Equal("en", settings.Language);
+            Assert.DoesNotContain("webdesign", await File.ReadAllTextAsync(path), StringComparison.OrdinalIgnoreCase);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+}

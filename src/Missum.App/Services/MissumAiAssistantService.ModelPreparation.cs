@@ -8,9 +8,7 @@ public sealed partial class MissumAiAssistantService
     private async Task PrepareSubmittedModelAsync(PromptTriggerAction? action, CancellationToken cancellationToken,
         string? frozenModel = null, int? frozenContext = null, bool gatewayReady = false)
     {
-        if (action is PromptTriggerAction.ImageGeneration or PromptTriggerAction.TextToSpeech
-            or PromptTriggerAction.Transcription or PromptTriggerAction.VoiceInput
-            or PromptTriggerAction.LiveCaptions or PromptTriggerAction.LiveTranslation) return;
+        if (action is PromptTriggerAction.ImageGeneration or PromptTriggerAction.Transcription or PromptTriggerAction.VoiceInput) return;
         var selected = frozenModel ?? CurrentSettings.SelectedModel?.Trim();
         if (string.IsNullOrWhiteSpace(selected)) return;
         var context = frozenContext ?? CurrentSettings.ContextLimitsByModel.GetValueOrDefault(selected);

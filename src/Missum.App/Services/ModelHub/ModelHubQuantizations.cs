@@ -44,7 +44,59 @@ public static partial class ModelHubQuantizations
             result.Add(new HubQuantization(Label(stem, folder), ordered, [.. Projector(projectors, folder), .. draft]));
             _ = key;
         }
-        return result.OrderBy(q => q.ModelBytes).ToList();
+        return Distinct(result).OrderBy(q => q.ModelBytes).ThenBy(q => q.Label, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>
+    /// The label is the quantization's identity (download jobs and status rows are keyed by it), so it
+    /// has to be unique. Repositories with several model variants break that: unsloth/LTX-2.5-GGUF has
+    /// "ltx-2.5-22b-dev-Q4_K_M.gguf" at the root and "distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf"
+    /// in a folder, and both reduce to "Q4_K_M". Byte-identical copies (same SHA-256 and size, e.g. a
+    /// root file mirrored into a folder) are one quantization and the shallowest path is kept; genuinely
+    /// different variants get the words that tell them apart: "Q4_K_M · dev", "Q4_K_M · distilled".
+    /// </summary>
+    private static List<HubQuantization> Distinct(List<HubQuantization> quantizations)
+    {
+        var result = new List<HubQuantization>();
+        foreach (var same in quantizations.GroupBy(q => q.Label, StringComparer.OrdinalIgnoreCase))
+        {
+            var copies = same
+                .OrderBy(q => q.Primary.Path.Count(c => c == '/'))
+                .ThenBy(q => q.Primary.Path, StringComparer.OrdinalIgnoreCase)
+                .DistinctBy(Content)
+                .ToList();
+            if (copies.Count == 1) { result.Add(copies[0]); continue; }
+            var words = copies.Select(q => VariantWords(q.Primary.Path, q.Label)).ToList();
+            // Words every variant shares (model name, size) say nothing about the difference.
+            var shared = words.Skip(1).Aggregate(new HashSet<string>(words[0], StringComparer.OrdinalIgnoreCase), (all, next) => { all.IntersectWith(next); return all; });
+            var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var index = 0; index < copies.Count; index++)
+            {
+                var variant = string.Join("-", words[index].Where(w => !shared.Contains(w)));
+                var label = variant.Length > 0 ? copies[index].Label + " · " + variant : copies[index].Label;
+                // Last resort for names that differ only in what the tokens drop: the path is always unique.
+                if (!labels.Add(label)) labels.Add(label = copies[index].Label + " · " + copies[index].Primary.Path);
+                result.Add(copies[index] with { Label = label });
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Same files byte for byte; without a SHA-256 the path stands in, so unknown files never merge.</summary>
+    private static string Content(HubQuantization quantization) =>
+        string.Join("|", quantization.Parts.Select(p => p.Sha256 is { Length: > 0 } sha ? sha.ToUpperInvariant() + ":" + p.Size.ToString(System.Globalization.CultureInfo.InvariantCulture) : p.Path));
+
+    /// <summary>"distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf" with label "Q4_K_M" → distilled, ltx, 2.5, 22b.</summary>
+    private static List<string> VariantWords(string path, string label)
+    {
+        var name = Path.GetFileNameWithoutExtension(FileName(path));
+        if (SplitPattern().Match(FileName(path)) is { Success: true } split) name = split.Groups["stem"].Value;
+        if (name.EndsWith(label, StringComparison.OrdinalIgnoreCase)) name = name[..^label.Length];
+        var folder = Folder(path);
+        // A folder named after the quantization itself ("Q4_K_M/") is no variant.
+        if (string.Equals(FileName(folder), label, StringComparison.OrdinalIgnoreCase)) folder = Folder(folder);
+        return (folder + "/" + name).Split(['/', '-', '_'], StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     /// <summary>"Qwen3.8-Flash-Next-UD-Q2_K_XL" → "UD-Q2_K_XL"; a quantization folder name wins.</summary>

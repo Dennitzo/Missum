@@ -24,8 +24,8 @@ public sealed partial class NativeDiffView : UserControl, IDisposable
     private string _diff = "";
     private CodingDiffDocument? _document;
     private readonly StackPanel _pager = new() { Orientation = Orientation.Horizontal, Spacing = 10, Padding = new Thickness(12, 8, 12, 8) };
-    private readonly Button _previous = new() { Content = "Zurück" };
-    private readonly Button _next = new() { Content = "Weiter" };
+    private readonly Button _previous = new() { Content = NativeText.Get("Zurück") };
+    private readonly Button _next = new() { Content = NativeText.Get("Weiter") };
     private readonly TextBlock _pageStatus = new() { VerticalAlignment = VerticalAlignment.Center };
     private long _preparation;
     private CancellationTokenSource? _prepareCancellation;
@@ -52,7 +52,7 @@ public sealed partial class NativeDiffView : UserControl, IDisposable
             // An enclosing review page owns scrolling. No nested viewer can
             // redirect wheel input or make the user scroll each file separately.
             Content = _rows;
-            AutomationProperties.SetName(_rows, "Dateiänderungen als Git-Diff");
+            AutomationProperties.SetName(_rows, NativeText.Get("Dateiänderungen als Git-Diff"));
         }
         else
         {
@@ -67,11 +67,11 @@ public sealed partial class NativeDiffView : UserControl, IDisposable
                 VerticalScrollMode = ScrollMode.Enabled,
                 Background = _neutralBackground,
             };
-            AutomationProperties.SetName(scroll, "Dateiänderungen als Git-Diff");
+            AutomationProperties.SetName(scroll, NativeText.Get("Dateiänderungen als Git-Diff"));
             Content = scroll;
         }
 
-        var copy = new MenuFlyoutItem { Text = "Gesamten Diff kopieren" };
+        var copy = new MenuFlyoutItem { Text = NativeText.Get("Gesamten Diff kopieren") };
         copy.Click += async (_, _) =>
         {
             var copied = await NativeClipboard.WriteTextAsync(_diff);

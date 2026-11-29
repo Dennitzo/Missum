@@ -20,7 +20,7 @@ public static class RunRequestValidator
         "coding.process",
         "computer.use",
         "workspace.open",
-        "webdesign",
+        "image.edit",
         "research.sandbox",
         "math.lean",
         "research.deliverables",
@@ -39,7 +39,7 @@ public static class RunRequestValidator
             throw new ArgumentException("Unsupported workflow profile.");
         if (request.WorkflowProfile is not null && (request.Mode != RunMode.Coding || string.IsNullOrWhiteSpace(request.CodingOptions?.WorkspacePath)
             || request.ClientCapabilities?.Contains("coding", StringComparer.OrdinalIgnoreCase) != true))
-            throw new ArgumentException("Science-Skill benötigt einen Coding-Lauf mit Projektordner und Coding-Werkzeugen.");
+            throw new ArgumentException("Science- und Design-Skill benötigen einen Coding-Lauf mit Projektordner und Coding-Werkzeugen.");
         if (request.ContextProfileVersion is not (null or "legacy" or "compact-v1"))
             throw new ArgumentException("Unsupported context profile.");
         if (request.Subagent is not null)
@@ -54,7 +54,7 @@ public static class RunRequestValidator
             || !researchTools.Contains("web.fetch", StringComparer.Ordinal)
             || request.Mode == RunMode.Coding && !researchTools.Contains("web.deepResearch", StringComparer.Ordinal)
             || request.Workload is { Kind: not RunWorkloadKind.Conversation }
-            || request.ConversationProfile is ConversationProfile.Audiobook or ConversationProfile.ContextPreparation))
+            || request.ConversationProfile is ConversationProfile.ContextPreparation))
             throw new ArgumentException("Deep Research benötigt einen General-/Coding-Dialog mit ausdrücklich erlaubter Websuche und Quellenabruf.");
         ValidateResearchOptions(request);
         if (!string.Equals(request.ProtocolVersion, MissumAiProtocol.Version, StringComparison.Ordinal))
@@ -73,11 +73,6 @@ public static class RunRequestValidator
             && request.ClientCapabilities?.Contains("coding", StringComparer.OrdinalIgnoreCase) != true)
         {
             throw new ArgumentException("Coding runs require the coding capability and a selected local workspace.");
-        }
-        if (request.ConversationProfile == ConversationProfile.Audiobook
-            && (request.Mode != RunMode.General || request.AllowedServerTools is not { Count: 0 }))
-        {
-            throw new ArgumentException("Audiobook runs require general mode and an explicit empty server-tool allow-list.");
         }
         if (request.ConversationProfile == ConversationProfile.PlanMode && request.Mode != RunMode.Coding)
             throw new ArgumentException("Plan mode requires a Coding run.");

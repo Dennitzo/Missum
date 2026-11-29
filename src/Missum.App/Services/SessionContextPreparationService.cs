@@ -526,25 +526,7 @@ public sealed class SessionContextPreparationService(IChatRepository chats)
         int targetCharacters,
         CancellationToken cancellationToken)
     {
-        var instruction = profile switch
-        {
-            SessionContextProfile.Audiobook => $"""
-                Erzeuge aus dem folgenden älteren Hörbuch-Sitzungsverlauf eine verlustarme, persistente Story-Chronik.
-                Zielumfang: höchstens {targetCharacters:N0} Zeichen. Schreibe keine neue Szene und antworte nicht auf alte Nutzerprompts.
-                Bewahre strukturiert und widerspruchsfrei:
-                - Szenario, Genre, Ton, Stil, Perspektive und Zeitform;
-                - jede Figur mit Aussehen, Stimme, Eigenschaften, Beziehungen, Wissen, Zielen und aktuellem Zustand;
-                - Weltregeln, Orte, Gegenstände und die vollständige Chronologie wichtiger Ereignisse;
-                - offene Konflikte, Versprechen, Geheimnisse und Handlungsfäden;
-                - mindestens eine Hauptfigur samt verbindlicher Erzählperspektive und bisheriger Entwicklung;
-                - vorhandene Kapitelüberschriften, die laufende ausgeschriebene Kapitelnummer sowie den belastbaren Zustand,
-                  ob der aktuelle Kapitelbogen noch offen oder narrativ abgeschlossen ist;
-                - die letzten Richtungsangaben des Nutzers sowie langfristig geplante, noch nicht eingetretene Serienhandlungen;
-                - als CONTINUATION_ANCHOR die letzten zusammenhängenden Absätze der neuesten erzählten Szene möglichst wörtlich.
-                Trenne bereits geschehene Ereignisse eindeutig von zukünftigen Serienvorgaben. Kürze Wiederholungen, aber erfinde,
-                löse oder verändere keine Handlung. Der Szenenanker darf niemals linear abgeschnitten werden.
-                """,
-            _ => $"""
+        var instruction = $"""
                 Verdichte den folgenden älteren Missum-Sitzungsverlauf für die verlustarme Weiterverwendung in derselben Sitzung.
                 Zielumfang: höchstens {targetCharacters:N0} Zeichen.
                 Bewahre konkrete Entscheidungen, Nutzerpräferenzen, bereits ausgeführte Aktionen, offene Aufgaben,
@@ -552,8 +534,7 @@ public sealed class SessionContextPreparationService(IChatRepository chats)
                 Trenne sicher feststehende Ergebnisse von offenen oder unsicheren Punkten. Erfinde nichts.
                 Entferne nur Wiederholungen, Höflichkeitsfloskeln und nicht mehr relevante Zwischenformulierungen.
                 Schreibe eine strukturierte deutsche Sitzungschronik, keine Antwort auf eine alte Nutzerfrage.
-                """,
-        };
+                """;
         var parts = new List<ContentPart> { new("text", Text: instruction) };
         parts.AddRange(SplitContentParts(historyBlock));
         var request = CreatePreparationRunRequest(
@@ -749,38 +730,11 @@ public sealed class SessionContextPreparationService(IChatRepository chats)
                 && message.Role is ChatRole.User or ChatRole.Assistant
                 && !string.IsNullOrWhiteSpace(message.Content))
             .ToArray();
-        if (profile != SessionContextProfile.Audiobook)
-        {
-            return candidates
-                .Where(static message => message.Status == MessageStatus.Completed
-                    || (message.Role == ChatRole.Assistant
-                        && message.Status is (MessageStatus.Cancelled or MessageStatus.Interrupted or MessageStatus.Failed)
-                        && !IsFailurePlaceholder(message)))
-                .ToArray();
-        }
-
-        var firstAudiobookAssistant = Array.FindIndex(candidates, static message =>
-            message.Role == ChatRole.Assistant
-            && message.ContentProfile == MessageContentProfile.Audiobook
-            && message.Status is MessageStatus.Completed or MessageStatus.Cancelled or MessageStatus.Interrupted);
-        if (firstAudiobookAssistant < 0)
-        {
-            return [];
-        }
-        var firstStoryMessage = firstAudiobookAssistant;
-        for (var index = firstAudiobookAssistant - 1; index >= 0; index--)
-        {
-            if (candidates[index].Role == ChatRole.User && candidates[index].Status == MessageStatus.Completed)
-            {
-                firstStoryMessage = index;
-                break;
-            }
-        }
-        return candidates[firstStoryMessage..]
-            .Where(static message => message.Role == ChatRole.User
-                ? message.Status == MessageStatus.Completed
-                : message.ContentProfile == MessageContentProfile.Audiobook
-                    && message.Status is MessageStatus.Completed or MessageStatus.Cancelled or MessageStatus.Interrupted)
+        return candidates
+            .Where(static message => message.Status == MessageStatus.Completed
+                || (message.Role == ChatRole.Assistant
+                    && message.Status is (MessageStatus.Cancelled or MessageStatus.Interrupted or MessageStatus.Failed)
+                    && !IsFailurePlaceholder(message)))
             .ToArray();
     }
 
@@ -864,12 +818,8 @@ public sealed class SessionContextPreparationService(IChatRepository chats)
         ChatMessage throughMessage,
         SessionContextProfile profile)
     {
-        var marker = profile == SessionContextProfile.Audiobook
-            ? "MISSUM_AUDIOBOOK_STORY_CHRONICLE"
-            : "MISSUM_SESSION_HISTORY_PREPARED";
-        var description = profile == SessionContextProfile.Audiobook
-            ? "persistente Story-Chronik mit verbindlichem Szenenanker"
-            : "persistente Sitzungschronik";
+        const string marker = "MISSUM_SESSION_HISTORY_PREPARED";
+        const string description = "persistente Sitzungschronik";
         return $"""
             [{marker}]
             Der folgende ältere Verlauf von {messageCount:N0} Nachrichten wurde zur stabilen Wiederverwendung und Einhaltung des Modellfensters intern durch AI verdichtet.

@@ -133,8 +133,8 @@ public sealed record SpeechResponse(
 
 public enum SpeechContentProfile
 {
-    Prepared,
-    Audiobook,
+    Prepared = 0,
+    // 1 belonged to the removed audiobook.
 }
 
 public static class SpeechProviderIds

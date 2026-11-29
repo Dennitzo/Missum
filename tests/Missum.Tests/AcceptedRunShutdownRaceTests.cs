@@ -32,7 +32,7 @@ public sealed class AcceptedRunShutdownRaceTests
         using var service = new MissumAiAssistantService(connection, chats,
             environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(), pausedRuns,
             environment.Get<IClientToolExecutionRepository>(), environment.Get<IBinaryObjectStore>(),
-            environment.Get<IDocumentIngestor>(), null!, null!, null!, null!, null!, settings, recent,
+            environment.Get<IDocumentIngestor>(), null!, null!, null!, null!, settings, recent,
             NullLogger<MissumAiAssistantService>.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var send = service.SendAsync(session.Id, "Ein Testbild",

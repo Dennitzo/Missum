@@ -64,9 +64,9 @@ public sealed partial class NativeAssistantPage
         var open = _reasoningFlyout is not null || _modelSelectionFlyout is not null;
         ModelPickerActionLabel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         ModelLabel.Visibility = ReasoningLabel.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
-        AutomationProperties.SetName(ModelButton, "Aufwand auswählen: " + ModelLabel.Text
+        AutomationProperties.SetName(ModelButton, NativeText.Get("Aufwand auswählen: ") + ModelLabel.Text
             + (ReasoningLabel.Text.Length > 0 ? ", " + ReasoningLabel.Text : ""));
-        AutomationProperties.SetHelpText(ModelButton, "Modell, Denkaufwand und Kontextlimit auswählen");
+        AutomationProperties.SetHelpText(ModelButton, NativeText.Get("Modell, Denkaufwand und Kontextlimit auswählen"));
     }
 
     private static Flyout ComposerPickerFlyout()
@@ -94,7 +94,7 @@ public sealed partial class NativeAssistantPage
     {
         var panel = new StackPanel { Width = 232, Spacing = 0 };
         var heading = new Grid { ColumnSpacing = 6, Margin = new(0, 0, 0, 6) };
-        var caption = new TextBlock { Text = options?.Available == true ? EffortLabel(options.Selected) : "Automatisch",
+        var caption = new TextBlock { Text = options?.Available == true ? EffortLabel(options.Selected) : NativeText.Get("Automatisch"),
             FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = NativeThemeBrushes.ReadableAccent, HorizontalAlignment = HorizontalAlignment.Center };
         var modelRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Spacing = 3 };
@@ -107,8 +107,8 @@ public sealed partial class NativeAssistantPage
         var chooseModel = new Button { Content = modelCaption, BorderThickness = new(0), CornerRadius = new(6),
             Background = NativeThemeBrushes.Resource("MissumHoverBrush", 64), Padding = new(8, 3, 8, 3),
             MinHeight = 40, MinWidth = 102, MaxWidth = 164, HorizontalAlignment = HorizontalAlignment.Center };
-        AutomationProperties.SetName(chooseModel, "Modell auswählen");
-        ToolTipService.SetToolTip(chooseModel, ModelLabel.Text + " · Modell auswählen");
+        AutomationProperties.SetName(chooseModel, NativeText.Get("Modell auswählen"));
+        ToolTipService.SetToolTip(chooseModel, ModelLabel.Text + NativeText.Get(" · Modell auswählen"));
         heading.Children.Add(chooseModel);
         panel.Children.Add(heading);
 
@@ -129,7 +129,7 @@ public sealed partial class NativeAssistantPage
             var slider = new Slider { Minimum = 0, Maximum = Math.Max(1, levels.Length - 1), StepFrequency = 1,
                 TickFrequency = 1, TickPlacement = TickPlacement.None, IsThumbToolTipEnabled = false,
                 IsEnabled = levels.Length > 1, Value = Math.Max(0, Array.IndexOf(levels, selected)) };
-            AutomationProperties.SetName(slider, "Reasoning-Aufwand");
+            AutomationProperties.SetName(slider, NativeText.Get("Reasoning-Aufwand"));
             slider.ValueChanged += (_, args) =>
             {
                 selected = levels[Math.Clamp((int)Math.Round(args.NewValue), 0, levels.Length - 1)];
@@ -141,7 +141,7 @@ public sealed partial class NativeAssistantPage
         }
         else
         {
-            panel.Children.Add(new TextBlock { Text = options?.Detail ?? "Modellinformationen werden geladen …", FontSize = 12,
+            panel.Children.Add(new TextBlock { Text = NativeText.Get(options?.Detail ?? "Modellinformationen werden geladen …"), FontSize = 12,
                 TextWrapping = TextWrapping.Wrap, Foreground = NativeThemeBrushes.MutedText });
         }
         AddContextLimitSlider(panel, flyout, options);
@@ -201,7 +201,7 @@ public sealed partial class NativeAssistantPage
     private void PopulateModelSelectionFlyout(Flyout flyout, JsonElement[] models, string? notice = null)
     {
         var panel = new StackPanel { Width = 232, Spacing = 0 };
-        panel.Children.Add(new TextBlock { Text = "Modell auswählen", FontSize = 13, Foreground = NativeThemeBrushes.MutedText,
+        panel.Children.Add(new TextBlock { Text = NativeText.Get("Modell auswählen"), FontSize = 13, Foreground = NativeThemeBrushes.MutedText,
             Margin = new(0, 2, 0, 8) });
         var rows = new StackPanel { Spacing = 0 };
         foreach (var model in models)

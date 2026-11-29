@@ -411,8 +411,8 @@ public sealed partial class NativeAssistantPage
             XamlRoot = XamlRoot,
             Title = "Spalte bearbeiten",
             Content = panel,
-            PrimaryButtonText = "Speichern",
-            CloseButtonText = "Abbrechen",
+            PrimaryButtonText = NativeText.Get("Speichern"),
+            CloseButtonText = NativeText.Get("Abbrechen"),
             DefaultButton = ContentDialogButton.Primary,
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
@@ -546,7 +546,7 @@ public sealed partial class NativeAssistantPage
     private MenuFlyout StickyMenu(StickyView view, WhiteboardNote note, IReadOnlyList<WhiteboardColumn> columns)
     {
         var menu = new MenuFlyout();
-        var edit = new MenuFlyoutItem { Text = "Bearbeiten", Icon = new FontIcon { Glyph = "" } };
+        var edit = new MenuFlyoutItem { Text = NativeText.Get("Bearbeiten"), Icon = new FontIcon { Glyph = "" } };
         edit.Click += (_, _) => BeginStickyEdit(view);
         menu.Items.Add(edit);
         var react = new MenuFlyoutSubItem { Text = "Reagieren", Icon = new FontIcon { Glyph = "" } };
@@ -557,7 +557,7 @@ public sealed partial class NativeAssistantPage
             react.Items.Add(item);
         }
         menu.Items.Add(react);
-        var color = new MenuFlyoutSubItem { Text = "Farbe", Icon = new FontIcon { Glyph = "" } };
+        var color = new MenuFlyoutSubItem { Text = NativeText.Get("Farbe"), Icon = new FontIcon { Glyph = "" } };
         string[] names = ["Blau", "Lila", "Grün", "Rosa", "Gelb", "Mint", "Pfirsich", "Sand"];
         for (var index = 0; index < StickyColors.Length; index++)
         {
@@ -588,7 +588,7 @@ public sealed partial class NativeAssistantPage
             menu.Items.Add(move);
         }
         menu.Items.Add(new MenuFlyoutSeparator());
-        var delete = new MenuFlyoutItem { Text = "Löschen", Icon = new FontIcon { Glyph = "" } };
+        var delete = new MenuFlyoutItem { Text = NativeText.Get("Löschen"), Icon = new FontIcon { Glyph = "" } };
         delete.Click += (_, _) => Meetings.Send(new MeetingOp { Type = MeetingOpTypes.NoteDelete, NoteId = note.Id });
         menu.Items.Add(delete);
         return menu;

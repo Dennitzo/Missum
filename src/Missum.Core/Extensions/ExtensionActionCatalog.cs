@@ -201,8 +201,6 @@ public sealed class ExtensionActionCatalog : IExtensionActionCatalog
 
 public static class BuiltInExtensionCatalog
 {
-    // ExtensionChatMode.Webdesign is a legacy value: the former Webdesign mode is the Codex tool
-    // "Webdesign" now, so no action is offered for it any more.
     private static readonly ExtensionChatMode[] AllModes =
         [ExtensionChatMode.General, ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.ClaudeMeetings];
 
@@ -218,8 +216,8 @@ public static class BuiltInExtensionCatalog
     public const string GroupFiles = "files";
     public const string GroupPlanning = "planning";
     public const string GroupResearch = "research";
-    public const string GroupVisual = "visual";
-    public const string GroupSpeech = "speech";
+    public const string GroupAnalysis = "analysis";
+    public const string GroupGeneration = "generation";
     public const string GroupIntegrations = "integrations";
 
     public static IReadOnlyList<ExtensionGroupDescriptor> Groups { get; } =
@@ -227,8 +225,8 @@ public static class BuiltInExtensionCatalog
         new(GroupFiles, "Dateien und Dokumente", 10),
         new(GroupPlanning, "Planung und Kontext", 20),
         new(GroupResearch, "Recherche", 30),
-        new(GroupVisual, "Bild und Video", 40),
-        new(GroupSpeech, "Sprache und Audio", 50),
+        new(GroupAnalysis, "Analysieren", 40),
+        new(GroupGeneration, "Generierung", 50),
         new(GroupIntegrations, "Programmintegrationen", 60),
     ];
 
@@ -246,28 +244,24 @@ public static class BuiltInExtensionCatalog
         Immediate(BuiltInActionIds.ExportChatPdf, "Chat als PDF exportieren", "Den vollständigen Chat über den Speicherdialog als PDF exportieren", "pdf", GroupFiles, 10, 30),
         Selectable(BuiltInActionIds.PlanMode, "Planmodus", "Projekt schreibgeschützt analysieren und vor Änderungen einen umsetzbaren Plan abstimmen", "plan", GroupPlanning, 20, 10,
             [ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience]),
-        // A per-session switch beside the selected tool: it shows the "Webseite" tab and gives Codex runs
-        // the webdesign.serve/webdesign.preview tools (see BuiltInActionIds.Webdesign).
-        Selectable(BuiltInActionIds.Webdesign, "Webdesign", "Webseite live im Tab ansehen, bearbeiten und hosten", "web", GroupIntegrations, 60, 20,
-            [ExtensionChatMode.Coding]),
         Selectable(BuiltInActionIds.ComputerUse, "Computer-Use", "Windows und beliebige Programme sehen, verstehen und direkt mit Maus und Tastatur bedienen", "computer", GroupIntegrations, 60, 30,
             [.. ModesWithoutChatGpt]),
+        // Self-improvement builds Missum's own source code: a Codex task only, not offered in the other modes.
         Selectable(BuiltInActionIds.SelfImprovement, "Selbstverbesserung", "Den zugeordneten Anwendungsquellcode bauen und prüfen", "computer", GroupIntegrations, 60, 40,
-            [.. ModesWithoutChatGpt]),
+            [ExtensionChatMode.Coding]),
         Selectable(BuiltInActionIds.WebSearch, "Websuche", "Aktuelle Quellen im Web durchsuchen", "web", GroupResearch, 30, 10),
         Selectable(BuiltInActionIds.BrowserUse, "Browser-Use", "Webseiten in einem echten Browser öffnen, durchsuchen, anklicken, ausfüllen und Ergebnisse auslesen", "browser", GroupResearch, 30, 15),
         Selectable(BuiltInActionIds.DeepResearch, "Deep Research", "Eine mehrstufige, quellenbasierte Recherche starten", "research", GroupResearch, 30, 20),
         Selectable(BuiltInActionIds.Lean, "Lean", "Mathematische Aussagen mit Lean 4 und Mathlib formalisieren und Beweise prüfen", "lean", GroupResearch, 30, 30,
             [.. ModesWithoutChatGpt]),
-        Selectable(BuiltInActionIds.ImageAnalysis, "Bild analysieren", "Bilder inhaltlich untersuchen", "image", GroupVisual, 40, 10),
-        Selectable(BuiltInActionIds.VideoAnalysis, "Video analysieren", "Videodateien inhaltlich untersuchen", "video", GroupVisual, 40, 20),
-        Selectable(BuiltInActionIds.GenerateImage, "Bild erstellen", "Ein Bild aus einer Beschreibung erzeugen", "image", GroupVisual, 40, 30,
+        // Vorlesen is no tool of its own: Missum reads answers automatically (settings) or from the message footer.
+        // Translation needs no tool either; the AI translates when the prompt asks for it.
+        Selectable(BuiltInActionIds.ImageAnalysis, "Bild analysieren", "Bilder inhaltlich untersuchen", "image", GroupAnalysis, 40, 10),
+        Selectable(BuiltInActionIds.VideoAnalysis, "Video analysieren", "Videodateien inhaltlich untersuchen", "video", GroupAnalysis, 40, 20),
+        Selectable(BuiltInActionIds.AudioAnalysis, "Audio analysieren", "Audiodateien inhaltlich untersuchen", "audio", GroupAnalysis, 40, 30),
+        Selectable(BuiltInActionIds.GenerateImage, "Bild erstellen",
+            "Bilder aus einer Beschreibung erzeugen oder vorhandene Bilder bearbeiten: Upscale, Filter, Format und Auflösung", "image", GroupGeneration, 50, 10,
             [.. ModesWithoutChatGpt]),
-        Selectable(BuiltInActionIds.ReadAloud, "Vorlesen", "Text mit lokaler Sprachausgabe vorlesen", "speech", GroupSpeech, 50, 10),
-        Selectable(BuiltInActionIds.Translate, "Übersetzen", "Text in eine andere Sprache übertragen", "translate", GroupSpeech, 50, 20),
-        Immediate(BuiltInActionIds.LiveCaptions, "Live-Untertitel", "Untertitel für laufende Sprache ein- oder ausschalten", "captions", GroupSpeech, 50, 30),
-        Selectable(BuiltInActionIds.CreateAudiobook, "Hörbuch erstellen", "Text als gegliedertes Hörbuch erzeugen", "audiobook", GroupSpeech, 50, 40),
-        Selectable(BuiltInActionIds.AudioAnalysis, "Audio analysieren", "Audiodateien inhaltlich untersuchen", "audio", GroupSpeech, 50, 50),
     ];
 
     public static IReadOnlyList<ExtensionToolDescriptor> Tools { get; } =
@@ -278,10 +272,7 @@ public static class BuiltInExtensionCatalog
         Tool(BuiltInActionIds.AudioAnalysis, "media.audio.analyze", "Audioinhalte analysieren", 600, 16 * 1024 * 1024),
         Tool(BuiltInActionIds.VideoAnalysis, "media.video.analyze", "Videoinhalte analysieren", 600, 16 * 1024 * 1024),
         Tool(BuiltInActionIds.CreateDocument, "document.create", "Ein Dokument erzeugen", 600, 16 * 1024 * 1024),
-        Tool(BuiltInActionIds.GenerateImage, "image.generate", "Ein Bild erzeugen", 600, 16 * 1024 * 1024),
-        Tool(BuiltInActionIds.CreateAudiobook, "audiobook.create", "Ein Hörbuch erzeugen", 1_800, 32 * 1024 * 1024),
-        Tool(BuiltInActionIds.Translate, "speech.translate", "Text übersetzen", 300, 4 * 1024 * 1024),
-        Tool(BuiltInActionIds.ReadAloud, "speech.synthesize", "Text lokal vorlesen", 300, 4 * 1024 * 1024),
+        Tool(BuiltInActionIds.GenerateImage, "image.generate", "Ein Bild erzeugen oder bearbeiten", 600, 16 * 1024 * 1024),
         Tool(BuiltInActionIds.SelfImprovement, "selfimprovement.build", "Startet einen isolierten Missum-Build mit Pflichtprüfungen. Liefert die Kandidatenkennung für die Statusabfrage.", 60, 64 * 1024,
             ExtensionToolRiskClass.Process, new { type = "object", properties = new { }, required = Array.Empty<string>(), additionalProperties = false }),
         Tool(BuiltInActionIds.SelfImprovement, "selfimprovement.status", "Ruft den Build-Bericht ab. Warte bei Bedarf auf Fortschritt oder lies mit logStep und lineOffset das Protokoll eines Prüfschritts.", 30, 64 * 1024,
@@ -294,7 +285,7 @@ public static class BuiltInExtensionCatalog
             }, required = new[] { "candidateId" }, additionalProperties = false }),
         Tool(BuiltInActionIds.SelfImprovement, "selfimprovement.apply", "Prüft einen vollständig geprüften Kandidaten erneut und übernimmt ihn. Liefert bei Abweichungen einen konkreten Fehlerbericht.", 3600, 64 * 1024,
             ExtensionToolRiskClass.Process, new { type = "object", properties = new { candidateId = new { type = "string" } }, required = new[] { "candidateId" }, additionalProperties = false }),
-        Tool(BuiltInActionIds.BrowserUse, BrowserUseToolName, "Erledigt eine Webaufgabe in einem echten Chrome- oder Edge-Browser, den die lokale AI Schritt für Schritt bedient, und liefert das Ergebnis als Text. Ist Webdesign aktiv, arbeitet es im Tab Webseite des Projekts. Für Seiten, die geklickt, ausgefüllt oder durchsucht werden müssen.", 900, 256 * 1024,
+        Tool(BuiltInActionIds.BrowserUse, BrowserUseToolName, "Erledigt eine Webaufgabe in einem echten Chrome- oder Edge-Browser, den die lokale AI Schritt für Schritt bedient, und liefert das Ergebnis als Text. Für Seiten, die geklickt, ausgefüllt oder durchsucht werden müssen.", 900, 256 * 1024,
             ExtensionToolRiskClass.Process, new
             {
                 type = "object", properties = new

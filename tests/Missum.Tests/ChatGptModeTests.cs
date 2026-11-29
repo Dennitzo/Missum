@@ -29,8 +29,7 @@ public sealed class ChatGptModeTests
     [
         BuiltInActionIds.AttachFilesAndFolders, BuiltInActionIds.ExportChatPdf, BuiltInActionIds.WebSearch,
         BuiltInActionIds.DeepResearch, BuiltInActionIds.BrowserUse, BuiltInActionIds.ImageAnalysis,
-        BuiltInActionIds.VideoAnalysis, BuiltInActionIds.AudioAnalysis, BuiltInActionIds.Translate,
-        BuiltInActionIds.ReadAloud, BuiltInActionIds.LiveCaptions, BuiltInActionIds.CreateAudiobook,
+        BuiltInActionIds.VideoAnalysis, BuiltInActionIds.AudioAnalysis,
     ];
 
     private static readonly string[] CodexOnlyActions =
@@ -100,25 +99,6 @@ public sealed class ChatGptModeTests
     }
 
     [Fact]
-    public async Task ChatGptAudiobookInsideAProjectWritesTextOnlyAndNeverTouchesTheProjectFolder()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        using var fixture = await RequestFixture.CreateAsync(environment);
-        var session = await fixture.CreateProjectSessionAsync("Hörbuch im Projekt", ChatMode.General);
-        const string prompt = "Erzähle ein Kapitel über einen Leuchtturmwärter.";
-
-        var request = await fixture.BuildAsync(session.Id, prompt, AssistantCoordinator.CreateToolMatch("audiobook", prompt));
-
-        Assert.Equal(ConversationProfile.Audiobook, request.ConversationProfile);
-        Assert.Equal(RunMode.General, request.Mode);
-        Assert.Empty(request.AllowedServerTools!);
-        Assert.Null(request.WorkspacePath);
-        Assert.Null(request.CodingOptions);
-        foreach (var capability in WriteOrWorkspaceCapabilities) Assert.DoesNotContain(capability, request.ClientCapabilities!);
-        Assert.All(request.ClientTools ?? [], static tool => Assert.Equal(ToolRiskClass.ReadOnly, tool.RiskClass));
-    }
-
-    [Fact]
     public async Task CodexInTheSameSetupKeepsItsWriteAndWorkspaceTools()
     {
         await using var environment = await TestEnvironment.CreateAsync();
@@ -177,45 +157,6 @@ public sealed class ChatGptModeTests
         MissumAiAssistantService.EnsureChatGptRunStaysReadOnly(ChatMode.General, PromptTriggerAction.WebSearch, null);
         MissumAiAssistantService.EnsureChatGptRunStaysReadOnly(ChatMode.Coding, PromptTriggerAction.Coding, computer);
         MissumAiAssistantService.EnsureChatGptRunStaysReadOnly(ChatMode.ClaudeMeetings, PromptTriggerAction.Extension, computer);
-    }
-
-    [Fact]
-    public async Task OlderChatGptChatWithAHoerbuchModeAndProjectStillWorks()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var chats = environment.Get<IChatRepository>();
-        var session = await chats.CreateSessionAsync("Alter ChatGPT-Chat", ChatMode.General);
-        var workspace = Directory.CreateDirectory(Path.Combine(environment.Directory, "Altprojekt")).FullName;
-        await chats.SetCodingWorkspacePathAsync(session.Id, workspace, activateCoding: false);
-        await chats.SetPersistentExtensionActionIdAsync(session.Id, BuiltInActionIds.CreateAudiobook);
-        using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
-        await settings.InitializeAsync();
-        await settings.UpdateAsync(current => current with
-        {
-            ActiveSessionId = session.Id, ActiveGeneralSessionId = session.Id, SelectedChatMode = ChatMode.General,
-        });
-        var coordinator = CreateCoordinator(environment, settings);
-
-        var snapshot = JsonSerializer.SerializeToElement(await coordinator.BuildSnapshotAsync(), JsonSerializerOptions.Web);
-        Assert.Equal("general", snapshot.GetProperty("chatMode").GetString());
-        // Hörbuch is a ChatGPT tool again (text only), so the stored selection stays active.
-        Assert.Equal(BuiltInActionIds.CreateAudiobook, snapshot.GetProperty("selectedExtensionActionId").GetString());
-        var offered = snapshot.GetProperty("actionDescriptors").EnumerateArray()
-            .Select(static action => action.GetProperty("actionId").GetString()).ToArray();
-        Assert.DoesNotContain(BuiltInActionIds.ComputerUse, offered);
-        Assert.Contains(BuiltInActionIds.BrowserUse, offered);
-        Assert.Contains(BuiltInActionIds.CreateAudiobook, offered);
-
-        // Releasing the Hörbuch mode works; enabling a Codex-only tool does not.
-        await coordinator.HandleAsync(Envelope("action.invoke",
-            new { sessionId = session.Id, actionId = BuiltInActionIds.CreateAudiobook, enabled = false }), static (_, _, _) => Task.CompletedTask);
-        Assert.Null((await chats.GetSessionAsync(session.Id))!.PersistentExtensionActionId);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.HandleAsync(Envelope("action.invoke",
-            new { sessionId = session.Id, actionId = BuiltInActionIds.ComputerUse, enabled = true }), static (_, _, _) => Task.CompletedTask));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.HandleAsync(Envelope("chat.send",
-            new { sessionId = session.Id, prompt = "Öffne den Rechner.", extensionActionId = BuiltInActionIds.ComputerUse }),
-            static (_, _, _) => Task.CompletedTask));
-        Assert.Empty(await chats.ListMessagesAsync(session.Id));
     }
 
     [Fact]
@@ -391,7 +332,7 @@ public sealed class ChatGptModeTests
                 environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
                 environment.Get<IMissumAiRunRepository>(), environment.Get<IClientToolExecutionRepository>(),
                 environment.Get<IBinaryObjectStore>(), documents, new DocumentContextPreparationService(documents),
-                new SessionContextPreparationService(chats), broker, null!, null!, settings, recent,
+                new SessionContextPreparationService(chats), broker, null!, settings, recent,
                 NullLogger<MissumAiAssistantService>.Instance, extensionActions: ExtensionActionCatalog.CreateWithBuiltIns());
             return new RequestFixture(environment, settings, connection, service);
         }

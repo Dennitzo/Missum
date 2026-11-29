@@ -164,8 +164,6 @@ public static class CompactAgentContextPolicy
         ArgumentNullException.ThrowIfNull(toolNames);
         if (request.ConversationProfile == ConversationProfile.ContextPreparation)
             return Marker + "\n\n" + Common + "\n\nVerdichte ausschließlich den älteren Verlauf nach der konkreten Anweisung; bewahre Chronologie, Belege, offene Aufgaben und Nutzeränderungen. Keine neue Arbeit, Werkzeuge oder erfundene Ergebnisse.";
-        if (request.ConversationProfile == ConversationProfile.Audiobook)
-            return Marker + "\n\n" + Common + "\n\n" + GeneralAgentPolicies.AudiobookAuthor;
 
         // File, document-editing and window-capture rules appear only when those tools are offered.
         var localWork = GeneralAgentPolicies.OffersLocalWork(request, toolNames);

@@ -88,9 +88,8 @@ public sealed class MathFormattingPolicyTests
     }
 
     [Theory]
-    [InlineData(ConversationProfile.Audiobook)]
     [InlineData(ConversationProfile.ContextPreparation)]
-    public void ProseAndInternalCompactionDoNotReceiveVisibleMathFormattingRules(ConversationProfile profile)
+    public void InternalCompactionDoesNotReceiveVisibleMathFormattingRules(ConversationProfile profile)
     {
         var request = new RunRequest(MissumAiProtocol.Version, RunMode.General,
             [new("user", [new("text", "Fortsetzen")])], ConversationProfile: profile);

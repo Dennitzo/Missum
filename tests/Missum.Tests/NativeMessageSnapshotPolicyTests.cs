@@ -51,6 +51,20 @@ public sealed class NativeMessageSnapshotPolicyTests
         Assert.True(projection.Version > oldVersion);
     }
 
+    [Theory]
+    [InlineData("cancelled")]
+    [InlineData("failed")]
+    [InlineData("completed")]
+    public void StoppedRunEndsEvenWhenLiveDeltasCountedAHigherRevision(string terminal)
+    {
+        // Live revision 25 = durable 10 + 15 SSE deltas; the durable Stoppen result carries 11.
+        var decision = NativeMessageSnapshotPolicy.Compare(Message("streaming", 25, 0), Message(terminal, 11, 1), At.AddSeconds(2).ToString("O"));
+        Assert.False(decision.PreservePayload);
+        Assert.False(decision.PreserveLifecycle);
+        var stale = NativeMessageSnapshotPolicy.Compare(Message("streaming", 25, 0), Message("streaming", 11, 1), At.AddSeconds(2).ToString("O"));
+        Assert.True(stale.PreserveLifecycle);
+    }
+
     [Fact]
     public void StaleSnapshotsCannotResurrectStoppedRunButNewAttemptCan()
     {

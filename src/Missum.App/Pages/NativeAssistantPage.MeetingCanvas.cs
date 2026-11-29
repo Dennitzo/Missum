@@ -533,18 +533,18 @@ public sealed partial class NativeAssistantPage
         if (element.Kind is "text" or "table" or "shape") Item("Bearbeiten", "", () => BeginCanvasEdit(view));
         if (element.Kind is "text" or "shape")
         {
-            var size = new MenuFlyoutSubItem { Text = "Schriftgröße", Icon = new FontIcon { Glyph = "" } };
+            var size = new MenuFlyoutSubItem { Text = NativeText.Get("Schriftgröße"), Icon = new FontIcon { Glyph = "" } };
             foreach (var (label, value) in new[] { ("Klein", 14.0), ("Mittel", 18.0), ("Groß", 28.0), ("Titel", 40.0) })
                 Item(label, "", () => Update(e => e.FontSize = value), size);
             menu.Items.Add(size);
         }
         if (element.Kind == "shape")
         {
-            var form = new MenuFlyoutSubItem { Text = "Form", Icon = new FontIcon { Glyph = "" } };
+            var form = new MenuFlyoutSubItem { Text = NativeText.Get("Form"), Icon = new FontIcon { Glyph = "" } };
             foreach (var (label, shape) in new[] { ("Rechteck", "rect"), ("Ellipse", "ellipse"), ("Raute", "diamond") })
                 Item(label, "", () => Update(e => e.Shape = shape), form);
             menu.Items.Add(form);
-            var color = new MenuFlyoutSubItem { Text = "Farbe", Icon = new FontIcon { Glyph = "" } };
+            var color = new MenuFlyoutSubItem { Text = NativeText.Get("Farbe"), Icon = new FontIcon { Glyph = "" } };
             for (var index = 0; index < StickyColors.Length; index++)
             {
                 var colorIndex = index;
@@ -556,7 +556,7 @@ public sealed partial class NativeAssistantPage
         }
         if (element.Kind == "table")
         {
-            var table = new MenuFlyoutSubItem { Text = "Tabelle", Icon = new FontIcon { Glyph = "" } };
+            var table = new MenuFlyoutSubItem { Text = NativeText.Get("Tabelle"), Icon = new FontIcon { Glyph = "" } };
             Item("Zeile hinzufügen", "", () => Update(e => { var cols = e.Rows![0].Count; e.Rows.Add(Enumerable.Repeat("", cols).ToList()); e.Height += 36; }), table);
             Item("Spalte hinzufügen", "", () => Update(e => { foreach (var row in e.Rows!) row.Add(""); e.Width += 110; }), table);
             Item("Letzte Zeile entfernen", "", () => Update(e => { if (e.Rows!.Count > 1) { e.Rows.RemoveAt(e.Rows.Count - 1); e.Height = Math.Max(60, e.Height - 36); } }), table);

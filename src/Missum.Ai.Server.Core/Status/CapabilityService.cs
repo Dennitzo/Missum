@@ -71,7 +71,7 @@ public sealed class CapabilityService
             ClientToolNames.CodingSearchHistory,
             ClientToolNames.CodingSearchKnowledge,
             ClientToolNames.CodingRenderHtml,
-            WorkspaceTools.ImageInput, WorkspaceTools.Open, WorkspaceTools.WebdesignServe, WorkspaceTools.WebdesignPreview,
+            WorkspaceTools.ImageInput, WorkspaceTools.ImageEdit, WorkspaceTools.Open,
             ClientToolNames.DocumentRead,
             ClientToolNames.DocumentCreate,
             ClientToolNames.DocumentsList,

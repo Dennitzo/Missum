@@ -168,11 +168,9 @@ public sealed class AgentNarrationPolicyTests
     }
 
     [Theory]
-    [InlineData(ConversationProfile.Audiobook, null)]
     [InlineData(ConversationProfile.ContextPreparation, null)]
-    [InlineData(ConversationProfile.Audiobook, "compact-v1")]
     [InlineData(ConversationProfile.ContextPreparation, "compact-v1")]
-    public void ProseAndInternalCompactionDoNotGainOperationalNarration(ConversationProfile profile, string? contextProfile)
+    public void InternalCompactionDoesNotGainOperationalNarration(ConversationProfile profile, string? contextProfile)
     {
         var request = new RunRequest(MissumAiProtocol.Version, RunMode.General,
             [new("user", [new("text", "Fortsetzen")])], ConversationProfile: profile);

@@ -84,7 +84,7 @@ public sealed partial class NativeAssistantPage
             projectHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
             var options = ProjectOptionsButton(path, name, members.Select(member => S(member, "id")).ToArray(), S(group, "id"));
             Grid.SetColumn(options, 1); projectHeader.Children.Add(options);
-            var newChatLabel = "Neue Sitzung in " + name;
+            var newChatLabel = NativeText.Format("Neue Sitzung in {0}", "New session in {0}", name);
             var projectMode = S(group, "chatMode", _mode);
             var newChatButton = new Button
             {
@@ -115,7 +115,7 @@ public sealed partial class NativeAssistantPage
             {
                 projectChildren.Children.Add(new TextBlock
                 {
-                    Text = "Keine Chats", FontSize = 13, Foreground = ThemeBrush("MissumMutedTextBrush", 105),
+                    Text = NativeText.Get("Keine Chats"), FontSize = 13, Foreground = ThemeBrush("MissumMutedTextBrush", 105),
                     Margin = new Thickness(32, 3, 8, 9),
                 });
             }
@@ -129,7 +129,7 @@ public sealed partial class NativeAssistantPage
             ProjectsPanel.Children.Add(project);
         }
         if (ProjectsPanel.Children.Count == 0 && Items(_snapshot, "sessionGroups").Length == 0)
-            ProjectsPanel.Children.Add(new TextBlock { Text = "Projekt hinzufügen", Foreground = ThemeBrush("MissumMutedTextBrush", 110), FontSize = 13, Margin = new Thickness(10, 4, 0, 8) });
+            ProjectsPanel.Children.Add(new TextBlock { Text = NativeText.Get("Projekt hinzufügen"), Foreground = ThemeBrush("MissumMutedTextBrush", 110), FontSize = 13, Margin = new Thickness(10, 4, 0, 8) });
 
         UpdateSidebarActivity(_snapshot);
     }
@@ -158,7 +158,7 @@ public sealed partial class NativeAssistantPage
     {
         var id = Guid.Parse(S(session, "id"));
         var title = S(session, "title", "Neue Sitzung");
-        var button = SidebarButton(null, title);
+        var button = SidebarButton(null, DisplaySessionTitle(title));
         if (projectChild) button.Padding = new Thickness(36, 4, 8, 4);
         if (id == _session) button.Background = ThemeBrush("MissumSelectionBrush", 46);
         var row = (Grid)button.Content;
@@ -171,7 +171,7 @@ public sealed partial class NativeAssistantPage
             Foreground = NativeIconPalette.BrushFor("navigation"), IsActive = false, Visibility = Visibility.Collapsed,
             VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right,
         };
-        AutomationProperties.SetName(ring, "Antwort wird erstellt");
+        AutomationProperties.SetName(ring, NativeText.Get("Antwort wird erstellt"));
         Grid.SetColumn(ring, indicatorColumn); row.Children.Add(ring);
         if (!_sidebarActivityRings.TryGetValue(id, out var rings)) _sidebarActivityRings[id] = rings = [];
         rings.Add(ring);
@@ -181,26 +181,26 @@ public sealed partial class NativeAssistantPage
             catch (Exception exception) { ShowError(exception.Message); }
         };
         var menu = new MenuFlyout();
-        var rename = new MenuFlyoutItem { Text = "Umbenennen", Icon = new FontIcon { Glyph = "\uE70F", Foreground = NativeIconPalette.BrushFor("navigation") } };
+        var rename = new MenuFlyoutItem { Text = NativeText.Get("Umbenennen"), Icon = new FontIcon { Glyph = "\uE70F", Foreground = NativeIconPalette.BrushFor("navigation") } };
         rename.Click += async (_, _) =>
         {
             try
             {
                 var input = new TextBox { Text = title, MaxLength = 160 };
-                var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "Chat umbenennen", Content = input,
-                    PrimaryButtonText = "Speichern", CloseButtonText = "Abbrechen" };
+                var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = NativeText.Get("Chat umbenennen"), Content = input,
+                    PrimaryButtonText = NativeText.Get("Speichern"), CloseButtonText = NativeText.Get("Abbrechen") };
                 if (await dialog.ShowAsync() == ContentDialogResult.Primary)
                     await CommandAsync("session.rename", new { sessionId = id, title = input.Text });
             }
             catch (Exception exception) { ShowError(exception.Message); }
         };
-        var delete = new MenuFlyoutItem { Text = "Löschen", Icon = new FontIcon { Glyph = "\uE74D", Foreground = NativeIconPalette.BrushFor("danger") } };
+        var delete = new MenuFlyoutItem { Text = NativeText.Get("Löschen"), Icon = new FontIcon { Glyph = "\uE74D", Foreground = NativeIconPalette.BrushFor("danger") } };
         delete.Click += async (_, _) =>
         {
             try
             {
-                var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "Chat löschen?", Content = title,
-                    PrimaryButtonText = "Löschen", CloseButtonText = "Abbrechen" };
+                var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = NativeText.Get("Chat löschen?"), Content = title,
+                    PrimaryButtonText = NativeText.Get("Löschen"), CloseButtonText = NativeText.Get("Abbrechen") };
                 if (await dialog.ShowAsync() == ContentDialogResult.Primary)
                     await NavigateAsync("session.delete", new { sessionId = id });
             }

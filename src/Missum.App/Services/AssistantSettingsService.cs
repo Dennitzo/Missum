@@ -185,18 +185,23 @@ public sealed class AssistantSettingsService : IDisposable
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
             var live = await client.GetLiveHealthAsync(timeout.Token).ConfigureAwait(false);
             if (live.ProtocolVersion != _settings.Current.MissumAiProtocolVersion)
-                return new(true, false, $"Protokollabweichung: Gateway {live.ProtocolVersion}, Missum {_settings.Current.MissumAiProtocolVersion}.", Health: live);
+                return new(true, false, NativeText.Format("Protokollabweichung: Gateway {0}, Missum {1}.",
+                    "Protocol mismatch: gateway {0}, Missum {1}.", live.ProtocolVersion, _settings.Current.MissumAiProtocolVersion), Health: live);
             var capabilities = await client.GetCapabilitiesAsync(timeout.Token).ConfigureAwait(false);
             var health = await client.GetReadyHealthAsync(timeout.Token).ConfigureAwait(false);
             var ready = health.Status is "ready" or "modelLoading" or "modelNotLoaded";
-            return new(true, ready, ready ? $"Verbunden · {capabilities.ServerTools.Count} Servertools" : $"Verbunden · Eingeschränkt · {health.Reason}", capabilities, health);
+            return new(true, ready, ready
+                ? NativeText.Format("Verbunden · {0} Servertools", "Connected · {0} server tools", capabilities.ServerTools.Count)
+                : NativeText.Format("Verbunden · Eingeschränkt · {0}", "Connected · Limited availability · {0}", health.Reason),
+                capabilities, health);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             return new(false, false, exception is OperationCanceledException
-                ? "Die Verbindung zum Docker-Gateway hat das Zeitlimit überschritten."
-                : $"Der Missum Docker-Gatewaystack ist nicht erreichbar: {exception.Message}");
+                ? NativeText.Get("Die Verbindung zum Docker-Gateway hat das Zeitlimit überschritten.")
+                : NativeText.Format("Der Missum Docker-Gatewaystack ist nicht erreichbar: {0}",
+                    "Cannot reach the Missum Docker gateway stack: {0}", exception.Message));
         }
     }
 

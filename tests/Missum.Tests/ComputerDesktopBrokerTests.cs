@@ -160,18 +160,6 @@ public sealed class ComputerDesktopBrokerTests
     }
 
     [Fact]
-    public void WebsiteElementIndexSelectsTheCenterOfTheListedElement()
-    {
-        var elements = System.Text.Json.JsonSerializer.SerializeToElement(new[] { new { x = 10, y = 20, width = 40, height = 10 } });
-        var frame = new ComputerObservation("web-1", [], "image/png", 200, 100, 0, 0, 200, 100, "", 0, [], Elements: elements);
-        var resolved = ComputerDesktopBroker.ResolveWebElement(new("web-1", "click", ElementIndex: 1), frame);
-        Assert.Equal(30, resolved.X);
-        Assert.Equal(25, resolved.Y);
-        Assert.Equal("pixels", resolved.CoordinateSpace);
-        Assert.Throws<ArgumentOutOfRangeException>(() => ComputerDesktopBroker.ResolveWebElement(new("web-1", "click", ElementIndex: 2), frame));
-    }
-
-    [Fact]
     public async Task FocusActionMarksTheIntendedWindowAsExpected()
     {
         var monitor = new FakeForeground();

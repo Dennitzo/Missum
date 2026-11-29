@@ -113,7 +113,7 @@ public sealed class ReasoningSelectionTests
         using var connection = new MissumAiConnectionService(settings, NullLogger<MissumAiConnectionService>.Instance,
             () => new ModelStatusHandler(() => current));
         using var service = new MissumAiAssistantService(connection, null!, null!, null!, null!, null!, null!, null!, null!,
-            null!, null!, null!, null!, settings, null!, NullLogger<MissumAiAssistantService>.Instance);
+            null!, null!, null!, settings, null!, NullLogger<MissumAiAssistantService>.Instance);
         using var client = await connection.CreateClientAsync();
         (string Model, string Role, string? Expected)[] cases =
             [("Model-A", "coding", "high"), ("Model-A", "general", "on"), ("Model-B", "coding", null)];
@@ -154,7 +154,7 @@ public sealed class ReasoningSelectionTests
         using var connection = new MissumAiConnectionService(settings, NullLogger<MissumAiConnectionService>.Instance,
             () => new ModelStatusHandler(() => { Interlocked.Increment(ref reads); return Volatile.Read(ref current); }));
         using var service = new MissumAiAssistantService(connection, null!, null!, null!, null!, null!, null!, null!, null!,
-            null!, null!, null!, null!, settings, null!, NullLogger<MissumAiAssistantService>.Instance);
+            null!, null!, null!, settings, null!, NullLogger<MissumAiAssistantService>.Instance);
         using var client = await connection.CreateClientAsync();
         var poll = TimeSpan.FromMilliseconds(10);
 

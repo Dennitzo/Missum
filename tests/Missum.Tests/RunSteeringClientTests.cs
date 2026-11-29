@@ -93,7 +93,7 @@ public sealed class RunSteeringClientTests
         var recent = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);
         using var service = new MissumAiAssistantService(connection, chats, environment.Get<IAssistantAttachmentRepository>(),
             environment.Get<IChatArtifactRepository>(), runs, environment.Get<IClientToolExecutionRepository>(),
-            environment.Get<IBinaryObjectStore>(), environment.Get<IDocumentIngestor>(), null!, null!, null!, null!, null!,
+            environment.Get<IBinaryObjectStore>(), environment.Get<IDocumentIngestor>(), null!, null!, null!, null!,
             settings, recent, NullLogger<MissumAiAssistantService>.Instance);
         var updates = new ConcurrentQueue<MissumAiAssistantUpdate>();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -229,7 +229,7 @@ public sealed class RunSteeringClientTests
         var recent = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);
         using var service = new MissumAiAssistantService(connection, chats, environment.Get<IAssistantAttachmentRepository>(),
             environment.Get<IChatArtifactRepository>(), runs, environment.Get<IClientToolExecutionRepository>(),
-            environment.Get<IBinaryObjectStore>(), environment.Get<IDocumentIngestor>(), null!, null!, null!, null!, null!,
+            environment.Get<IBinaryObjectStore>(), environment.Get<IDocumentIngestor>(), null!, null!, null!, null!,
             settings, recent, NullLogger<MissumAiAssistantService>.Instance);
         var updates = new ConcurrentQueue<MissumAiAssistantUpdate>();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));

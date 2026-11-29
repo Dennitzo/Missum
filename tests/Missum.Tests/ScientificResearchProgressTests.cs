@@ -82,7 +82,7 @@ public sealed class ScientificResearchProgressTests
         }, Json);
         var finalEvent = Event(run, 30, RunEventTypes.ResearchCheckpointCreated, new { result });
         using var service = new MissumAiAssistantService(null!, null!, null!, null!, runs, null!, null!, null!,
-            null!, null!, null!, null!, null!, null!, null!, NullLogger<MissumAiAssistantService>.Instance,
+            null!, null!, null!, null!, null!, null!, NullLogger<MissumAiAssistantService>.Instance,
             scientificResearch: repository);
         await service.PersistResearchResultAsync(run, finalEvent, result, CancellationToken.None);
         var finalArchive = await repository.LoadArchiveSnapshotAsync(project.Id);

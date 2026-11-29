@@ -130,7 +130,7 @@ public sealed partial class MainWindow : Window
     private void OnMenuInspector(object sender, RoutedEventArgs e) => _assistantPage?.OnToggleInspector(sender, e);
     private async void OnMenuAbout(object sender, RoutedEventArgs e)
     {
-        await new ContentDialog { XamlRoot = Content.XamlRoot, Title = "Missum Labs", Content = "Native WinUI 3 · Lokaler AI-Arbeitsbereich\nChat und Codex mit der Werkzeug- und Docker-Anbindung aus Missum Labs.", CloseButtonText = "Schließen" }.ShowAsync();
+        await new ContentDialog { XamlRoot = Content.XamlRoot, Title = "Missum Labs", Content = NativeText.Get("Native WinUI 3 · Lokaler AI-Arbeitsbereich\nChat und Codex mit der Werkzeug- und Docker-Anbindung aus Missum Labs."), CloseButtonText = NativeText.Get("Schließen") }.ShowAsync();
     }
     private void ConfigureTitleBar()
     {
@@ -280,14 +280,14 @@ public sealed partial class MainWindow : Window
             _assistantPage = assistantPage;
         }
 
-        ViewModel.ActivePageTitle = e.SourcePageType.Name switch
+        ViewModel.ActivePageTitle = NativeText.Get(e.SourcePageType.Name switch
         {
             nameof(NativeAssistantPage) => "AI Assistent",
             nameof(LogsPage) => "Logs",
             nameof(SettingsPage) => "Einstellungen",
             nameof(MemoryPage) => "Gedächtnis",
             _ => "Missum Labs",
-        };
+        });
     }
 
     private void OnNavigationFailed(object sender, NavigationFailedEventArgs e)
@@ -295,7 +295,7 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
         var pageType = e.SourcePageType?.FullName ?? "unknown";
         AppLog.NavigationFailed(_logger, e.Exception, pageType);
-        ViewModel.ActivePageTitle = "Seite nicht verfügbar";
+        ViewModel.ActivePageTitle = NativeText.Get("Seite nicht verfügbar");
 
         var content = new StackPanel
         {
@@ -307,14 +307,14 @@ public sealed partial class MainWindow : Window
         content.Children.Add(new FontIcon { Glyph = "\uEA39", FontSize = 32, Foreground = Missum.App.Controls.NativeIconPalette.BrushFor("danger") });
         content.Children.Add(new TextBlock
         {
-            Text = "Die Seite konnte nicht geladen werden.",
+            Text = NativeText.Get("Die Seite konnte nicht geladen werden."),
             FontSize = 22,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             TextAlignment = TextAlignment.Center,
         });
         content.Children.Add(new TextBlock
         {
-            Text = "Prüfe die lokalen Missum-Komponenten und die Anwendungsprotokolle.",
+            Text = NativeText.Get("Prüfe die lokalen Missum-Komponenten und die Anwendungsprotokolle."),
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
         });

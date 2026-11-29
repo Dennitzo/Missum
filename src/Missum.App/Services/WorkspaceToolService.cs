@@ -35,6 +35,7 @@ public sealed class WorkspaceToolService(MissumAiConnectionService connection)
             return new { opened = true, path = openRelative, processId = opened.Id,
                 instruction = "Anwendungsfenster ist gestartet. Für belegte Sichtprüfung image.input windows/capture und anschließend media.analyze verwenden." };
         }
+        if (proposal.Name == WorkspaceTools.ImageEdit) return EditImage(args, workspace);
         var operation = args.GetProperty("operation").GetString();
         if (proposal.Name == WorkspaceTools.ImageInput)
         {
@@ -87,6 +88,51 @@ public sealed class WorkspaceToolService(MissumAiConnectionService connection)
 
         throw new InvalidOperationException($"Unbekanntes Workspace-Werkzeug: {proposal.Name}");
     }
+    /// <summary>
+    /// "Bild erstellen" for an existing project image: applies the chosen settings and writes a new version under
+    /// assets/images/ (never over the original or another file).
+    /// </summary>
+    internal static object EditImage(System.Text.Json.JsonElement args, string? workspace)
+    {
+        if (string.IsNullOrWhiteSpace(workspace) || !Directory.Exists(workspace))
+            throw new InvalidOperationException("image.edit braucht einen Projektordner.");
+        var relative = args.GetProperty("path").GetString()!.Replace('\\', '/').TrimStart('/');
+        var source = WorkspaceFilePath.Resolve(workspace, relative);
+        if (!File.Exists(source)) throw new FileNotFoundException("Das Bild fehlt im Projekt.", relative);
+        if (new FileInfo(source).Length > 64L * 1024 * 1024) throw new InvalidDataException("Das Bild überschreitet 64 MiB.");
+        var settings = ImageSettings.FromArguments(args);
+        var name = args.TryGetProperty("name", out var named) && named.GetString() is { Length: > 0 } text ? text : null;
+        var targetRelative = EditedImagePath(Path.GetFileNameWithoutExtension(source), name, settings);
+        var target = ProjectImageStore.Target(workspace, targetRelative)
+            ?? throw new InvalidDataException("Der Zielpfad für das bearbeitete Bild ist ungültig.");
+        var (width, height) = ImageSettingsProcessor.Apply(source, target, settings);
+        var saved = Path.GetRelativePath(workspace, target).Replace('\\', '/');
+        return new
+        {
+            success = true, path = saved, source = Path.GetRelativePath(workspace, source).Replace('\\', '/'),
+            width, height, settings = settings.Describe(),
+            instruction = "Neue Fassung gespeichert, das Original ist unverändert. Binde genau diesen Pfad im Element ein und prüfe die Seite.",
+        };
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex GeneratedSuffix = new(@"(-\d{6,8}){1,2}(-\d{1,2})?$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>assets/images/&lt;name&gt;-&lt;settings&gt;.png, e.g. hafen-16x9-2048-2x-sepia.png.</summary>
+    internal static string EditedImagePath(string sourceName, string? name, ImageSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var baseName = ImageSettings.FileSlug(name ?? GeneratedSuffix.Replace(sourceName, ""), sourceName);
+        var tag = string.Join('-', new[]
+        {
+            settings.Format?.Replace(':', 'x'),
+            settings.Resolution?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            settings.Upscale is { } upscale ? upscale.ToString(System.Globalization.CultureInfo.InvariantCulture) + "x" : null,
+            settings.Filter,
+        }.Where(static part => part is not null));
+        return $"{ProjectImageStore.Folder}/{baseName}{(tag.Length > 0 ? "-" + tag : "")}.png";
+    }
+
     internal static (string? SourcePath, string? WorkspaceRoot, bool FromWorkspace) ImageSourceIdentity(
         string path, string? workspace, bool temporary)
     {

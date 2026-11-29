@@ -16,9 +16,13 @@ internal static class NativeMessageSnapshotPolicy
             DateTimeStyles.RoundtripKind, out var liveAt)
             && DateTimeOffset.TryParse(Text(incoming, "updatedAt"), CultureInfo.InvariantCulture,
                 DateTimeStyles.RoundtripKind, out var incomingAt) && liveAt > incomingAt;
+        var terminalTransition = IsTerminal(Text(incoming, "status")) && !IsTerminal(Text(current, "status"));
         if (currentRevision > 0 && incomingRevision > 0 && currentRevision != incomingRevision)
         {
-            if (currentRevision > incomingRevision) return new(true, true);
+            // Live deltas count SSE events on top of the durable revision, so a stopped, failed or finished
+            // message usually arrives with a lower number than the live copy. Its durable result must still
+            // end the run in the view; otherwise "Denke nach" stays and Fortsetzen never appears after Stoppen.
+            if (currentRevision > incomingRevision) return terminalTransition ? new(false, false) : new(true, true);
             // Durable revisions count commits, not SSE events. A write-behind
             // snapshot can have a newer revision while containing an older
             // acknowledged prefix. Only live-to-live snapshots use their
@@ -27,7 +31,6 @@ internal static class NativeMessageSnapshotPolicy
         }
         // A delayed final receipt can trail an already projected token's clock.
         // Retain that token without turning Cancelled/Failed back into Streaming.
-        var terminalTransition = IsTerminal(Text(incoming, "status")) && !IsTerminal(Text(current, "status"));
         return new(newerPayload, newerPayload && !terminalTransition);
     }
 

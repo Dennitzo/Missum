@@ -79,7 +79,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         ComposerChipsScroll.SizeChanged += (_, _) => RunUiCallback("ComposerChips.SizeChanged", () =>
         {
             var width = Math.Clamp(ComposerChipsScroll.ActualWidth, 28, 220);
-            SelectedToolChip.MaxWidth = CaptionChip.MaxWidth = width;
+            SelectedToolChip.MaxWidth = width;
         });
         ConfigureSidebarHoverActions(ProjectsHeader, AddProjectButton);
         Composer.AddHandler(UIElement.PreviewKeyDownEvent, new Microsoft.UI.Xaml.Input.KeyEventHandler(OnComposerKeyDown), true);
@@ -264,7 +264,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             && data.TryGetProperty("userMessage", out var userMessage) && userMessage.ValueKind == JsonValueKind.Object)
         {
             _messages[S(userMessage, "id")] = userMessage;
-            ReconcileLiveCaptionMessage();
             RenderMessages();
         }
         if (type == "host.error") { ShowError(S(data, "message")); return; }
@@ -302,8 +301,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 _mode = newMode;
                 _running = _changeReceiptState.IsPromptPending(_session)
                     || (S(data, "isRunning") == "True" && !_finishedSessions.Contains(_session));
-                ModeLabel.Text = _mode switch { "coding" => "Codex", "claudescience" => "Claude Science", "claudemeetings" => "Claude Meetings", "modelhub" => ModelHubTitle, _ => "ChatGPT" };
-                ObserveWebdesignTool(data);
+                ModeLabel.Text = _mode switch { "coding" => "Codex", "claudescience" => "Claude Science", "claudemeetings" => "Claude Meetings", "modelhub" => NativeText.Get(ModelHubTitle), _ => "ChatGPT" };
                 ChatStatus = _running && !S(data, "runStatus").StartsWith("Modell generiert", StringComparison.Ordinal) ? S(data, "runStatus") + "  " + S(data, "runDetail") : "";
                 _persistentAction = S(data, "selectedExtensionActionId");
                 if (_persistentAction == BuiltInActionIds.DeepResearch) _persistentAction = null;
@@ -314,22 +312,26 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 }
                 else if (_selectedAction is not null)
                     UpdateSelectedToolChip(_lastToolChipLabel);
-                if (ActiveSubagent is null) Composer.PlaceholderText = _mode switch { "coding" when WebdesignToolActive => "Beschreibe deine Webseite oder markiere etwas im Tab Webseite", "coding" => "Leg einfach los", "claudescience" => "Stelle eine Forschungsfrage", "claudemeetings" => "Nachricht an alle oder @Missum", _ => "Frag etwas" };
+                if (ActiveSubagent is null) Composer.PlaceholderText = NativeText.Get(_mode switch
+                {
+                    "coding" => "Leg einfach los",
+                    "claudescience" => "Stelle eine Forschungsfrage",
+                    "claudemeetings" => "Nachricht an alle oder @Missum",
+                    _ => "Frag etwas",
+                });
                 _rendering = true;
                 if (changed) Composer.Text = S(data, "draft");
                 _rendering = false;
                 ApplyMessageSnapshot(data, preserveLive: !changed);
-                ReconcileLiveCaptionMessage();
                 SyncSubagents(data, changed);
                 ObserveThinkingProgress(data);
-                UpdateCaptionChip();
                 RenderSidebar();
                 SyncSessionTabs();
                 RenderMessages();
                 RenderSources(data);
                 RenderComposerAttachments(data);
                 var workspace = S(data, "workspacePath");
-                WorkspaceText.Text = string.IsNullOrEmpty(workspace) ? "Kein Projekt ausgewählt" : Path.GetFileName(workspace.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                WorkspaceText.Text = string.IsNullOrEmpty(workspace) ? NativeText.Get("Kein Projekt ausgewählt") : Path.GetFileName(workspace.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
                 ToolTipService.SetToolTip(InspectorProjectRow, workspace);
                 var modelId = _settings.Current.SelectedModel;
                 UpdateContext(data);
@@ -339,7 +341,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 SetRunning();
                 SyncResearchSession();
                 SyncMeetingsSession();
-                SyncWebdesignSession();
                 SyncModelHubSession();
                 // Closed tool details and older pages intentionally omit URLs.
                 // Load only the compact source index, independently of the tab.
@@ -360,7 +361,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             if (!ObserveChangesConversation(_session, data)) return;
             ObserveWorkingPlan(data);
             ApplyMessageSnapshot(data, preserveLive: true);
-            ReconcileLiveCaptionMessage();
             SyncSubagents(data, sessionChanged: false);
             RenderSessionTabs();
             RenderMessages();
@@ -409,7 +409,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         }
         if (type == "coding.changes") RenderChanges(data);
         RefreshResearchAfterRun(type);
-        CaptureWebsiteAfterRun(type);
         UpdateResearchRuntimeChrome();
     }
 
@@ -460,12 +459,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 .Concat(artifacts.EnumerateArray()).GroupBy(artifact => S(artifact, "id"), StringComparer.Ordinal)
                 .Select(group => group.Last()).ToArray());
         return JsonSerializer.SerializeToElement(merged);
-    }
-
-    private void ReconcileLiveCaptionMessage()
-    {
-        if (_captionSessionId == _session && _captionMessageId is Guid captionId && _captionMessage.ValueKind == JsonValueKind.Object)
-            _messages[captionId.ToString()] = _captionMessage;
     }
 
     private static StackPanel MessageBody(Border bubble) => bubble.Child is StackPanel panel ? panel : (StackPanel)((Grid)bubble.Child).Children[1];
@@ -535,7 +528,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     {
         RefreshOpenToolTabs();
         if (!IsConversationActiveView) { _messagesDirty = true; return; }
-        ReconcileLiveCaptionMessage();
         if (_conversationSelection?.IsSelecting == true)
         {
             // Keep every paragraph and its viewport position stable throughout
@@ -755,11 +747,11 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             MarkMeetingsDirty(chat: true, stage: true);
             return;
         }
-        if (FullWidthViewActive && _websiteHidesInspector)
+        if (FullWidthViewActive && _fullWidthHidesInspector)
         {
-            // The website tab hid the sidebar on its own; the toggle brings it back for this visit
+            // The publication tab hid the sidebar on its own; the toggle brings it back for this visit
             // without changing the saved preference.
-            _websiteHidesInspector = false;
+            _fullWidthHidesInspector = false;
             UpdateResponsiveLayout();
             return;
         }
@@ -877,7 +869,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         var meetings = IsMeetingsMode;
         var modelHub = IsModelHubMode;
         var visible = available && (meetings ? _meetingChatRequested : modelHub ? _hubPanelRequested : _inspectorRequested)
-            && !(FullWidthViewActive && _websiteHidesInspector);
+            && !(FullWidthViewActive && _fullWidthHidesInspector);
         var panelWidth = meetings ? MeetingChatWidth : modelHub ? ModelHubPanelWidth : NativeInspectorLayout.SidebarWidth;
         var width = visible ? panelWidth : 0;
         // A floating Liquid Glass pane keeps its margin inside the column instead of overflowing it.
@@ -902,8 +894,8 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             : modelHub
             ? !available ? "Downloads bei größerem Fenster verfügbar" : visible ? "Downloads schließen" : "Downloads öffnen"
             : !available ? "Ausgaben bei größerem Fenster verfügbar" : visible ? "Ausgaben schließen" : "Ausgaben öffnen";
-        ToolTipService.SetToolTip(InspectorToggle, label);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(InspectorToggle, label);
+        ToolTipService.SetToolTip(InspectorToggle, NativeText.Get(label));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(InspectorToggle, NativeText.Get(label));
         RefreshInspectorWorkingPlan();
     }
     private void SetRunning()
@@ -912,16 +904,15 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         RefreshWorkingPlanTab();
         UpdateComposerAttachmentControls();
         var hasText = !string.IsNullOrWhiteSpace(Composer.Text);
-        var captionRunning = _captionActive && _captionSessionId == _session;
         var preparingContinuation = IsContinuationPreparing;
-        var stop = preparingContinuation || (!hasText && (_running || _speaking || captionRunning));
+        var stop = preparingContinuation || (!hasText && (_running || _speaking));
 
         ModelButton.IsEnabled = ActiveSubagent is null;
         SendIcon.Glyph = stop ? "\uE71A" : "\uE74A";
         var label = ActiveSubagent?.IsDeepResearch == true ? "Deep Research · Steuerung im Hauptchat"
             : preparingContinuation ? "Vorbereitung stoppen" : stop ? "Aktivität stoppen" : _running ? "Antwort umlenken" : "Nachricht senden";
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SendButton, label);
-        ToolTipService.SetToolTip(SendButton, label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SendButton, NativeText.Get(label));
+        ToolTipService.SetToolTip(SendButton, NativeText.Get(label));
         UpdateSidebarActivity();
         RefreshContinuationSteps();
     }
@@ -944,7 +935,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             return;
         }
         var prompt = planPrompt ?? Composer.Text.Trim();
-        if (prompt.Length == 0 && _captionActive && _captionSessionId == _session) { OnStopCaptions(this, new RoutedEventArgs()); return; }
         if (_running)
         {
             if (prompt.Length == 0) { await CommandAsync("chat.cancel", new { sessionId = _session }); return; }
@@ -999,6 +989,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         if (_disposed || _session != session || !string.Equals(Composer.Text, draft, StringComparison.Ordinal)) return;
 
         if (!string.IsNullOrEmpty(_composerInstruction)) prompt = _composerInstruction + "\n\n" + prompt;
+        prompt = WithImageSettings(prompt, selectedAction);
         OnScrollToBottom(this, new RoutedEventArgs());
         var promptEpoch = _changeReceiptState.BeginPrompt(session);
         ResetChangesSummary();
@@ -1006,7 +997,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         if (planPrompt is null) { _rendering = true; Composer.Text = ""; _rendering = false; }
         // The prompt takes its attachments with it, exactly like its text.
         var submittedAttachmentIds = ClearComposerAttachmentsAfterSubmit();
-        CaptureWebsiteBeforeRun();
         _finishedSessions.Remove(session); _running = true; SetRunning(); _chatErrors.Remove(session); RefreshChatNotices(); ChatStatus = "Anfrage wird vorbereitet …";
         if (!await CommandAsync("chat.send", new { sessionId = session, prompt, attachmentIds = submittedAttachmentIds, extensionActionId = selectedAction }))
         {
@@ -1082,7 +1072,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         }
         catch (Exception ex) { ShowError(ex.Message); }
     }
-    private void ClearToolSelection() { _selectedAction = null; _composerInstruction = null; _persistentAction = null; SelectedToolChip.Visibility = Visibility.Collapsed; }
+    private void ClearToolSelection() { _selectedAction = null; _composerInstruction = null; _persistentAction = null; SelectedToolChip.Visibility = Visibility.Collapsed; _imageChoices.Clear(); UpdateImageSettingsChip(); }
     private async void OnClearTool(object sender, RoutedEventArgs e)
     {
         if (_composerToolSelectionBusy) return;
@@ -1133,11 +1123,11 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             }
         }
     }
-    private static string EffortLabel(string? effort) => effort switch
+    private static string EffortLabel(string? effort) => NativeText.Get(effort switch
     {
         "none" => "Ohne", "on" => "An", "minimal" => "Minimal", "low" => "Niedrig", "medium" => "Mittel",
         "high" => "Hoch", "xhigh" => "Sehr hoch", "max" => "Maximum", "ultra" => "Ultra", _ => effort ?? "Automatisch"
-    };
+    });
     private void UpdateContext(JsonElement data)
     {
         var changed = false;
@@ -1153,7 +1143,9 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         var limit = DisplayContextLimit;
         var value = limit > 0 ? Math.Clamp(used / limit * 100, 0, 100) : 0;
         if (!ContextRing.Value.Equals(value)) ContextRing.Value = value;
-        var description = limit > 0 ? $"Kontext: {used:N0} / {limit:N0} Token ({value:0.0} %)" : "Kontext noch nicht verfügbar";
+        var description = limit > 0
+            ? NativeText.Format("Kontext: {0:N0} / {1:N0} Token ({2:0.0} %)", "Context: {0:N0} / {1:N0} tokens ({2:0.0}%)", used, limit, value)
+            : NativeText.Get("Kontext noch nicht verfügbar");
         if (!Equals(ContextToolTip.Content, description)) ContextToolTip.Content = description;
         if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(ContextIndicator) != description)
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ContextIndicator, description);
@@ -1220,12 +1212,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     {
         if (_disposed) return;
         await CancelNativeMediaCaptureAsync();
-        try
-        {
-            var captions = App.Current.GetService<SystemAudioCaptionService>();
-            if (captions.IsRunning) await captions.StopAsync(CancellationToken.None);
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException) { }
     }
     public async Task DisposeAsync()
     {
@@ -1239,9 +1225,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     {
         CancelPromptTimelineNavigation();
         if (_disposed) return;
-        UnsubscribeWebdesignActivation();
-        _websiteView?.Close();
-        if (_captionSubscribed) App.Current.GetService<SystemAudioCaptionService>().Changed -= OnNativeCaptionChanged;
         _ = StopNativeDictationAsync();
         DisposeMessageActions();
         ClearToolTabs(returnToChat: false);

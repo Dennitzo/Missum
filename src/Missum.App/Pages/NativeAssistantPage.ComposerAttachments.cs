@@ -55,7 +55,7 @@ public sealed partial class NativeAssistantPage
                     MinWidth = 24, MinHeight = 24, Padding = new Thickness(4), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                     BorderThickness = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
                 AutomationProperties.SetName(remove, name + " entfernen");
-                ToolTipService.SetToolTip(remove, "Anhang entfernen");
+                ToolTipService.SetToolTip(remove, NativeText.Get("Anhang entfernen"));
                 var document = entry.Document;
                 remove.Click += async (_, _) =>
                 {
@@ -97,7 +97,7 @@ public sealed partial class NativeAssistantPage
             // An attachment stays withdrawable while the AI works, because that run reads the copy it
             // received at send time. Only a submission in flight or a running import has to wait.
             button.IsEnabled = !_sendPending && !busy;
-            ToolTipService.SetToolTip(button, "Anhang entfernen");
+            ToolTipService.SetToolTip(button, NativeText.Get("Anhang entfernen"));
         }
     }
 

@@ -71,10 +71,10 @@ public sealed partial class NativeAssistantPage
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Bildschirmclip aufnehmen",
+            Title = NativeText.Get("Bildschirmclip aufnehmen"),
             Content = status,
-            PrimaryButtonText = "Clip übernehmen",
-            CloseButtonText = "Verwerfen",
+            PrimaryButtonText = NativeText.Get("Clip übernehmen"),
+            CloseButtonText = NativeText.Get("Verwerfen"),
             DefaultButton = ContentDialogButton.Primary,
         };
         try
@@ -115,10 +115,10 @@ public sealed partial class NativeAssistantPage
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Systemaudio aufnehmen",
+            Title = NativeText.Get("Systemaudio aufnehmen"),
             Content = status,
-            PrimaryButtonText = "Audio übernehmen",
-            CloseButtonText = "Verwerfen",
+            PrimaryButtonText = NativeText.Get("Audio übernehmen"),
+            CloseButtonText = NativeText.Get("Verwerfen"),
             DefaultButton = ContentDialogButton.Primary,
         };
         try
@@ -151,7 +151,7 @@ public sealed partial class NativeAssistantPage
 
         var selector = new ComboBox
         {
-            Header = "Aufnahmequelle",
+            Header = NativeText.Get("Aufnahmequelle"),
             ItemsSource = targets,
             DisplayMemberPath = nameof(DesktopCaptureTarget.DisplayName),
             SelectedIndex = 0,
@@ -165,8 +165,8 @@ public sealed partial class NativeAssistantPage
             XamlRoot = XamlRoot,
             Title = title,
             Content = content,
-            PrimaryButtonText = "Aufnehmen",
-            CloseButtonText = "Abbrechen",
+            PrimaryButtonText = NativeText.Get("Aufnehmen"),
+            CloseButtonText = NativeText.Get("Abbrechen"),
             DefaultButton = ContentDialogButton.Primary,
         }.ShowAsync();
         return result == ContentDialogResult.Primary ? selector.SelectedItem as DesktopCaptureTarget : null;

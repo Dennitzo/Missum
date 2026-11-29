@@ -4,14 +4,12 @@ namespace Missum.Core.Extensions;
 
 public enum ExtensionChatMode
 {
-    General,
-    Coding,
-    ClaudeScience,
-    ClaudeMeetings,
-    // Legacy: the former Webdesign mode is the Codex tool BuiltInActionIds.Webdesign. The value stays
-    // so stored manifests keep validating and the numbering of ModelHub does not change.
-    Webdesign,
-    ModelHub,
+    General = 0,
+    Coding = 1,
+    ClaudeScience = 2,
+    ClaudeMeetings = 3,
+    // 4 belonged to the removed Claude Design mode.
+    ModelHub = 5,
 }
 
 public enum ExtensionActionKind

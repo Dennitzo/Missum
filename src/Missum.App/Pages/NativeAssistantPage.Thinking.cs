@@ -89,7 +89,7 @@ public sealed partial class NativeAssistantPage
         internal Button ToggleButton { get; } = new() { Visibility = Visibility.Collapsed };
         internal NativeStreamingMarkdown ReasoningView { get; } = new("");
         internal string ExplanationText { get; } = "";
-        internal TextBlock Label { get; } = new() { Text = "Denke nach", FontSize = 14,
+        internal TextBlock Label { get; } = new() { Text = NativeText.Get("Denke nach"), FontSize = 14,
             Foreground = ThemeBrush("MissumMutedTextBrush", 160) };
         internal bool IsMessageActive { get; set; }
         internal ScrollViewer? ScrollOwner { get; set; }
@@ -99,9 +99,9 @@ public sealed partial class NativeAssistantPage
         internal bool HasBlockingTool { get; set; }
         internal ThinkingIndicatorView(bool initiallyExpanded = false) => Children.Add(Label);
         internal void UpdateReasoning(string id, string text, FrameworkElement? historyView, bool expansionDefault) => ReasoningId = id;
-        internal void SetThinkingVisible(bool visible) => Label.Text = "Denke nach";
+        internal void SetThinkingVisible(bool visible) => Label.Text = NativeText.Get("Denke nach");
         internal void SetExpanded(bool expanded) => ExpansionChanged?.Invoke(false);
-        internal void UpdateTokens(double tokens) => Label.Text = "Denke nach";
-        internal void UpdatePhase(NativeModelPhasePresentation? phase, double tokens) => Label.Text = "Denke nach";
+        internal void UpdateTokens(double tokens) => Label.Text = NativeText.Get("Denke nach");
+        internal void UpdatePhase(NativeModelPhasePresentation? phase, double tokens) => Label.Text = NativeText.Get("Denke nach");
     }
 }

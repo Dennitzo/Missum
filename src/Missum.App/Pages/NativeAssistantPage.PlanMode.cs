@@ -252,7 +252,7 @@ public sealed partial class NativeAssistantPage
                 var options = question.Options;
                 var selectedIndex = -1;
                 string? confirmedAnswer = null;
-                var confirmation = new TextBlock { Text = "Antwort bestätigt", FontSize = 11,
+                var confirmation = new TextBlock { Text = NativeText.Get("Antwort bestätigt"), FontSize = 11,
                     Foreground = ThemeBrush("MissumMutedTextBrush", 180), Visibility = Visibility.Collapsed };
                 var optionButtons = new List<Button>();
                 var allowFreeText = options.Length == 0 || question.AllowFreeText;
@@ -321,12 +321,12 @@ public sealed partial class NativeAssistantPage
         {
             var interaction = PlanCard();
             var layout = (StackPanel)interaction.Child;
-            layout.Children.Add(PlanLabel("Diesen Plan implementieren?", bold: true));
-            layout.Children.Add(PlanOptionRow("✓", "Ja, diesen Plan implementieren", "", () =>
+            layout.Children.Add(PlanLabel(NativeText.Get("Diesen Plan implementieren?"), bold: true));
+            layout.Children.Add(PlanOptionRow("✓", NativeText.Get("Ja, diesen Plan implementieren"), "", () =>
                 SubmitPlanInteractionAsync(session, messageId, null, leavePlanMode: true)));
-            layout.Children.Add(PlanOptionRow("×", "Verwerfen", "", () =>
+            layout.Children.Add(PlanOptionRow("×", NativeText.Get("Verwerfen"), "", () =>
                 SubmitPlanInteractionAsync(session, messageId, null, leavePlanMode: true, discard: true)));
-            var input = PlanInput("Änderungswünsche zum Plan", true, out _, async revision =>
+            var input = PlanInput(NativeText.Get("Änderungswünsche zum Plan"), true, out _, async revision =>
             {
                 if (revision.Text.Trim() is { Length: > 0 } changes)
                     await SubmitPlanInteractionAsync(session, messageId, "Überarbeite den Plan wie folgt.\n\n" + changes);
@@ -397,7 +397,7 @@ public sealed partial class NativeAssistantPage
             row.Children.Add(text);
             layout.Children.Add(row);
         }
-        AutomationProperties.SetName(card, "Beantwortete Rückfragen");
+        AutomationProperties.SetName(card, NativeText.Get("Beantwortete Rückfragen"));
         return card;
     }
 
@@ -436,7 +436,7 @@ public sealed partial class NativeAssistantPage
         {
             var recommendation = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(5, 1, 5, 1),
                 VerticalAlignment = VerticalAlignment.Top, Background = ThemeBrush("MissumHoverBrush", 65),
-                Child = new TextBlock { Text = "Empfohlen", FontSize = 11, Foreground = ThemeBrush("MissumMutedTextBrush", 180) } };
+                Child = new TextBlock { Text = NativeText.Get("Empfohlen"), FontSize = 11, Foreground = ThemeBrush("MissumMutedTextBrush", 180) } };
             Grid.SetColumn(recommendation, 1);
             title.Children.Add(recommendation);
         }

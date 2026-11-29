@@ -363,10 +363,10 @@ public sealed partial class NativeAssistantPage
     {
         var stack = new StackPanel { Spacing = 14 };
         stack.Children.Add(new FontIcon { Glyph = "\uE8B7", FontSize = 36, Foreground = NativeIconPalette.BrushFor("project") });
-        stack.Children.Add(new TextBlock { Text = "Projekt erforderlich", FontSize = 22, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
+        stack.Children.Add(new TextBlock { Text = NativeText.Get("Projekt erforderlich"), FontSize = 22, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
         stack.Children.Add(new TextBlock
         {
-            Text = "Ein Meeting speichert Notes, Whiteboard und Chat im Projektordner. Wähle zuerst einen Projektordner; danach kannst du das Meeting starten oder per Link beitreten.",
+            Text = NativeText.Get("Ein Meeting speichert Notes, Whiteboard und Chat im Projektordner. Wähle zuerst einen Projektordner; danach kannst du das Meeting starten oder per Link beitreten."),
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = TextAlignment.Center,
             Foreground = ThemeBrush("MissumMutedTextBrush", 160),
@@ -1116,15 +1116,15 @@ public sealed partial class NativeAssistantPage
     private async void ShowMeetingSettingsFlyout(FrameworkElement anchor)
     {
         var panel = new StackPanel { Spacing = 12, Width = 300 };
-        panel.Children.Add(new TextBlock { Text = "Meeting-Einstellungen", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        panel.Children.Add(new TextBlock { Text = NativeText.Get("Meeting-Einstellungen"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         var name = AccentTextBox("Dein Name im Meeting");
-        name.Header = "Dein Name im Meeting";
+        name.Header = NativeText.Get("Dein Name im Meeting");
         name.Text = Meetings.DisplayName;
         name.MaxLength = 60;
         panel.Children.Add(name);
-        var cameras = new ComboBox { Header = "Kamera", HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "Wird gesucht …" };
+        var cameras = new ComboBox { Header = NativeText.Get("Kamera"), HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = NativeText.Get("Wird gesucht …") };
         panel.Children.Add(cameras);
-        var microphones = new ComboBox { Header = "Mikrofon", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var microphones = new ComboBox { Header = NativeText.Get("Mikrofon"), HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var device in MeetingAudioService.ListMicrophones())
             microphones.Items.Add(new ComboBoxItem { Content = device.Name, Tag = device.Id });
         microphones.SelectedItem = microphones.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == (_settings.Current.MeetingMicrophoneDevice ?? "-1"))
@@ -1137,7 +1137,7 @@ public sealed partial class NativeAssistantPage
             FontSize = 12,
             Foreground = ThemeBrush("MissumMutedTextBrush", 160),
         });
-        var save = new Button { Content = "Übernehmen", HorizontalAlignment = HorizontalAlignment.Right, Style = (Style)Application.Current.Resources["MissumPrimaryButtonStyle"] };
+        var save = new Button { Content = NativeText.Get("Übernehmen"), HorizontalAlignment = HorizontalAlignment.Right, Style = (Style)Application.Current.Resources["MissumPrimaryButtonStyle"] };
         panel.Children.Add(save);
         var flyout = new Flyout { Content = panel, Placement = FlyoutPlacementMode.Top };
         save.Click += async (_, _) =>
@@ -1156,7 +1156,7 @@ public sealed partial class NativeAssistantPage
         {
             foreach (var device in await MeetingCameraService.ListAsync())
                 cameras.Items.Add(new ComboBoxItem { Content = device.Name, Tag = device.Id });
-            if (cameras.Items.Count == 0) cameras.PlaceholderText = "Keine Kamera gefunden";
+            if (cameras.Items.Count == 0) cameras.PlaceholderText = NativeText.Get("Keine Kamera gefunden");
             cameras.SelectedItem = cameras.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == _settings.Current.MeetingCameraDeviceId)
                 ?? cameras.Items.FirstOrDefault();
         }

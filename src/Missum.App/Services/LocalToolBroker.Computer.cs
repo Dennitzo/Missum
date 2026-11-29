@@ -15,7 +15,7 @@ public sealed partial class LocalToolBroker
     {
         if (name == "computer.observe")
         {
-            // Computersteuerung sees the Windows desktop only; the website tab belongs to webdesign.preview.
+            // Computersteuerung sees the Windows desktop only.
             ValidateProperties(arguments, [], ["scope"]);
             if (arguments.TryGetProperty("scope", out _)
                 && ValidateString(arguments, "scope", 1, 16) is not ("desktop" or "window"))
@@ -70,7 +70,7 @@ public sealed partial class LocalToolBroker
                 instruction = observation.Url is null
                     ? "Nummerierte Rahmen im Bild entsprechen elements (i = elementIndex, Bildpixel x/y/w/h). Bevorzuge elementIndex statt Koordinaten; "
                         + "area popup markiert offene Menüs, taskbar die Taskleiste. Programme startest du mit launch, Fenster mit window."
-                    : "Beobachtung des Tabs Webseite. elements nennt sichtbare Bedienelemente in Bildpixeln (x, y, width, height); "
+                    : "Beobachtung des Tabs Design. elements nennt sichtbare Bedienelemente in Bildpixeln (x, y, width, height); "
                         + "elementIndex n wählt das n-te Element, sonst ziele auf deren Mitte.",
             });
         }

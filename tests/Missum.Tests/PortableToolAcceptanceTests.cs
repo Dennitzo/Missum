@@ -58,14 +58,9 @@ internal static class PortableToolAcceptance
             [BuiltInActionIds.VideoAnalysis] = "gateway-server-media-speech",
             [BuiltInActionIds.CreateDocument] = "documents-and-audiobook",
             [BuiltInActionIds.GenerateImage] = "gateway-server-media-speech",
-            [BuiltInActionIds.CreateAudiobook] = "documents-and-audiobook",
             [BuiltInActionIds.ExportChatPdf] = "native-tool-contracts",
-            [BuiltInActionIds.Translate] = "translation-and-plan-mode",
-            [BuiltInActionIds.ReadAloud] = "documents-and-audiobook+gateway-server-media-speech",
-            [BuiltInActionIds.LiveCaptions] = "gateway-server-media-speech",
             [BuiltInActionIds.ComputerUse] = "native-computer-use-contracts",
             [BuiltInActionIds.BrowserUse] = "native-browser-use-contracts",
-            [BuiltInActionIds.Webdesign] = "native-webdesign-tool-contracts",
             [BuiltInActionIds.SelfImprovement] = "self-improvement-tool-contract",
         };
 }

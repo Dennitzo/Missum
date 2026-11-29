@@ -120,7 +120,6 @@ internal sealed record AssistantClientView
     public Guid? CodingSession { get; init; }
     public Guid? ScienceSession { get; init; }
     public Guid? MeetingsSession { get; init; }
-    public Guid? WebdesignSession { get; init; }
     public Guid? ModelHubSession { get; init; }
     public Guid? ActiveSession { get; init; }
     public Guid? ActiveProject { get; init; }
@@ -133,7 +132,7 @@ internal sealed record AssistantClientView
     {
         Mode = value.SelectedChatMode, GeneralSession = value.ActiveGeneralSessionId,
         CodingSession = value.ActiveCodingSessionId, ScienceSession = value.ActiveClaudeScienceSessionId, MeetingsSession = value.ActiveClaudeMeetingsSessionId,
-        WebdesignSession = value.ActiveWebdesignSessionId, ModelHubSession = value.ActiveModelHubSessionId,
+        ModelHubSession = value.ActiveModelHubSessionId,
         ActiveSession = value.ActiveSessionId, ActiveProject = value.ActiveProjectId,
         Model = value.SelectedModel, SessionPaneOpen = value.IsAssistantSessionPaneOpen,
         Reasoning = new(value.ReasoningEffortsByModel, StringComparer.OrdinalIgnoreCase),
@@ -142,7 +141,7 @@ internal sealed record AssistantClientView
     internal AppSettings Apply(AppSettings global) => global with
     {
         SelectedChatMode = Mode, ActiveGeneralSessionId = GeneralSession, ActiveCodingSessionId = CodingSession,
-        ActiveClaudeScienceSessionId = ScienceSession, ActiveClaudeMeetingsSessionId = MeetingsSession, ActiveWebdesignSessionId = WebdesignSession, ActiveModelHubSessionId = ModelHubSession, ActiveSessionId = ActiveSession, ActiveProjectId = ActiveProject,
+        ActiveClaudeScienceSessionId = ScienceSession, ActiveClaudeMeetingsSessionId = MeetingsSession, ActiveModelHubSessionId = ModelHubSession, ActiveSessionId = ActiveSession, ActiveProjectId = ActiveProject,
         SelectedModel = Model ?? global.SelectedModel, SelectedCodingModel = Model ?? global.SelectedModel, IsAssistantSessionPaneOpen = SessionPaneOpen,
         // Reasoning is a shared PC preference. Legacy per-tab values remain
         // readable in the cache but may not shadow newer saved server choices.
@@ -157,13 +156,11 @@ internal sealed record AssistantClientView
         foreach (var entry in Drafts ?? [])
             if (Guid.TryParse(entry.Key, out var id) && id != Guid.Empty && entry.Value is { Length: <= 100_000 })
                 drafts[id.ToString("D")] = entry.Value;
-        // The former Webdesign mode (stored as 4) is Codex with the Webdesign tool now.
-        var webdesign = Mode == ChatMode.Webdesign;
+        // Mode 4 was the removed Claude Design; a stored 4 opens Codex.
         return this with
         {
-            Mode = webdesign ? ChatMode.Coding : Enum.IsDefined(Mode) ? Mode : ChatMode.General,
-            GeneralSession = NormalizeId(GeneralSession), CodingSession = NormalizeId(CodingSession) ?? NormalizeId(WebdesignSession),
-            WebdesignSession = null,
+            Mode = Enum.IsDefined(Mode) ? Mode : (int)Mode == 4 ? ChatMode.Coding : ChatMode.General,
+            GeneralSession = NormalizeId(GeneralSession), CodingSession = NormalizeId(CodingSession),
             ScienceSession = NormalizeId(ScienceSession), MeetingsSession = NormalizeId(MeetingsSession), ActiveSession = NormalizeId(ActiveSession), ActiveProject = NormalizeId(ActiveProject),
             Model = IsValidText(Model, 512) ? Model : null,
             Reasoning = reasoning, Drafts = drafts,
