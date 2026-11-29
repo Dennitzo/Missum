@@ -1,6 +1,7 @@
 # Builds and tests Missum on every push and pull request and uploads the installer
 # (Missum-Setup-<version>.exe; sets up the app and the complete AI stack) as a workflow artifact.
-# A green push to main also publishes these files as a release (tag build-<run number>).
+# A green push to main also publishes these files as a release with the next version (tag v2.0.1, v2.0.2 …;
+# see windows/next-release-version.ps1). Raise the base version in Directory.Build.props for a new minor/major.
 # A version tag (v*) is handled by release.yml instead.
 name: CI
 
@@ -33,10 +34,29 @@ jobs:
     name: Windows – Tests, Build und Installer
     runs-on: windows-latest
     timeout-minutes: 150
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # the publish manifest records the commit as build id
+          fetch-depth: 0 # the publish manifest records the commit as build id; the version step needs the tags
+
+      # A push to main is released automatically: the patch number goes up by one (v2.0.1, v2.0.2 …).
+      # Every other build keeps the version from Directory.Build.props.
+      - name: Version bestimmen
+        id: version
+        shell: powershell
+        run: |
+          if ('${{ github.event_name }}' -eq 'push' -and '${{ github.ref }}' -eq 'refs/heads/main') {
+            git fetch --tags --force --quiet
+            $version = ./windows/next-release-version.ps1
+          } else {
+            [xml] $props = Get-Content -LiteralPath Directory.Build.props -Raw
+            $version = $props.SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Trim()
+          }
+          Write-Host "Version: $version"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "MISSUM_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -60,7 +80,7 @@ jobs:
 
       - name: Portable bauen
         shell: powershell
-        run: ./windows/build.ps1
+        run: ./windows/build.ps1 -Version $env:MISSUM_VERSION
 
       - name: Inno Setup installieren
         shell: powershell
@@ -68,7 +88,7 @@ jobs:
 
       - name: Release-Dateien packen
         shell: powershell
-        run: ./windows/package-release.ps1
+        run: ./windows/package-release.ps1 -Version $env:MISSUM_VERSION
 
       - uses: actions/upload-artifact@v4
         with:
@@ -132,7 +152,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
-            Directory.Build.props
             windows/installer/release-notes.md
           sparse-checkout-cone-mode: false
 
@@ -144,21 +163,26 @@ jobs:
       - name: Release anlegen
         env:
           GH_TOKEN: ${{ github.token }}
-          BUILD_NUMBER: ${{ github.run_number }}
+          VERSION: ${{ needs.windows.outputs.version }}
         run: |
           set -euo pipefail
-          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -1)
-          [ -n "$version" ] || { echo "Keine Version in Directory.Build.props"; exit 1; }
-          tag="build-${BUILD_NUMBER}"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Ungültige Version '$VERSION'"; exit 1; }
+          # The tag is created through the API with the workflow token, so it does not start release.yml.
+          tag="v${VERSION}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Tag $tag existiert bereits (paralleler Lauf?). Bitte den Lauf erneut starten."; exit 1
+          fi
           # The release carries the installer only; it sets up Missum and the complete AI stack.
-          mapfile -t assets < <(find "$RUNNER_TEMP/release" -type f -name 'Missum-Setup-*.exe' | sort)
-          [ "${#assets[@]}" -eq 1 ] || { echo "Das CI-Artefakt enthält nicht genau einen Installer."; exit 1; }
-          sed "s/<Version>/${version}/g" windows/installer/release-notes.md > "$RUNNER_TEMP/release-notes.md"
-          printf '\n\nSHA-256 of `%s`: `%s`\n\nBuild %s from commit %s.\n' "$(basename "${assets[0]}")" \
-            "$(sha256sum "${assets[0]}" | cut -d' ' -f1)" "$BUILD_NUMBER" "$GITHUB_SHA" >> "$RUNNER_TEMP/release-notes.md"
+          mapfile -t assets < <(find "$RUNNER_TEMP/release" -type f -name "Missum-Setup-${VERSION}.exe" | sort)
+          [ "${#assets[@]}" -eq 1 ] || { echo "Das CI-Artefakt enthält nicht genau den Installer Missum-Setup-${VERSION}.exe."; exit 1; }
+          sed "s/<Version>/${VERSION}/g" windows/installer/release-notes.md > "$RUNNER_TEMP/release-notes.md"
+          printf '\n\nSHA-256 of `%s`: `%s`\n\nBuilt from commit %s.\n' "$(basename "${assets[0]}")" \
+            "$(sha256sum "${assets[0]}" | cut -d' ' -f1)" "$GITHUB_SHA" >> "$RUNNER_TEMP/release-notes.md"
           gh release create "$tag" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Missum ${version} (Build ${BUILD_NUMBER})" \
+            --title "Missum ${VERSION}" \
             --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --generate-notes \
             --latest

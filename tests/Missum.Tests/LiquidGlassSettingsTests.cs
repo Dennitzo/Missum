@@ -148,6 +148,8 @@ public sealed class LiquidGlassSettingsTests
             Assert.InRange(item.Color >> 24, 0x10u, 0xB0u);
             Assert.InRange(item.RadiusX, 0.1, 1.0);
         });
+        // No white glow in the header.
+        Assert.DoesNotContain(lights, item => (item.Color & 0x00FFFFFF) == 0xFFFFFF);
         // The chat center stays calm: no light field is centered in the middle of the window.
         Assert.DoesNotContain(lights, item => Math.Abs(item.CenterX - 0.5) < 0.15 && Math.Abs(item.CenterY - 0.5) < 0.15);
         // The accent lights stay behind the sidebars and are subtle, so chat text stays readable:
@@ -185,7 +187,7 @@ public sealed class LiquidGlassSettingsTests
         Assert.Equal(0x4C8DFFu, lights.AccentGlowColor & 0x00FFFFFF);
         Assert.Equal(0x4C8DFFu, lights.AccentReflectionColor & 0x00FFFFFF);
         // The glow tints the glass without overpainting it; the reflection is the strongest accent light.
-        Assert.InRange(lights.AccentGlowColor >> 24, 0x20u, 0x50u);
+        Assert.InRange(lights.AccentGlowColor >> 24, 0x10u, 0x50u);
         // The glow stays close to the composer vertically, so it does not reach far into the chat.
         Assert.True(lights.AccentGlowRise > 0 && lights.AccentGlowRise <= lights.AccentGlowSpread / 2);
         Assert.True(lights.AccentReflectionColor >> 24 > lights.AccentGlowColor >> 24);

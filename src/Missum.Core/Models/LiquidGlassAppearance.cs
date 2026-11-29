@@ -118,7 +118,7 @@ public static class LiquidGlassAppearance
     /// <summary>
     /// Soft light fields of the scene: the accent glows from the top left behind the left
     /// sidebar and, mirrored, from the top right behind the right sidebar; the background
-    /// color comes from the bottom right, plus a faint white sky light.
+    /// color comes from the bottom right. No white light: it lit up the header.
     /// The chat center stays calm; the lights only color what the glass frosts.
     /// A light darker than the window base is left out: it would not tint but darken, and its
     /// shallow gradient shows as dark rounded bands in the chat (e.g. a near-black background).
@@ -135,7 +135,7 @@ public static class LiquidGlassAppearance
             new(0.04, 0.10, 0.30, 0.60, accentGlow),
             new(1 - 0.04, 0.10, 0.30, 0.60, accentGlow),
             new(0.98, 0.98, 0.50, 0.65, ((light ? 0x80u : 0x99u) << 24) | background),
-            new(0.70, 0.00, 0.40, 0.35, ((light ? 0xA6u : 0x1Fu) << 24) | 0xFFFFFF),
+            // No white sky light at the top any more (removed on request): it lit up the header.
         ];
         var baseLuma = Luma(windowArgb);
         return [.. lights.Where(item => Luma(item.Color) >= baseLuma)];
@@ -151,7 +151,7 @@ public static class LiquidGlassAppearance
     public const uint ChatVeilAlpha = 0x80;
 
     /// <summary>Upper bound of <see cref="SceneLights"/>; the window creates this many light fields.</summary>
-    public const int MaximumSceneLights = 4;
+    public const int MaximumSceneLights = 3;
 
     private static double Luma(uint argb) =>
         0.2126 * ((argb >> 16) & 0xFF) + 0.7152 * ((argb >> 8) & 0xFF) + 0.0722 * (argb & 0xFF);
@@ -168,12 +168,12 @@ public static class LiquidGlassAppearance
             LiftShadowColor: light ? 0x38201830u : 0x99000000u,
             LiftSpread: light ? 22f : 28f,
             LiftOffsetY: light ? 8f : 10f,
-            // Halved on request, then 25 % weaker again; it rises only half as far into the chat.
-            AccentGlowColor: ((light ? 0x23u : 0x2Eu) << 24) | accent,
+            // Halved on request, then twice 25 % weaker again; it rises only half as far into the chat.
+            AccentGlowColor: ((light ? 0x1Au : 0x23u) << 24) | accent,
             AccentGlowSpread: light ? 44f : 56f,
             AccentGlowRise: light ? 22f : 28f,
-            // The accent reflection at the bottom right (send button) halved on request.
-            AccentReflectionColor: ((light ? 0x46u : 0x5Au) << 24) | accent,
+            // The accent reflection at the bottom right (send button): halved, then 25 % weaker on request.
+            AccentReflectionColor: ((light ? 0x35u : 0x44u) << 24) | accent,
             SheenColor: light ? 0xE6FFFFFFu : 0x40FFFFFFu);
     }
 
