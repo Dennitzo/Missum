@@ -137,12 +137,13 @@ public sealed class LiquidGlassSettingsTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void SceneIsOpaqueAndLitByAccentAndBackground(bool light)
+    public void SceneIsOpaqueAndLitOnlyByTheAccent(bool light)
     {
         Assert.Equal(0xFF2A2342u, LiquidGlassAppearance.SceneBase(0x002A2342));
-        var lights = LiquidGlassAppearance.SceneLights(light, 0xA970FF, 0x261D45, 0x1A1A1A);
-        Assert.Contains(lights, item => (item.Color & 0x00FFFFFF) != 0xA970FF && (item.Color & 0x00FFFFFF) != 0xFFFFFF);
-        Assert.Contains(lights, item => (item.Color & 0x00FFFFFF) == 0xA970FF);
+        var lights = LiquidGlassAppearance.SceneLights(light, 0xA970FF, 0x1A1A1A);
+        // Only the accent light at the top left remains (no background light at the bottom right).
+        Assert.All(lights, item => Assert.Equal(0xA970FFu, item.Color & 0x00FFFFFF));
+        Assert.DoesNotContain(lights, item => item.CenterX > 0.6);
         Assert.All(lights, item =>
         {
             Assert.InRange(item.Color >> 24, 0x10u, 0xB0u);
@@ -152,30 +153,23 @@ public sealed class LiquidGlassSettingsTests
         Assert.DoesNotContain(lights, item => (item.Color & 0x00FFFFFF) == 0xFFFFFF);
         // The chat center stays calm: no light field is centered in the middle of the window.
         Assert.DoesNotContain(lights, item => Math.Abs(item.CenterX - 0.5) < 0.15 && Math.Abs(item.CenterY - 0.5) < 0.15);
-        // The accent lights stay behind the sidebars and are subtle, so chat text stays readable:
-        // one at the top left and its exact mirror at the top right.
-        var accentLights = lights.Where(item => (item.Color & 0x00FFFFFF) == 0xA970FF).OrderBy(item => item.CenterX).ToArray();
-        Assert.Equal(2, accentLights.Length);
-        var (left, right) = (accentLights[0], accentLights[1]);
+        // The accent light stays behind the left sidebar and is subtle, so chat text stays readable;
+        // there is no glow at the top right.
+        var left = Assert.Single(lights, item => (item.Color & 0x00FFFFFF) == 0xA970FF);
         Assert.True(left.CenterX + left.RadiusX <= 0.4);
         Assert.True(left.Color >> 24 <= 0x50);
-        Assert.Equal(1 - left.CenterX, right.CenterX, 6);
-        Assert.Equal((left.CenterY, left.RadiusX, left.RadiusY, left.Color), (right.CenterY, right.RadiusX, right.RadiusY, right.Color));
+        Assert.DoesNotContain(lights, item => item.CenterX > 0.6 && item.CenterY < 0.4);
     }
 
     [Fact]
     public void ADarkBackgroundNeverDarkensTheSceneIntoStreaks()
     {
-        // Pink accent on #181818 in dark mode: the window base (#1F1F1F) is lighter than the
-        // background, so the background light would only draw dark rounded bands. It is left out.
+        // An accent darker than the window base would only draw dark rounded bands. It is left out.
         const uint window = 0x1F1F1F;
-        var lights = LiquidGlassAppearance.SceneLights(false, 0xD95BA8, 0x181818, window);
-        Assert.DoesNotContain(lights, item => (item.Color & 0x00FFFFFF) == 0x181818);
-        Assert.Equal(2, lights.Count(item => (item.Color & 0x00FFFFFF) == 0xD95BA8));
+        Assert.Empty(LiquidGlassAppearance.SceneLights(false, 0x181818, window));
+        var lights = LiquidGlassAppearance.SceneLights(false, 0xD95BA8, window);
+        Assert.Single(lights, item => (item.Color & 0x00FFFFFF) == 0xD95BA8);
         Assert.InRange(lights.Count, 1, LiquidGlassAppearance.MaximumSceneLights);
-        // A lighter background still tints the scene.
-        Assert.Contains(LiquidGlassAppearance.SceneLights(false, 0xD95BA8, 0x3A2A55, window),
-            item => (item.Color & 0x00FFFFFF) == 0x3A2A55);
     }
 
     [Theory]

@@ -56,7 +56,7 @@ public sealed partial class MainWindow
         }
 
         _liquidGlassSceneBase.Color = Color(LiquidGlassAppearance.SceneBase(Argb(glass.Window)));
-        var lights = LiquidGlassAppearance.SceneLights(glass.Light, Argb(glass.Accent), Argb(glass.Background), Argb(glass.Window));
+        var lights = LiquidGlassAppearance.SceneLights(glass.Light, Argb(glass.Accent), Argb(glass.Window));
         for (var index = 0; index < _liquidGlassLights.Count; index++)
         {
             var brush = _liquidGlassLights[index];
