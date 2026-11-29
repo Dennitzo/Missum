@@ -196,6 +196,14 @@ public sealed class LiquidGlassSettingsTests
     }
 
     [Fact]
+    public void ChatVeilHalvesTheSceneLightsInTheWindowColor()
+    {
+        var veil = LiquidGlassAppearance.ChatVeil(0x001A1A1A);
+        Assert.Equal(0x1A1A1Au, veil & 0x00FFFFFF);
+        Assert.Equal(0x80u, veil >> 24);
+    }
+
+    [Fact]
     public void SavedLiquidGlassDoesNotChangeThePublishedPaletteMatch()
     {
         // The browser palette is opaque either way; the glass flag applies after a restart.

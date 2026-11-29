@@ -56,6 +56,21 @@ public sealed partial class NativeAssistantPage
         ComposerDock.SizeChanged += (_, _) => UpdateConversationGlassPadding();
         ComposerLightHost.SizeChanged += (_, _) => UpdateComposerGlassLights();
         App.Current.ThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(UpdateComposerGlassLights);
+        App.Current.ThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(UpdateChatGlassVeil);
+        UpdateChatGlassVeil();
+    }
+
+    /// <summary>
+    /// The chat area dims the scene lights behind it by half, so the glows do not wash out
+    /// the message text. The composer's own lights are drawn above the veil.
+    /// </summary>
+    private void UpdateChatGlassVeil()
+    {
+        if (!App.Current.IsLiquidGlassEnabled || _disposed) return;
+        if (App.Current.LiquidGlass is not { } glass) { BodyGrid.Background = null; return; }
+        var window = glass.Window;
+        var veil = LiquidGlassAppearance.ChatVeil(((uint)window.A << 24) | ((uint)window.R << 16) | ((uint)window.G << 8) | window.B);
+        BodyGrid.Background = new SolidColorBrush(Windows.UI.Color.FromArgb((byte)(veil >> 24), (byte)(veil >> 16), (byte)(veil >> 8), (byte)veil));
     }
 
     /// <summary>Horizontal margin of the floating inspector glass pane; 0 without Liquid Glass.</summary>
