@@ -143,7 +143,7 @@ public sealed partial class NativeAssistantPage
             PositionTab(tab.Container, position);
             position++;
         }
-        RenderReviewTabs(RenderToolTabs(RenderSubagentOverviewTab(RenderSourcesTab(RenderSubagentTabs(RenderPlanModeTabs(RenderWorkingPlanTab(position)))))));
+        RenderReviewTabs(RenderPublicationSectionTabs(RenderToolTabs(RenderSubagentOverviewTab(RenderSourcesTab(RenderSubagentTabs(RenderPlanModeTabs(RenderWorkingPlanTab(position))))))));
     }
 
     private async Task ActivateSessionTabAsync(Guid sessionId)

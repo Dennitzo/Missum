@@ -8,7 +8,7 @@ public sealed partial class MissumAiAssistantService
         prompt + "\n\nWissenschaftlicher Projektkontext für die Planung: Prüfe den vorhandenen Stand in Publikation.md und in inputs/, sofern diese Pfade existieren. "
         + "Trenne Forschungsziel, Annahmen, Herleitung, Belege und Prüfkriterien. Für fachliche Forschungsfragen plane eine Untersuchung oder Prüfung ein. "
         + "Entscheidungen zum Auftrag, die der Nutzer treffen muss, frage zuerst im strukturierten questions-Block ab. "
-        + "Plane pro Umsetzungsphase die fachlichen Prüfungen und den vollständigen PDF-Bau mit Publikation-erzeugen.ps1 ein. "
+        + "Plane pro Umsetzungsphase die fachlichen Prüfungen und den vollständigen PDF-Bau mit dem Werkzeug science.buildPublication ein. "
         + "Der PDF-Bau und die Behebung seiner Fehler gehören zur Umsetzung nach der Freigabe.";
 
     private async Task<string> BuildPublicationWorkspacePromptAsync(ChatSession session, string prompt, CancellationToken cancellationToken)
@@ -23,13 +23,12 @@ public sealed partial class MissumAiAssistantService
         var path = await sciencePublications.EnsureWorkspaceDocumentAsync(projectId, session.CodingWorkspacePath,
             session.Title, cancellationToken).ConfigureAwait(false);
         var relative = Path.GetRelativePath(session.CodingWorkspacePath, path).Replace('\\', '/');
-        var localPdfTool = File.Exists(Path.Combine(session.CodingWorkspacePath, "Publikation-erzeugen.ps1"))
-            ? " Nach jeder Phase und vor ihrem Abschluss oder Beginn der nächsten Phase führe den vollständigen PDF-Bau im Projektordner über coding.command aus: Programm powershell.exe, getrennte Argumente -NoProfile, -ExecutionPolicy, Bypass, -File, .\\Publikation-erzeugen.ps1. "
-                + "Nutze dafür nicht -CheckOnly. Prüfe, dass der Exitcode 0 ist, und lies die Ausgabe; behebe Fehler zuerst an den genannten Originalstellen und wiederhole den Bau bis zum Erfolg. Eine erhaltene ältere PDF ist kein Erfolg des aktuellen Baus. "
-                + "Konkrete Fehler und Fundstellen stehen im Werkzeugergebnis sowie in publication-build.log und publication-build.json. Wenn Bau oder Korrektur nicht möglich sind, halte die Phase offen und nenne die Blockade. "
-            : " Publikation-erzeugen.ps1 fehlt im Projektordner; der für jede Phase erforderliche PDF-Bau ist blockiert. Melde die konkrete Einschränkung und markiere die Phase nicht als abgeschlossen. ";
+        // The PDF is built only by the AI with science.buildPublication; Missum no longer renders it in the background.
+        const string localPdfTool = " Nach jeder abgeschlossenen Phase des Arbeitsplans, bevor du sie abschließt oder die nächste beginnst, erzeuge die Publikation mit dem Werkzeug science.buildPublication "
+            + "(nicht über coding.command und nicht mit checkOnly). Ist success=false, behebe jede gemeldete Stelle direkt in Publikation.md (Zeile/Spalte, Abschnitt, Ursache) und rufe das Werkzeug erneut auf, bis der Bau erfolgreich ist. "
+            + "Eine erhaltene ältere PDF ist kein Erfolg des aktuellen Baus. Wenn Bau oder Korrektur nicht möglich sind, halte die Phase offen und nenne die Blockade. ";
         return prompt + "\n\nPublikation dieses Projekts: " + relative
-            + ". Diese direkt bearbeitbare Markdown-Datei ist der aktuelle Projektstand; Missum setzt daraus automatisch die PDF im vorhandenen Layout mit Inhaltsverzeichnis. "
+            + ". Diese direkt bearbeitbare Markdown-Datei ist der aktuelle Projektstand; science.buildPublication setzt daraus die PDF im vorhandenen Layout mit Inhaltsverzeichnis. "
             + "Gliedere Hauptthemen mit ##, Unterthemen mit ### und weitere Ebenen entsprechend; Missum nummeriert Überschriften und Inhaltsverzeichnis gemeinsam als 1, 1.1, 1.2, 2 usw. "
             + "Der Dokumenttitel mit # bleibt unnummeriert. Missum erzeugt das einzige Inhaltsverzeichnis automatisch; lege in Publikation.md weder ein manuelles Inhaltsverzeichnis noch einen zusätzlichen Navigationsabschnitt wie „Aufbau dieser Arbeit“, „Gliederung der Arbeit“ oder eine Kapitelübersicht an. Verwende keine eigenen Kapitelnummern. "
             + "Führe verwendete Literatur und Datengrundlagen am Ende unter ## Literatur und Daten, gegliedert in ### Fachliteratur und ### Forschungsdaten. "

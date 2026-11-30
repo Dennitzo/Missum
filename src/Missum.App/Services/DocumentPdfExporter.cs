@@ -15,6 +15,60 @@ public sealed partial class DocumentPdfExporter(ILogger<DocumentPdfExporter> log
         ".md", ".txt", ".tex", ".json",
     };
     private readonly SemaphoreSlim _exportGate = new(1, 1);
+    // Chapter previews run beside a long full publication build instead of queueing behind it.
+    private readonly SemaphoreSlim _sectionGate = new(1, 1);
+
+    /// <summary>
+    /// Renders only the chapter between the section markers of a prepared publication source, numbered within
+    /// the whole manuscript, into <paramref name="outputPath"/>.
+    /// </summary>
+    public async Task RenderPublicationSectionAsync(string sourcePath, string outputPath, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+        await _sectionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await RunScriptAsync(Path.GetFullPath(sourcePath), Path.GetFullPath(outputPath),
+                ["-ScientificPublication", "-PublicationSectionOnly"], TimeSpan.FromMinutes(5), cancellationToken).ConfigureAwait(false);
+        }
+        finally { _sectionGate.Release(); }
+    }
+
+    private static async Task RunScriptAsync(string source, string output, IReadOnlyList<string> switches,
+        TimeSpan maximumDuration, CancellationToken cancellationToken)
+    {
+        var script = ApplicationAssets.ResolvePath("Assets", "Scripts", "export-document.ps1");
+        var webAssets = ApplicationAssets.ResolvePath("Assets", "DocumentRendering");
+        if (!File.Exists(script) || !Directory.Exists(webAssets))
+            throw new FileNotFoundException("Die lokalen Missum-Ressourcen für den Dokument-PDF-Export fehlen.", script);
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = "powershell.exe", UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+            "-SourcePath", source, "-WebAssetsPath", webAssets, "-OutputPath", output }.Concat(switches))
+            startInfo.ArgumentList.Add(argument);
+        using var process = new Process { StartInfo = startInfo };
+        if (!process.Start()) throw new InvalidOperationException("Der Dokument-PDF-Export konnte nicht gestartet werden.");
+        var standardOutput = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var standardError = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        try { await WaitForExportExitAsync(process, maximumDuration, cancellationToken).ConfigureAwait(false); }
+        catch
+        {
+            if (process.HasExited) await Task.WhenAll(standardOutput, standardError).ConfigureAwait(false);
+            throw;
+        }
+        var outputText = await standardOutput.ConfigureAwait(false);
+        var errorText = await standardError.ConfigureAwait(false);
+        if (process.ExitCode != 0 || !File.Exists(output) || new FileInfo(output).Length < 1024)
+        {
+            var detail = ExportErrorDetail(errorText) ?? ExportErrorDetail(outputText) ?? "Unbekannter Exportfehler.";
+            throw new InvalidOperationException($"Die Dokument-PDF konnte nicht erzeugt werden: {detail}");
+        }
+    }
 
     public Task<string?> EnsureCurrentAsync(
         string sourcePath,
@@ -184,7 +238,11 @@ public sealed partial class DocumentPdfExporter(ILogger<DocumentPdfExporter> log
         }
     }
 
-    public void Dispose() => _exportGate.Dispose();
+    public void Dispose()
+    {
+        _exportGate.Dispose();
+        _sectionGate.Dispose();
+    }
 
     [LoggerMessage(EventId = 5820, Level = LogLevel.Information, Message = "Document PDF created at {Path}.")]
     private partial void LogDocumentPdfCreated(string path);

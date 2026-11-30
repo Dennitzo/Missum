@@ -170,8 +170,10 @@ public sealed class CodingWorkingStateTests
         Assert.Equal("pending", state.AcceptanceCriteria[1].Status);
         state = CodingWorkingStateReducer.ApplyPlanUpdate(state, Args(new { acceptanceCriteria = new[] { new { id = "tested", status = "completed" } } }));
         Assert.Equal("completed", state.AcceptanceCriteria[0].Status);
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state,
-            Args(new { acceptanceCriteria = new[] { new { id = "preserve", title = "Ignore user files" } } })));
+        // A reworded criterion keeps its stored title; it cannot be reinterpreted.
+        state = CodingWorkingStateReducer.ApplyPlanUpdate(state,
+            Args(new { acceptanceCriteria = new[] { new { id = "preserve", title = "Ignore user files" } } }));
+        Assert.Equal("Keep user files", state.AcceptanceCriteria[1].Title);
     }
 
     [Fact]
@@ -264,8 +266,9 @@ public sealed class CodingWorkingStateTests
         { acceptanceCriteria = new[] { new { id = "additional", title = "An additional check", status = "pending" } } }));
         Assert.Equal(2, extended.AcceptanceCriteria.Count);
         Assert.Contains(extended.AcceptanceCriteria, item => item.Id == "preserve" && item.Title == "Preserve user data");
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, Args(new
-        { acceptanceCriteria = new[] { new { id = "preserve", title = "A different easier target", status = "pending" } } })));
+        var reworded = CodingWorkingStateReducer.ApplyPlanUpdate(state, Args(new
+        { acceptanceCriteria = new[] { new { id = "preserve", title = "A different easier target", status = "pending" } } }));
+        Assert.Equal("Preserve user data", Assert.Single(reworded.AcceptanceCriteria).Title);
         var restored = JsonSerializer.Deserialize<CodingWorkingState>(Json(state), JsonSerializerOptions.Web)!;
         Assert.Equal(state.OriginalTask, restored.OriginalTask);
         Assert.Equal(state.NextStep, restored.NextStep);

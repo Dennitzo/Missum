@@ -165,7 +165,11 @@ public static class CodingWorkingStateReducer
         CodingWorkingStateTools.Validate(arguments);
         ValidateNewPlanItems(state, arguments);
         var plan = arguments.TryGetProperty("steps", out var steps) ? ReadPlan(steps, state.Plan, "steps") : state.Plan;
-        var criteria = arguments.TryGetProperty("acceptanceCriteria", out var acceptance) ? ReadPlan(acceptance, state.AcceptanceCriteria, "acceptanceCriteria") : state.AcceptanceCriteria;
+        // Stored acceptance criteria keep their original title; only their status changes. A resent title is not
+        // compared character by character: models rewrite typography (' → ′, quotes, umlauts), which rejected the
+        // whole update and left a fulfilled criterion stuck in progress.
+        var criteria = arguments.TryGetProperty("acceptanceCriteria", out var acceptance)
+            ? ReadPlan(acceptance, state.AcceptanceCriteria, "acceptanceCriteria", keepStoredTitles: true) : state.AcceptanceCriteria;
         if (state.AcceptanceCriteria.Any(previous => !criteria.Any(item => item.Id == previous.Id && item.Title == previous.Title)))
             throw new ArgumentException("Vorhandene Akzeptanzkriterien dürfen nicht entfernt oder umgedeutet werden; nur der Status darf sich ändern.");
         var facts = arguments.TryGetProperty("facts", out var suppliedFacts) ? ReadFacts(suppliedFacts, state.Facts) : state.Facts;
@@ -215,7 +219,8 @@ public static class CodingWorkingStateReducer
         }
     }
 
-    private static List<CodingPlanItem> ReadPlan(JsonElement value, IReadOnlyList<CodingPlanItem> existing, string section)
+    private static List<CodingPlanItem> ReadPlan(JsonElement value, IReadOnlyList<CodingPlanItem> existing, string section,
+        bool keepStoredTitles = false)
     {
         if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is < 1 or > 16) throw new ArgumentException("Ein Plan benötigt 1 bis 16 Schritte.");
         var items = existing.ToList();
@@ -225,7 +230,8 @@ public static class CodingWorkingStateReducer
             var id = RequireText(item, "id", 80);
             var previousIndex = items.FindIndex(previous => previous.Id == id);
             var previous = previousIndex >= 0 ? items[previousIndex] : null;
-            var title = item.TryGetProperty("title", out _) || previous is null ? RequireText(item, "title", 400) : previous.Title;
+            var title = previous is not null && (keepStoredTitles || !item.TryGetProperty("title", out _))
+                ? previous.Title : RequireText(item, "title", 400);
             var status = item.TryGetProperty("status", out _) ? RequireText(item, "status", 20) : previous?.Status ?? "pending";
             if (status is not ("pending" or "in_progress" or "completed") || !updatedIds.Add(id))
                 throw new ArgumentException("Planschritte benötigen eindeutige IDs und einen gültigen Status.");

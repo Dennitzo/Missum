@@ -57,6 +57,8 @@ public sealed partial class AgentToolCatalog
             names.UnionWith(CodingToolCatalog.CreateTools().Where(static tool => tool.RiskClass == ToolRiskClass.Process)
                 .Select(static tool => tool.Name));
         if (HasCapability(capabilities, "math.lean")) names.Add(ClientToolNames.MathFormalProof);
+        // Claude Science builds its publication only through this tool; the app no longer renders it in the background.
+        if (codingEnabled && ScienceSkill.Enabled(request)) names.Add(ClientToolNames.SciencePublicationBuild);
         if (HasCapability(capabilities, "documentIo"))
         {
             names.UnionWith([ClientToolNames.DocumentRead, ClientToolNames.DocumentCreate]);
@@ -271,6 +273,10 @@ public sealed partial class AgentToolCatalog
             case ClientToolNames.ResearchDeliverablesVerify:
                 RequireString(value, "projectId", 1, 128);
                 break;
+            case ClientToolNames.SciencePublicationBuild:
+                if (value.TryGetProperty("checkOnly", out var checkOnly) && checkOnly.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new ArgumentException("checkOnly must be a boolean.");
+                break;
             case CodingDeepResearchPipeline.ToolName:
                 RequireString(value, "task", 1, RunProcessor.MaximumResearchTaskCharacters);
                 OptionalInteger(value, "maximumSearches", 1, 12);
@@ -430,6 +436,12 @@ public sealed partial class AgentToolCatalog
             Client(ClientToolNames.DocumentsList, "Liste alle fertig aufbereiteten Dokumente der aktuellen Missum-Sitzung mit Dateiname und Seitenzahl.", ToolRiskClass.ReadOnly, Parse("""{"type":"object","properties":{},"required":[],"additionalProperties":false}""")),
             Client(ClientToolNames.DocumentsSearch, "Durchsuche den persistenten lokalen Dokumentindex promptbezogen und liefere Originalbelege mit Dateiname und Seite.", ToolRiskClass.ReadOnly, Parse("""{"type":"object","properties":{"query":{"type":"string"},"maximumCharacters":{"type":"integer","minimum":1000,"maximum":200000}},"required":["query"],"additionalProperties":false}""")),
             Client(ClientToolNames.DocumentsReadPages, "Lese einen konkreten Seitenbereich eines Sitzungsdokuments als zitierfähigen Originalbeleg.", ToolRiskClass.ReadOnly, Parse("""{"type":"object","properties":{"documentId":{"type":"string"},"startPage":{"type":"integer","minimum":1},"endPage":{"type":"integer","minimum":1}},"required":["documentId","startPage","endPage"],"additionalProperties":false}""")),
+            Client(ClientToolNames.SciencePublicationBuild, "Publikation erzeugen: baut Publikation.pdf vollständig aus Publikation.md des Projekts mit dem Missum-Renderer "
+                + "(Formeln, Überschriften, Abbildungen, Inhaltsverzeichnis). Nach jeder abgeschlossenen Phase des Arbeitsplans aufrufen, nicht per coding.command. "
+                + "Das Ergebnis nennt Erfolg oder jeden Fehler mit Zeile, Spalte, Abschnitt und Ursache in Publikation.md; diese Stellen direkt korrigieren und erneut bauen, "
+                + "bis der Bau erfolgreich ist. Bei Erfolg ersetzt die neue PDF die bisherige; bei Fehlern bleibt die bisherige erhalten. "
+                + "checkOnly=true prüft nur, ohne die PDF zu ersetzen.", ToolRiskClass.Process,
+                Parse("""{"type":"object","properties":{"checkOnly":{"type":"boolean","default":false}},"required":[],"additionalProperties":false}""")),
         };
         return tools.Concat(WorkspaceToolSpecs()).Concat(CodingToolCatalog.CreateTools()).Concat(CodingWorkingStateTools.CreateTools()).ToDictionary(static tool => tool.Name, StringComparer.Ordinal);
     }

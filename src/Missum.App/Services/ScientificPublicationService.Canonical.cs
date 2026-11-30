@@ -182,12 +182,6 @@ public sealed partial class ScientificPublicationService
         finally { _gate.Release(); }
     }
 
-    private static bool IsContentRenderError(Exception exception) => exception.Message.Contains("KaTeX", StringComparison.OrdinalIgnoreCase)
-        || exception.Message.Contains("mathematische Ausdrücke", StringComparison.OrdinalIgnoreCase)
-        || exception.Message.Contains("nicht lesbare Abbildungen", StringComparison.OrdinalIgnoreCase)
-        || exception.Message.Contains("Publikationstitel", StringComparison.OrdinalIgnoreCase)
-        || exception.Message.Contains("Überschrift", StringComparison.OrdinalIgnoreCase);
-
     internal static string SectionRepairDiagnostic(ResearchWorkingState state, string error)
     {
         var targets = SectionRepairTargets(state, error);

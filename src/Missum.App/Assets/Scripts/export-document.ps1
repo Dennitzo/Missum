@@ -15,7 +15,11 @@ param(
 
     [string]$DiagnosticsPath,
 
-    [switch]$ValidateOnly
+    [switch]$ValidateOnly,
+
+    # Chapter preview: the source carries MISSUMSECTIONSTART/MISSUMSECTIONEND paragraphs around one chapter.
+    # The whole manuscript is numbered, but only that chapter is typeset and printed (no validation pass).
+    [switch]$PublicationSectionOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,6 +27,11 @@ Set-StrictMode -Version Latest
 if ($ScientificPublication -and $ChatTranscript) {
     throw 'Publikationsprüfung und Chatarchiv sind unterschiedliche PDF-Exportarten.'
 }
+if ($PublicationSectionOnly -and (-not $ScientificPublication -or $ValidateOnly)) {
+    throw 'Die Kapitelvorschau ist nur für eine wissenschaftliche Publikation ohne reine Prüfung möglich.'
+}
+$sectionStartMarker = 'MISSUMSECTIONSTART'
+$sectionEndMarker = 'MISSUMSECTIONEND'
 # The native process reads redirected diagnostics as UTF-8. Windows PowerShell
 # otherwise uses the console code page and corrupts German text and TeX symbols.
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -145,6 +154,13 @@ if ($outlineMatch.Success) {
     $sourceText = $sourceText.Replace($outlineMatch.Value, '')
 }
 $localFigures = [Collections.Generic.List[object]]::new()
+$sectionStartIndex = -1
+$sectionEndIndex = -1
+if ($PublicationSectionOnly) {
+    $sectionStartIndex = $sourceText.IndexOf($sectionStartMarker, [StringComparison]::Ordinal)
+    $sectionEndIndex = $sourceText.IndexOf($sectionEndMarker, [StringComparison]::Ordinal)
+    if ($sectionStartIndex -lt 0 -or $sectionEndIndex -le $sectionStartIndex) { throw 'Die Kapitelmarken der Vorschau fehlen.' }
+}
 if ($ScientificPublication) {
     $sourceDirectory = [IO.Path]::GetDirectoryName($source).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     $sourceText = [regex]::Replace($sourceText, '!\[(?<label>[^\]\r\n]*)\]\((?<path>[^\)\r\n]+)\)', {
@@ -178,7 +194,10 @@ if ($ScientificPublication) {
         if ($actualHash -ne $expectedHash) { return $match.Value }
         $mime = if ($imageType -eq 'png') { 'image/png' } else { 'image/jpeg' }
         $placeholder = 'MISSUMLOCALFIGURE' + ($localFigures.Count + 1).ToString('D4')
-        $localFigures.Add([pscustomobject]@{ token = $placeholder; url = 'data:' + $mime + ';base64,' + [Convert]::ToBase64String($bytes); label = $match.Groups['label'].Value; length = $bytes.Length })
+        # A chapter preview numbers every figure but embeds only those of its chapter.
+        $inSection = -not $PublicationSectionOnly -or ($match.Index -gt $sectionStartIndex -and $match.Index -lt $sectionEndIndex)
+        $url = if ($inSection) { 'data:' + $mime + ';base64,' + [Convert]::ToBase64String($bytes) } else { '' }
+        $localFigures.Add([pscustomobject]@{ token = $placeholder; url = $url; label = $match.Groups['label'].Value; length = $bytes.Length })
         return "`n`n$placeholder`n`n"
     })
 }
@@ -186,6 +205,14 @@ $figurePayload = ConvertTo-Json -InputObject @($localFigures.ToArray()) -Compres
 $figureBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($figurePayload))
 $title = [IO.Path]::GetFileNameWithoutExtension($source)
 $sourceBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sourceText))
+$sectionText = ''
+if ($PublicationSectionOnly) {
+    $start = $sourceText.IndexOf($sectionStartMarker, [StringComparison]::Ordinal) + $sectionStartMarker.Length
+    $end = $sourceText.IndexOf($sectionEndMarker, [StringComparison]::Ordinal)
+    $sectionText = $sourceText.Substring($start, $end - $start)
+}
+$sectionBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sectionText))
+$sectionModeScript = if ($PublicationSectionOnly) { 'true' } else { 'false' }
 $titleBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($title))
 
 $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ('Missum-DocumentPdf-' + [Guid]::NewGuid().ToString('N'))
@@ -418,7 +445,22 @@ $html = @"
     if (new URLSearchParams(location.search).has('missum-validation')) document.body.classList.add('pdf-validation');
     document.getElementById('document-title').textContent = decodeUtf8('$titleBase64');
     const documentContent = document.getElementById('document-content');
-    documentContent.append(globalThis.missumMarkdown.render(decodeUtf8('$sourceBase64')));
+    const sectionMode = $sectionModeScript;
+    const isSectionMarker = (node, marker) => node.nodeType === 1 && node.tagName === 'P' && node.textContent.trim() === marker;
+    if (sectionMode) {
+      // Chapter preview: typeset only the chapter, but number it within the whole manuscript. The rest is
+      // parsed without KaTeX (formulas keep their display/inline kind) and removed after numbering.
+      const chapter = globalThis.missumMarkdown.render(decodeUtf8('$sectionBase64'));
+      const katexEngine = globalThis.katex;
+      globalThis.katex = undefined;
+      try { documentContent.append(globalThis.missumMarkdown.render(decodeUtf8('$sourceBase64'))); }
+      finally { globalThis.katex = katexEngine; }
+      const start = Array.from(documentContent.childNodes).find(node => isSectionMarker(node, '$sectionStartMarker'));
+      const end = Array.from(documentContent.childNodes).find(node => isSectionMarker(node, '$sectionEndMarker'));
+      if (!start || !end) throw new Error('Die Kapitelmarken der Vorschau fehlen.');
+      while (start.nextSibling && start.nextSibling !== end) start.nextSibling.remove();
+      start.after(chapter);
+    } else documentContent.append(globalThis.missumMarkdown.render(decodeUtf8('$sourceBase64')));
     if (document.body.classList.contains('chat-transcript')) {
       // Large raw tool results can be several hundred kilobytes in one line.
       // Chromium pagination of one giant pre consumes gigabytes and stalls.
@@ -595,6 +637,15 @@ $html = @"
         figure.append(image, caption);
         placeholder.replaceWith(figure);
       }
+      if (sectionMode) {
+        // Numbers are final now; keep only the chapter between the markers.
+        let inside = false;
+        for (const node of Array.from(documentContent.childNodes)) {
+          if (isSectionMarker(node, '$sectionStartMarker')) { inside = true; node.remove(); continue; }
+          if (isSectionMarker(node, '$sectionEndMarker')) { inside = false; node.remove(); continue; }
+          if (!inside) node.remove();
+        }
+      }
       const note = documentContent.querySelector(':scope > blockquote');
       if (note) note.classList.add('publication-note');
       const abstractHeading = Array.from(documentContent.querySelectorAll(':scope > h2'))
@@ -613,7 +664,7 @@ $html = @"
       // Use the final rendered order and numbering, including unnumbered front
       // matter and references. Unique targets keep repeated titles unambiguous.
       const outlineHeadings = Array.from(documentContent.querySelectorAll('h2, h3, h4, h5, h6'));
-      if (outlineHeadings.length) {
+      if (outlineHeadings.length && !sectionMode) {
         const contents = document.createElement('nav');
         contents.className = 'publication-toc';
         contents.setAttribute('aria-label', 'Inhaltsverzeichnis');
@@ -645,37 +696,47 @@ $html = @"
         else documentContent.append(contents);
       }
     }
+    // Formula fitting measures every formula first and only then changes classes and font sizes. Writing
+    // between measurements forced a complete relayout of the manuscript per formula (minutes for thousands
+    // of formulas); the measured values and results are the same.
     const finishDocument = () => {
       if (document.body.classList.contains('chat-transcript')) {
         const pageWidth = 166 * 96 / 25.4;
+        const measured = [];
         for (const formula of documentContent.querySelectorAll('.math-selectable:not(.invalid)')) {
           const math = formula.querySelector('.math-render');
           if (!math) continue;
           const available = Math.min(pageWidth, formula.parentElement.clientWidth || pageWidth) - 2;
           const bounds = math.getBoundingClientRect();
           const width = Math.max(math.scrollWidth, ...Array.from(math.querySelectorAll('.base')).map(item => item.getBoundingClientRect().right - bounds.left));
-          if (available > 0 && width > available) {
-            formula.classList.add('display');
-            math.style.fontSize = ((available / width) * parseFloat(getComputedStyle(math).fontSize) * .99) + 'px';
-          }
+          if (available > 0 && width > available)
+            measured.push({ formula, math, available, width, fontSize: parseFloat(getComputedStyle(math).fontSize) });
+        }
+        for (const item of measured) {
+          item.formula.classList.add('display');
+          item.math.style.fontSize = ((item.available / item.width) * item.fontSize * .99) + 'px';
         }
       }
       if (document.body.classList.contains('scientific-publication')) {
+        const measured = [];
         for (const formula of documentContent.querySelectorAll('.math-selectable.display')) {
           const math = formula.querySelector('.math-render');
           if (!math) continue;
           const number = formula.querySelector('.equation-number');
-          const available = Math.min(math.clientWidth, 169 * 96 / 25.4 - 6 * 96 / 25.4 - (number ? number.getBoundingClientRect().width : 0));
+          const numberWidth = number ? number.getBoundingClientRect().width : 0;
+          const available = Math.min(math.clientWidth, 169 * 96 / 25.4 - 6 * 96 / 25.4 - numberWidth);
           const bounds = math.getBoundingClientRect();
           const width = Math.max(math.scrollWidth, ...Array.from(math.querySelectorAll('.base')).map(item => item.getBoundingClientRect().right - bounds.left));
-          if (available > 0 && width > available) {
-            if (available / width < 0.78) {
-              formula.classList.add('wide-equation');
-              const wideAvailable = 169 * 96 / 25.4 - 6 * 96 / 25.4 - (number ? number.getBoundingClientRect().width : 0);
-              if (width > wideAvailable) math.style.fontSize = ((wideAvailable / width) * parseFloat(getComputedStyle(math).fontSize)) + 'px';
-            }
-            else math.style.fontSize = ((available / width) * parseFloat(getComputedStyle(math).fontSize)) + 'px';
+          if (available > 0 && width > available)
+            measured.push({ formula, math, available, width, numberWidth, fontSize: parseFloat(getComputedStyle(math).fontSize) });
+        }
+        for (const item of measured) {
+          if (item.available / item.width < 0.78) {
+            item.formula.classList.add('wide-equation');
+            const wideAvailable = 169 * 96 / 25.4 - 6 * 96 / 25.4 - item.numberWidth;
+            if (item.width > wideAvailable) item.math.style.fontSize = ((wideAvailable / item.width) * item.fontSize) + 'px';
           }
+          else item.math.style.fontSize = ((item.available / item.width) * item.fontSize) + 'px';
         }
       }
       document.body.dataset.missumPdfReady = 'true';
@@ -747,6 +808,9 @@ try {
         (([Uri]$htmlPath).AbsoluteUri + '?missum-validation=1')
     )
 
+    # A chapter preview shows the current state as fast as possible: one print pass, formula errors stay visible
+    # as source text instead of blocking the preview. The full publication build keeps its strict validation.
+    if (-not $PublicationSectionOnly) {
     Write-DocumentProgress 'Prüfung: Formeln, Überschriften, Schriftarten und Abbildungen.'
     $validationResult = Invoke-EdgeProcess -Executable $edge -CommandArguments $dumpArguments
     $renderedDom = $validationResult.Output
@@ -785,6 +849,7 @@ try {
             }) -join '; '
         }
         throw "Die PDF wurde nicht erzeugt, weil eine Überschrift nicht vollständig lesbar ist. $headingDetails Die vorherige PDF bleibt erhalten."
+    }
     }
 
     if ($ValidateOnly) {

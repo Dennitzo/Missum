@@ -37,6 +37,33 @@ public sealed class CodingPlanValidationTests
         Assert.Equal("Die vorhandene Publikation lesen.", repaired.NextStep);
     }
 
+    [Fact]
+    public void AResentCriterionTitleWithDifferentTypographyStillCompletesTheStoredCriterion()
+    {
+        // Actual De-Broglie-Bohm failure: stored "Pα'" (U+0027), the model resends "Pα′" (U+2032). The status change
+        // was rejected as a reinterpretation, again and again, and the fulfilled criterion stayed in progress.
+        const string stored = "explizite Tangentialitaetsbedingung fuer r = P'/3 − Pα' − pφ' und benannte Luecke";
+        var state = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Task"), Args(new
+        {
+            steps = new[] { new { id = "p1", title = "Phase 1", status = "in_progress" } },
+            acceptanceCriteria = new[] { new { id = "a4", title = stored, status = "in_progress" } },
+        }));
+        var resent = stored.Replace("α'", "α′", StringComparison.Ordinal).Replace("φ'", "φ′", StringComparison.Ordinal);
+        var updated = CodingWorkingStateReducer.ApplyPlanUpdate(state, Args(new
+        {
+            acceptanceCriteria = new[] { new { id = "a4", title = resent, status = "completed" } },
+        }));
+        var criterion = Assert.Single(updated.AcceptanceCriteria);
+        Assert.Equal("completed", criterion.Status);
+        // The stored wording stays authoritative: a criterion can still not be reinterpreted.
+        Assert.Equal(stored, criterion.Title);
+        var reworded = CodingWorkingStateReducer.ApplyPlanUpdate(updated, Args(new
+        {
+            acceptanceCriteria = new[] { new { id = "a4", title = "Etwas ganz anderes", status = "completed" } },
+        }));
+        Assert.Equal(stored, Assert.Single(reworded.AcceptanceCriteria).Title);
+    }
+
     [Theory]
     [InlineData("steps")]
     [InlineData("acceptanceCriteria")]
@@ -66,7 +93,7 @@ public sealed class CodingPlanValidationTests
         Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, Args(new
         {
             steps = new[] { new { id = "s1", title = "Original step", status = "in_progress" } },
-            acceptanceCriteria = new[] { new { id = "a1", title = "Weaker criterion", status = "pending" } },
+            acceptanceCriteria = new[] { new { id = "a1", title = "Weaker criterion", status = "done" } },
             phase = "review", nextStep = "Changed next step",
         })));
         Assert.Equal(before, JsonSerializer.Serialize(state));

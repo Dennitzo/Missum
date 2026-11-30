@@ -28,6 +28,12 @@ public sealed partial class NativeArtifactLinks : StackPanel
     private Func<StorageFile, Task<bool>>? _openFileSmokeAdapter;
     private Func<Guid, CancellationToken, Task>? _beforePreviewSmokeAdapter;
 
+    /// <summary>
+    /// Opens a publication chapter preview (PDF path, card title) in an in-app tab. Set by the assistant page;
+    /// without it the chapter opens in the default program like any other file.
+    /// </summary>
+    internal static Func<string, string, bool>? OpenPublicationSection { get; set; }
+
     internal Func<StorageFile, Task<bool>>? OpenFileSmokeAdapter
     {
         set { RequireSmokeAdapter(value); _openFileSmokeAdapter = value; }
@@ -255,6 +261,9 @@ public sealed partial class NativeArtifactLinks : StackPanel
             if (!IsCurrent(id, view)) return;
             view.UpdateResolvedLabels(artifact.FileName, artifact.ContentType, artifact.Length);
             var path = await _previews.MaterializeOriginalAsync(artifact.Id, CancellationToken.None);
+            if (!IsCurrent(id, view)) return;
+            if (artifact.Provider == PublicationSectionPreviewService.Provider && OpenPublicationSection is { } openSection
+                && openSection(path, Path.GetFileNameWithoutExtension(artifact.FileName))) return;
             var file = await StorageFile.GetFileFromPathAsync(path);
             if (!IsCurrent(id, view)) return;
             if (!await (_openFileSmokeAdapter is { } openFile ? openFile(file) : Launcher.LaunchFileAsync(file).AsTask()))

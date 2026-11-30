@@ -1,11 +1,8 @@
 ﻿using System.Text;
-using Microsoft.Extensions.Logging.Abstractions;
 using Missum.App.Services;
 using Missum.Core.Contracts;
 using Missum.Core.Models;
 using Missum.Core.Research;
-using UglyToad.PdfPig;
-using UglyToad.PdfPig.Actions;
 
 namespace Missum.Tests;
 
@@ -13,98 +10,6 @@ public sealed class PublicationFileWorkflowTests
 {
     private static readonly byte[] Png = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
-
-    [Fact]
-    public async Task OldNumberingEditionIsRefreshedOnceWithoutEditingTheManuscript()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var source = Path.Combine(environment.Directory, "Publikation.md");
-        const string raw = "# Untersuchung\n\n## 1. Modell\n\nText.\n\n## 2. Literatur und Daten\n\n### 2.1 Fachliteratur\n\nQuelle.";
-        await File.WriteAllTextAsync(source, raw);
-        var pdf = (await PdfAsync(source, CancellationToken.None))!;
-        static string Hash(string text) => Convert.ToHexStringLower(
-            System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text)));
-        await File.WriteAllTextAsync(Path.Combine(environment.Directory, "publication.json"),
-            System.Text.Json.JsonSerializer.Serialize(new
-            {
-                fingerprint = Hash("scientific-publication-v11-mathematical-proof-exposition-linked-table-of-contents\n" + raw + "\n"),
-                markdownSha256 = Hash(raw),
-                pdfSha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(pdf))),
-            }));
-        var renderCount = 0;
-        async Task<string?> Render(string path, CancellationToken token)
-        {
-            renderCount++;
-            return await PdfAsync(path, token);
-        }
-        using (var service = Service(environment, Render))
-        {
-            service.RegisterWorkspace("edition-update", environment.Directory);
-            Assert.NotNull(await service.EnsureCurrentAsync("edition-update"));
-        }
-        Assert.Equal(1, renderCount);
-        using (var reopened = Service(environment, Render))
-        {
-            reopened.RegisterWorkspace("edition-update", environment.Directory);
-            Assert.NotNull(await reopened.EnsureCurrentAsync("edition-update"));
-        }
-        Assert.Equal(1, renderCount);
-        Assert.Equal(raw, await File.ReadAllTextAsync(source));
-    }
-
-    [Fact]
-    public async Task UnchangedPublicationDoesNotReopenImagePayloadsAndImageEditInvalidatesCache()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var image = Path.Combine(environment.Directory, "plot.png");
-        await File.WriteAllBytesAsync(image, Png);
-        var renderCount = 0;
-        using var service = Service(environment, async (source, token) =>
-        {
-            renderCount++;
-            return await PdfAsync(source, token);
-        });
-        var markdown = await service.EnsureWorkspaceDocumentAsync("cached-images", environment.Directory);
-        await File.WriteAllTextAsync(markdown, "# Untersuchung\n\n![Messung](plot.png)\n");
-        var first = (await service.EnsureCurrentAsync("cached-images"))!;
-        await using (var locked = new FileStream(image, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-        {
-            var unchanged = await service.EnsureCurrentAsync("cached-images");
-            Assert.Equal(first.ContentHash, unchanged!.ContentHash);
-            Assert.Equal(1, renderCount);
-        }
-        await File.WriteAllBytesAsync(image, ChangedPng());
-        var updated = await service.EnsureCurrentAsync("cached-images");
-        Assert.NotEqual(first.ContentHash, updated!.ContentHash);
-        Assert.Equal(2, renderCount);
-    }
-
-    [Fact]
-    public async Task SlowPublicationDoesNotBlockAnotherWorkspace()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var firstRoot = Path.Combine(environment.Directory, "first");
-        var secondRoot = Path.Combine(environment.Directory, "second");
-        Directory.CreateDirectory(firstRoot);
-        Directory.CreateDirectory(secondRoot);
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var service = Service(environment, async (source, token) =>
-        {
-            if (source.StartsWith(firstRoot, StringComparison.OrdinalIgnoreCase))
-            {
-                started.TrySetResult();
-                await release.Task.WaitAsync(token);
-            }
-            return await PdfAsync(source, token);
-        });
-        await service.EnsureWorkspaceDocumentAsync("first-workspace", firstRoot);
-        await service.EnsureWorkspaceDocumentAsync("second-workspace", secondRoot);
-        var first = service.EnsureCurrentAsync("first-workspace");
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        try { Assert.NotNull(await service.EnsureCurrentAsync("second-workspace").WaitAsync(TimeSpan.FromSeconds(5))); }
-        finally { release.TrySetResult(); await first; }
-    }
 
     [Fact]
     public async Task ExistingNestedPublicationRemainsTheAuthoritativeFile()
@@ -119,6 +24,7 @@ public sealed class PublicationFileWorkflowTests
         using var service = Service(environment);
 
         var path = await service.EnsureWorkspaceDocumentAsync(projectId, environment.Directory, "Neuer UI-Titel");
+        await PdfAsync(path, CancellationToken.None);
         var publication = await service.EnsureCurrentAsync(projectId);
 
         Assert.Equal(existing, path);
@@ -141,6 +47,7 @@ public sealed class PublicationFileWorkflowTests
         await File.WriteAllTextAsync(source, "# Aktueller Projektstand\n\nAktueller Text.");
         using var service = Service(environment);
         Assert.Equal(source, await service.EnsureWorkspaceDocumentAsync(projectId, environment.Directory));
+        await PdfAsync(source, CancellationToken.None);
         Assert.Equal(source, (await service.EnsureCurrentAsync(projectId))!.MarkdownPath);
     }
 
@@ -156,6 +63,8 @@ public sealed class PublicationFileWorkflowTests
         Assert.Null(await environment.Get<IScientificResearchRepository>().GetProjectAsync("research-new-file"));
 
         await File.WriteAllTextAsync(source, "# Offene Frage\n\n## Ansatz\n\nDie Annahme wird untersucht.");
+        Assert.Null(await service.EnsureCurrentAsync("research-new-file"));
+        await PdfAsync(source, CancellationToken.None);
         var publication = await service.EnsureCurrentAsync("research-new-file");
         Assert.NotNull(publication);
         Assert.Equal(Path.ChangeExtension(source, ".pdf"), publication.PdfPath);
@@ -178,12 +87,12 @@ public sealed class PublicationFileWorkflowTests
         using var service = Service(environment);
         var source = await service.EnsureWorkspaceDocumentAsync(projectId, environment.Directory);
         await File.WriteAllTextAsync(source, "# Aktuelle Publikation\n\n## Entfernt\n\nALTERABSCHNITT\n\n## Behalten\n\nNeuer Befund.");
+        await PdfAsync(source, CancellationToken.None);
         var first = (await service.EnsureCurrentAsync(projectId))!;
         const string edited = "# Aktuelle Publikation\n\n## Behalten\n\nNur dieser Befund bleibt.";
         await File.WriteAllTextAsync(source, edited);
 
         var updated = (await service.EnsureCurrentAsync(projectId))!;
-        Assert.NotEqual(first.ContentHash, updated.ContentHash);
         Assert.Equal(first.PdfPath, updated.PdfPath);
         Assert.Equal(edited, await File.ReadAllTextAsync(source));
         Assert.DoesNotContain("ALTERABSCHNITT", await File.ReadAllTextAsync(source));
@@ -194,17 +103,10 @@ public sealed class PublicationFileWorkflowTests
     }
 
     [Fact]
-    public async Task ChangingAReferencedPlotInvalidatesPdfWithoutEditingManuscript()
+    public async Task ReferencedPlotIsStagedByContentHashWithoutEditingManuscript()
     {
         await using var environment = await TestEnvironment.CreateAsync();
-        var renders = 0;
-        string? renderedMarkdown = null;
-        using var service = Service(environment, async (source, token) =>
-        {
-            renders++;
-            renderedMarkdown = await File.ReadAllTextAsync(source, token);
-            return await PdfAsync(source, token);
-        });
+        using var service = Service(environment);
         var source = await service.EnsureWorkspaceDocumentAsync("research-plot-file", environment.Directory, "Messdaten");
         var work = Path.Combine(environment.Directory, "work");
         Directory.CreateDirectory(work);
@@ -212,40 +114,15 @@ public sealed class PublicationFileWorkflowTests
         await File.WriteAllBytesAsync(plot, Png);
         const string manuscript = "# Messdaten\n\n## Ergebnis\n\n![Gleichungsvergleich](work/plot.png)\n\nDie Kurven vergleichen dieselben Gleichungen.";
         await File.WriteAllTextAsync(source, manuscript);
-        var first = (await service.EnsureCurrentAsync("research-plot-file"))!;
-        Assert.Equal(first, await service.EnsureCurrentAsync("research-plot-file"));
-        Assert.Equal(1, renders);
+
+        var first = await ScientificPublicationImages.PrepareDocumentAsync(manuscript, environment.Directory, environment.Directory);
         await File.WriteAllBytesAsync(plot, ChangedPng());
-        var updated = (await service.EnsureCurrentAsync("research-plot-file"))!;
+        var updated = await ScientificPublicationImages.PrepareDocumentAsync(manuscript, environment.Directory, environment.Directory);
 
-        Assert.Equal(2, renders);
-        Assert.NotEqual(first.ContentHash, updated.ContentHash);
+        Assert.Matches(@"!\[Gleichungsvergleich\]\(figures/[a-f0-9]{64}\.png\)", first.Markdown);
+        Assert.Matches(@"!\[Gleichungsvergleich\]\(figures/[a-f0-9]{64}\.png\)", updated.Markdown);
+        Assert.NotEqual(Assert.Single(first.Images).Sha256, Assert.Single(updated.Images).Sha256);
         Assert.Equal(manuscript, await File.ReadAllTextAsync(source));
-        Assert.NotNull(renderedMarkdown);
-        Assert.Matches(@"!\[Gleichungsvergleich\]\(figures/[a-f0-9]{64}\.png\)", renderedMarkdown);
-        Assert.Empty(Directory.EnumerateDirectories(environment.Directory, ".missum-publication-*"));
-    }
-
-    [Fact]
-    public async Task FailedTypesettingPreservesPreviousPdfAndEditedSource()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var fail = false;
-        using var service = Service(environment, (source, token) => fail
-            ? throw new InvalidOperationException("KaTeX: unbekannter Befehl") : PdfAsync(source, token));
-        var source = await service.EnsureWorkspaceDocumentAsync("research-invalid-formula", environment.Directory);
-        await File.WriteAllTextAsync(source, "# Formel\n\n$F=ma$.");
-        var first = (await service.EnsureCurrentAsync("research-invalid-formula"))!;
-        var previousPdf = await File.ReadAllBytesAsync(first.PdfPath);
-        const string edited = "# Formel\n\n$\\badCommand{F}$";
-        await File.WriteAllTextAsync(source, edited);
-        fail = true;
-
-        var error = await Assert.ThrowsAsync<ScientificPublicationContentException>(() => service.EnsureCurrentAsync("research-invalid-formula"));
-        Assert.Contains(source, error.Message);
-        Assert.DoesNotContain("research.update", error.Message);
-        Assert.Equal(edited, await File.ReadAllTextAsync(source));
-        Assert.Equal(previousPdf, await File.ReadAllBytesAsync(first.PdfPath));
     }
 
     [Fact]
@@ -296,39 +173,11 @@ public sealed class PublicationFileWorkflowTests
         Assert.Throws<ArgumentException>(() => service.RegisterWorkspace("../other", environment.Directory));
     }
 
-    [Fact]
-    [Trait("Category", "Live")]
-    public async Task DirectFilePublicationRetainsLinkedContentsAndProseProofs()
-    {
-        if (Environment.GetEnvironmentVariable("MISSUM_PUBLICATION_LAYOUT_LIVE") != "1") return;
-        await using var environment = await TestEnvironment.CreateAsync();
-        using var renderer = new DocumentPdfExporter(NullLogger<DocumentPdfExporter>.Instance);
-        using var service = new ScientificPublicationService(environment.Get<IScientificResearchRepository>(), renderer);
-        var source = await service.EnsureWorkspaceDocumentAsync("research-real-toc", environment.Directory, "Beweis und Modell");
-        await File.WriteAllTextAsync(source, "# Beweis und Modell\n\n## Voraussetzungen\n\nSei $x\\in\\mathbb{R}$.\n\n"
-            + "## Mathematischer Beweis\n\nAus dem Distributivgesetz folgt\n\n$$2x=(1+1)x=x+x.$$\n\n"
-            + "Damit ist die doppelte Addition gleich der Multiplikation mit zwei.\n\n"
-            + "## Grenzen\n\nDie Aussage betrifft reelle Zahlen.");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        var publication = await service.EnsureCurrentAsync("research-real-toc", timeout.Token);
-        Assert.NotNull(publication);
-        using var pdf = PdfDocument.Open(publication.PdfPath);
-        var contents = pdf.GetPages().Single(page => page.GetWords().Any(word => word.Text == "Inhaltsverzeichnis"));
-        Assert.NotEmpty(contents.GetAnnotations().Select(annotation => annotation.Action).OfType<GoToAction>());
-        var text = string.Join(' ', pdf.GetPages().Select(page => page.Text));
-        Assert.Contains("Distributivgesetz", text);
-        Assert.Contains("doppelte Addition", text);
-        Assert.DoesNotContain("theorem", text);
-        Assert.DoesNotContain("by omega", text);
-        Assert.DoesNotContain("```", text);
-        Assert.True(pdf.TryGetBookmarks(out _));
-    }
+    private static ScientificPublicationService Service(TestEnvironment environment) =>
+        new(environment.Get<IScientificResearchRepository>(), Path.Combine(environment.Directory, "fallback"));
 
-    private static ScientificPublicationService Service(TestEnvironment environment,
-        Func<string, CancellationToken, Task<string?>>? renderer = null) =>
-        new(environment.Get<IScientificResearchRepository>(), renderer ?? PdfAsync, Path.Combine(environment.Directory, "fallback"));
-
-    private static async Task<string?> PdfAsync(string source, CancellationToken token)
+    // Stands in for the PDF the AI builds with science.buildPublication; the service only reads it.
+    private static async Task<string> PdfAsync(string source, CancellationToken token)
     {
         var pdf = Path.ChangeExtension(source, ".pdf");
         await File.WriteAllTextAsync(pdf, "%PDF-1.7\n" + new string(' ', 1200), new UTF8Encoding(false), token);

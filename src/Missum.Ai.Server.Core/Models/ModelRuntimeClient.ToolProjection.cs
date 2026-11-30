@@ -161,6 +161,7 @@ public sealed partial class ModelRuntimeClient
         "image.edit" => "Projektbild bearbeiten: path + format|resolution|upscale|filter; neue Fassung unter assets/images/, Original bleibt.",
         "image.input" => "file: Projektbild laden; windows: aktuelle Fenster-IDs; capture: solches Fenster erfassen. Danach media.analyze mit uploadId.",
         "workspace.open" => "Projekt-HTML/PDF oder kompilierte EXE zur visuellen Prüfung öffnen; danach image.input und media.analyze.",
+        "science.buildPublication" => "Publikation.pdf aus Publikation.md bauen; nach jeder abgeschlossenen Phase aufrufen, nie per coding.command. Gemeldete Fehler (Zeile/Spalte/Abschnitt) direkt in Publikation.md beheben und erneut bauen, bis es gelingt. checkOnly=true prüft nur.",
         _ => null,
     };
 }

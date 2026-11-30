@@ -111,14 +111,12 @@ public sealed class ScientificResearchPersistenceTests
             [new("evidence-export", project.Id, "work-export", "Original", "Ergebnis", "hash", "verifiedExcerpt", "{}", now)],
             "report-export", "scientificMarkdown", "verified", "# Bericht\n\nErgebnis", "{}", "research.result.persisted", "{}", "run", 2, now));
 
-        // Export copies the same immutable publication shown by the reader. The
-        // renderer fixture isolates this contract from PDF typesetting itself.
-        using var publications = new ScientificPublicationService(repository, async (source, token) =>
-        {
-            var pdf = Path.ChangeExtension(source, ".pdf");
-            await File.WriteAllTextAsync(pdf, "%PDF-1.7\n" + new string(' ', 1200), token);
-            return pdf;
-        }, Path.Combine(workspace, "publications"));
+        // Export copies the same publication shown by the reader. The stand-in PDF
+        // (built by the AI in production) isolates this contract from typesetting.
+        using var publications = new ScientificPublicationService(repository, Path.Combine(workspace, "publications"));
+        var source = await publications.EnsureProjectDocumentAsync(project.Id);
+        Assert.NotNull(source);
+        await File.WriteAllTextAsync(Path.ChangeExtension(source, ".pdf"), "%PDF-1.7\n" + new string(' ', 1200));
         var shown = await publications.EnsurePublicationAsync(project.Id);
         Assert.NotNull(shown);
         var exports = new ScientificResearchExportService(repository, environment.Get<IDocumentFileCodec>(), publications);
@@ -146,8 +144,7 @@ public sealed class ScientificResearchPersistenceTests
         var workspace = Directory.CreateDirectory(Path.Combine(environment.Directory, "workspace")).FullName;
         await chats.SetCodingWorkspacePathAsync(session.Id, workspace);
         await File.WriteAllTextAsync(Path.Combine(workspace, "Publikation.md"), "# Aktueller Stand\n\nDirekt bearbeiteter Inhalt.");
-        using var publications = new ScientificPublicationService(environment.Get<IScientificResearchRepository>(),
-            static (_, _) => Task.FromResult<string?>(null), workspace);
+        using var publications = new ScientificPublicationService(environment.Get<IScientificResearchRepository>(), workspace);
         using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
         await settings.InitializeAsync();
         var recent = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);

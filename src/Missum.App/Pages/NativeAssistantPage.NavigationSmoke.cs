@@ -38,6 +38,16 @@ public sealed partial class NativeAssistantPage
             await VerifyToolMenuSmokeAsync();
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_PUBLICATIONBUILD") == "1")
+        {
+            await VerifyPublicationBuildSmokeAsync();
+            return 0;
+        }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_SECTIONTAB") == "1")
+        {
+            await VerifySectionTabSmokeAsync();
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MODELHUB") == "1")
         {
             await VerifyModelHubSmokeAsync();

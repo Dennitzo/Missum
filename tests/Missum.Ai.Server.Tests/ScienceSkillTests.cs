@@ -50,14 +50,56 @@ public sealed class ScienceSkillTests
     }
 
     [Fact]
+    public void ScienceRunsOfferThePublicationBuildToolOnlyThere()
+    {
+        var request = Request();
+        RunRequestValidator.Validate(request);
+        var catalog = new AgentToolCatalog();
+        var tool = Assert.Single(catalog.GetAvailableTools(request), item => item.Name == ClientToolNames.SciencePublicationBuild);
+        Assert.False(tool.ServerSide);
+        Assert.Equal(ToolRiskClass.Process, tool.RiskClass);
+        catalog.Validate(tool, JsonSerializer.SerializeToElement(new { checkOnly = true }));
+        Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(new { checkOnly = "ja" })));
+        Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(new { path = "x" })));
+        // Ordinary coding runs do not get it.
+        Assert.DoesNotContain(catalog.GetAvailableTools(Request(null)), item => item.Name == ClientToolNames.SciencePublicationBuild);
+        Assert.Equal("Ich erzeuge die Publikation als PDF.", RunProcessor.CreateProposalSummary(tool, JsonSerializer.SerializeToElement(new { })));
+        // The skill tells the AI to build after every phase and to fix reported errors.
+        Assert.Contains("Nach jeder Phase die Publikation erzeugen", ScienceSkill.Instructions, StringComparison.Ordinal);
+
+        // A continued session's stored copy of the old rule ("Publikation-erzeugen.ps1 über coding.command") is replaced.
+        var oldPhase = new LmChatMessage("system", ScienceSkill.PublicationPhaseMarker + "Führe Publikation-erzeugen.ps1 ohne -CheckOnly über coding.command aus.");
+        var oldModule = new LmChatMessage("system", "MISSUM_SCIENCE_SKILL_MODULE_V1:publication\nNach jeder Phase Publikation-erzeugen.ps1 ausführen.");
+        var refreshed = CodingPlanFormat.UpgradeMessages([oldPhase, oldModule], [], out var changed);
+        Assert.True(changed);
+        Assert.Equal(ScienceSkill.PublicationPhaseInstructions, refreshed[0].Content);
+        Assert.Contains("science.buildPublication", refreshed[1].Content, StringComparison.Ordinal);
+        CodingPlanFormat.UpgradeMessages(refreshed, [], out var again);
+        Assert.False(again);
+    }
+
+    [Fact]
+    public void SkillRequiresLeanProofsAndRecordedSources()
+    {
+        var skill = ScienceSkill.Instructions;
+        // Formal proofs always need a valid, kernel-checked Lean proof.
+        Assert.Contains("Formaler Beweis heißt Lean-Beweis", skill, StringComparison.Ordinal);
+        Assert.Contains("KernelAccepted", skill, StringComparison.Ordinal);
+        Assert.Contains("kind=lean und required=true", skill, StringComparison.Ordinal);
+        // Every source used is stored in inputs/ and listed in the publication's "Literatur und Daten" chapter.
+        Assert.Contains("im Ordner inputs/", skill, StringComparison.Ordinal);
+        Assert.Contains("## Literatur und Daten", skill, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void PublicationBuildPolicyIsPresentInitiallyAndUpgradesStoredScienceInstructions()
     {
         var initial = RunProcessor.CreateInitialMessages(Request(), "coding", []);
         var skill = Assert.Single(initial, message => message.Role == "system"
             && message.Content?.StartsWith(ScienceSkill.Marker, StringComparison.Ordinal) == true);
-        Assert.Contains("Nach jeder Phase", skill.Content);
-        Assert.Contains("Publikation-erzeugen.ps1 ohne", skill.Content);
-        Assert.Contains("wiederhole den Bau", skill.Content);
+        Assert.Contains("Nach jeder Phase die Publikation erzeugen", skill.Content);
+        Assert.Contains("science.buildPublication", skill.Content);
+        Assert.Contains("rufe science.buildPublication erneut auf", skill.Content);
         Assert.Contains("halte die Phase offen", skill.Content);
 
         // A continued run can start from a checkpoint created before this rule.
@@ -65,7 +107,7 @@ public sealed class ScienceSkillTests
             [new LmChatMessage("system", ScienceSkill.Marker + "Alter Science-Skill")], [], out var changed);
         Assert.True(changed);
         Assert.Equal(ScienceSkill.Instructions, Assert.Single(restored).Content);
-        Assert.Contains("Publikation-erzeugen.ps1 ohne", restored[0].Content);
+        Assert.Contains("science.buildPublication", restored[0].Content);
     }
 
     [Fact]
@@ -85,7 +127,7 @@ public sealed class ScienceSkillTests
         Assert.Same(user, upgraded.Messages[1]);
         Assert.Same(tool, upgraded.Messages[2]);
         Assert.StartsWith(ScienceSkill.PublicationPhaseMarker, upgraded.Messages[3].Content);
-        Assert.Contains("Publikation-erzeugen.ps1 ohne", upgraded.Messages[3].Content);
+        Assert.Contains("science.buildPublication", upgraded.Messages[3].Content);
         Assert.False(upgraded.PreserveSessionPromptPrefix);
         Assert.False(upgraded.WorkingStatePromptIncluded);
         Assert.Null(upgraded.ToolCatalogSignature);

@@ -141,9 +141,9 @@ public sealed class LiquidGlassSettingsTests
     {
         Assert.Equal(0xFF2A2342u, LiquidGlassAppearance.SceneBase(0x002A2342));
         var lights = LiquidGlassAppearance.SceneLights(light, 0xA970FF, 0x1A1A1A);
-        // Only the accent light at the top left remains (no background light at the bottom right).
+        // Only the accent lights remain (no background light at the bottom right).
         Assert.All(lights, item => Assert.Equal(0xA970FFu, item.Color & 0x00FFFFFF));
-        Assert.DoesNotContain(lights, item => item.CenterX > 0.6);
+        Assert.DoesNotContain(lights, item => item.CenterY > 0.6);
         Assert.All(lights, item =>
         {
             Assert.InRange(item.Color >> 24, 0x10u, 0xB0u);
@@ -153,12 +153,15 @@ public sealed class LiquidGlassSettingsTests
         Assert.DoesNotContain(lights, item => (item.Color & 0x00FFFFFF) == 0xFFFFFF);
         // The chat center stays calm: no light field is centered in the middle of the window.
         Assert.DoesNotContain(lights, item => Math.Abs(item.CenterX - 0.5) < 0.15 && Math.Abs(item.CenterY - 0.5) < 0.15);
-        // The accent light stays behind the left sidebar and is subtle, so chat text stays readable;
-        // there is no glow at the top right.
-        var left = Assert.Single(lights, item => (item.Color & 0x00FFFFFF) == 0xA970FF);
+        // The accent lights stay behind the sidebars and are subtle, so chat text stays readable:
+        // one at the top left and its exact mirror at the top right.
+        var accentLights = lights.Where(item => (item.Color & 0x00FFFFFF) == 0xA970FF).OrderBy(item => item.CenterX).ToArray();
+        Assert.Equal(2, accentLights.Length);
+        var (left, right) = (accentLights[0], accentLights[1]);
         Assert.True(left.CenterX + left.RadiusX <= 0.4);
         Assert.True(left.Color >> 24 <= 0x50);
-        Assert.DoesNotContain(lights, item => item.CenterX > 0.6 && item.CenterY < 0.4);
+        Assert.Equal(1 - left.CenterX, right.CenterX, 6);
+        Assert.Equal((left.CenterY, left.RadiusX, left.RadiusY, left.Color), (right.CenterY, right.RadiusX, right.RadiusY, right.Color));
     }
 
     [Fact]
@@ -168,7 +171,7 @@ public sealed class LiquidGlassSettingsTests
         const uint window = 0x1F1F1F;
         Assert.Empty(LiquidGlassAppearance.SceneLights(false, 0x181818, window));
         var lights = LiquidGlassAppearance.SceneLights(false, 0xD95BA8, window);
-        Assert.Single(lights, item => (item.Color & 0x00FFFFFF) == 0xD95BA8);
+        Assert.Equal(2, lights.Count(item => (item.Color & 0x00FFFFFF) == 0xD95BA8));
         Assert.InRange(lights.Count, 1, LiquidGlassAppearance.MaximumSceneLights);
     }
 
@@ -189,14 +192,6 @@ public sealed class LiquidGlassSettingsTests
         Assert.True(lights.LiftShadowColor >> 24 > 0);
         // Light glass gets a softer lift, so it does not turn grey.
         Assert.True(light ? lights.LiftShadowColor >> 24 < 0x60 : lights.LiftShadowColor >> 24 >= 0x60);
-    }
-
-    [Fact]
-    public void ChatVeilHalvesTheSceneLightsInTheWindowColor()
-    {
-        var veil = LiquidGlassAppearance.ChatVeil(0x001A1A1A);
-        Assert.Equal(0x1A1A1Au, veil & 0x00FFFFFF);
-        Assert.Equal(0x80u, veil >> 24);
     }
 
     [Fact]

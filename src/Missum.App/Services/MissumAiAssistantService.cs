@@ -112,7 +112,8 @@ public sealed partial class MissumAiAssistantService(
     ScientificPresentationCoordinator? sciencePresentation = null,
     ScientificPublicationService? sciencePublications = null,
     UserMemoryService? userMemory = null,
-    UserMemoryRecognitionService? userMemoryRecognition = null) : IDisposable
+    UserMemoryRecognitionService? userMemoryRecognition = null,
+    PublicationSectionPreviewService? sectionPreviews = null) : IDisposable
 {
     private const int MaximumPromptRetries = 3;
     private static readonly JsonSerializerOptions JsonOptions = MissumAiProtocol.CreateJsonOptions();
@@ -2593,6 +2594,11 @@ public sealed partial class MissumAiAssistantService(
                         {
                             try
                             {
+                                // Claude Science: remember the publication before an edit, so the changed chapter can
+                                // be rendered on its own afterwards (no wait for the full publication build).
+                                var publicationPath = refreshSciencePublication && sectionPreviews is not null
+                                    ? PublicationSectionPreviewService.PublicationPath(localRun.WorkspacePath, proposal.Name, proposal.Arguments) : null;
+                                var publicationBefore = publicationPath is null ? null : PublicationSectionPreviewService.ReadText(publicationPath);
                                 var result = await ExecuteClientToolOnceAsync(client, localRun, item, proposal,
                                     progress => pump.PostAsync(async () =>
                                     {
@@ -2612,6 +2618,9 @@ public sealed partial class MissumAiAssistantService(
                                 finalProgress)).ConfigureAwait(false);
                         if (refreshSciencePublication && result.Status == "completed")
                             sciencePresentation?.Queue($"research-{localRun.SessionId:N}");
+                        if (publicationPath is not null && publicationBefore is not null && result.Status == "completed")
+                            sectionPreviews?.Queue(publicationPath, publicationBefore, assistant.Id, proposal.ProposalId,
+                                () => update(new(MissumAiAssistantUpdateKind.ArtifactsChanged, assistant)));
                         if (proposal.Name == ClientToolNames.DocumentCreate
                             && string.Equals(result.Status, "completed", StringComparison.OrdinalIgnoreCase))
                         {

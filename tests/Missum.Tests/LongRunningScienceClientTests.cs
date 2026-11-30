@@ -58,8 +58,7 @@ public sealed class LongRunningScienceClientTests
             static () => new CatalogHandler());
         var broker = new LocalToolBroker(connection, documents, null!, chats);
         var recent = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);
-        using var publications = new ScientificPublicationService(environment.Get<IScientificResearchRepository>(),
-            static (_, _) => throw new InvalidOperationException("Request preparation must not render a PDF."), environment.Directory);
+        using var publications = new ScientificPublicationService(environment.Get<IScientificResearchRepository>(), environment.Directory);
         using var service = new MissumAiAssistantService(connection, chats,
             environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
             environment.Get<IMissumAiRunRepository>(), environment.Get<IClientToolExecutionRepository>(),

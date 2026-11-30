@@ -2948,6 +2948,8 @@ public sealed partial class RunProcessor : BackgroundService
             ClientToolNames.CodingSearchHistory => "Ich suche im Verlauf dieser Sitzung nach „" + StringArgument(arguments, "query") + "“.",
             ClientToolNames.CodingSearchKnowledge => "Ich suche in den Dokumenten dieser Sitzung nach „" + StringArgument(arguments, "query") + "“.",
             ClientToolNames.CodingRenderHtml => "Ich öffne die vorgeschlagene HTML-Vorschau.",
+            ClientToolNames.SciencePublicationBuild => arguments.TryGetProperty("checkOnly", out var check) && check.ValueKind == JsonValueKind.True
+                ? "Ich prüfe die Publikation." : "Ich erzeuge die Publikation als PDF.",
             _ => null,
         };
         if (codingSummary is not null) return codingSummary;

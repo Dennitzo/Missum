@@ -77,9 +77,10 @@ public sealed partial class NativeAssistantPage
         }
         // The PDF browser keeps one visual parent across project and tab changes.
         // While projects load or the publication is built, the spinner replaces the empty hint.
-        var hideEmptyBody = busy is SciencePublicationBusy.Projects or SciencePublicationBusy.Building;
+        // A running build also hides the previous PDF, so only the progress is visible.
+        var hideBody = busy is SciencePublicationBusy.Projects or SciencePublicationBusy.Building;
         foreach (var child in _scienceBody!.Children.OfType<FrameworkElement>())
-            child.Visibility = ReferenceEquals(child, body) && !hideEmptyBody ? Visibility.Visible : Visibility.Collapsed;
+            child.Visibility = ReferenceEquals(child, body) && !hideBody ? Visibility.Visible : Visibility.Collapsed;
         UpdateSciencePublicationBusy(busy);
         _scienceViewSignature = signature;
         UpdatePublicationActivity();
@@ -101,6 +102,7 @@ public sealed partial class NativeAssistantPage
             _scienceRoot.Children.Add(_scienceNotice);
             _scienceBody = new Grid(); Grid.SetRow(_scienceBody, 1); _scienceRoot.Children.Add(_scienceBody);
             _scienceRoot.Children.Add(CreateSciencePublicationBusy());
+            App.Current.ThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_disposed) RefreshSciencePublicationBusyColors(); });
         }
         AttachSciencePublicationBuildEvents();
         if (!ReferenceEquals(ResearchHost.Content, _scienceRoot)) ResearchHost.Content = _scienceRoot;
@@ -180,19 +182,24 @@ public sealed partial class NativeAssistantPage
     {
         if (state.SelectedProjectId is not { } projectId)
             return state.Available && (!state.Loaded || _researchLoading.Contains(owner)) ? SciencePublicationBusy.Projects : SciencePublicationBusy.None;
+        // While the AI builds the publication, the previous edition is not shown: the build progress replaces it.
+        if (IsSciencePublicationBuilding(projectId)) return SciencePublicationBusy.Building;
         if (presentation?.Publication is { } pdf)
         {
-            // A rendered PDF exists; spin until the PDF browser has shown it.
+            // A built PDF exists; spin until the PDF browser has shown it.
             var ready = _publicationPool.TryGetValue(Path.GetFullPath(pdf.PdfPath), out var viewer) && viewer.HasCompletedNavigation;
             return ready ? SciencePublicationBusy.None : SciencePublicationBusy.Viewer;
         }
-        // No PDF yet: it is being built while the coordinator renders it or the AI run of this session works on it.
-        var building = presentation is null || IsSciencePublicationBuilding(projectId) || (_running && owner == _session);
-        return building && string.IsNullOrWhiteSpace(presentation?.PublicationError) ? SciencePublicationBusy.Building : SciencePublicationBusy.None;
+        // No PDF yet and no build running: the empty hint explains that the AI builds it after each phase.
+        return presentation is null ? SciencePublicationBusy.Viewer : SciencePublicationBusy.None;
     }
 
-    private bool IsSciencePublicationBuilding(string projectId) =>
-        _sciencePresentationSmokeProvider is null && App.Current.GetService<ScientificPresentationCoordinator>().IsBuilding(projectId);
+    private bool IsSciencePublicationBuilding(string projectId) => _sciencePresentationSmokeProvider is null
+        ? App.Current.GetService<ScientificPresentationCoordinator>().IsBuilding(projectId)
+        : _sciencePublicationBuildingSmoke;
+
+    // Smoke-only stand-in for a running science.buildPublication while the presentation comes from the smoke provider.
+    private bool _sciencePublicationBuildingSmoke;
 
     private Grid CreateSciencePublicationBusy()
     {
@@ -226,12 +233,40 @@ public sealed partial class NativeAssistantPage
             _ => ((string?)null, (string?)null),
         };
         var visible = title is not null;
+        _scienceBusyState = busy;
         _scienceBusyTitle.Text = title ?? "";
         _scienceBusyDetail.Text = detail ?? "";
         _scienceBusyRing.IsActive = visible;
-        // Over a loading PDF browser the spinner needs an opaque surface; otherwise it sits on the page.
-        _scienceBusy.Background = busy == SciencePublicationBusy.Viewer ? ThemeBrush("MissumMenuBrush", 43) : null;
+        _scienceBusyRing.Foreground = ThemeBrush("MissumAccentBrush", 170);
+        // Building and loading cover the PDF area with Missum's own colors: the background color with a soft accent
+        // glow in the middle. Rebuilt from the current palette, so accent and background changes apply at once.
+        _scienceBusy.Background = busy is SciencePublicationBusy.Building or SciencePublicationBusy.Viewer ? SciencePublicationBusyBackground() : null;
         _scienceBusy.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private SciencePublicationBusy _scienceBusyState;
+
+    private static Microsoft.UI.Xaml.Media.RadialGradientBrush SciencePublicationBusyBackground()
+    {
+        var window = ThemeBrush("MissumWindowBrush", 32).Color;
+        window.A = 255;
+        var accent = ThemeBrush("MissumAccentBrush", 170).Color;
+        static byte Mix(byte from, byte to, double weight) => (byte)Math.Round(from + (to - from) * weight);
+        var glow = Windows.UI.Color.FromArgb(255, Mix(window.R, accent.R, 0.16), Mix(window.G, accent.G, 0.16), Mix(window.B, accent.B, 0.16));
+        var brush = new Microsoft.UI.Xaml.Media.RadialGradientBrush
+        {
+            Center = new Windows.Foundation.Point(0.5, 0.45), GradientOrigin = new Windows.Foundation.Point(0.5, 0.45),
+            RadiusX = 0.65, RadiusY = 0.65, MappingMode = Microsoft.UI.Xaml.Media.BrushMappingMode.RelativeToBoundingBox,
+        };
+        brush.GradientStops.Add(new Microsoft.UI.Xaml.Media.GradientStop { Color = glow, Offset = 0 });
+        brush.GradientStops.Add(new Microsoft.UI.Xaml.Media.GradientStop { Color = window, Offset = 1 });
+        return brush;
+    }
+
+    /// <summary>Accent, background or theme changed: recolor a visible build/loading overlay.</summary>
+    private void RefreshSciencePublicationBusyColors()
+    {
+        if (_scienceBusy?.Visibility == Visibility.Visible) UpdateSciencePublicationBusy(_scienceBusyState);
     }
 
     private void AttachSciencePublicationBuildEvents()

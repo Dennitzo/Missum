@@ -123,6 +123,13 @@ internal static class CodingPlanFormat
                     changed = true;
                     continue;
                 }
+                // Stored Science rule blocks (publication build after each phase, modules) are refreshed in place.
+                if (ScienceSkill.CurrentInstruction(canonical) is { } currentRule && canonical != currentRule.ReplaceLineEndings("\n"))
+                {
+                    instruction = currentRule;
+                    content = message.Role == "system" ? currentRule : NativeInstructionPrefix + currentRule;
+                    changed = true;
+                }
                 var cleaned = ReplaceWorkingPolicy(instruction);
                 if (cleaned != instruction) content = message.Role == "system" ? cleaned : NativeInstructionPrefix + cleaned;
             }

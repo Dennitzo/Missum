@@ -191,7 +191,7 @@ public sealed class ScientificPublicationImagesTests : IDisposable
     }
 
     [Fact]
-    public async Task DirectPublicationStagesImagesForRenderingAndPreservesTheOriginalPlotAfterCleanup()
+    public async Task DirectPublicationStagesImagesForTheBuildAndPreservesTheSourceAndOriginalPlot()
     {
         await using var environment = await TestEnvironment.CreateAsync();
         var session = await environment.Get<IChatRepository>().CreateSessionAsync("Publikationsabbildung");
@@ -208,29 +208,25 @@ public sealed class ScientificPublicationImagesTests : IDisposable
         await repository.SaveArchiveSnapshotAsync(project.Id, new(1, "{}", [], [], "image-report", "scientificMarkdown", "unresolved",
             "## Ergebnisse\n\n![Abbildung 1: Modell](/sandbox/artifacts/result.png)", manifest,
             "test.snapshot", "{}", "image-run", 1, now));
-        string? renderedSource = null;
-        string? relativeImage = null;
-        using var service = new ScientificPublicationService(repository, async (source, token) =>
-        {
-            renderedSource = source;
-            var markdown = await File.ReadAllTextAsync(source, token);
-            var match = Regex.Match(markdown, @"figures/[a-f0-9]{64}\.png");
-            Assert.True(match.Success, markdown);
-            relativeImage = match.Value;
-            Assert.Equal(Png, await File.ReadAllBytesAsync(Path.Combine(Path.GetDirectoryName(source)!, match.Value), token));
-            var pdf = Path.ChangeExtension(source, ".pdf");
-            await File.WriteAllBytesAsync(pdf, Encoding.ASCII.GetBytes("%PDF-1.7\n" + new string(' ', 2048) + "\n%%EOF\n"), token);
-            return pdf;
-        }, Path.Combine(environment.Directory, "image-publications"));
+        using var service = new ScientificPublicationService(repository, Path.Combine(environment.Directory, "image-publications"));
+        var source = await service.EnsureProjectDocumentAsync(project.Id);
+        Assert.NotNull(source);
+        // Stands in for the PDF the AI builds with science.buildPublication.
+        await File.WriteAllBytesAsync(Path.ChangeExtension(source, ".pdf"),
+            Encoding.ASCII.GetBytes("%PDF-1.7\n" + new string(' ', 2048) + "\n%%EOF\n"));
 
         var publication = await service.EnsureCurrentAsync(project.Id);
-
         Assert.NotNull(publication);
-        Assert.NotNull(renderedSource);
-        Assert.NotNull(relativeImage);
-        Assert.False(Directory.Exists(Path.GetDirectoryName(renderedSource)));
+        var markdown = await File.ReadAllTextAsync(publication.MarkdownPath);
+        var prepared = await ScientificPublicationImages.PrepareDocumentAsync(markdown, environment.Directory, environment.Directory);
+        var match = Regex.Match(prepared.Markdown, @"figures/[a-f0-9]{64}\.png");
+        Assert.True(match.Success, prepared.Markdown);
+        var staging = Path.Combine(_root, "staging");
+        await prepared.WriteImagesAsync(staging);
+        Assert.Equal(Png, await File.ReadAllBytesAsync(Path.Combine(staging, match.Value)));
+
         Assert.Equal(Png, await File.ReadAllBytesAsync(originalPlot));
-        Assert.Contains("/sandbox/artifacts/result.png", await File.ReadAllTextAsync(publication.MarkdownPath));
+        Assert.Contains("/sandbox/artifacts/result.png", markdown);
         Assert.DoesNotContain("figures/", await File.ReadAllTextAsync(publication.MarkdownPath));
         Assert.Equal(Path.Combine(environment.Directory, "Publikation.md"), publication.MarkdownPath);
         Assert.True(File.Exists(publication.PdfPath));

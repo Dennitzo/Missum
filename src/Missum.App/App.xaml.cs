@@ -164,6 +164,8 @@ public partial class App : Application
                 services.AddSingleton<ScientificPublicationService>();
                 services.AddSingleton<Missum.Core.Research.IScientificPublicationProvider>(provider => provider.GetRequiredService<ScientificPublicationService>());
                 services.AddSingleton<ScientificPresentationCoordinator>();
+                services.AddSingleton<PublicationSectionPreviewService>();
+                services.AddSingleton<SciencePublicationBuildService>();
                 services.AddSingleton<LocalDocumentToolService>();
                 services.AddSingleton<LocalToolBroker>();
                 services.AddSingleton<MissumAiAssistantService>();

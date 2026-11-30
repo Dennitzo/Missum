@@ -8,7 +8,7 @@ public sealed partial class NativeAssistantPage
 {
     private readonly List<NativeToolTab> _toolTabs = [];
     private NativeToolTab? _activeToolTab;
-    private bool IsConversationActiveView => _activeToolTab is null && BodyGrid.Visibility == Visibility.Visible;
+    private bool IsConversationActiveView => _activeToolTab is null && _activeSectionTab is null && BodyGrid.Visibility == Visibility.Visible;
     private readonly ContentControl _toolDetailsHost = new()
     {
         Visibility = Visibility.Collapsed,
@@ -105,6 +105,7 @@ public sealed partial class NativeAssistantPage
             tab.Details.ShowHeaderOnly(tab.Step);
         }
         _activeToolTab = null;
+        HidePublicationSectionTab();
         _toolDetailsHost.Visibility = Visibility.Collapsed;
     }
 
@@ -124,6 +125,7 @@ public sealed partial class NativeAssistantPage
         if (_activeToolTab is { } tab && tab.SessionId != _session) ShowChatView();
         foreach (var hidden in _toolTabs.Where(item => item.SessionId != _session))
             SessionTabsPanel.Children.Remove(hidden.Container);
+        SyncPublicationSectionTabsSession();
     }
 
     private void ClearToolTabs(bool returnToChat = true)

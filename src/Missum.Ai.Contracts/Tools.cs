@@ -75,4 +75,6 @@ public static class ClientToolNames
     public const string DocumentsList = "documents.list";
     public const string DocumentsSearch = "documents.search";
     public const string DocumentsReadPages = "documents.readPages";
+    /// <summary>Claude Science: builds Publikation.pdf from Publikation.md with the project's Missum renderer.</summary>
+    public const string SciencePublicationBuild = "science.buildPublication";
 }

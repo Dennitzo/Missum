@@ -17,7 +17,6 @@ namespace Missum.App.Services;
 public sealed partial class ScientificPublicationService : IDisposable, IScientificPublicationProvider
 {
     private readonly IScientificResearchRepository _repository;
-    private readonly Func<string, CancellationToken, Task<string?>> _render;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly string _defaultDirectory;
     private readonly IChatRepository? _chats;
@@ -55,17 +54,14 @@ public sealed partial class ScientificPublicationService : IDisposable, IScienti
     public Task<ResearchWorkingState?> EnsureWorkingStateAsync(string projectId, CancellationToken token = default) =>
         GetWorkingStateAsync(projectId, token);
 
-    public ScientificPublicationService(IScientificResearchRepository repository, DocumentPdfExporter renderer,
+    public ScientificPublicationService(IScientificResearchRepository repository,
         IChatRepository? chats = null, IMissumAiRunRepository? runs = null, IResearchSandboxService? sandbox = null)
-        : this(repository, (path, token) => renderer.EnsureCurrentAsync(path, sourceChanged: true, scientificPublication: true, cancellationToken: token),
-            Path.Combine(AssistantRuntimeProfile.Resolve().DataDirectory, "ResearchPublications"), chats, runs, sandbox) { }
+        : this(repository, Path.Combine(AssistantRuntimeProfile.Resolve().DataDirectory, "ResearchPublications"), chats, runs, sandbox) { }
 
-    internal ScientificPublicationService(IScientificResearchRepository repository,
-        Func<string, CancellationToken, Task<string?>> render, string defaultDirectory,
+    internal ScientificPublicationService(IScientificResearchRepository repository, string defaultDirectory,
         IChatRepository? chats = null, IMissumAiRunRepository? runs = null, IResearchSandboxService? sandbox = null)
     {
         _repository = repository;
-        _render = render;
         _defaultDirectory = Path.GetFullPath(defaultDirectory);
         _chats = chats;
         _runs = runs;
@@ -106,7 +102,11 @@ public sealed partial class ScientificPublicationService : IDisposable, IScienti
         finally { gate.Release(); }
     }
 
-    /// <summary>Renders the current Markdown file. Database state is never written back over authored text.</summary>
+    /// <summary>
+    /// The current Publikation.pdf of the project. Missum no longer renders it in the background: the AI builds it
+    /// with the publication build tool (science.buildPublication) after each phase, so there is one build and one
+    /// receipt (publication-build.json). Returns null while no valid PDF exists yet.
+    /// </summary>
     public async Task<ScientificPublicationArtifact?> EnsureCurrentAsync(string projectId, string outputDirectory,
         CancellationToken cancellationToken = default)
     {
@@ -118,67 +118,19 @@ public sealed partial class ScientificPublicationService : IDisposable, IScienti
         {
             var source = await ResolveDocumentAsync(projectId, outputDirectory, cancellationToken).ConfigureAwait(false);
             if (source is null) return null;
+            var pdf = Path.ChangeExtension(source, ".pdf");
             if (_dependencies.TryGetValue(source, out var cached) && cached.Stamps.All(pair => FileStamp.Read(pair.Key) == pair.Value))
                 return _current[projectId] = cached.Artifact with { ProjectId = projectId };
-            var raw = await File.ReadAllTextAsync(source, cancellationToken).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(raw)) return null;
-            var directory = Path.GetDirectoryName(source)!;
-            var projectRoot = _workspaces.TryGetValue(projectId, out var registered) ? registered.Directory : directory;
-            var images = await ScientificPublicationImages.PrepareDocumentAsync(PreparePublicationProse(raw), directory,
-                projectRoot, cancellationToken).ConfigureAwait(false);
-            var fingerprint = PublicationFingerprint(raw + "\n" + string.Join('\n', images.Images.Select(image => image.Sha256)));
-            var pdf = Path.ChangeExtension(source, ".pdf");
+            if (!await IsValidPdfAsync(pdf, cancellationToken).ConfigureAwait(false))
+            {
+                _current.TryRemove(projectId, out _);
+                return null;
+            }
+            // The PDF's identity is its content; the view reloads whenever the AI built a new edition.
             var artifact = new ScientificPublicationArtifact(projectId, 0, source, pdf, false,
-                new DateTimeOffset(File.GetLastWriteTimeUtc(source)), fingerprint);
-            var receiptPath = Path.Combine(directory, "publication.json");
-            if (await IsDirectPublicationCurrentAsync(receiptPath, pdf, fingerprint, cancellationToken).ConfigureAwait(false))
-            {
-                RememberDependencies(source, pdf, receiptPath, images.SourceFiles, artifact);
-                return _current[projectId] = artifact;
-            }
-
-            // This temporary rendering directory is deleted immediately; it is not a project revision.
-            // The editable source and the previous readable PDF remain in place on render failure.
-            var staging = Path.Combine(directory, ".missum-publication-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(staging);
-            try
-            {
-                var pendingSource = Path.Combine(staging, "Publikation.md");
-                await File.WriteAllTextAsync(pendingSource, images.Markdown, new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
-                await images.WriteImagesAsync(staging, cancellationToken).ConfigureAwait(false);
-                var rendered = await _render(pendingSource, cancellationToken).ConfigureAwait(false);
-                if (rendered is null || !await IsValidPdfAsync(rendered, cancellationToken).ConfigureAwait(false))
-                    throw new InvalidDataException("Die Publikation konnte nicht als gültige PDF erzeugt werden.");
-                // An AI tool may replace the file while the renderer is busy. Never publish a stale render.
-                if (!string.Equals(await File.ReadAllTextAsync(source, cancellationToken).ConfigureAwait(false), raw, StringComparison.Ordinal)) return null;
-                var latestImages = await ScientificPublicationImages.PrepareDocumentAsync(PreparePublicationProse(raw), directory,
-                    projectRoot, cancellationToken).ConfigureAwait(false);
-                if (!latestImages.Images.Select(image => image.Sha256).SequenceEqual(images.Images.Select(image => image.Sha256))) return null;
-                var preparedPdf = Path.Combine(directory, ".publication-" + Guid.NewGuid().ToString("N") + ".tmp.pdf");
-                try
-                {
-                    File.Copy(rendered, preparedPdf);
-                    File.Move(preparedPdf, pdf, overwrite: true);
-                }
-                finally { if (File.Exists(preparedPdf)) File.Delete(preparedPdf); }
-                var receipt = JsonSerializer.Serialize(new { fingerprint,
-                    markdownSha256 = Fingerprint(raw), pdfSha256 = await PublicationFileHashAsync(pdf, cancellationToken).ConfigureAwait(false) });
-                var pendingReceipt = receiptPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                try
-                {
-                    await File.WriteAllTextAsync(pendingReceipt, receipt, new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
-                    File.Move(pendingReceipt, receiptPath, overwrite: true);
-                }
-                finally { if (File.Exists(pendingReceipt)) File.Delete(pendingReceipt); }
-                RememberDependencies(source, pdf, receiptPath, latestImages.SourceFiles, artifact);
-                return _current[projectId] = artifact;
-            }
-            catch (Exception exception) when (IsContentRenderError(exception))
-            {
-                throw new ScientificPublicationContentException(exception.Message + " Bearbeite die betroffene Formel oder Überschrift direkt in "
-                    + source + ". Die bisherige PDF bleibt erhalten.", exception);
-            }
-            finally { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); }
+                new DateTimeOffset(File.GetLastWriteTimeUtc(pdf)), await PublicationFileHashAsync(pdf, cancellationToken).ConfigureAwait(false));
+            _dependencies[source] = new(artifact, new Dictionary<string, FileStamp>(StringComparer.OrdinalIgnoreCase) { [pdf] = FileStamp.Read(pdf) });
+            return _current[projectId] = artifact;
         }
         finally { gate.Release(); }
     }
@@ -186,14 +138,6 @@ public sealed partial class ScientificPublicationService : IDisposable, IScienti
     private SemaphoreSlim ProjectGate(string projectId) => _projectGates.GetOrAdd(
         _workspaces.TryGetValue(projectId, out var workspace) ? Path.GetFullPath(workspace.Directory) : projectId,
         static _ => new(1, 1));
-
-    private void RememberDependencies(string source, string pdf, string receipt, IReadOnlyList<string> images,
-        ScientificPublicationArtifact artifact)
-    {
-        var stamps = images.Concat([source, pdf, receipt]).Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(path => path, FileStamp.Read, StringComparer.OrdinalIgnoreCase);
-        _dependencies[source] = new(artifact, stamps);
-    }
 
     private sealed record CachedDependencies(ScientificPublicationArtifact Artifact, Dictionary<string, FileStamp> Stamps);
     private readonly record struct FileStamp(long Length, DateTime WrittenAt, DateTime CreatedAt)
@@ -281,17 +225,6 @@ public sealed partial class ScientificPublicationService : IDisposable, IScienti
         .Replace("*", "\\*", StringComparison.Ordinal).Replace("_", "\\_", StringComparison.Ordinal)
         .Replace("[", "\\[", StringComparison.Ordinal).Replace("]", "\\]", StringComparison.Ordinal);
 
-    private static async Task<bool> IsDirectPublicationCurrentAsync(string receiptPath, string pdf, string fingerprint, CancellationToken token)
-    {
-        try
-        {
-            if (!File.Exists(receiptPath) || !await IsValidPdfAsync(pdf, token).ConfigureAwait(false)) return false;
-            using var receipt = JsonDocument.Parse(await File.ReadAllTextAsync(receiptPath, token).ConfigureAwait(false));
-            return Text(receipt.RootElement, "fingerprint") == fingerprint
-                && Text(receipt.RootElement, "pdfSha256") == await PublicationFileHashAsync(pdf, token).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException) { return false; }
-    }
 
     private sealed record WorkspaceDocument(string Directory, string? Title);
 
@@ -639,9 +572,6 @@ public sealed partial class ScientificPublicationService : IDisposable, IScienti
             snapshot.WorkingState is not null);
 
     private static string Fingerprint(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
-    // Renderer-only changes refresh the current edition without changing
-    // the scientific manuscript, object revisions or publication revision.
-    private static string PublicationFingerprint(string text) => Fingerprint("scientific-publication-v12-hierarchical-topics-literature-data\n" + text);
 
     private static async Task<string> PublicationFileHashAsync(string path, CancellationToken token)
     {
@@ -649,22 +579,6 @@ public sealed partial class ScientificPublicationService : IDisposable, IScienti
         return Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false));
     }
 
-    private static async Task<bool> IsPublicationPairAsync(string directory, string? fingerprint, CancellationToken token)
-    {
-        var pdf = Path.Combine(directory, "Publikation.pdf");
-        var source = Path.Combine(directory, "Publikation.md");
-        var receipt = Path.Combine(directory, "publication.json");
-        try
-        {
-            if (!File.Exists(source) || !File.Exists(receipt) || !await IsValidPdfAsync(pdf, token).ConfigureAwait(false)) return false;
-            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(receipt, token).ConfigureAwait(false));
-            var pair = document.RootElement;
-            return (fingerprint is null || Text(pair, "fingerprint") == fingerprint)
-                && Text(pair, "markdownSha256") == Fingerprint(await File.ReadAllTextAsync(source, token).ConfigureAwait(false))
-                && Text(pair, "pdfSha256") == await PublicationFileHashAsync(pdf, token).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException) { return false; }
-    }
     private static string OneLine(string text) => text.Replace('\r', ' ').Replace('\n', ' ').Trim();
     private static string EscapeLabel(string text) => OneLine(text).Replace("*", "\\*", StringComparison.Ordinal)
         .Replace("[", "\\[", StringComparison.Ordinal).Replace("]", "\\]", StringComparison.Ordinal);

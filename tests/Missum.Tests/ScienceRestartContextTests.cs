@@ -23,6 +23,7 @@ public sealed class ScienceRestartContextTests
         var source = Path.Combine(workspace, "Publikation.md");
         const string original = "# Quantengravitation\n\nDie klassische Grenze ist hergeleitet. Die Korrektur bleibt offen.";
         await File.WriteAllTextAsync(source, original);
+        await WritePdfAsync(source);
         using (var first = CreatePublications(repository, workspace))
         {
             var publication = await first.EnsureCurrentAsync(id);
@@ -42,10 +43,9 @@ public sealed class ScienceRestartContextTests
     }
 
     private static ScientificPublicationService CreatePublications(IScientificResearchRepository repository, string workspace) =>
-        new(repository, async (path, token) =>
-        {
-            var target = Path.ChangeExtension(path, ".pdf");
-            await File.WriteAllTextAsync(target, "%PDF-1.7\n" + new string(' ', 2048), token);
-            return target;
-        }, workspace);
+        new(repository, workspace);
+
+    // Stands in for the PDF the AI builds with science.buildPublication; the service only reads it.
+    private static Task WritePdfAsync(string source) =>
+        File.WriteAllTextAsync(Path.ChangeExtension(source, ".pdf"), "%PDF-1.7\n" + new string(' ', 2048));
 }

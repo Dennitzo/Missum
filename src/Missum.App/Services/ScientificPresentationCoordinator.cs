@@ -12,7 +12,10 @@ internal sealed class ScientificPresentationPublishedEventArgs(string projectId,
     internal DateTimeOffset PublishedAt { get; } = publishedAt;
 }
 
-/// <summary>Coalesces rendering of directly edited publications independently of the selected tab.</summary>
+/// <summary>
+/// Keeps the "Publikation" view current: it shows the project's Publikation.pdf, which only the AI builds
+/// (science.buildPublication), and the build progress while that runs. It never renders by itself.
+/// </summary>
 public sealed class ScientificPresentationCoordinator(ScientificPublicationService publications) : IDisposable
 {
     internal event EventHandler<ScientificPresentationPublishedEventArgs>? SnapshotPublished;
@@ -24,11 +27,29 @@ public sealed class ScientificPresentationCoordinator(ScientificPublicationServi
     public ScientificPresentationSnapshot? GetSnapshot(string projectId) =>
         _projects.TryGetValue(projectId, out var state) ? Volatile.Read(ref state.Snapshot) : null;
 
-    /// <summary>True while the publication of <paramref name="projectId"/> is being (re)built.</summary>
+    /// <summary>True while the AI builds the publication of <paramref name="projectId"/> (science.buildPublication).</summary>
     public bool IsBuilding(string projectId)
     {
         if (string.IsNullOrWhiteSpace(projectId) || !_projects.TryGetValue(projectId, out var state)) return false;
-        lock (state) return state.Working;
+        lock (state) return state.ExternalBuilds > 0;
+    }
+
+    /// <summary>A publication build started: the tab shows its progress instead of the previous PDF.</summary>
+    internal void BeginExternalBuild(string projectId)
+    {
+        if (string.IsNullOrWhiteSpace(projectId)) return;
+        var state = _projects.GetOrAdd(projectId, _ => new());
+        lock (state) state.ExternalBuilds++;
+        NotifyBuildState(projectId);
+    }
+
+    /// <summary>The build ended; the view loads the new (or, after an error, the unchanged) PDF.</summary>
+    internal void EndExternalBuild(string projectId)
+    {
+        if (string.IsNullOrWhiteSpace(projectId) || !_projects.TryGetValue(projectId, out var state)) return;
+        lock (state) state.ExternalBuilds = Math.Max(0, state.ExternalBuilds - 1);
+        NotifyBuildState(projectId);
+        Queue(projectId);
     }
 
     public void RegisterWorkspace(string projectId, string workspace, string? title = null) =>
@@ -115,6 +136,7 @@ public sealed class ScientificPresentationCoordinator(ScientificPublicationServi
     private sealed class Pending
     {
         public bool Dirty, Working;
+        public int ExternalBuilds;
         public ScientificPresentationSnapshot Snapshot = new(0, null, null);
     }
 }

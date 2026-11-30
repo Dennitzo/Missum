@@ -5,39 +5,11 @@ using Missum.App.Services;
 using Missum.Core.Contracts;
 using Missum.Core.Models;
 using Missum.Core.Research;
-using Microsoft.Extensions.Logging.Abstractions;
-using UglyToad.PdfPig;
-using Xunit.Abstractions;
 
 namespace Missum.Tests;
 
-public sealed class ScientificPublicationTests(ITestOutputHelper output)
+public sealed class ScientificPublicationTests
 {
-    [Fact]
-    public async Task InterruptedSourceReplacementCannotReuseAnOldPdfAsANewPublication()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var (repository, project) = await CreateProjectAsync(environment);
-        var rendered = 0;
-        using var service = new ScientificPublicationService(repository, async (source, token) =>
-        { rendered++; return await FakePdfAsync(source, token); }, Path.Combine(environment.Directory, "publications"));
-        var first = (await service.EnsureCurrentAsync(project.Id))!;
-        var result = new ResearchResultSnapshot([], [], [],
-            [new("claim-pair", project.Id, "Geänderter Inhalt $x=2$.", "calculated", "supported", 1, "{}", DateTimeOffset.UtcNow)]);
-        await repository.SaveResultSnapshotAsync(project.Id, result);
-        var updatedMarkdown = ScientificPublicationService.FormatPublication(project, result, [], [], null);
-        // Reproduce a crash between replacing source and PDF. The old receipt
-        // still binds the old pair and must prevent the optimistic reuse path.
-        await File.WriteAllTextAsync(first.MarkdownPath, updatedMarkdown);
-        var current = (await service.EnsureCurrentAsync(project.Id))!;
-        Assert.Equal(2, rendered);
-        Assert.Equal(first.PdfPath, current.PdfPath);
-        Assert.Equal(updatedMarkdown, await File.ReadAllTextAsync(current.MarkdownPath));
-        using var marker = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(Path.GetDirectoryName(current.PdfPath)!, "publication.json")));
-        Assert.Equal(current.ContentHash, marker.RootElement.GetProperty("fingerprint").GetString());
-        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(current.PdfPath))),
-            marker.RootElement.GetProperty("pdfSha256").GetString());
-    }
     private const string UnitDerivationMarkdown = """
         ## Vollständiger Rechenweg: kinetische Energie
 
@@ -70,23 +42,57 @@ public sealed class ScientificPublicationTests(ITestOutputHelper output)
         """;
 
     [Fact]
+    public async Task MissingPdfReturnsNullAndIsNeverCreatedByTheService()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var (repository, project) = await CreateProjectAsync(environment);
+        using var service = new ScientificPublicationService(repository, Path.Combine(environment.Directory, "publications"));
+
+        Assert.Null(await service.EnsureCurrentAsync(project.Id));
+        Assert.Null(await service.EnsureCurrentAsync(project.Id));
+
+        Assert.True(File.Exists(Path.Combine(environment.Directory, "Publikation.md")));
+        Assert.Empty(Directory.GetFiles(environment.Directory, "*.pdf", SearchOption.AllDirectories));
+        Assert.Empty(Directory.GetFiles(environment.Directory, "publication.json", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task ExistingPdfIsReturnedAndItsContentHashFollowsTheFileContent()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var (repository, project) = await CreateProjectAsync(environment);
+        using var service = new ScientificPublicationService(repository, Path.Combine(environment.Directory, "publications"));
+        var pdf = await WritePublicationPdfAsync(service, project.Id);
+
+        var first = await service.EnsureCurrentAsync(project.Id);
+        Assert.NotNull(first);
+        Assert.Equal(Path.GetFullPath(pdf), Path.GetFullPath(first.PdfPath));
+        Assert.Equal(Path.ChangeExtension(first.PdfPath, ".md"), first.MarkdownPath);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(pdf))), first.ContentHash);
+        Assert.Equal(first, await service.EnsureCurrentAsync(project.Id));
+
+        // A rebuilt edition (here: different content and length) must be recognised as a new PDF.
+        await File.WriteAllTextAsync(pdf, "%PDF-1.7\n% rebuilt\n" + new string(' ', 2400), new UTF8Encoding(false));
+        var rebuilt = await service.EnsureCurrentAsync(project.Id);
+        Assert.NotNull(rebuilt);
+        Assert.Equal(first.PdfPath, rebuilt.PdfPath);
+        Assert.NotEqual(first.ContentHash, rebuilt.ContentHash);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(pdf))), rebuilt.ContentHash);
+    }
+
+    [Fact]
     public async Task LegacyImportCreatesOnePublicationAndReusesUnchangedFile()
     {
         await using var environment = await TestEnvironment.CreateAsync();
         var (repository, project) = await CreateProjectAsync(environment);
-        var renderCalls = 0;
-        using var service = new ScientificPublicationService(repository, async (path, token) =>
-        {
-            renderCalls++;
-            return await FakePdfAsync(path, token);
-        }, Path.Combine(environment.Directory, "publications"));
+        using var service = new ScientificPublicationService(repository, Path.Combine(environment.Directory, "publications"));
+        await WritePublicationPdfAsync(service, project.Id);
 
         var first = await service.EnsureCurrentAsync(project.Id);
         var again = await service.EnsureCurrentAsync(project.Id);
 
         Assert.NotNull(first);
         Assert.Equal(first, again);
-        Assert.Equal(1, renderCalls);
         Assert.False(first.IsDraft);
         Assert.Contains("Arbeitsfassung", await File.ReadAllTextAsync(first.MarkdownPath));
         Assert.Contains("Es wird noch kein Ergebnis behauptet.", await File.ReadAllTextAsync(first.MarkdownPath));
@@ -97,7 +103,7 @@ public sealed class ScientificPublicationTests(ITestOutputHelper output)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RendererUpgradeRegeneratesTheSameEditableFileWithoutChangingDatabaseRevisions(bool canonical)
+    public async Task ExistingLegacyPublicationIsReusedWithoutChangingTheFileOrDatabaseRevisions(bool canonical)
     {
         await using var environment = await TestEnvironment.CreateAsync();
         var (repository, project) = await CreateProjectAsync(environment);
@@ -116,46 +122,16 @@ public sealed class ScientificPublicationTests(ITestOutputHelper output)
         const string authored = "# Oszillator\n\n## Modell\n\nDie Gleichung lautet $x=2$.";
         await File.WriteAllTextAsync(source, authored);
         var previousPdf = await FakePdfAsync(source, CancellationToken.None);
-        await File.WriteAllTextAsync(Path.Combine(directory, "publication.json"), "{}");
         var beforeState = JsonSerializer.Serialize(await states.LoadWorkingStateAsync(project.Id));
-        var renders = 0;
-        using var service = new ScientificPublicationService(repository, async (path, token) =>
-        { renders++; return await FakePdfAsync(path, token); }, Path.Combine(environment.Directory, "fallback"));
+        using var service = new ScientificPublicationService(repository, Path.Combine(environment.Directory, "fallback"));
         var current = await service.EnsureCurrentAsync(project.Id);
         Assert.NotNull(current);
         Assert.Equal(current, await service.EnsureCurrentAsync(project.Id));
         Assert.Equal(previousPdf, current.PdfPath);
         Assert.Equal(0, current.Revision);
-        Assert.Equal(1, renders);
         Assert.Equal(authored, await File.ReadAllTextAsync(source));
         Assert.Equal(project, await repository.GetProjectAsync(project.Id));
         Assert.Equal(beforeState, JsonSerializer.Serialize(await states.LoadWorkingStateAsync(project.Id)));
-    }
-
-    [Fact]
-    public async Task RendererFailureRetainsThePreviousPdfUntilRenderingRecovers()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var (repository, project) = await CreateProjectAsync(environment);
-        var source = Path.Combine(environment.Directory, "Publikation.md");
-        await File.WriteAllTextAsync(source, "# Oszillator\n\n## Modell\n\n$x=1$");
-        var previousPdf = await FakePdfAsync(source, CancellationToken.None);
-        var renders = 0;
-        using var service = new ScientificPublicationService(repository, async (path, token) =>
-        {
-            if (++renders == 1) throw new IOException("Temporary renderer failure.");
-            return await FakePdfAsync(path, token);
-        }, Path.Combine(environment.Directory, "fallback"));
-        var retained = await service.EnsurePublicationAsync(project.Id);
-        var current = await service.EnsureCurrentAsync(project.Id);
-        Assert.NotNull(retained);
-        Assert.Equal(previousPdf, retained.PdfPath);
-        Assert.NotNull(current);
-        Assert.Equal(previousPdf, current.PdfPath);
-        Assert.Equal(2, renders);
-        Assert.Equal(0, current.Revision);
-        Assert.Equal(project, await repository.GetProjectAsync(project.Id));
-        Assert.Empty(Directory.EnumerateDirectories(environment.Directory, ".missum-publication-*"));
     }
 
     [Fact]
@@ -163,7 +139,8 @@ public sealed class ScientificPublicationTests(ITestOutputHelper output)
     {
         await using var environment = await TestEnvironment.CreateAsync();
         var (repository, project) = await CreateProjectAsync(environment);
-        using var service = new ScientificPublicationService(repository, FakePdfAsync, Path.Combine(environment.Directory, "fallback"));
+        using var service = new ScientificPublicationService(repository, Path.Combine(environment.Directory, "fallback"));
+        await WritePublicationPdfAsync(service, project.Id);
         var first = (await service.EnsureCurrentAsync(project.Id))!;
         await repository.SaveResultSnapshotAsync(project.Id, new([], [], [],
             [new("publication-claim", project.Id, "Die Lösung lautet $x=2$.", "calculated", "verified", 1, "{}", DateTimeOffset.UtcNow)]));
@@ -171,58 +148,9 @@ public sealed class ScientificPublicationTests(ITestOutputHelper output)
         await File.AppendAllTextAsync(first.MarkdownPath, "\n\nDie neue Lösung lautet $x=3$.");
         var next = (await service.EnsureCurrentAsync(project.Id))!;
         Assert.Equal(0, next.Revision);
-        Assert.NotEqual(first.ContentHash, next.ContentHash);
         Assert.Equal(first.PdfPath, next.PdfPath);
         Assert.Contains("$x=3$", await File.ReadAllTextAsync(next.MarkdownPath));
-    }
-
-    [Fact]
-    public async Task StaleAndCancelledRenderCannotPublishAnOutdatedPdf()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var (repository, project) = await CreateProjectAsync(environment);
-        var directory = Path.Combine(environment.Directory, "publications");
-        using var stale = new ScientificPublicationService(repository, async (path, token) =>
-        {
-            var pdf = await FakePdfAsync(path, token);
-            await File.AppendAllTextAsync(Path.Combine(environment.Directory, "Publikation.md"), "\n\nNeuere Formel $x=2$.", token);
-            return pdf;
-        }, directory);
-        Assert.Null(await stale.EnsureCurrentAsync(project.Id));
-        Assert.Empty(Directory.GetFiles(environment.Directory, "*.pdf", SearchOption.AllDirectories));
-
-        using var cancellation = new CancellationTokenSource();
-        using var cancelled = new ScientificPublicationService(repository, async (path, token) =>
-        {
-            var pdf = await FakePdfAsync(path, token);
-            cancellation.Cancel();
-            token.ThrowIfCancellationRequested();
-            return pdf;
-        }, directory);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled.EnsureCurrentAsync(project.Id, cancellation.Token));
-        Assert.Empty(Directory.GetFiles(environment.Directory, "*.pdf", SearchOption.AllDirectories));
-        Assert.Empty(Directory.GetDirectories(environment.Directory, ".missum-publication-*", SearchOption.AllDirectories));
-    }
-
-    [Fact]
-    public async Task InvalidRendererOutputDoesNotReplaceUsablePreviousRevision()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var (repository, project) = await CreateProjectAsync(environment);
-        var directory = Path.Combine(environment.Directory, "publications");
-        using var good = new ScientificPublicationService(repository, FakePdfAsync, directory);
-        var previous = await good.EnsureCurrentAsync(project.Id);
-        Assert.NotNull(previous);
-        var previousBytes = await File.ReadAllBytesAsync(previous.PdfPath);
-        await File.AppendAllTextAsync(previous.MarkdownPath, "\n\nGeänderter Text.");
-        using var broken = new ScientificPublicationService(repository, async (path, token) =>
-        {
-            var target = Path.ChangeExtension(path, ".pdf");
-            await File.WriteAllTextAsync(target, "render failed", token);
-            return target;
-        }, directory);
-        await Assert.ThrowsAsync<InvalidDataException>(() => broken.EnsureCurrentAsync(project.Id));
-        Assert.Equal(previousBytes, await File.ReadAllBytesAsync(previous.PdfPath));
+        Assert.DoesNotContain("$x=2$", await File.ReadAllTextAsync(next.MarkdownPath));
     }
 
     [Fact]
@@ -243,7 +171,8 @@ public sealed class ScientificPublicationTests(ITestOutputHelper output)
         await repository.UpsertProjectAsync(project with { Status = "verified" });
         await repository.SaveArchiveSnapshotAsync(project.Id, new(1, "{}", [], [], "bound-manuscript-report",
             "scientificMarkdown", "verified", "DOSSIERONLY", manifest, "research.result.persisted", "{}", run.ServerRunId!, 1, now));
-        using var service = new ScientificPublicationService(repository, FakePdfAsync, Path.Combine(environment.Directory, "publications"), chats, runs);
+        using var service = new ScientificPublicationService(repository, Path.Combine(environment.Directory, "publications"), chats, runs);
+        await WritePublicationPdfAsync(service, project.Id);
         var draft = await service.EnsureCurrentAsync(project.Id);
         Assert.NotNull(draft);
         Assert.False(draft.IsDraft);
@@ -260,7 +189,6 @@ public sealed class ScientificPublicationTests(ITestOutputHelper output)
         Assert.NotNull(final);
         Assert.False(final.IsDraft);
         Assert.Equal(draft.Revision, final.Revision);
-        Assert.NotEqual(draft.ContentHash, final.ContentHash);
         Assert.Contains("DIRECTSCIENTIFICRESULT", await File.ReadAllTextAsync(final.MarkdownPath));
         Assert.DoesNotContain("FINALSCIENTIFICRESULT", await File.ReadAllTextAsync(final.MarkdownPath));
 
@@ -286,11 +214,9 @@ public sealed class ScientificPublicationTests(ITestOutputHelper output)
         var manifest = JsonSerializer.Serialize(new { localRunId = run.Id, runId = run.ServerRunId, runStartedAt = run.CreatedAt });
         await repository.SaveArchiveSnapshotAsync(project.Id, new(1, "{}", [], [], "continuous-manuscript-report",
             "researchProgress", "unresolved", "Zwischenstand", manifest, "research.progress.persisted", "{}", run.ServerRunId!, 1, now));
-        using var service = new ScientificPublicationService(repository, async (path, token) =>
-        {
-            await chats.UpdateMessageAsync(manuscript.Id, manuscript.Content + "\n\nLATERPARAGRAPH", MessageStatus.Streaming, cancellationToken: token);
-            return await FakePdfAsync(path, token);
-        }, Path.Combine(environment.Directory, "publications"), chats, runs);
+        using var service = new ScientificPublicationService(repository, Path.Combine(environment.Directory, "publications"), chats, runs);
+        await WritePublicationPdfAsync(service, project.Id);
+        await chats.UpdateMessageAsync(manuscript.Id, manuscript.Content + "\n\nLATERPARAGRAPH", MessageStatus.Streaming);
         var result = await service.EnsureCurrentAsync(project.Id);
         Assert.NotNull(result);
         Assert.False(result.IsDraft);
@@ -665,65 +591,14 @@ public sealed class ScientificPublicationTests(ITestOutputHelper output)
         Assert.Contains(@"- $g$ ist Fallbeschleunigung in $\mathrm{m}\,\mathrm{s}^{-2}$.", formatted);
         Assert.DoesNotContain("| Symbol |", formatted);
 
-        // The fake renderer checks the exact source handed to PDF generation, without claiming mathematical correctness.
-        using var service = new ScientificPublicationService(repository, FakePdfAsync, Path.Combine(environment.Directory, "publications"));
+        // The publication source is imported from the canonical sections; a stand-in PDF lets the artifact resolve.
+        using var service = new ScientificPublicationService(repository, Path.Combine(environment.Directory, "publications"));
+        await WritePublicationPdfAsync(service, project.Id);
         var publication = await service.EnsureCurrentAsync(project.Id);
         Assert.NotNull(publication);
         Assert.False(publication.SectionDelta);
         Assert.Equal(0, publication.Revision);
         Assert.Equal(formatted, (await File.ReadAllTextAsync(publication.MarkdownPath)).Replace("\r", "", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    [Trait("Category", "Live")]
-    public async Task RealScientificPublicationRendersMathematicsIntoReadablePdf()
-    {
-        if (Environment.GetEnvironmentVariable("MISSUM_SCIENTIFIC_PUBLICATION_LIVE") != "1") return;
-        await using var environment = await TestEnvironment.CreateAsync();
-        var (repository, project) = await CreateProjectAsync(environment);
-        await repository.UpsertProjectAsync(project with { Status = "verified", Revision = 2 });
-        await repository.SaveArchiveSnapshotAsync(project.Id, new(1, "{}", [], [], "scientific-publication-live",
-            "scientificMarkdown", "verified",
-            "## Analytische Lösung\n\nPUBLICATIONMATHCHECK Die Gleichung beschreibt einen gedämpften Oszillator.\n\n"
-            + "$$m\\ddot{x}+c\\dot{x}+kx=0$$\n\nDie Eigenfrequenz lautet $\\omega_0=\\sqrt{k/m}$.\n\n"
-            + "## Integration\n\n$$\\int_0^1 x^2\\,dx=\\frac{1}{3}$$\n\n" + UnitDerivationMarkdown
-            + "\n\n## Mehrseitiger Render-Test\n\n"
-            + string.Join("\n\n", Enumerable.Range(1, 6).Select(index => "### Prüffall " + index + "\n\n" + UnitDerivationMarkdown))
-            + "\n\nPUBLICATIONENDCHECK",
-            "{}", "research.result.persisted", "{}", "publication-live", 2, DateTimeOffset.UtcNow));
-        using var renderer = new DocumentPdfExporter(NullLogger<DocumentPdfExporter>.Instance);
-        using var service = new ScientificPublicationService(repository, renderer);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
-        var publication = await service.EnsureCurrentAsync(project.Id, Path.Combine(environment.Directory, "publications"), timeout.Token);
-        Assert.NotNull(publication);
-        Assert.False(publication.IsDraft);
-        using var pdf = PdfDocument.Open(publication.PdfPath);
-        Assert.True(pdf.NumberOfPages >= 2, "The native continuous viewer fixture must contain multiple rendered pages.");
-        var content = string.Join('\n', pdf.GetPages().Select(page => page.Text));
-        Assert.Contains("PUBLICATIONMATHCHECK", content);
-        Assert.Contains("PUBLICATIONENDCHECK", content);
-        Assert.Contains("Kilogramm", content);
-        Assert.Contains("Joule", content);
-        Assert.Contains("dimensionslos", content);
-        Assert.DoesNotContain("| Symbol |", content);
-        for (var step = 1; step <= 4; step++) Assert.Contains("Rechenschritt " + step, content);
-        var markdown = (await File.ReadAllTextAsync(publication.MarkdownPath, timeout.Token)).Replace("\r", "", StringComparison.Ordinal);
-        foreach (var line in UnitDerivationMarkdown.Split('\n').Where(line => !string.IsNullOrWhiteSpace(line) && !line.StartsWith('#')))
-            Assert.Contains(line, markdown);
-        Assert.DoesNotContain("\\frac", content);
-        Assert.DoesNotContain("\\ddot", content);
-        Assert.DoesNotContain("\\mathrm", content);
-        Assert.DoesNotContain("\\begin", content);
-        Assert.DoesNotContain("A4-Buchformat", content);
-        Assert.DoesNotContain("DOKUMENT", content);
-        output.WriteLine($"Scientific PDF: {pdf.NumberOfPages} pages, {new FileInfo(publication.PdfPath).Length} bytes.");
-        var evidence = Environment.GetEnvironmentVariable("MISSUM_AI_LIVE_EVIDENCE_DIRECTORY");
-        if (!string.IsNullOrWhiteSpace(evidence))
-        {
-            Directory.CreateDirectory(evidence);
-            File.Copy(publication.PdfPath, Path.Combine(evidence, "scientific-publication.pdf"), overwrite: true);
-            File.Copy(publication.MarkdownPath, Path.Combine(evidence, "scientific-publication.md"), overwrite: true);
-        }
     }
 
     private static async Task<(IScientificResearchRepository Repository, ScientificResearchProject Project)> CreateProjectAsync(TestEnvironment environment)
@@ -738,10 +613,17 @@ public sealed class ScientificPublicationTests(ITestOutputHelper output)
         return (repository, project);
     }
 
-    private static async Task<string?> FakePdfAsync(string source, CancellationToken token)
+    private static async Task<string> WritePublicationPdfAsync(ScientificPublicationService service, string projectId)
+    {
+        var source = await service.EnsureProjectDocumentAsync(projectId)
+            ?? throw new InvalidOperationException("The publication source was not created.");
+        return await FakePdfAsync(source, CancellationToken.None);
+    }
+
+    private static async Task<string> FakePdfAsync(string source, CancellationToken token)
     {
         var path = Path.ChangeExtension(source, ".pdf");
-        // Unit tests exercise publication atomicity, not typesetting. The opt-in test above uses the real renderer.
+        // Stands in for the PDF the AI builds with science.buildPublication; the service only reads it.
         await File.WriteAllTextAsync(path, "%PDF-1.7\n" + new string(' ', 1200), new UTF8Encoding(false), token);
         return path;
     }

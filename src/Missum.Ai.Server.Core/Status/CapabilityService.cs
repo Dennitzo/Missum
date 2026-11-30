@@ -77,6 +77,7 @@ public sealed class CapabilityService
             ClientToolNames.DocumentsList,
             ClientToolNames.DocumentsSearch,
             ClientToolNames.DocumentsReadPages,
+            ClientToolNames.SciencePublicationBuild,
         ],
         new Dictionary<string, long>(StringComparer.Ordinal)
         {

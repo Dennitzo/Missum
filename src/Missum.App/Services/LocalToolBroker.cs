@@ -25,7 +25,8 @@ public sealed partial class LocalToolBroker(
     IExtensionRuntimeService? extensionRuntime = null,
     Missum.Core.Research.IResearchSandboxService? researchSandbox = null,
     ComputerDesktopBroker? computerDesktop = null,
-    ComputerActionApprovalService? computerApproval = null)
+    ComputerActionApprovalService? computerApproval = null,
+    SciencePublicationBuildService? publicationBuilds = null)
 {
     private const int MaximumResultCharacters = 4 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = MissumAiProtocol.CreateJsonOptions();
@@ -123,6 +124,16 @@ public sealed partial class LocalToolBroker(
                 var failed = workspaceJson.TryGetProperty("success", out var ok) && ok.ValueKind == JsonValueKind.False;
                 return Result(proposal, failed ? "failed" : "completed", workspaceResult,
                     failed ? "client.workspace_tool_failed" : null, failed ? "Workspace-Werkzeug fehlgeschlagen; Belege beachten." : null);
+            }
+            if (proposal.Name == ClientToolNames.SciencePublicationBuild)
+            {
+                if (string.IsNullOrWhiteSpace(codingWorkspacePath))
+                    throw new InvalidOperationException("Die Publikation benötigt einen ausgewählten Projektordner.");
+                var builder = publicationBuilds ?? throw new InvalidOperationException("Die Publikationserzeugung ist nicht verfügbar.");
+                var checkOnly = proposal.Arguments.TryGetProperty("checkOnly", out var check) && check.ValueKind == JsonValueKind.True;
+                var (built, buildResult) = await builder.BuildAsync(codingWorkspacePath, sessionId, checkOnly, cancellationToken).ConfigureAwait(false);
+                return Result(proposal, built ? "completed" : "failed", buildResult, built ? null : "client.publication_build_failed",
+                    built ? null : "Die Publikation wurde nicht erzeugt. Behebe die gemeldeten Stellen in Publikation.md und erzeuge sie erneut.");
             }
             var coding = proposal.Name.StartsWith("coding.", StringComparison.Ordinal);
             var scientific = proposal.Name.StartsWith("math.", StringComparison.Ordinal);
@@ -404,7 +415,7 @@ public sealed partial class LocalToolBroker(
                 or "coding.searchHistory" or "coding.searchKnowledge" or "coding.renderHtml"
                 or "coding.readOutput" or "coding.searchRunEvidence" => ToolRiskClass.ReadOnly,
             "coding.write" or "coding.edit" or "coding.undo" or WorkspaceTools.ImageEdit => ToolRiskClass.LocalMutation,
-            "coding.command" or WorkspaceTools.Open => ToolRiskClass.Process,
+            "coding.command" or WorkspaceTools.Open or ClientToolNames.SciencePublicationBuild => ToolRiskClass.Process,
             ClientToolNames.MathSymbolic or ClientToolNames.MathNumeric or ClientToolNames.MathSmt
                 or ClientToolNames.MathFormalProof => ToolRiskClass.Process,
             WorkspaceTools.ImageInput => ToolRiskClass.ReadOnly,

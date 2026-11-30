@@ -19,6 +19,21 @@ public static class ScienceSkill
         + "\n\n" + ResearchStandardInstructions + "\n\n" + PublicationPhaseInstructions;
     private static string ResearchStandardInstructions => ResearchStandardMarker + Modules["research-standard"];
     internal static string PublicationPhaseInstructions => PublicationPhaseMarker + Modules["publication-phase"];
+
+    /// <summary>
+    /// The current text of a stored Science rule block (publication phase, verification or publication module), or
+    /// null for other content. Continued sessions get the current rules instead of an outdated copy.
+    /// </summary>
+    internal static string? CurrentInstruction(string canonical)
+    {
+        if (canonical.StartsWith(PublicationPhaseMarker, StringComparison.Ordinal)) return PublicationPhaseInstructions;
+        foreach (var name in new[] { "verification", "publication" })
+        {
+            var marker = "MISSUM_SCIENCE_SKILL_MODULE_V1:" + name + "\n";
+            if (canonical.StartsWith(marker, StringComparison.Ordinal)) return marker + Modules[name];
+        }
+        return null;
+    }
     private static string Read(string name)
     {
         var assembly = typeof(ScienceSkill).Assembly;
