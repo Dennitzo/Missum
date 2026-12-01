@@ -101,7 +101,7 @@ public sealed class ClientToolProgressTests
     }
 
     [Fact]
-    public async Task NewHeartbeatWakesOnlyTheMatchingWaitingProposal()
+    public async Task HeartbeatsWakeTheWaitingRunOnlyForItsBackgroundGraceOrADueMonitoringCheck()
     {
         using var environment = new TestServerContext();
         var repository = new RunRepository(environment.Database, new RunEventNotifier());
@@ -113,23 +113,53 @@ public sealed class ClientToolProgressTests
         await repository.SaveClientToolProgressAsync(run, new(proposal.ProposalId, 1, 5000, "", "", false));
         Assert.False(await repository.TryQueueClientToolProgressAsync(run, "unrelated"));
         Assert.False(await repository.TryQueueClientToolProgressAsync(run, proposal.ProposalId));
+        // Every few seconds a heartbeat arrives. A resume that can only re-suspend is
+        // pointless and widened the result race that stranded runs in Queued.
         await repository.SaveClientToolProgressAsync(run, new(proposal.ProposalId, 2, 30000, "", "", false));
+        Assert.False(await repository.TryQueueClientToolProgressAsync(run, proposal.ProposalId));
+        await repository.SaveClientToolProgressAsync(run, new(proposal.ProposalId, 3, CommandMonitoringPolicy.FirstCheckMilliseconds, "", "", false));
         Assert.True(await repository.TryQueueClientToolProgressAsync(run, proposal.ProposalId));
         Assert.False(await repository.TryQueueClientToolProgressAsync(run, proposal.ProposalId));
         Assert.Equal(RunState.Queued, (await repository.GetAsync(run))!.State);
         await repository.UpdateStateAsync(run, RunState.WaitingForClient);
         await repository.SaveCheckpointAsync(run, new([], 0, 0, 0, 0, PendingProposalId: proposal.ProposalId,
-            CommandMonitoring: new(proposal.ProposalId, 2, DateTimeOffset.UtcNow, [])));
-        await repository.SaveClientToolProgressAsync(run, new(proposal.ProposalId, 3, 90000, "", "", false));
+            CommandMonitoring: new(proposal.ProposalId, 3, DateTimeOffset.UtcNow, [])));
+        await repository.SaveClientToolProgressAsync(run, new(proposal.ProposalId, 4, CommandMonitoringPolicy.FirstCheckMilliseconds + 60_000, "", "", false));
         Assert.False(await repository.TryQueueClientToolProgressAsync(run, proposal.ProposalId));
         await repository.SaveCheckpointAsync(run, new([], 0, 0, 0, 0, PendingProposalId: proposal.ProposalId,
-            CommandMonitoring: new(proposal.ProposalId, 2, DateTimeOffset.UtcNow.AddSeconds(-61), [])));
+            CommandMonitoring: new(proposal.ProposalId, 3, DateTimeOffset.UtcNow - CommandMonitoringPolicy.CheckInterval - TimeSpan.FromSeconds(1), [])));
         Assert.True(await repository.TryQueueClientToolProgressAsync(run, proposal.ProposalId));
+
+        // A detachable pending process wakes its run once its background grace period has passed.
+        await repository.UpdateStateAsync(run, RunState.WaitingForClient);
+        await repository.SaveCheckpointAsync(run, new([], 0, 0, 0, 0, PendingProposalId: proposal.ProposalId,
+            PendingDetachAt: DateTimeOffset.UtcNow.AddSeconds(8)));
+        await repository.SaveClientToolProgressAsync(run, new(proposal.ProposalId, 5, CommandMonitoringPolicy.FirstCheckMilliseconds + 400_000, "", "", false));
+        Assert.False(await repository.TryQueueClientToolProgressAsync(run, proposal.ProposalId));
+        await repository.SaveCheckpointAsync(run, new([], 0, 0, 0, 0, PendingProposalId: proposal.ProposalId,
+            PendingDetachAt: DateTimeOffset.UtcNow.AddSeconds(-1)));
+        Assert.True(await repository.TryQueueClientToolProgressAsync(run, proposal.ProposalId));
+
+        // Once detached it is no longer the pending dispatch and never wakes the run.
+        await repository.UpdateStateAsync(run, RunState.WaitingForClient);
+        await repository.SaveCheckpointAsync(run, new([], 0, 0, 0, 0, WaitingForBackground: true,
+            BackgroundProcesses: [Background(proposal)]));
+        await repository.SaveClientToolProgressAsync(run, new(proposal.ProposalId, 6, CommandMonitoringPolicy.FirstCheckMilliseconds + 800_000, "", "", false));
+        Assert.False(await repository.TryQueueClientToolProgressAsync(run, proposal.ProposalId));
+
+        // A terminal run answers its still running own processes with a stop.
         await repository.UpdateStateAsync(run, RunState.Cancelled);
         Assert.False(await repository.RequestClientToolStopAsync(run, proposal.ProposalId, "Lauf bereits beendet"));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => repository.SaveClientToolProgressAsync(run,
-            new(proposal.ProposalId, 4, 100000, "", "", false)));
+        var stop = await repository.SaveClientToolProgressAsync(run, new(proposal.ProposalId, 7, 2_000_000, "", "", false));
+        Assert.True(stop.StopRequested);
+        Assert.Contains("beendet", stop.Reason, StringComparison.Ordinal);
+        var foreignRun = (await repository.CreateAsync(Request(), null)).Snapshot.RunId;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => repository.SaveClientToolProgressAsync(
+            foreignRun, new(proposal.ProposalId, 8, 2_000_000, "", "", false)));
     }
+
+    private static BackgroundProcessCheckpoint Background(ToolProposal proposal) => new(proposal.ProposalId,
+        new("command-call", proposal.Name, proposal.Arguments), 0, 0, DateTimeOffset.UtcNow, "python check.py");
 
     private static RunRequest Request() => new(MissumAiProtocol.Version, RunMode.Coding,
         [new("user", [new("text", Text: "Prüfe den Prozess.")])], ClientCapabilities: ["coding", "coding.process"], CodingOptions: new());

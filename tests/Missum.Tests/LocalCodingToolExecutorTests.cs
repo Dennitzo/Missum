@@ -72,7 +72,8 @@ public sealed class LocalCodingToolExecutorTests : IAsyncLifetime
     private static readonly string[] ChildScriptArguments = ["-NoProfile", "-NonInteractive", "-File", "spawn-child.ps1"];
     private static readonly string[] VerifyFileCommandArguments = ["-NoProfile", "-NonInteractive", "-Command", "if ([IO.File]::ReadAllText('design file.txt') -cne \"Header`nvalue = 2`nFooter`n\") { exit 7 }; [Console]::Write('FILE_VERIFIED')"];
     private static readonly string[] ProgressCommandArguments = ["-NoProfile", "-NonInteractive", "-Command", "[Console]::Write('EARLY_STDOUT'); [Console]::Error.Write('EARLY_STDERR'); 1..8 | ForEach-Object { Start-Sleep -Milliseconds 200; [Console]::Write('tick') }; [Console]::Write('FINAL_STDOUT')"];
-    private static readonly string[] LargeProgressCommandArguments = ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Write('Grüße € 日本語' + ('x' * 16000) + 'STDOUT_TAIL'); [Console]::Error.Write(('y' * 9000) + 'STDERR_TAIL'); Start-Sleep -Milliseconds 1600"];
+    private static readonly string[] LargeProgressCommandArguments = ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Write('Grüße € 日本語' + ('x' * 80000) + 'STDOUT_TAIL'); [Console]::Error.Write(('y' * 70000) + 'STDERR_TAIL'); Start-Sleep -Milliseconds 1600"];
+    private static readonly string[] HugeOutputCommandArguments = ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Write('HEAD_MARK' + ('a' * 150000) + 'MIDDLE_MARK' + ('b' * 150000) + 'TAIL_MARK'); [Console]::Error.Write('ERR_HEAD' + ('e' * 120000) + 'ERR_TAIL'); exit 3"];
     private static readonly string[] RelativeExecutableArguments = ["/d", "/c", "echo RELATIVE_EXECUTABLE_OK & cd"];
     private static readonly string[] SourceFirstPaths = ["README.md", "freqai/engine.py", "freqai/__init__.py", "tests/test_engine.py"];
     private readonly string _root = Path.Combine(Path.GetTempPath(), "missum-coding-tests-" + Guid.NewGuid().ToString("N"));
@@ -910,7 +911,7 @@ public sealed class LocalCodingToolExecutorTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task CommandReturnsExitCodeAndDrainsBoundedOutput()
+    public async Task CommandReturnsExitCodeAndDrainsCompleteOutput()
     {
         var result = await Execute("coding.command", new
         {
@@ -920,11 +921,31 @@ public sealed class LocalCodingToolExecutorTests : IAsyncLifetime
         });
         Assert.Equal(7, result.GetProperty("exitCode").GetInt32());
         Assert.False(result.GetProperty("success").GetBoolean());
-        Assert.True(result.GetProperty("truncated").GetBoolean());
-        Assert.Contains("FINAL_DIAGNOSTIC", result.GetProperty("stdout").GetString()!, StringComparison.Ordinal);
+        Assert.False(result.GetProperty("truncated").GetBoolean());
+        Assert.Equal(new string('x', 20_000) + "FINAL_DIAGNOSTIC", result.GetProperty("stdout").GetString());
         Assert.Equal("powershell.exe", result.GetProperty("executable").GetString());
         Assert.Equal("native-PATH", result.GetProperty("executableResolution").GetString());
-        Assert.True(result.GetRawText().Length <= LocalCodingToolExecutor.MaximumOutputCharacters);
+        // Command receipts are exempt from the JSON preview replacement used by other coding tools.
+        Assert.True(result.GetRawText().Length > LocalCodingToolExecutor.MaximumOutputCharacters);
+        Assert.False(result.TryGetProperty("preview", out _));
+    }
+
+    [Fact]
+    public async Task CommandResultKeepsMoreThanOneHundredThousandCharactersPerStreamUncut()
+    {
+        var result = await Execute("coding.command", new
+        {
+            executable = "powershell.exe",
+            arguments = HugeOutputCommandArguments,
+            timeoutSeconds = 60,
+        });
+        var stdout = result.GetProperty("stdout").GetString()!;
+        var stderr = result.GetProperty("stderr").GetString()!;
+        Assert.Equal(3, result.GetProperty("exitCode").GetInt32());
+        Assert.False(result.GetProperty("truncated").GetBoolean());
+        Assert.Equal("HEAD_MARK" + new string('a', 150_000) + "MIDDLE_MARK" + new string('b', 150_000) + "TAIL_MARK", stdout);
+        Assert.Equal("ERR_HEAD" + new string('e', 120_000) + "ERR_TAIL", stderr);
+        Assert.DoesNotContain("gekürzt", stdout, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -967,7 +988,7 @@ public sealed class LocalCodingToolExecutorTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task LiveCommandSnapshotsPreserveUtf8AndBoundBothHeadAndTail()
+    public async Task LiveCommandSnapshotsAreTailBoundedWhileTheFinalResultIsComplete()
     {
         using var cancellation = new CancellationTokenSource();
         var captured = new TaskCompletionSource<CodingCommandProgress>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -986,15 +1007,16 @@ public sealed class LocalCodingToolExecutorTests : IAsyncLifetime
             var live = await captured.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.False(command.IsCompleted);
             Assert.True(live.Truncated);
-            Assert.InRange(live.Stdout.Length, 1, 4_000);
-            Assert.InRange(live.Stderr.Length, 1, 2_000);
-            Assert.StartsWith("Grüße € 日本語", live.Stdout, StringComparison.Ordinal);
+            Assert.Equal(BackgroundProcessTools.MaximumProgressStreamCharacters, live.Stdout.Length);
+            Assert.Equal(BackgroundProcessTools.MaximumProgressStreamCharacters, live.Stderr.Length);
             Assert.EndsWith("STDOUT_TAIL", live.Stdout, StringComparison.Ordinal);
             Assert.EndsWith("STDERR_TAIL", live.Stderr, StringComparison.Ordinal);
+            Assert.Equal(80_000 + 70_000 + "Grüße € 日本語STDOUT_TAILSTDERR_TAIL".Length, live.OutputCharacters);
             var result = await command;
             Assert.True(result.GetProperty("success").GetBoolean());
-            Assert.Equal(live.Stdout, result.GetProperty("stdout").GetString());
-            Assert.Equal(live.Stderr, result.GetProperty("stderr").GetString());
+            Assert.False(result.GetProperty("truncated").GetBoolean());
+            Assert.Equal("Grüße € 日本語" + new string('x', 80_000) + "STDOUT_TAIL", result.GetProperty("stdout").GetString());
+            Assert.Equal(new string('y', 70_000) + "STDERR_TAIL", result.GetProperty("stderr").GetString());
         }
         finally
         {

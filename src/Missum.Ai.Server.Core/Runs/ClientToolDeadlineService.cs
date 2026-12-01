@@ -33,6 +33,11 @@ public sealed class ClientToolDeadlineService(
         var retries = await repository.QueueDueProviderRetriesAsync(now, cancellationToken).ConfigureAwait(false);
         foreach (var runId in retries)
             await queue.EnqueueAsync(runId, cancellationToken).ConfigureAwait(false);
-        return expired.Count + retries.Count;
+        // Background grace periods, background barrier results and runs whose pending
+        // result exists without a queue entry are resumed independently of the client.
+        var background = await repository.QueueDueBackgroundWorkAsync(now, cancellationToken).ConfigureAwait(false);
+        foreach (var runId in background)
+            await queue.EnqueueAsync(runId, cancellationToken).ConfigureAwait(false);
+        return expired.Count + retries.Count + background.Count;
     }
 }

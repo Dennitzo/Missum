@@ -25,6 +25,9 @@ public static class CodingLoopGuard
         // planner still handles actual context pressure after this handoff.
         if (toolName is "coding.read" or "coding.search" or CodingWorkingStateTools.PlanTool or CodingDeepResearchPipeline.ToolName
             or SubagentToolNames.Wait or SubagentToolNames.Spawn) return value;
+        // Process output (commands, Lean, numerics, builds) is the evidence the model
+        // needs to diagnose failures; it is delivered complete, never as a console preview.
+        if (BackgroundProcessPolicy.IsDetachable(toolName) || BackgroundProcessPolicy.IsProcessTool(toolName)) return value;
         var maximum = toolName == "coding.readOutput" ? 256_000 : MaximumToolResultCharacters;
         if (value.Length <= maximum) return value;
         var metadataBudget = 6000;

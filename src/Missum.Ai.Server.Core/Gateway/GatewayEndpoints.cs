@@ -997,9 +997,11 @@ internal static partial class GatewayEndpoints
             ?? throw new JsonException("Request body is required.");
         if (buffer.Length > maximum)
         {
+            // Complete file reads and complete process output (stdout/stderr) reach the
+            // model unshortened; only Coding runs reach this point without a body limit.
             var proposal = await repository.GetToolProposalAsync(result.ProposalId, runId, context.RequestAborted).ConfigureAwait(false);
-            if (proposal?.Name != "coding.read")
-                throw new ArgumentException("Only complete coding.read results may exceed the 4 MiB protocol limit.");
+            if (proposal is null || proposal.Name != ClientToolNames.CodingRead && !BackgroundProcessPolicy.IsDetachable(proposal.Name))
+                throw new ArgumentException("Only complete coding.read and process results may exceed the 4 MiB protocol limit.");
         }
         return result;
     }

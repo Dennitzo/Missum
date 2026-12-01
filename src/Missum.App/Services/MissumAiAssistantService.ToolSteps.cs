@@ -10,6 +10,9 @@ public sealed partial class MissumAiAssistantService
 {
     private static readonly string[] GitProgressOnlyProperties =
         ["stdout", "stderr", "elapsedMilliseconds", "truncated", "phase", "partial", "diffTruncated"];
+    private static readonly string[] ProcessProgressOnlyProperties =
+        ["stdout", "stderr", "elapsedMilliseconds", "truncated", "phase", "partial", "processId", "cpuMilliseconds",
+            "workingSetBytes", "lastOutputElapsedMilliseconds", "outputCharacters"];
 
     internal static DateTimeOffset NextToolStepUpdate(AssistantToolStep? previous)
     {
@@ -58,6 +61,13 @@ public sealed partial class MissumAiAssistantService
             // A finished Git receipt contains all process outputs in status/diff/stagedDiff.
             // Flat fields belonged to one earlier subprocess and can include a recovered HEAD error.
             foreach (var propertyName in GitProgressOnlyProperties) merged.Remove(propertyName);
+        }
+        if (result.Result.ValueKind == JsonValueKind.Object
+            && result.Result.TryGetProperty("runs", out var processRuns) && processRuns.ValueKind == JsonValueKind.Array)
+        {
+            // Multi-process receipts (math.*, research.code.*) carry every complete run. The live tail
+            // of the last observed process is no longer the tool's output and would be misread as such.
+            foreach (var propertyName in ProcessProgressOnlyProperties) merged.Remove(propertyName);
         }
         if (result.Result.ValueKind == JsonValueKind.Object)
             foreach (var property in result.Result.EnumerateObject()) merged[property.Name] = property.Value.Clone();

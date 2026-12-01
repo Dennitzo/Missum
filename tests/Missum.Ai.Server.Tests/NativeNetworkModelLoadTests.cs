@@ -14,7 +14,8 @@ public sealed class NativeNetworkModelLoadTests
 
     [Theory]
     [InlineData(false, false, 5)]
-    [InlineData(false, true, 10)]
+    // Managed local loads (supervisor with stall detection) have no gateway wall-clock limit: a slow HDD may take longer.
+    [InlineData(false, true, -1)]
     [InlineData(true, false, -1)]
     [InlineData(true, true, -1)]
     public void NetworkStorageIsReadFromCatalogAndOnlyNetworkLoadsLoseTheLocalDeadline(
@@ -29,7 +30,7 @@ public sealed class NativeNetworkModelLoadTests
 
     [Theory]
     [InlineData(false, false, "unloaded", 5)]
-    [InlineData(false, true, "unloaded", 10)]
+    [InlineData(false, true, "unloaded", -1)]
     [InlineData(false, true, "loaded", 5)]
     [InlineData(true, true, "unloaded", -1)]
     [InlineData(true, true, "loaded", -1)]
@@ -72,7 +73,7 @@ public sealed class NativeNetworkModelLoadTests
 
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.EnsureModelLoadedAsync(ModelId, 32768));
 
-        Assert.Contains("Netzwerkmodells", failure.Message);
+        Assert.Contains("Das Laden des Modells", failure.Message);
         Assert.IsAssignableFrom<OperationCanceledException>(failure.InnerException);
         Assert.Equal(1, handler.LoadCalls);
     }

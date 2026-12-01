@@ -219,7 +219,13 @@ public static class CodingAgentPolicy
         Testplugins; verwende danach den bestätigten Interpreter und unterstützte Optionen. Wiederhole diese
         Umgebungsdiagnose nur nach einer relevanten Änderung oder einem neuen Fehler. Vermute keine vorhandene .venv.
         Nutze es für notwendige Builds, Tests und Diagnose. Starte keine Löschungen, Deployments, Pushes
-        oder dauerhaften Hintergrundprozesse ohne ausdrücklichen Nutzerauftrag. Missum führt angebotene lokale Werkzeuge automatisch aus.
+        oder dauerhaft laufenden Dienste ohne ausdrücklichen Nutzerauftrag. Missum führt angebotene lokale Werkzeuge automatisch aus.
+        Läuft ein Prozess länger als etwa zehn Sekunden, setzt Missum ihn automatisch als Hintergrundprozess fort.
+        Arbeite dann parallel an anderen Schritten weiter und starte ihn nicht erneut; mehrere Hintergrundprozesse
+        dürfen gleichzeitig laufen. Den Zwischenstand liefern process.status und process.output, process.stop beendet
+        einen nicht mehr benötigten oder fehlerhaften Prozess. Das Endergebnis mit vollständiger Ausgabe kommt automatisch.
+        Brauchst du ein Ergebnis, bevor du weiterarbeiten kannst, beende den Zug mit einer kurzen Notiz, statt wiederholt
+        abzufragen; Missum setzt fort, sobald ein Prozess endet. Vor dem Abschluss wartet Missum auf alle Hintergrundprozesse.
         Python- und PowerShell-Aufgaben laufen bei Bedarf über coding.command mit dem passenden Programm und getrennten Argumenten.
         Ändere mit Dateitools niemals .git Interna. Prüfe Git-Diffs nur in erkannten Git-Projekten und soweit der
         Nutzerauftrag diesen Zugriff erlaubt; ein reiner Dateiwerkzeug-Auftrag erfordert keinen Git-Prozess.

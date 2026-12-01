@@ -5,6 +5,10 @@ internal static partial class NativeText
     private static readonly Dictionary<string, string> AdditionalEnglishStrings = new(StringComparer.Ordinal)
     {
         ["Modellinformationen werden geladen …"] = "Loading model information…",
+        ["1 laufender Hintergrundprozess · Übersicht öffnen"] = "1 running background process · Open overview",
+        ["Derzeit laufen keine Hintergrundprozesse."] = "No background processes are running.",
+        ["In dieser Sitzung wurden noch keine Quellen verwendet."] = "No sources have been used in this session yet.",
+        ["Hintergrundprozesse-Tab schließen"] = "Close background processes tab",
         ["Öffnet ein Unreal-Projekt im Workspace und bearbeitet Blueprint-Graphen im Editor."] = "Open an Unreal project in the workspace and edit Blueprint graphs in the editor.",
         ["Findet offene Blender-Fenster. Startet zum Bearbeiten ein Workspace-Fenster mit Python-Unterstützung und prüft das Ergebnis mit einer Aufnahme."] = "Find open Blender windows. Start a workspace window with Python support and review the result from a capture.",
         ["AI-Modell und Dienste werden vorbereitet"] = "Preparing AI model and services",
@@ -66,6 +70,11 @@ internal static partial class NativeText
         ["Recherche bearbeiten"] = "Conduct research",
         ["Rechercheauftrag"] = "Research task",
         ["Lean-Beweis prüfen"] = "Check Lean proof",
+        ["Befehl"] = "Command",
+        ["Symbolische Rechnung"] = "Symbolic calculation",
+        ["Numerische Rechnung"] = "Numerical calculation",
+        ["SMT-Prüfung"] = "SMT check",
+        ["Publikation erzeugen"] = "Build publication",
         ["Fortschritt"] = "Progress",
         ["Lauf fortgesetzt"] = "Run resumed",
         ["Fortsetzen fehlgeschlagen"] = "Couldn't resume",

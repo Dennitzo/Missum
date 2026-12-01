@@ -90,7 +90,7 @@ public sealed class ScienceResearchStandardTests
         Assert.Equal(history, continued.Take(history.Length));
         for (var index = 0; index < history.Length; index++) Assert.Same(history[index], continued[index]);
         var update = Assert.Single(continued, message => message.Content?.StartsWith(ScienceSkill.ResearchStandardMarker, StringComparison.Ordinal) == true);
-        Assert.Contains("inputs/", update.Content);
+        Assert.DoesNotContain("inputs/", update.Content);
         Assert.Contains("mehrere Kerne", update.Content);
         Assert.Contains("CUDA", update.Content);
         Assert.Contains("CPU-Referenzfall", update.Content);

@@ -27,7 +27,10 @@ soon as the endpoint is ready; this does not limit a model inference run.
 GGUF files on a UNC share advertise `missum-model-storage:network`. Their actual
 model load has no fixed wall-clock deadline: a large transfer still responds to
 an explicit stop of the owning native runtime and reports native allocation/file errors. Local model
-loads retain their existing 280-second allocation ceiling.
+loads have no fixed wall-clock deadline either: the supervisor watches its Windows job accounting (page
+faults of the memory-mapped GGUF and read bytes) and gives up only after 10 minutes without load progress,
+so a large model on a slow HDD may take as long as reading it needs. Without job accounting (non-Windows)
+the former 280-second local ceiling applies. The gateway keeps no own limit for these managed loads.
 
 ## Speculative decoding with a prediction companion
 

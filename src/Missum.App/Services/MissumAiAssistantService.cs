@@ -1972,9 +1972,11 @@ public sealed partial class MissumAiAssistantService(
                 visibleOffset = RebaseToolContentOffset(content, startOffset, assistant.Content);
             }
             var now = NextToolStepUpdate(previous);
-            var step = AssistantToolStep.Merge(previous, new AssistantToolStep(id, tool, status, detail, previewHtml,
+            // A complete process output can exceed the receipt storage limit only in extreme cases;
+            // such a receipt is shortened for storage instead of failing the run (the evidence keeps all).
+            var step = ToolStepStorage.Fit(AssistantToolStep.Merge(previous, new AssistantToolStep(id, tool, status, detail, previewHtml,
                 inputJson, outputJson, explanation, visibleOffset,
-                previous?.StartedAt ?? eventAt ?? now, status == "running" ? null : eventAt ?? now, now, agentId));
+                previous?.StartedAt ?? eventAt ?? now, status == "running" ? null : eventAt ?? now, now, agentId)));
             var steps = await SaveToolStepAsync(assistant.Id, step, CancellationToken.None).ConfigureAwait(false);
             assistant = assistant with { ToolSteps = steps };
             await update(new(MissumAiAssistantUpdateKind.Status, assistant,
@@ -2861,12 +2863,9 @@ public sealed partial class MissumAiAssistantService(
     internal static string FormatToolInputDetail(ToolProposal proposal)
     {
         var args = proposal.Arguments;
-        if (proposal.Name == ClientToolNames.CodingCommand)
-        {
-            var command = JsonSerializer.Serialize(args, ToolDisplayJsonOptions);
-            return "Prozessaufruf:\n" + ToolCodeBlock("json", command)
-                + (StringProperty(args, "workingDirectory") is null ? "\nworkingDirectory: . (ausgewähltes Projekt)" : string.Empty);
-        }
+        if (args.ValueKind == JsonValueKind.Object && proposal.Name is ClientToolNames.CodingCommand
+            or ClientToolNames.ResearchCodeExecute or ClientToolNames.ResearchCodeTest or ClientToolNames.ResearchCodeBenchmark)
+            return FormatCommandInputDetail(args);
         var path = StringProperty(args, "path") ?? ".";
         if (proposal.Name == ClientToolNames.ResearchCodeWrite)
         {
@@ -2896,6 +2895,64 @@ public sealed partial class MissumAiAssistantService(
                 + ToolCodeBlock("json", JsonSerializer.Serialize(metadata, ToolDisplayJsonOptions));
         }
         return "Eingabe:\n" + FormatToolResultDetail(args);
+    }
+
+    /// <summary>Readable command invocation: the command line first, then its execution settings as plain lines.</summary>
+    private static string FormatCommandInputDetail(JsonElement args)
+    {
+        var detail = new StringBuilder("Befehl: ").Append(BackgroundProcessTools.FormatCommandLine(args));
+        detail.Append("\nArbeitsordner: ").Append(StringProperty(args, "workingDirectory") ?? ". (ausgewähltes Projekt)");
+        if (args.TryGetProperty("timeoutSeconds", out var timeout) && timeout.TryGetInt64(out var seconds) && seconds > 0)
+            detail.Append("\nZeitlimit: ").Append(seconds.ToString(CultureInfo.InvariantCulture)).Append(" s");
+        var other = ReadableFacts(args.EnumerateObject()
+            .Where(static property => property.Name is not ("executable" or "arguments" or "command" or "workingDirectory" or "timeoutSeconds")));
+        if (other.Length > 0) detail.Append('\n').Append(other);
+        return detail.ToString();
+    }
+
+    /// <summary>Plain "Bezeichnung: Wert" lines for machine metadata instead of a JSON block.</summary>
+    internal static string ReadableFacts(IEnumerable<JsonProperty> properties, string prefix = "", int depth = 0)
+    {
+        var lines = new List<string>();
+        foreach (var property in properties)
+        {
+            var label = prefix + NativeToolResultFormatter.Label(property.Name);
+            var value = property.Value;
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.Null or JsonValueKind.Undefined:
+                    continue;
+                case JsonValueKind.String:
+                    lines.Add(label + ": " + value.GetString());
+                    break;
+                case JsonValueKind.True or JsonValueKind.False:
+                    lines.Add(label + ": " + (value.ValueKind == JsonValueKind.True ? "ja" : "nein"));
+                    break;
+                case JsonValueKind.Number:
+                    lines.Add(label + ": " + value.GetRawText());
+                    break;
+                case JsonValueKind.Object when depth < 4:
+                    var nested = ReadableFacts(value.EnumerateObject(), label + " · ", depth + 1);
+                    if (nested.Length > 0) lines.Add(nested);
+                    break;
+                case JsonValueKind.Array:
+                    var items = value.EnumerateArray().ToArray();
+                    if (items.Length == 0) continue;
+                    if (items.All(static item => item.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array)))
+                        lines.Add(label + ": " + string.Join(", ", items.Select(static item =>
+                            item.ValueKind == JsonValueKind.String ? item.GetString() : item.GetRawText())));
+                    else if (depth < 4)
+                        for (var index = 0; index < items.Length; index++)
+                            if (items[index].ValueKind == JsonValueKind.Object)
+                            {
+                                var entry = ReadableFacts(items[index].EnumerateObject(),
+                                    label + " " + (index + 1).ToString(CultureInfo.InvariantCulture) + " · ", depth + 1);
+                                if (entry.Length > 0) lines.Add(entry);
+                            }
+                    break;
+            }
+        }
+        return string.Join("\n", lines);
     }
 
     internal static string? GetToolPreviewHtml(ToolProposal proposal) => proposal.Name == "coding.renderHtml"
@@ -2932,7 +2989,7 @@ public sealed partial class MissumAiAssistantService(
             OutputJson = CompleteToolOutput(step, status, lastProgress),
             CompletedAt = step.CompletedAt ?? DateTimeOffset.UtcNow,
             UpdatedAt = NextToolStepUpdate(step),
-            Detail = step.Tool == ClientToolNames.CodingCommand && lastProgress is not null
+            Detail = BackgroundProcessTools.IsDetachable(step.Tool) && lastProgress is not null
                 ? (step.Detail is { Length: > 0 } detail ? detail + "\n\n" : string.Empty)
                     + FormatCommandPartialOutput(lastProgress)
                 : step.Tool == "context.compact"
@@ -2943,9 +3000,15 @@ public sealed partial class MissumAiAssistantService(
 
     private static string FormatCommandPartialOutput(CodingCommandProgress progress) =>
         $"Letzte empfangene Teilausgabe bei {progress.ElapsedMilliseconds} ms; kein abschließender Prozessstatus verfügbar."
-        + $" Ausgabe gekürzt: {(progress.Truncated ? "ja" : "nein")}"
-        + "\n\nStandardausgabe (stdout):\n" + ToolCodeBlock("text", progress.Stdout)
-        + "\n\nFehlerausgabe (stderr):\n" + ToolCodeBlock("text", progress.Stderr);
+        + (progress.Truncated ? LiveTailNotice : string.Empty)
+        + "\n\n" + FormatCommandStreams(progress.Stdout, progress.Stderr, "text");
+
+    private const string LiveTailNotice = " Live-Ausschnitt: die letzten 65.536 Zeichen je Ausgabekanal.";
+
+    /// <summary>Both process streams as readable text blocks, with an explicit note for an empty stream.</summary>
+    private static string FormatCommandStreams(string stdout, string stderr, string language) =>
+        "Ausgabe (stdout):\n" + (stdout.Length == 0 ? "Keine Ausgabe." : ToolCodeBlock(language, stdout))
+        + "\n\nFehlerausgabe (stderr):\n" + (stderr.Length == 0 ? "Keine Ausgabe." : ToolCodeBlock("text", stderr));
 
     internal static string FormatToolResultDetail(JsonElement result)
     {
@@ -2954,6 +3017,22 @@ public sealed partial class MissumAiAssistantService(
             && result.TryGetProperty("stdout", out var stdout) && result.TryGetProperty("stderr", out var stderr))
         {
             return FormatCommandResultDetail(result, exitCode, stdout, stderr, "text");
+        }
+        if (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("runs", out var runs) && runs.ValueKind == JsonValueKind.Array
+            && runs.GetArrayLength() > 0 && runs.EnumerateArray().All(static run => run.ValueKind == JsonValueKind.Object && run.TryGetProperty("exitCode", out _)))
+        {
+            // Scientific process receipts: readable facts, then every measured process run.
+            var detail = new StringBuilder(ReadableFacts(result.EnumerateObject().Where(static property => property.Name is not "runs")));
+            var index = 0;
+            foreach (var run in runs.EnumerateArray())
+            {
+                var output = run.TryGetProperty("stdout", out var runOut) ? runOut : run.TryGetProperty("standardOutput", out var standardOut) ? standardOut : default;
+                var error = run.TryGetProperty("stderr", out var runErr) ? runErr : run.TryGetProperty("standardError", out var standardErr) ? standardErr : default;
+                if (detail.Length > 0) detail.Append("\n\n");
+                detail.Append("Prozesslauf ").Append((++index).ToString(CultureInfo.InvariantCulture)).Append(":\n")
+                    .Append(FormatCommandResultDetail(run, run.GetProperty("exitCode"), output, error, "text"));
+            }
+            return detail.ToString();
         }
         if (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("diff", out var diffValue))
         {
@@ -2990,21 +3069,29 @@ public sealed partial class MissumAiAssistantService(
     {
         var timedOut = result.TryGetProperty("timedOut", out var timeout) && timeout.ValueKind == JsonValueKind.True;
         var truncated = result.TryGetProperty("truncated", out var clipped) && clipped.ValueKind == JsonValueKind.True;
-        var duration = result.TryGetProperty("elapsedMilliseconds", out var elapsed) ? elapsed.ToString() : "?";
-        var detail = $"Exit-Code: **{exitCode}** · Dauer: {duration} ms · Zeitlimit erreicht: {(timedOut ? "ja" : "nein")}"
-            + $" · Ausgabe vom Werkzeug gekürzt: {(truncated ? "ja" : "nein")}\n\nStandardausgabe (stdout):\n"
-            + ToolCodeBlock(language, stdout.ValueKind == JsonValueKind.String ? stdout.GetString() ?? "" : stdout.ToString())
-            + "\n\nFehlerausgabe (stderr):\n"
-            + ToolCodeBlock("text", stderr.ValueKind == JsonValueKind.String ? stderr.GetString() ?? "" : stderr.ToString());
-        var metadata = result.EnumerateObject().Where(property => property.Name is not ("exitCode" or "stdout" or "stderr" or "timedOut" or "truncated" or "elapsedMilliseconds"))
-            .ToDictionary(property => property.Name, property => property.Value, StringComparer.Ordinal);
-        return metadata.Count > 0 ? detail + "\n\nProzessdaten:\n" + ToolCodeBlock("json", JsonSerializer.Serialize(metadata, ToolDisplayJsonOptions)) : detail;
+        var stopped = result.TryGetProperty("supervisionStopped", out var supervision) && supervision.ValueKind == JsonValueKind.True;
+        var duration = result.TryGetProperty("elapsedMilliseconds", out var elapsed) && elapsed.ValueKind == JsonValueKind.Number
+            ? elapsed.GetRawText() : null;
+        var facts = new List<string>
+        {
+            exitCode.ValueKind == JsonValueKind.Number ? $"Exit-Code: **{exitCode.GetRawText()}**" : "Kein Exit-Code",
+        };
+        if (duration is not null) facts.Add($"Dauer: {duration} ms");
+        if (timedOut) facts.Add("Zeitlimit erreicht");
+        if (stopped) facts.Add("von der Prozessüberwachung gestoppt");
+        if (truncated) facts.Add("Ausgabe vom Werkzeug gekürzt");
+        var detail = string.Join(" · ", facts) + "\n\n" + FormatCommandStreams(
+            stdout.ValueKind == JsonValueKind.String ? stdout.GetString() ?? "" : stdout.ValueKind == JsonValueKind.Undefined ? "" : stdout.ToString(),
+            stderr.ValueKind == JsonValueKind.String ? stderr.GetString() ?? "" : stderr.ValueKind == JsonValueKind.Undefined ? "" : stderr.ToString(),
+            language);
+        var metadata = ReadableFacts(result.EnumerateObject().Where(property => property.Name is not ("exitCode" or "stdout" or "stderr"
+            or "standardOutput" or "standardError" or "timedOut" or "truncated" or "elapsedMilliseconds" or "supervisionStopped")));
+        return metadata.Length > 0 ? detail + "\n\nProzessdaten:\n" + metadata : detail;
     }
 
     internal static string FormatCommandProgressDetail(CodingCommandProgress progress) =>
-        $"Prozess läuft · Dauer: {progress.ElapsedMilliseconds} ms · Ausgabe gekürzt: {(progress.Truncated ? "ja" : "nein")}"
-        + "\n\nStandardausgabe (stdout):\n" + ToolCodeBlock("text", progress.Stdout)
-        + "\n\nFehlerausgabe (stderr):\n" + ToolCodeBlock("text", progress.Stderr);
+        $"Prozess läuft · Dauer: {progress.ElapsedMilliseconds} ms" + (progress.Truncated ? " ·" + LiveTailNotice : string.Empty)
+        + "\n\n" + FormatCommandStreams(progress.Stdout, progress.Stderr, "text");
 
     private static string ToolCodeBlock(string language, string content)
     {
@@ -3116,8 +3203,8 @@ public sealed partial class MissumAiAssistantService(
             }
             else
             {
-                result = proposal.Name == ClientToolNames.CodingCommand
-                    ? await ExecuteMonitoredCommandAsync(client, localRun, item, proposal, commandProgress,
+                result = BackgroundProcessTools.IsDetachable(proposal.Name)
+                    ? await ExecuteMonitoredToolAsync(client, localRun, item, proposal, commandProgress,
                         evidenceStore, researchActorAgentId, cancellationToken).ConfigureAwait(false)
                     : await toolBroker.ExecuteForAgentAsync(
                     proposal,

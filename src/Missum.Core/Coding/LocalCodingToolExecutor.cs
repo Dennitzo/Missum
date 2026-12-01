@@ -57,7 +57,8 @@ public sealed class LocalCodingToolExecutor
             _ => throw new ArgumentException($"Unbekanntes Coding-Werkzeug: {toolName}."),
         };
         _evidence?.SetResult(result);
-        if (toolName == "coding.read" || result.GetRawText().Length <= MaximumOutputCharacters) return result;
+        // Command output is never cut: the complete stdout/stderr belong to the receipt for the UI and the model.
+        if (toolName is "coding.read" or "coding.command" || result.GetRawText().Length <= MaximumOutputCharacters) return result;
         var raw = result.GetRawText();
         return Serialize(new
         {
@@ -333,7 +334,8 @@ public sealed class LocalCodingToolExecutor
         if (!Directory.Exists(directory)) throw new DirectoryNotFoundException($"Der Arbeitsordner existiert nicht: {directory}");
         var resolvedExecutable = ResolveExecutable(executable, directory);
         var seconds = Integer(args, "timeoutSeconds", 0, 0, int.MaxValue);
-        var result = await RunProcessAsync(resolvedExecutable, arguments, directory, seconds, cancellationToken, _commandProgress).ConfigureAwait(false);
+        var result = await RunProcessAsync(resolvedExecutable, arguments, directory, seconds, cancellationToken, _commandProgress,
+            completeOutput: true).ConfigureAwait(false);
         return Serialize(new { result.Success, result.ExitCode, result.TimedOut, result.Stdout, result.Stderr, result.Truncated,
             result.ElapsedMilliseconds, executable = resolvedExecutable, workingDirectory = directory,
             executableResolution = Path.IsPathFullyQualified(resolvedExecutable) ? "absolute-path" : "native-PATH" });
@@ -400,7 +402,7 @@ public sealed class LocalCodingToolExecutor
     }
 
     private async Task<CodingCommandResult> RunProcessAsync(string executable, string[] arguments, string directory, int seconds,
-        CancellationToken cancellationToken, Func<CodingCommandProgress, Task>? commandProgress = null)
+        CancellationToken cancellationToken, Func<CodingCommandProgress, Task>? commandProgress = null, bool completeOutput = false)
     {
         var startInfo = new ProcessStartInfo(executable) { WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         var commandName = Path.GetFileNameWithoutExtension(executable);
@@ -431,8 +433,9 @@ public sealed class LocalCodingToolExecutor
             throw;
         }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var outputBuffer = new CommandOutputBuffer(4_000);
-        var errorBuffer = new CommandOutputBuffer(2_000);
+        // Commands keep their complete streams; internal Git helpers keep their bounded head and tail.
+        var outputBuffer = completeOutput ? CommandOutputBuffer.Complete() : CommandOutputBuffer.HeadAndTail(4_000);
+        var errorBuffer = completeOutput ? CommandOutputBuffer.Complete() : CommandOutputBuffer.HeadAndTail(2_000);
         var stdout = DrainAsync(process.StandardOutput, outputBuffer, "stdout", timeout.Token);
         var stderr = DrainAsync(process.StandardError, errorBuffer, "stderr", timeout.Token);
         using var progressCancellation = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
@@ -521,8 +524,8 @@ public sealed class LocalCodingToolExecutor
         {
             // Delay after each awaited publication: even a slow callback cannot cause catch-up bursts.
             await Task.Delay(500, cancellationToken).ConfigureAwait(false);
-            var output = outputBuffer.Snapshot();
-            var error = errorBuffer.Snapshot();
+            var output = outputBuffer.Live();
+            var error = errorBuffer.Live();
             var count = outputBuffer.TotalCharacters + errorBuffer.TotalCharacters;
             var changed = count != previousCharacters;
             if (changed && count > 0) lastOutput = elapsed.ElapsedMilliseconds;
@@ -559,40 +562,7 @@ public sealed class LocalCodingToolExecutor
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-        return output.Snapshot();
-    }
-
-    private sealed class CommandOutputBuffer(int limit)
-    {
-        private const string Marker = "\n...[Ausgabe gekürzt]...\n";
-        private readonly object _gate = new();
-        private readonly int _headLimit = (limit - Marker.Length) / 2;
-        private readonly int _tailLimit = limit - Marker.Length - (limit - Marker.Length) / 2;
-        private readonly StringBuilder _head = new();
-        private readonly StringBuilder _tail = new();
-        private bool _truncated;
-        private long _totalCharacters;
-
-        public long TotalCharacters { get { lock (_gate) return _totalCharacters; } }
-
-        public void Append(ReadOnlySpan<char> characters)
-        {
-            lock (_gate)
-            {
-                _totalCharacters += characters.Length;
-                var headCount = Math.Min(characters.Length, Math.Max(0, _headLimit - _head.Length));
-                _head.Append(characters[..headCount]);
-                _tail.Append(characters[headCount..]);
-                if (_tail.Length <= _tailLimit) return;
-                _tail.Remove(0, _tail.Length - _tailLimit);
-                _truncated = true;
-            }
-        }
-
-        public (string Text, bool Truncated) Snapshot()
-        {
-            lock (_gate) return (_head.ToString() + (_truncated ? Marker : string.Empty) + _tail, _truncated);
-        }
+        return output.Final();
     }
 
     private static string ResolveExecutable(string executable, string workingDirectory)

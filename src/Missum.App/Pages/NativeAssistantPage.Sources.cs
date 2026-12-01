@@ -169,9 +169,10 @@ public sealed partial class NativeAssistantPage
     {
         var sources = WebSourceActions(); _sessionSources[_session] = sources;
         var count = SourceCount(sources);
-        SourcesPanel.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // Always shown, also with 0 sources; the tab then says that there are none.
+        SourcesPanel.Visibility = Visibility.Visible;
         SourcesSummaryCount.Text = count.ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
-        SourcesSummaryButton.IsEnabled = count > 0 && _session != Guid.Empty;
+        SourcesSummaryButton.IsEnabled = _session != Guid.Empty;
         var description = count == 1 ? "1 Quelle · Quellenübersicht öffnen" : $"{count:N0} Quellen · Quellenübersicht öffnen";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SourcesSummaryButton, description);
         ToolTipService.SetToolTip(SourcesSummaryButton, description);
@@ -290,6 +291,9 @@ public sealed partial class NativeAssistantPage
         body.Children.Add(new TextBlock { Text = NativeText.Get("Quellen"), FontSize = 24 });
         if (_sourceIndexLoading.Contains(_session))
             body.Children.Add(new TextBlock { Text = "Quellen werden geladen …", Foreground = ThemeBrush("MissumMutedTextBrush", 145) });
+        else if (sources.Length == 0)
+            body.Children.Add(new TextBlock { Text = NativeText.Get("In dieser Sitzung wurden noch keine Quellen verwendet."),
+                Foreground = ThemeBrush("MissumMutedTextBrush", 145), TextWrapping = TextWrapping.Wrap });
         foreach (var item in sources)
         {
             var group = new StackPanel { Spacing = 4 }; group.Children.Add(new TextBlock { Text = item.Title, FontSize = 16, TextWrapping = TextWrapping.Wrap });

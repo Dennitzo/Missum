@@ -222,6 +222,7 @@ public sealed partial class NativeAssistantPage
         HideToolView();
         HideSubagentOverview();
         _activeSourcesSession = null; _sourcesHost.Visibility = Visibility.Collapsed;
+        HideProcessesView();
         HideResearchView();
         SaveReviewScrollOffset();
         _activeReviewRunId = null;

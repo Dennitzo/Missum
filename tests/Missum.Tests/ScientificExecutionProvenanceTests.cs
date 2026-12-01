@@ -22,7 +22,7 @@ public sealed class ScientificExecutionProvenanceTests
         var layout = await sandbox.EnsureProjectAsync("provenance");
         await sandbox.WriteTextAsync(layout.ProjectId, "calculate.py", "print('before')");
         await sandbox.WriteTextAsync(layout.ProjectId, "counter.txt", "1");
-        await File.WriteAllTextAsync(Path.Combine(layout.InputsPath, "input.csv"), "value\n17");
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(layout.InputsPath).FullName, "input.csv"), "value\n17");
         await File.WriteAllTextAsync(Path.Combine(layout.EnvironmentPath, "lock.txt"), "numpy=2");
         await File.WriteAllBytesAsync(Path.Combine(layout.ArtifactsPath, "old.png"), Png);
         var snapshot = await ResearchSandboxService.CaptureExecutionSnapshotAsync(layout, Guid.NewGuid().ToString("N"), Path.Combine(layout.WorkPath, "calculate.py"));
@@ -88,7 +88,7 @@ public sealed class ScientificExecutionProvenanceTests
         var layout = await sandbox.EnsureProjectAsync("too-many-inputs");
         await sandbox.WriteTextAsync(layout.ProjectId, "calculate.py", "print(1)");
         for (var index = 0; index < 4096; index++)
-            await File.WriteAllTextAsync(Path.Combine(layout.InputsPath, index.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".txt"), "1");
+            await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(layout.InputsPath).FullName, index.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".txt"), "1");
         var error = await Assert.ThrowsAsync<IOException>(() => ResearchSandboxService.CaptureExecutionSnapshotAsync(layout,
             Guid.NewGuid().ToString("N"), Path.Combine(layout.WorkPath, "calculate.py")));
         Assert.Contains("4096", error.Message, StringComparison.Ordinal);
@@ -174,7 +174,7 @@ public sealed class ScientificExecutionProvenanceTests
         using var sandbox = Sandbox(environment);
         var layout = await sandbox.EnsureProjectAsync("active-quota");
         await sandbox.WriteTextAsync(layout.ProjectId, "calculate.py", "print(1)");
-        var data = Path.Combine(layout.InputsPath, "too-large.bin");
+        var data = Path.Combine(Directory.CreateDirectory(layout.InputsPath).FullName, "too-large.bin");
         await File.WriteAllBytesAsync(data, new byte[8192]);
 
         var error = await Assert.ThrowsAsync<IOException>(() => ResearchSandboxService.CaptureExecutionSnapshotAsync(layout,
@@ -267,7 +267,7 @@ public sealed class ScientificExecutionProvenanceTests
         await sandbox.WriteTextAsync(layout.ProjectId, "calculate.py", "import helper");
         await sandbox.WriteTextAsync(layout.ProjectId, "helper.py", "VALUE = 1");
         await sandbox.WriteTextAsync(layout.ProjectId, "unused.py", "VALUE = 99");
-        await File.WriteAllTextAsync(Path.Combine(layout.InputsPath, "input.csv"), "1");
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(layout.InputsPath).FullName, "input.csv"), "1");
         await File.WriteAllTextAsync(Path.Combine(layout.ArtifactsPath, "reference.json"), "{\"value\":1}");
         var measured = await ResearchSandboxService.CaptureExecutionSnapshotAsync(layout,
             Guid.NewGuid().ToString("N"), Path.Combine(layout.WorkPath, "calculate.py"));
@@ -378,7 +378,7 @@ public sealed class ScientificExecutionProvenanceTests
         var layout = await sandbox.EnsureProjectAsync("changed-readonly-input");
         await sandbox.WriteTextAsync(layout.ProjectId, "calculate.py", "print(1)");
         var script = Path.Combine(layout.WorkPath, "calculate.py");
-        var input = Path.Combine(layout.InputsPath, "input.csv");
+        var input = Path.Combine(Directory.CreateDirectory(layout.InputsPath).FullName, "input.csv");
         await File.WriteAllTextAsync(input, "1");
         var first = await ResearchSandboxService.CaptureExecutionSnapshotAsync(layout, Guid.NewGuid().ToString("N"), script);
         await File.WriteAllTextAsync(input, "2");

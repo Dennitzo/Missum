@@ -104,9 +104,12 @@ public sealed class NativeToolResultFormatterTests
     {
         var output = JsonSerializer.SerializeToElement(new { success = true, formalVerification = "KernelAccepted",
             lean = new { sourceText = "example : True := by trivial", source = "lean/a.lean", axiomAudit = "passed", stdout = "INTERNAL AUDIT" } });
-        var block = Assert.Single(NativeToolResultFormatter.Receipt("math.formalProof", default, output, "completed"));
-        Assert.Contains("Erfolgreich", block.Title);
-        Assert.Equal("example : True := by trivial", block.Text);
+        var blocks = NativeToolResultFormatter.Receipt("math.formalProof", default, output, "completed").ToArray();
+        Assert.Contains("Erfolgreich", blocks[0].Title);
+        Assert.Equal("example : True := by trivial", blocks[0].Text);
+        Assert.Equal("lean", blocks[0].Language);
+        Assert.Contains(blocks, block => block.Title == "Status" && block.Text.Contains("vom Lean-Kernel bestätigt", StringComparison.Ordinal));
+        Assert.DoesNotContain(blocks, block => block.Text.Contains("INTERNAL AUDIT", StringComparison.Ordinal));
     }
 
     [Fact]

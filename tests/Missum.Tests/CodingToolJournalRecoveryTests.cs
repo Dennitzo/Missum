@@ -21,8 +21,14 @@ public sealed class CodingToolJournalRecoveryTests
         await journal.CompleteAsync("large-read", receipt);
         var reopened = new SqliteClientToolExecutionRepository(environment.Get<SqliteDatabase>());
         Assert.Equal(receipt, (await reopened.GetAsync("large-read"))!.ResultJson);
+        // Complete process outputs (commands and other background processes) are never cut either.
         await journal.BeginAsync(Claim("large-command", run.Id, "server-large-read", 2));
-        await Assert.ThrowsAsync<InvalidDataException>(() => journal.CompleteAsync("large-command", receipt));
+        await journal.CompleteAsync("large-command", receipt);
+        Assert.Equal(receipt, (await reopened.GetAsync("large-command"))!.ResultJson);
+        await journal.BeginAsync(Claim("large-proof", run.Id, "server-large-read", 3) with { ToolName = ClientToolNames.MathFormalProof });
+        await journal.CompleteAsync("large-proof", receipt);
+        await journal.BeginAsync(Claim("large-document", run.Id, "server-large-read", 4) with { ToolName = ClientToolNames.DocumentRead });
+        await Assert.ThrowsAsync<InvalidDataException>(() => journal.CompleteAsync("large-document", receipt));
     }
 
     [Fact]

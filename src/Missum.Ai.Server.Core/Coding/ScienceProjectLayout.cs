@@ -5,7 +5,7 @@ namespace Missum.Ai.Server.Core.Coding;
 
 /// <summary>
 /// Keeps every Claude Science project in the same layout (see the research standard module):
-/// sources in inputs/, scripts in work/ (Lean in work/lean/), result data in artifacts/ and
+/// scripts in work/ (Lean in work/lean/), result data in artifacts/ and
 /// publication figures in figures/. A new file written elsewhere in a subfolder is rejected with a
 /// receipt that names the right folder, so the model retries there instead of inventing analysis/,
 /// plots/, proofs/ and similar folders. Root files (Publikation.md, Changes.md, README.md) and
@@ -13,6 +13,8 @@ namespace Missum.Ai.Server.Core.Coding;
 /// </summary>
 internal static class ScienceProjectLayout
 {
+    // inputs/ of older projects stays writable (no lock), but no rule or message points there any more:
+    // Claude Science cites literature in the publication instead of storing it.
     internal static readonly IReadOnlyList<string> Folders = ["inputs", "work", "artifacts", "figures"];
 
     internal static bool Applies(RunRequest request) =>
@@ -33,7 +35,7 @@ internal static class ScienceProjectLayout
         if (folder.StartsWith('.') || Folders.Contains(folder, StringComparer.OrdinalIgnoreCase)) return;
         throw new ArgumentException(
             $"Claude-Science-Projekte haben eine feste Ordnerstruktur; {folder}/ gehört nicht dazu, {path} wurde nicht geschrieben. "
-            + "Neue Dateien gehören nach inputs/ (Quellen und Originaldaten), work/ (Skripte; Lean unter work/lean/), "
+            + "Neue Dateien gehören nach work/ (Skripte; Lean unter work/lean/), "
             + "artifacts/ (Ergebnisdaten) oder figures/ (Abbildungen der Publikation); Publikation.md, Changes.md und README.md "
             + "liegen im Projektordner. Schreibe die Datei mit passendem Pfad erneut.");
     }

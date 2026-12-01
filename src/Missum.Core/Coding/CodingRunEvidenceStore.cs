@@ -16,8 +16,8 @@ public sealed record CodingEvidenceSearch(IReadOnlyList<CodingEvidenceMatch> Mat
 /// only within the host-selected session; model arguments never select a session, run or path.</summary>
 public sealed class CodingRunEvidenceStore
 {
-    public const long MaximumStepBytes = 8L * 1024 * 1024;
-    public const long MaximumRunBytes = 256L * 1024 * 1024;
+    public const long MaximumStepBytes = 64L * 1024 * 1024;
+    public const long MaximumRunBytes = 2L * 1024 * 1024 * 1024;
     private const int MetadataReserve = 4096;
     private static readonly string[] Streams = ["stdout", "stderr", "input", "result"];
     private static readonly SearchValues<char> EvidenceIdCharacters = SearchValues.Create("0123456789abcdef");
@@ -333,6 +333,7 @@ public sealed class CodingRunEvidenceStore
         private readonly Dictionary<string, string> _pending = new(StringComparer.Ordinal);
         private EvidenceMetadata _metadata;
         private bool _resultWritten;
+        private long _resultBytes;
         private bool _disposed;
         private bool _failed;
         private bool _capacityReached;
@@ -346,7 +347,13 @@ public sealed class CodingRunEvidenceStore
         public void Append(string stream, string text)
         {
             ValidateStream(stream);
-            if (!_writable || _disposed || _failed || _capacityReached || text.Length == 0) return;
+            _ = AppendCore(stream, text);
+        }
+
+        private long AppendCore(string stream, string text)
+        {
+            if (!_writable || _disposed || _failed || _capacityReached || text.Length == 0) return 0;
+            var written = 0L;
             try
             {
             lock (_store._gate)
@@ -354,7 +361,7 @@ public sealed class CodingRunEvidenceStore
                 text = _pending.GetValueOrDefault(stream, string.Empty) + text;
                 _pending.Remove(stream);
                 if (char.IsHighSurrogate(text[^1])) { _pending[stream] = text[^1..]; text = text[..^1]; }
-                if (text.Length == 0) return;
+                if (text.Length == 0) return 0;
                 var room = Math.Min(_store._stepLimit - MetadataReserve - _metadata.StoredBytes, _store._runLimit - _store._gate.ReservedBytes);
                 var bytes = new byte[(int)Math.Max(0, Math.Min(room, Encoding.UTF8.GetMaxByteCount(text.Length)))];
                 var charsUsed = 0;
@@ -369,11 +376,12 @@ public sealed class CodingRunEvidenceStore
                     output.Write(bytes.AsSpan(0, bytesUsed));
                     _store._gate.ReservedBytes += bytesUsed;
                     _metadata = _metadata with { StoredBytes = _metadata.StoredBytes + bytesUsed };
+                    written = bytesUsed;
                 }
                 if (charsUsed < text.Length)
                 {
                     _capacityReached = true;
-                    _metadata = _metadata with { Truncated = true, Notice = "Die Ausgabe wurde am Beleglimit gekürzt (8 MiB pro Schritt, 256 MiB pro Lauf). Gespeichert ist nur der Anfang." };
+                    _metadata = _metadata with { Truncated = true, Notice = $"Die Ausgabe wurde am Beleglimit gekürzt ({FormatBytes(_store._stepLimit)} pro Schritt, {FormatBytes(_store._runLimit)} pro Lauf). Gespeichert ist nur der Anfang." };
                 }
                 _store.SaveMetadata(_metadata);
             }
@@ -384,14 +392,47 @@ public sealed class CodingRunEvidenceStore
                 _failed = true;
                 _metadata = _metadata with { Truncated = true, Notice = "Der Werkzeugbeleg konnte nicht vollständig gespeichert werden (Speicherzugriff fehlgeschlagen)." };
             }
+            return written;
         }
 
+        /// <summary>
+        /// Stores the step's result. A later call replaces an earlier one, so multi-process tools (for example
+        /// Lean preparation plus check) keep their final receipt instead of the first intermediate one.
+        /// </summary>
         public void SetResult(JsonElement result)
         {
-            if (_resultWritten) return;
-            _resultWritten = true;
-            Append("result", result.GetRawText());
+            if (!_writable || _disposed || _failed) return;
+            lock (_store._gate)
+            {
+                if (_resultWritten && _resultBytes > 0)
+                {
+                    try
+                    {
+                        var path = Path.Combine(_store._directory, _metadata.EvidenceId + ".result.txt");
+                        RejectLinks(path);
+                        if (File.Exists(path)) File.Delete(path);
+                        _store._gate.ReservedBytes = Math.Max(0, _store._gate.ReservedBytes - _resultBytes);
+                        _metadata = _metadata with { StoredBytes = Math.Max(0, _metadata.StoredBytes - _resultBytes) };
+                        _resultBytes = 0;
+                        _store.SaveMetadata(_metadata);
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        _failed = true;
+                        _metadata = _metadata with { Truncated = true, Notice = "Der Werkzeugbeleg konnte nicht vollständig gespeichert werden (Speicherzugriff fehlgeschlagen)." };
+                        return;
+                    }
+                }
+                _resultWritten = true;
+                _resultBytes = AppendCore("result", result.GetRawText());
+            }
         }
+
+        private static string FormatBytes(long bytes) => bytes >= 1L << 30 && bytes % (1L << 30) == 0
+            ? (bytes >> 30).ToString(System.Globalization.CultureInfo.InvariantCulture) + " GiB"
+            : bytes >= 1L << 20 && bytes % (1L << 20) == 0
+                ? (bytes >> 20).ToString(System.Globalization.CultureInfo.InvariantCulture) + " MiB"
+                : bytes.ToString(System.Globalization.CultureInfo.InvariantCulture) + " Bytes";
 
         public void Dispose()
         {

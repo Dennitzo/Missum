@@ -38,6 +38,11 @@ public sealed partial class NativeAssistantPage
             await VerifyToolMenuSmokeAsync();
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_PROCESSES") == "1")
+        {
+            await VerifyProcessesSmokeAsync();
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_PUBLICATIONBUILD") == "1")
         {
             await VerifyPublicationBuildSmokeAsync();
@@ -477,7 +482,7 @@ public sealed partial class NativeAssistantPage
             || Grid.GetColumn(SourcesSummaryCount) != 2
             || SourcesSummaryCount.HorizontalAlignment != HorizontalAlignment.Right
             || SourcesSummaryIcon.Glyph != "\uE774" || SourcesSummaryIcon.Opacity != 1
-            || SourcesPanel.Visibility != (count > 0 ? Visibility.Visible : Visibility.Collapsed)
+            || SourcesPanel.Visibility != Visibility.Visible
             || SourcesSummaryButton.Visibility != Visibility.Visible
             || SourcesSummaryButton.IsEnabled != (count > 0 && _session != Guid.Empty))
             throw new InvalidOperationException("The output overlay must show only its accessible Quellen summary with a right-aligned primary-color count.");
@@ -486,11 +491,12 @@ public sealed partial class NativeAssistantPage
             || Descendants(Inspector).OfType<TextBlock>().Count(label => label.Text == "Quellen") != 1)
             throw new InvalidOperationException("The output overlay must not duplicate the source heading, previews or all-sources link.");
         if (SourcesPanel.Parent is not StackPanel sections || !ReferenceEquals(ChangesSummaryButton.Parent, sections)
-            || !ReferenceEquals(SubagentsSection.Parent, sections)
-            || sections.Children.IndexOf(SourcesPanel) != sections.Children.IndexOf(ChangesSummaryButton) + 1
+            || !ReferenceEquals(SubagentsSection.Parent, sections) || !ReferenceEquals(BackgroundProcessesPanel.Parent, sections)
+            || sections.Children.IndexOf(BackgroundProcessesPanel) != sections.Children.IndexOf(ChangesSummaryButton) + 1
+            || sections.Children.IndexOf(SourcesPanel) != sections.Children.IndexOf(BackgroundProcessesPanel) + 1
             || sections.Children.IndexOf(SubagentsSection) != sections.Children.IndexOf(SourcesPanel) + 1
             || sections.Children.IndexOf(InspectorWorkingPlanHost) != sections.Children.IndexOf(SubagentsSection) + 1)
-            throw new InvalidOperationException("The source summary must follow Änderungen directly and precede Subagenten.");
+            throw new InvalidOperationException("The inspector order must be Änderungen, Hintergrundprozesse, Quellen, Subagenten, Arbeitsplan.");
     }
 
     private async Task VerifySourcesSmokeAsync(JsonElement original)

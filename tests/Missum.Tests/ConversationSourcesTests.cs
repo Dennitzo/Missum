@@ -46,7 +46,7 @@ public sealed class ConversationSourcesTests
         var child = SubagentChatState.Create(new("parent-run", "child-run", "agent", "Read original", "model", RunState.Running), session.Id, at);
         child = child with { AssistantMessage = child.AssistantMessage with
         {
-            Content = new string('x', AssistantToolStep.MaximumStructuredJsonCharacters + 4096),
+            Content = new string('x', 2_097_152 + 4096),
             ToolSteps = [new("child-web", "web.fetch", "completed", OutputJson: "{\"title\":\"Child source\",\"url\":\"https://example.org/child\"}")],
         } };
         await chats.SaveToolStepAsync(parent.Id, new(child.ReceiptId, "subagent", "completed", OutputJson: await child.PersistAsync(environment.Directory)));

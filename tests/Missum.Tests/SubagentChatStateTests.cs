@@ -14,6 +14,8 @@ namespace Missum.Tests;
 
 public sealed class SubagentChatStateTests
 {
+    // Larger than any inline receipt (and than the former 2 MiB step limit), without allocating 64 MiB per test.
+    private const int LargeTranscriptCharacters = 2_097_152 + 4096;
     [Theory]
     [InlineData(RunState.Completed, "completed")]
     [InlineData(RunState.Cancelled, "cancelled")]
@@ -384,7 +386,7 @@ public sealed class SubagentChatStateTests
     {
         await using var environment = await TestEnvironment.CreateAsync();
         var original = Child();
-        var content = new string('x', AssistantToolStep.MaximumStructuredJsonCharacters + 4096) + "\nVollständiges Ende.";
+        var content = new string('x', LargeTranscriptCharacters) + "\nVollständiges Ende.";
         original = original with { Status = "cancelled", AssistantMessage = original.AssistantMessage with
             { Content = content, Status = MessageStatus.Cancelled } };
         var legacyId = "subagent:" + original.AgentId;
@@ -897,7 +899,7 @@ public sealed class SubagentChatStateTests
         var session = await chats.CreateSessionAsync("Großer Subagent-Beleg", ChatMode.Coding);
         var turn = await chats.AddTurnAsync(session.Id, "Analysiere die vollständige Ausgabe.");
         var child = SubagentChatState.Create(Info(), session.Id, Start);
-        var fullContent = new string('x', AssistantToolStep.MaximumStructuredJsonCharacters + 4096) + "\nEnde: Größe ✓";
+        var fullContent = new string('x', LargeTranscriptCharacters) + "\nEnde: Größe ✓";
         var outputJson = JsonSerializer.Serialize(new { content = fullContent, truncated = false });
         child = child with
         {
@@ -912,7 +914,7 @@ public sealed class SubagentChatStateTests
 
         var receiptJson = await child.PersistAsync(environment.Directory);
         Assert.True(receiptJson.Length < 512);
-        Assert.True(outputJson.Length > AssistantToolStep.MaximumStructuredJsonCharacters);
+        Assert.True(outputJson.Length > LargeTranscriptCharacters);
         using var receiptDocument = JsonDocument.Parse(receiptJson);
         var key = receiptDocument.RootElement.GetProperty("subagentStorageKey").GetString()!;
         Assert.Equal(64, key.Length);
@@ -1002,7 +1004,7 @@ public sealed class SubagentChatStateTests
         await using var environment = await TestEnvironment.CreateAsync();
         var child = Child() with { ProjectionRevision = 7 };
         child = child with { AssistantMessage = child.AssistantMessage with
-            { Content = new string('x', AssistantToolStep.MaximumStructuredJsonCharacters + 4096) } };
+            { Content = new string('x', LargeTranscriptCharacters) } };
         var receipt = await child.PersistAsync(environment.Directory);
         var parent = child.AssistantMessage with { Id = Guid.NewGuid(), Content = "Hauptantwort", ToolSteps = [Receipt(child, child.ReceiptId, receipt)] };
         using var json = JsonDocument.Parse(receipt);

@@ -88,6 +88,8 @@ internal static partial class NativeText
         ("UiNoProjectSelected", "Kein Projekt ausgewählt", "No project selected"),
         ("UiReviewFileChanges", "Dateiänderungen überprüfen", "Review file changes"),
         ("UiOpenSourceOverview", "Quellenübersicht öffnen", "Open source overview"),
+        ("UiOpenBackgroundProcesses", "Hintergrundprozesse öffnen", "Open background processes"),
+        ("UiBackgroundProcesses", "Hintergrundprozesse", "Background processes"),
         ("UiSources", "Quellen", "Sources"),
         ("UiSubagents", "Subagenten", "Subagents"),
     ];

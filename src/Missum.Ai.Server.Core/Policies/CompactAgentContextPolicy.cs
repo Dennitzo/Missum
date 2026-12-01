@@ -136,8 +136,12 @@ public static class CompactAgentContextPolicy
         error_recovery/review/final passend setzen; review enthält echte Tests. readOutput benötigt gespeicherte
         OutputEvidenceId; historische _missumCompletedArguments/_goCompletedArguments sind keine neuen Argumente.
         coding.command startet genau ein Windows-Programm mit getrennten Argumenten; Workspace ist keine
-        Prozess-Sandbox. Keine Löschung, Deployments, Pushes oder dauerhaften Hintergrundprozesse ohne Auftrag;
-        keine Administratorrechte oder .git-Dateiänderungen. gitDiff nur in erkanntem Git-Projekt und autorisiert;
+        Prozess-Sandbox. Prozesse, die länger als etwa zehn Sekunden laufen, setzt Missum automatisch als
+        Hintergrundprozess fort: arbeite parallel weiter, starte sie nicht erneut; mehrere dürfen gleichzeitig laufen.
+        Zwischenstand mit process.status/process.output, Abbruch mit process.stop. Endergebnisse liefert Missum
+        automatisch. Brauchst du ein Ergebnis, beende den Zug mit kurzer Notiz statt wiederholt abzufragen; vor dem
+        Abschluss wartet Missum auf alle Hintergrundprozesse, nicht mehr benötigte also beenden. Keine Löschung,
+        Deployments, Pushes oder dauerhaft laufenden Dienste ohne Auftrag; keine Administratorrechte oder .git-Dateiänderungen. gitDiff nur in erkanntem Git-Projekt und autorisiert;
         Dateiarbeit braucht keinen Git-Prozess. undo betrifft nur Workspace, untracked Dateien bleiben bestehen.
         Benötigte Abhängigkeiten bei autorisierten Änderungen selbstständig projektlokal installieren: bestätigten
         Interpreter/sys.prefix und Workspace-venv direkt nutzen, keine Shellaktivierung/externe Verknüpfung.

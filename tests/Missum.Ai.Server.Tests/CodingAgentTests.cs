@@ -34,12 +34,14 @@ public sealed class CodingAgentTests
     {
         var catalog = new AgentToolCatalog();
         var tools = catalog.GetAvailableTools(Request());
-        Assert.Equal(16, tools.Count);
+        Assert.Equal(19, tools.Count);
         Assert.All(tools, tool => Assert.True(tool.Name.StartsWith("coding.", StringComparison.Ordinal)
-            || tool.Name.StartsWith("math.", StringComparison.Ordinal)));
-        Assert.All(tools.Where(tool => tool.Name != "coding.updatePlan"), tool => Assert.False(tool.ServerSide));
+            || tool.Name.StartsWith("math.", StringComparison.Ordinal) || BackgroundProcessPolicy.IsProcessTool(tool.Name)));
+        // Plan state and background-process observation are gateway-side; all others run in the client.
+        Assert.All(tools.Where(tool => tool.Name != "coding.updatePlan" && !BackgroundProcessPolicy.IsProcessTool(tool.Name)),
+            tool => Assert.False(tool.ServerSide));
         var definitions = RunProcessor.CreateModelToolDefinitions(tools, null, directTools: true);
-        Assert.Equal(16, definitions.Length);
+        Assert.Equal(19, definitions.Length);
         Assert.DoesNotContain(definitions, tool => tool.Name == AgentToolCatalog.SelectorToolName);
         var generalTools = catalog.GetAvailableTools(Request() with { Mode = RunMode.General });
         Assert.DoesNotContain(generalTools, tool => tool.Name.StartsWith("coding.", StringComparison.Ordinal));

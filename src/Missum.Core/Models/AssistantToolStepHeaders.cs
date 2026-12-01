@@ -103,13 +103,14 @@ public static class AssistantToolStepHeaders
         {
             // Command-shaped receipts use either executable/arguments or a single command string.
             var executable = Text(input, "executable");
-            var command = new StringBuilder(OneLine(executable, 200));
+            // Arguments with spaces are quoted, exactly like the command block of the receipt.
+            var command = new StringBuilder(executable.Length > 0 ? OneLine(Coding.BackgroundProcessTools.QuoteArgument(executable), 200) : "");
             if (Property(input, "arguments") is { ValueKind: JsonValueKind.Array } arguments)
                 foreach (var argument in arguments.EnumerateArray())
                 {
                     if (command.Length >= 200) { command.Append('…'); break; }
                     if (command.Length > 0) command.Append(' ');
-                    command.Append(OneLine(Scalar(argument), 200 - Math.Min(command.Length, 200)));
+                    command.Append(OneLine(Coding.BackgroundProcessTools.QuoteArgument(Scalar(argument)), 200 - Math.Min(command.Length, 200)));
                 }
             target = command.Length > 0 ? command.ToString() : Text(input, "command");
         }

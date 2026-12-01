@@ -665,6 +665,83 @@ def model_load_deadline(model):
     return float("inf") if is_network_model_path(model["path"]) else time.monotonic() + 280
 
 
+# A local load fails only when the native process tree stops making progress for this long. Reading
+# hundreds of GB from a slow HDD keeps the load alive however long it takes.
+MODEL_LOAD_STALL_SECONDS = 600
+# Progress means weights are still being read: page faults of the memory-mapped GGUF or explicit reads.
+MODEL_LOAD_PROGRESS_PAGE_FAULTS = 4096
+MODEL_LOAD_PROGRESS_READ_BYTES = 16 * 1024 * 1024
+
+
+class ModelLoadWatch:
+    """Decides when a native model load has to be given up.
+
+    Network models keep their unlimited wait. Local models no longer have a fixed wall-clock deadline when the
+    supervisor can observe its native process tree (Windows job accounting): the load continues while weights are
+    being read, and only fails after MODEL_LOAD_STALL_SECONDS without progress. Without accounting the former
+    local allocation ceiling applies.
+    """
+
+    def __init__(self, model, progress=None, stall_seconds=None, clock=None):
+        self._clock = clock or (lambda: time.monotonic())
+        self._deadline = model_load_deadline(model)
+        self._progress = progress if self._deadline != float("inf") else None
+        self._stall = MODEL_LOAD_STALL_SECONDS if stall_seconds is None else stall_seconds
+        self._last = self._sample()
+        self._mark = self._clock()
+
+    def _sample(self):
+        if self._progress is None:
+            return None
+        try:
+            return self._progress()
+        except OSError:
+            return None
+
+    def exceeded(self):
+        now = self._clock()
+        if self._progress is None or self._last is None:
+            self._last = self._last or self._sample()
+            if self._last is None:
+                return now >= self._deadline
+            self._mark = now
+            return False
+        current = self._sample()
+        if current is not None and (current[0] - self._last[0] >= MODEL_LOAD_PROGRESS_PAGE_FAULTS
+                                    or current[1] - self._last[1] >= MODEL_LOAD_PROGRESS_READ_BYTES):
+            self._last, self._mark = current, now
+        return now - self._mark >= self._stall
+
+
+def job_load_progress(job):
+    """(page faults, read bytes) of every process in the native job, or None without job accounting."""
+    if not job or os.name != "nt":
+        return None
+    from ctypes import wintypes
+    kernel, handle = job
+
+    class BasicAccounting(ctypes.Structure):
+        _fields_ = [("user", ctypes.c_longlong), ("kernel", ctypes.c_longlong),
+                    ("period_user", ctypes.c_longlong), ("period_kernel", ctypes.c_longlong),
+                    ("page_faults", wintypes.DWORD), ("processes", wintypes.DWORD),
+                    ("active", wintypes.DWORD), ("terminated", wintypes.DWORD)]
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in ("read_ops", "write_ops", "other_ops", "read_bytes", "write_bytes", "other_bytes")]
+
+    class BasicAndIo(ctypes.Structure):
+        _fields_ = [("basic", BasicAccounting), ("io", IoCounters)]
+
+    info = BasicAndIo()
+    query = kernel.QueryInformationJobObject
+    query.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]
+    query.restype = wintypes.BOOL
+    # 8 = JobObjectBasicAndIoAccountingInformation
+    if not query(handle, 8, ctypes.byref(info), ctypes.sizeof(info), None):
+        raise OSError(ctypes.get_last_error(), "Job accounting is unavailable")
+    return int(info.basic.page_faults), int(info.io.read_bytes)
+
+
 DEEPSEEK_HISTORY_BY_FLAG = "{%- if keep_reasoning and thinking -%}"
 DEEPSEEK_HISTORY_BY_CONTENT = ("{%- if keep_reasoning and message['reasoning_content'] is defined "
                                "and message['reasoning_content'] -%}")
@@ -1290,6 +1367,8 @@ class GpuLoadManager:
         self.model_root = Path(root).expanduser().resolve(strict=True)
         self.root, self.preset, self.state, self.port = resolve_model_catalog_root(root), preset, state, port
         self.fit_target, self.gpu_layers = fit_target, gpu_layers
+        # (page faults, read bytes) of the native process tree; set once its job exists. Drives ModelLoadWatch.
+        self.load_progress = None
         self.placements = {}
         self.policies = {}
         self.allocations = {}
@@ -1749,11 +1828,11 @@ class GpuLoadManager:
             if existing:
                 # Never rewrite the placement of an instance already loading.
                 # The pair is ready only after the parent has its actual n_ctx.
-                deadline = model_load_deadline(model)
+                watch = ModelLoadWatch(model, self.load_progress)
                 while existing.get("status", {}).get("value") == "loading":
                     self._check_model_load_stopped()
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("Native model load exceeded its time limit")
+                    if watch.exceeded():
+                        raise TimeoutError("Native model load made no progress within its time limit")
                     time.sleep(0.25)
                     existing = next((item for item in self.router("v1/models")["data"]
                                      if item["id"] == model_id), {})
@@ -1770,7 +1849,6 @@ class GpuLoadManager:
             else:
                 device = choose_single_gpu(model, devices, self.fit_target)
                 self.agent_failures.pop(base, None)
-            deadline = model_load_deadline(model)
             forced_policy = None
             mtp_options = mtp_load_options(model, binary=self.binary)
             if not mtp_options and (model.get("mtp") or model.get("mtp_embedded")):
@@ -1839,7 +1917,9 @@ class GpuLoadManager:
                 offsets = {log: log.stat().st_size if log.exists() else 0 for log in logs}
                 self.record(model_id, device, "loading")
                 self.router("models/load", {"model": model_id})
-                while time.monotonic() < deadline:
+                # No fixed wall-clock limit for local weights: a slow drive keeps the load alive while it reads.
+                watch = ModelLoadWatch(model, self.load_progress)
+                while not watch.exceeded():
                     self._check_model_load_stopped()
                     item = next(item for item in self.router("v1/models")["data"] if item["id"] == model_id)
                     status = item.get("status", {})
@@ -1868,7 +1948,7 @@ class GpuLoadManager:
                         self.router("models/unload", {"model": model_id})
                     finally:
                         self.record(model_id, device, "timeout")
-                    raise TimeoutError("Native model load exceeded its time limit")
+                    raise TimeoutError("Native model load made no progress within its time limit")
                 failure = ""
                 for log, offset in offsets.items():
                     if log.exists():
@@ -2106,6 +2186,8 @@ def main():
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                                stdout=runtime_stdout, stderr=runtime_stderr)
     job = create_windows_job(process)
+    if job:
+        gpu_manager.load_progress = lambda: job_load_progress(job)
     (state_directory / "runtime.json").write_text(json.dumps({"supervisorPid": os.getpid(), "serverPid": process.pid,
         "binary": str(binary), "modelRoot": str(root), "port": args.port, "contextPolicy": "max-fit",
         "fitTargetMiB": args.fit_target, "gpuLayers": args.gpu_layers,

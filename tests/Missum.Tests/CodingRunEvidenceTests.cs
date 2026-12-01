@@ -19,6 +19,7 @@ public sealed class CodingRunEvidenceTests : IAsyncLifetime
     private static readonly JsonElement EmptyArguments = JsonSerializer.SerializeToElement(new { });
     private static readonly string[] ProbeCommandArguments = ["-NoProfile", "-NonInteractive", "-File", "probe.ps1"];
     private static readonly string[] HistoricalTestListing = ["tests/test_cli.py"];
+    private static readonly string[] ResultAndErrorStreams = ["result", "stderr"];
 
     public Task InitializeAsync()
     {
@@ -233,7 +234,7 @@ public sealed class CodingRunEvidenceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task RealCommandKeepsBoundedLiveHeadTailButItsMiddleCanBeReadAndSearchedViaTheBroker()
+    public async Task RealCommandReturnsCompleteOutputAndItsMiddleCanAlsoBeReadAndSearchedViaTheBroker()
     {
         var script = """
             [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -253,14 +254,21 @@ public sealed class CodingRunEvidenceTests : IAsyncLifetime
             commandProgress: value => { progress.Add(value); return Task.CompletedTask; }, evidenceStore: store);
         Assert.Equal("failed", result.Status);
         Assert.Equal(7, result.Result.GetProperty("exitCode").GetInt32());
-        Assert.DoesNotContain("MID_COMMAND_EVIDENCE", result.Result.GetProperty("stdout").GetString()!, StringComparison.Ordinal);
+        // The final receipt carries the complete streams; only live progress is tail-bounded.
+        Assert.Equal(new string('a', 10000) + "MID_COMMAND_EVIDENCE" + new string('z', 10000), result.Result.GetProperty("stdout").GetString());
+        Assert.Equal(new string('b', 8000) + "MID_ERROR_EVIDENCE" + new string('y', 8000), result.Result.GetProperty("stderr").GetString());
+        Assert.False(result.Result.GetProperty("truncated").GetBoolean());
         Assert.NotEmpty(progress);
-        Assert.All(progress, value => Assert.True(value.Stdout.Length <= 4000 && value.Stderr.Length <= 2000));
+        Assert.All(progress, value => Assert.True(value.Stdout.Length <= BackgroundProcessTools.MaximumProgressStreamCharacters
+            && value.Stderr.Length <= BackgroundProcessTools.MaximumProgressStreamCharacters));
         var id = result.Result.GetProperty("evidence").GetProperty("evidenceId").GetString()!;
         var search = await broker.ExecuteAsync(Proposal("coding.searchRunEvidence", new { query = "MID_ERROR_EVIDENCE" }),
             _session, null, Workspace, evidenceStore: store);
         Assert.Equal("completed", search.Status);
-        Assert.Single(search.Result.GetProperty("matches").EnumerateArray());
+        // The streamed stderr and the stored complete result receipt both contain the middle.
+        var matches = search.Result.GetProperty("matches").EnumerateArray().ToArray();
+        Assert.Equal(ResultAndErrorStreams, matches.Select(match => match.GetProperty("stream").GetString()).Order(StringComparer.Ordinal));
+        Assert.All(matches, match => Assert.Equal(id, match.GetProperty("evidenceId").GetString()));
         var read = await broker.ExecuteAsync(Proposal("coding.readOutput", new { evidenceId = id, offset = 10000, maximumCharacters = 20 }),
             _session, null, Workspace, evidenceStore: new CodingRunEvidenceStore(Data, _session, "run-command"));
         Assert.StartsWith("MID_COMMAND_EVIDENCE", read.Result.GetProperty("text").GetString(), StringComparison.Ordinal);

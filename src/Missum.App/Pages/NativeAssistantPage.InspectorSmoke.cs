@@ -81,9 +81,10 @@ public sealed partial class NativeAssistantPage
                 || Grid.GetColumn(Inspector) != 1 || Grid.GetColumn(BodyGrid) != 0)
                 throw new InvalidOperationException("Ausgaben liegt nicht in einer separaten nativen Layoutspalte.");
             if (ChangesSummaryButton.Parent is not Panel summaries
-                || summaries.Children.IndexOf(SourcesPanel) != summaries.Children.IndexOf(ChangesSummaryButton) + 1
+                || summaries.Children.IndexOf(BackgroundProcessesPanel) != summaries.Children.IndexOf(ChangesSummaryButton) + 1
+                || summaries.Children.IndexOf(SourcesPanel) != summaries.Children.IndexOf(BackgroundProcessesPanel) + 1
                 || Descendants(Inspector).OfType<TextBlock>().Any(label => label.Text == "Kontext"))
-                throw new InvalidOperationException("Die Ausgaben-Seitenleiste muss Quellen direkt nach Änderungen anzeigen.");
+                throw new InvalidOperationException("Die Ausgaben-Seitenleiste muss Hintergrundprozesse direkt nach Änderungen und davor Quellen anzeigen.");
             if (InspectorWorkingPlanHost.Visibility != Visibility.Visible
                 || _inspectorWorkingPlanView.StepCount != 3 || _workingPlanTabOpen)
                 throw new InvalidOperationException("Der Arbeitsplan erscheint nicht ohne automatischen Tab in der Seitenleiste.");
@@ -273,6 +274,9 @@ public sealed partial class NativeAssistantPage
         void AssertSidebarTypography()
         {
             if (SourcesPanel.Parent is not Panel sections || SubagentsSection.Parent != sections || InspectorWorkingPlanHost.Parent != sections
+                || BackgroundProcessesPanel.Parent != sections
+                || sections.Children.IndexOf(BackgroundProcessesPanel) != sections.Children.IndexOf(ChangesSummaryButton) + 1
+                || sections.Children.IndexOf(SourcesPanel) != sections.Children.IndexOf(BackgroundProcessesPanel) + 1
                 || sections.Children.IndexOf(SubagentsSection) != sections.Children.IndexOf(SourcesPanel) + 1
                 || sections.Children.IndexOf(InspectorWorkingPlanHost) != sections.Children.IndexOf(SubagentsSection) + 1)
                 throw new InvalidOperationException("Die rechte Seitenleiste muss Quellen, Subagenten und Arbeitsplan direkt nacheinander anzeigen.");

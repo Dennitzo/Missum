@@ -67,12 +67,25 @@ Pflichtregeln, die immer gelten:
    Beweises. Die Lean-Datei liegt in work/lean/. Plane dafür einen Check mit kind=lean und required=true ein.
    Scheitert die Prüfung, verbessere den Beweis und prüfe erneut. Gelingt er nicht, nenne die Aussage
    ausdrücklich unbewiesen und lasse die Etappe offen; einen ungeprüften Beweis nie als formal bewiesen ausgeben.
-2. Jede verwendete Quelle gehört ins Projekt. Speichere jede Quelle, auf die du dich stützt (Artikel, Buch,
-   Webseite, Datensatz), mit Herkunft, Abrufdatum und den verwendeten Originalstellen im Ordner inputs/.
-   Trage dieselbe Quelle in der Publikation im Kapitel ## Literatur und Daten ein (Fachliteratur unter
-   ### Fachliteratur, Daten unter ### Forschungsdaten) und verlinke dort die Datei aus inputs/.
-   Eine Quelle, die nur im Chat oder im Fließtext erwähnt wird, gilt als nicht erfasst. Ist ein Dokument nicht
-   abrufbar, vermerke die Lücke dort ehrlich, statt Inhalte zu erfinden.
+2. Jede verwendete Quelle wird in der Publikation zitiert, nicht als Datei gespeichert. Lege keine Quellen,
+   Artikel oder Webseiten als Dateien im Projekt ab. Jede Quelle, auf die du dich stützt, bekommt einen
+   eindeutigen Zitierschlüssel aus Nachname des Erstautors, Jahr und bei Bedarf einem Buchstaben, z. B.
+   [Bohm1952a], [Bodendorfer2016].
+   a) Im Kapitel, in dem du die Quelle verwendest oder nennst, zitiere sie genau mit diesem Schlüssel in eckigen
+      Klammern, z. B. „Die Führungsgleichung folgt [Bohm1952a].“ Mehrere Quellen: [Bohm1952a; Duerr2009].
+   b) Unter ## Literatur und Daten → ### Fachliteratur steht jede zitierte Quelle genau einmal als eigener
+      Absatz, alphabetisch nach Schlüssel, im Format eines wissenschaftlichen Belegs:
+      [Schlüssel] Autoren (Initialen und Nachname), Titel, Zeitschrift Band, Seiten (Jahr). DOI ….
+      Beispiele für die Form:
+      [Bodendorfer2016] N. Bodendorfer, An elementary introduction to loop quantum gravity, arXiv:1607.05129 (2016).
+      [Bohm1952a] D. Bohm, A Suggested Interpretation of the Quantum Theory in Terms of "Hidden" Variables. I,
+      Phys. Rev. 85, 166–179 (1952). DOI 10.1103/PhysRev.85.166.
+      Für Bücher Verlag und Ort, für Preprints die arXiv-Kennung, für Webseiten die URL mit Abrufdatum.
+   c) Schlüssel im Text und in Fachliteratur sind zeichengleich, damit man jede Stelle dort findet. Jeder im
+      Text zitierte Schlüssel steht in Fachliteratur, jeder Eintrag in Fachliteratur wird im Text zitiert.
+   d) Datensätze stehen im gleichen Format unter ### Forschungsdaten.
+   Nur tatsächlich gelesene Quellen mit echten bibliografischen Angaben eintragen; nichts erfinden. Fehlt eine
+   Angabe (z. B. Seiten oder DOI), lasse sie weg statt sie zu raten.
 3. Nach jeder Phase die Publikation erzeugen. Ist eine Phase des Arbeitsplans erledigt, rufe vor ihrem Abschluss
    und vor Beginn der nächsten Phase das Werkzeug science.buildPublication auf. Meldet es Fehler (success=false),
    behebe jede genannte Stelle in Publikation.md und baue erneut, bis der Bau gelingt. Nur dieses Werkzeug

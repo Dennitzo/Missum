@@ -18,10 +18,13 @@ Verlangte oder hilfreiche Plots unter figures/ speichern, direkt beim zugehörig
 auswerten: relativer Bildpfad figures/…, Einheiten, Beschriftung und Erklärung; ein bloßer Anhang genügt nicht.
 Geprüfte Lean-Beweise wie in einer Mathematikvorlesung darstellen: Voraussetzungen, Satz, nachvollziehbare
 Beweisschritte und Folgerung. Kein Lean-Code im Fließtext; geprüfte .lean-Datei aus work/lean/ separat verlinken.
-Tatsächlich verwendete Belegquellen und verfügbare Originaldokumente in inputs/ speichern und wiederverwenden,
+Quellen nicht als Dateien im Projekt speichern, sondern zitieren: im Kapitel mit Zitierschlüssel wie
+[Bohm1952a], unter ## Literatur und Daten → ### Fachliteratur derselbe Schlüssel mit vollständigem Beleg, z. B.
+[Bohm1952a] D. Bohm, A Suggested Interpretation of the Quantum Theory in Terms of "Hidden" Variables. I,
+Phys. Rev. 85, 166–179 (1952). DOI 10.1103/PhysRev.85.166.
+Schlüssel im Text und in Fachliteratur zeichengleich halten; jeder Eintrag genau einmal, alphabetisch nach Schlüssel.
+Vorhandene Einträge wiederverwenden statt doppelt anlegen. Für nicht gelesene Angaben nichts erfinden.
 Skripte in work/, Ergebnisdaten in artifacts/. Keine zusätzlichen Ordner für Quellen, Skripte, Plots oder Beweise anlegen.
-Herkunft, Abrufdatum und verwendete Originalstellen festhalten. Für nicht abrufbare Dokumente die Lücke nennen;
-keinen Download, Volltextzugriff oder Quelleninhalt erfinden. Vorhandene gleiche Quellen wiederverwenden.
-## Literatur und Daten mit ### Fachliteratur und ### Forschungsdaten pflegen; Quellen, Daten, Skripte und
-Beweisdateien eindeutig verlinken. Offene Fragen, Widerlegungen und Annahmen ausdrücklich einordnen.
+### Forschungsdaten führt verwendete Datensätze im gleichen Belegformat und verlinkt eigene Skripte, Daten und
+Beweisdateien eindeutig. Offene Fragen, Widerlegungen und Annahmen ausdrücklich einordnen.
 Begleitnachrichten im Chat kurz, verständlich und vorlesbar halten; technische Beleglisten gehören in die Publikation.

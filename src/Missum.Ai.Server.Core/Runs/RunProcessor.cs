@@ -499,6 +499,9 @@ public sealed partial class RunProcessor : BackgroundService
         if (ScienceSkill.Enabled(request) && workingState is not null && workingState.Science is null)
             workingState = workingState with { Science = new(ScienceSkill.Profile, []) };
         var activeCallRound = checkpoint.ActiveCallRound;
+        var backgroundProcesses = (checkpoint.BackgroundProcesses ?? []).ToList();
+        var pendingDetachAt = checkpoint.PendingDetachAt;
+        var waitingForBackground = checkpoint.WaitingForBackground;
         var preserveSessionPromptPrefix = checkpoint.PreserveSessionPromptPrefix;
         var workingStatePromptIncluded = checkpoint.WorkingStatePromptIncluded;
         var appliedSteeringSequence = checkpoint.AppliedSteeringSequence;
@@ -688,6 +691,7 @@ public sealed partial class RunProcessor : BackgroundService
             {
                 pendingProposalId = null;
                 pendingToolCallId = null;
+                pendingDetachAt = null;
             }
             _ = await ApplySteeringAsync().ConfigureAwait(false);
             if (ScienceInitialPlanGuard.Applies(request) && sciencePlanInitialized && request.DeepResearch
@@ -793,6 +797,28 @@ public sealed partial class RunProcessor : BackgroundService
                         ClientToolResult clientResult;
                         try
                         {
+                            if (pendingDetachAt is not null && !CanDetach(call.Name))
+                            {
+                                // Tool availability changed (for example a model switch); keep waiting
+                                // synchronously instead of repeatedly waking for an impossible detach.
+                                pendingDetachAt = null;
+                                await SaveCheckpointAsync().ConfigureAwait(false);
+                            }
+                            if (CanDetach(call.Name)
+                                && await _repository.GetClientToolResultAsync(pendingProposalId, cancellationToken).ConfigureAwait(false) is null)
+                            {
+                                if (pendingDetachAt is null)
+                                {
+                                    // A proposal from an older gateway build gets its grace period from now on.
+                                    pendingDetachAt = DateTimeOffset.UtcNow + BackgroundProcessPolicy.DetachAfter;
+                                    await SaveCheckpointAsync().ConfigureAwait(false);
+                                }
+                                else if (pendingDetachAt <= DateTimeOffset.UtcNow)
+                                {
+                                    await DetachPendingAsync(call).ConfigureAwait(false);
+                                    continue;
+                                }
+                            }
                             if (call.Name == ClientToolNames.CodingCommand
                                 && await _repository.GetClientToolResultAsync(pendingProposalId, cancellationToken).ConfigureAwait(false) is null
                                 && await _repository.GetClientToolProgressAsync(runId, pendingProposalId, cancellationToken).ConfigureAwait(false) is { } progress
@@ -804,8 +830,10 @@ public sealed partial class RunProcessor : BackgroundService
                         {
                             pendingProposalId = null;
                             pendingToolCallId = null;
+                            pendingDetachAt = null;
                             continue;
                         }
+                        pendingDetachAt = null;
                         var rawResult = SerializeClientToolResult(clientResult);
                         var observedCall = WithOperationIdentity(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call);
                         // Screen metadata belongs to a single observation, not to the
@@ -870,6 +898,11 @@ public sealed partial class RunProcessor : BackgroundService
                         {
                             result = await ExecuteSubagentToolAsync(tool.Name, call.Arguments, runId, operationId,
                                 request, selection with { ContextLength = contextLength }, messages, cancellationToken).ConfigureAwait(false);
+                        }
+                        else if (BackgroundProcessPolicy.IsProcessTool(tool.Name))
+                        {
+                            result = await ExecuteProcessToolAsync(tool.Name, call.Arguments, runId, backgroundProcesses,
+                                cancellationToken).ConfigureAwait(false);
                         }
                         else if (tool.Name == CodingWorkingStateTools.PlanTool)
                         {
@@ -968,8 +1001,10 @@ public sealed partial class RunProcessor : BackgroundService
                         var observedCall = WithOperationIdentity(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call);
                         // Successful plan acknowledgements are not work evidence. State-validation
                         // failures still need durable tracking, including resumed project runs.
-                        if (workingState is not null && (tool.Name != CodingWorkingStateTools.PlanTool
-                            || result.ErrorCode == "agent.invalid_state_action"))
+                        // Process status/output/stop reports observe other calls; the observed
+                        // process result itself is recorded once, with its own identity.
+                        if (workingState is not null && !BackgroundProcessPolicy.IsProcessTool(tool.Name)
+                            && (tool.Name != CodingWorkingStateTools.PlanTool || result.ErrorCode == "agent.invalid_state_action"))
                             workingState = CodingWorkingStateReducer.ObserveToolResult(workingState, observedCall, rawResult);
                         if (workingState is not null && (tool.Name is SubagentToolNames.Wait or SubagentToolNames.Spawn) && result.Succeeded)
                             workingState = ScienceStagePolicy.ImportDelegatedEvidence(workingState, result.Result);
@@ -1016,13 +1051,21 @@ public sealed partial class RunProcessor : BackgroundService
                     await _repository.SaveToolProposalAsync(proposal, cancellationToken).ConfigureAwait(false);
                     pendingProposalId = proposal.ProposalId;
                     pendingToolCallId = call.Id;
+                    // Quick processes keep returning synchronously; a longer one is detached
+                    // into the background by the gateway sweep after this grace period.
+                    pendingDetachAt = CanDetach(tool.Name) ? DateTimeOffset.UtcNow + BackgroundProcessPolicy.DetachAfter : null;
                     await SaveCheckpointAsync().ConfigureAwait(false);
                     if (await _repository.EnsureClientToolProposedEventAsync(runId, proposal.ProposalId, cancellationToken).ConfigureAwait(false) is null)
                     {
                         pendingProposalId = null;
                         pendingToolCallId = null;
+                        pendingDetachAt = null;
                         continue;
                     }
+                    // A fast client can answer before the suspension commits. Its result then
+                    // prevented WaitingForClient; collect it now instead of stalling the run.
+                    if (await _repository.GetClientToolResultAsync(proposal.ProposalId, cancellationToken).ConfigureAwait(false) is not null)
+                        continue;
                     throw new RunWaitingForClientException();
                 }
 
@@ -1038,6 +1081,43 @@ public sealed partial class RunProcessor : BackgroundService
             // Its index then exits the inner loop without rechecking its guard.
             cancellationToken.ThrowIfCancellationRequested();
             if (await _repository.IsTerminalStateAsync(runId, cancellationToken).ConfigureAwait(false)) return;
+            // Finished background processes reach the model before its next turn, after the
+            // current tool batch is complete so native tool-call history stays contiguous.
+            if (backgroundProcesses.Any(static process => !process.Delivered))
+            {
+                if (await DeliverBackgroundResultsAsync().ConfigureAwait(false) > 0)
+                {
+                    if (waitingForBackground)
+                    {
+                        messages.Add(new LmChatMessage("system", BackgroundProcessPolicy.ContinuationInstruction));
+                        waitingForBackground = false;
+                        await _repository.UpdateStateAsync(runId, RunState.Running, selection.ModelId,
+                            cancellationToken: cancellationToken).ConfigureAwait(false);
+                    }
+                    await SaveCheckpointAsync().ConfigureAwait(false);
+                }
+                else if (waitingForBackground)
+                {
+                    // Completion barrier: nothing new to process until a background process ends.
+                    // The atomic suspension fails when a result or steering input just arrived;
+                    // the loop then delivers it or applies the steering instead.
+                    if (await _repository.TrySuspendForBackgroundAsync(runId, cancellationToken).ConfigureAwait(false))
+                    {
+                        await _repository.AppendEventAsync(runId, BackgroundProcessPolicy.WaitingEventType, new
+                        {
+                            processIds = backgroundProcesses.Where(static process => !process.Delivered)
+                                .Select(static process => process.ProposalId).ToArray(),
+                        }, cancellationToken).ConfigureAwait(false);
+                        throw new RunWaitingForClientException();
+                    }
+                    continue;
+                }
+            }
+            else if (waitingForBackground)
+            {
+                waitingForBackground = false;
+                await SaveCheckpointAsync().ConfigureAwait(false);
+            }
             if (isCoding && invalidToolTurnCount >= CodingToolBatchRecovery.MaximumInvalidTurns)
             {
                 throw new CodingInvalidToolLoopException(ScientificInvalidToolDiagnostic.LastFailure(messages));
@@ -1686,6 +1766,19 @@ public sealed partial class RunProcessor : BackgroundService
                 // Tool responses persist the reset together with their pending calls below.
                 if (response.ToolCalls.Count == 0) await SaveCheckpointAsync().ConfigureAwait(false);
             }
+            if (response.ToolCalls.Count == 0 && backgroundProcesses.Any(static process => !process.Delivered))
+            {
+                // Background completion barrier, ahead of all completion-repair guards so they
+                // never push the model to restart a running process. The loop delivers any
+                // available result with a continuation instruction, otherwise it suspends
+                // until the next background process ends.
+                messages.Add(new LmChatMessage("assistant", response.Content, ReasoningContent: response.ReasoningContent));
+                waitingForBackground = true;
+                await SaveCheckpointAsync().ConfigureAwait(false);
+                _runtime.WriteLog("Information", "process.background.barrier",
+                    $"Run {runId}, Runde {roundCount}: Abschluss wartet auf {backgroundProcesses.Count(static process => !process.Delivered)} Hintergrundprozess(e).");
+                continue;
+            }
             string? completionRepair = null;
             var unfinishedSciencePlan = false;
             var unfinishedBlenderReview = false;
@@ -1913,8 +2006,72 @@ public sealed partial class RunProcessor : BackgroundService
                 ContextTools: contextTools, SciencePlanInitialized: sciencePlanInitialized,
                 LastModelTools: lastModelTools, CommandMonitoring: commandMonitoring,
                 PlanFormatVersion: CodingPlanFormat.CurrentVersion,
-                ComputerObservationRequired: computerObservationRequired, ComputerObservationRetries: computerObservationRetries),
+                ComputerObservationRequired: computerObservationRequired, ComputerObservationRetries: computerObservationRetries,
+                BackgroundProcesses: backgroundProcesses.Count == 0 ? null : backgroundProcesses.ToArray(),
+                // The grace period belongs to exactly the pending dispatch.
+                PendingDetachAt: pendingProposalId is null ? null : pendingDetachAt,
+                WaitingForBackground: waitingForBackground),
             cancellationToken);
+
+        // Long-running client processes continue after their grace period while the
+        // model keeps working; their final result arrives later as a deferred receipt.
+        bool CanDetach(string toolName) => BackgroundProcessPolicy.IsDetachable(toolName)
+            && availableTools.Any(static tool => tool.Name == BackgroundProcessPolicy.StatusTool);
+
+        async Task DetachPendingAsync(LmToolCall call)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var process = new BackgroundProcessCheckpoint(pendingProposalId!, call, activeCallRound ?? roundCount, nextToolIndex,
+                (pendingDetachAt ?? now) - BackgroundProcessPolicy.DetachAfter, BackgroundProcessPolicy.Describe(call));
+            backgroundProcesses.Add(process);
+            // The interim receipt keeps native tool-call history complete. It is never
+            // observed as work evidence; the final result arrives with the original identity.
+            messages.Add(commandMonitoring.ClosedToolCallIds.Contains(call.Id, StringComparer.Ordinal)
+                ? new LmChatMessage("user", BackgroundProcessPolicy.DetachedNotice(process))
+                : new LmChatMessage("tool", BackgroundProcessPolicy.InterimReceipt(process), ToolCallId: call.Id));
+            pendingProposalId = null;
+            pendingToolCallId = null;
+            pendingDetachAt = null;
+            nextToolIndex++;
+            await _repository.UpdateStateAsync(runId, RunState.Running, selection.ModelId,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            await SaveCheckpointAsync().ConfigureAwait(false);
+            await _repository.AppendEventAsync(runId, BackgroundProcessPolicy.DetachedEventType, new
+            {
+                proposalId = process.ProposalId, toolCallId = call.Id, tool = call.Name, command = process.Summary,
+                startedAt = process.StartedAt,
+            }, cancellationToken).ConfigureAwait(false);
+            _runtime.WriteLog("Information", "process.background.detached",
+                $"Run {runId}: {call.Name} läuft als Hintergrundprozess {process.ProposalId} weiter.");
+        }
+
+        async Task<int> DeliverBackgroundResultsAsync()
+        {
+            var delivered = 0;
+            for (var index = 0; index < backgroundProcesses.Count; index++)
+            {
+                var process = backgroundProcesses[index];
+                if (process.Delivered) continue;
+                var result = await _repository.GetClientToolResultAsync(process.ProposalId, cancellationToken).ConfigureAwait(false);
+                if (result is null) continue;
+                var projected = ProjectBackgroundResult(runId, process, result, workingState, isCoding, messages);
+                workingState = projected.WorkingState;
+                messages.Add(projected.Message);
+                backgroundProcesses[index] = process with { Delivered = true, DeliveredAt = DateTimeOffset.UtcNow, Outcome = ProcessState(result) };
+                delivered++;
+                await _repository.AppendEventAsync(runId, BackgroundProcessPolicy.DeliveredEventType, new
+                {
+                    proposalId = process.ProposalId, toolCallId = process.Call.Id, tool = process.Call.Name,
+                    outcome = backgroundProcesses[index].Outcome,
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            if (delivered == 0) return 0;
+            var finished = backgroundProcesses.Where(static process => process.Delivered).ToArray();
+            if (finished.Length > BackgroundProcessPolicy.MaximumDeliveredHistory)
+                backgroundProcesses.RemoveAll(process => process.Delivered
+                    && Array.IndexOf(finished, process) < finished.Length - BackgroundProcessPolicy.MaximumDeliveredHistory);
+            return delivered;
+        }
 
         async Task MonitorCommandAsync(LmToolCall call, ClientToolProgress progress)
         {
@@ -2153,7 +2310,10 @@ public sealed partial class RunProcessor : BackgroundService
                 foreach (var abandoned in activeCalls.Skip(nextToolIndex))
                     messages.Add(CommandMonitoringPolicy.ToolResult(abandoned, "{\"status\":\"not_executed\",\"errorCode\":\"run.steered\",\"message\":\"Neue Nutzereingabe: noch nicht gestarteten Aufruf verworfen.\"}", commandMonitoring));
             activeCalls = null;
-            pendingProposalId = null; pendingToolCallId = null;
+            pendingProposalId = null; pendingToolCallId = null; pendingDetachAt = null;
+            // New user input is work for the model now; background processes keep running
+            // and are still delivered and awaited before the final answer.
+            waitingForBackground = false;
             nextToolIndex = 0;
             activeCallRound = null;
             selectedToolName = null;
@@ -2866,7 +3026,12 @@ public sealed partial class RunProcessor : BackgroundService
         // publishing its event. Preserve a published event's ID or add the missing one.
         if (await _repository.EnsureClientToolProposedEventAsync(runId, proposalId, cancellationToken).ConfigureAwait(false) is null)
             throw new RunSteeringBoundaryException();
-        throw new RunWaitingForClientException();
+        // The suspension sets WaitingForClient only while no result exists. A result
+        // committed between the first read and that transaction (for example while a
+        // resumed run is still Queued) would otherwise be stranded: the client's
+        // continuation request found no waiting run, and nothing would queue it again.
+        return await _repository.GetClientToolResultAsync(proposalId, cancellationToken).ConfigureAwait(false)
+            ?? throw new RunWaitingForClientException();
     }
 
     private static string SerializeClientToolResult(ClientToolResult result)

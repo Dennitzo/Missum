@@ -50,7 +50,10 @@ public sealed record AgentRunCheckpoint(
     CommandMonitoringCheckpoint? CommandMonitoring = null,
     int PlanFormatVersion = 0,
     bool ComputerObservationRequired = false,
-    int ComputerObservationRetries = 0)
+    int ComputerObservationRetries = 0,
+    IReadOnlyList<BackgroundProcessCheckpoint>? BackgroundProcesses = null,
+    DateTimeOffset? PendingDetachAt = null,
+    bool WaitingForBackground = false)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? RetiredReviewMainContent { get; init; }

@@ -122,7 +122,11 @@ public sealed class RunRepositoryTests
         Assert.True(await repository.TryQueueClientToolContinuationAsync(run.Snapshot.RunId, proposal.ProposalId));
         Assert.Equal(RunState.Queued, (await repository.GetAsync(run.Snapshot.RunId))?.State);
         Assert.NotNull(await repository.GetCheckpointAsync(run.Snapshot.RunId));
-        Assert.False(await repository.TryQueueClientToolContinuationAsync(run.Snapshot.RunId, proposal.ProposalId));
+        // A replayed result requeues a still Queued run idempotently: a resumed run stays
+        // Queued, and refusing it there once stranded the run without any queue entry.
+        Assert.True(await repository.TryQueueClientToolContinuationAsync(run.Snapshot.RunId, proposal.ProposalId));
+        Assert.Equal(RunState.Queued, (await repository.GetAsync(run.Snapshot.RunId))?.State);
+        Assert.False(await repository.TryQueueClientToolContinuationAsync(run.Snapshot.RunId, "proposal-unrelated"));
     }
 
     [Fact]

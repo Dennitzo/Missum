@@ -8,7 +8,8 @@ namespace Missum.Ai.Server.Core.Runs;
 
 public sealed partial class RunRepository
 {
-    public const int MaximumCommandProgressCharacters = 16_384;
+    public const int MaximumCommandProgressCharacters = 65_536;
+    private const string TerminalProcessStopReason = "Der zugehörige AI-Lauf ist beendet. Der Hintergrundprozess wird kontrolliert beendet.";
 
     public async Task<ClientToolProgress?> GetClientToolProgressAsync(string runId, string proposalId,
         CancellationToken cancellationToken = default)
@@ -28,7 +29,18 @@ public sealed partial class RunRepository
         ValidateCommandProgress(progress);
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        await ValidatePendingCommandAsync(connection, transaction, runId, progress.ProposalId, cancellationToken).ConfigureAwait(false);
+        if (!await IsOpenOwnedProcessAsync(connection, transaction, runId, progress.ProposalId, cancellationToken).ConfigureAwait(false))
+        {
+            // A finished, failed or cancelled run cannot collect further results. Its still
+            // running own processes (for example background processes) receive a stop instead.
+            if (await IsTerminalRunProcessAsync(connection, transaction, runId, progress.ProposalId, cancellationToken).ConfigureAwait(false))
+            {
+                var stop = await ReadCommandStopAsync(connection, transaction, runId, progress.ProposalId, cancellationToken).ConfigureAwait(false);
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                return stop.StopRequested ? stop : new(true, TerminalProcessStopReason);
+            }
+            throw new InvalidOperationException("Fortschritt gehört nicht zu einem offenen eigenen Prozess dieses Laufs.");
+        }
         await using (var prior = connection.CreateCommand())
         {
             prior.Transaction = transaction;
@@ -79,7 +91,8 @@ public sealed partial class RunRepository
         // published command has already crossed the execution boundary, so keep
         // its ownership and terminate only that process tree through the normal
         // client stop receipt. The final command result is collected before the
-        // steering text is applied to the model context.
+        // steering text is applied to the model context. Only the still pending
+        // dispatch is affected; detached background processes keep running.
         await ApplyPendingHumanSteeringStopAsync(connection, transaction, runId, progress.ProposalId,
             cancellationToken).ConfigureAwait(false);
         var response = await ReadCommandStopAsync(connection, transaction, runId, progress.ProposalId, cancellationToken).ConfigureAwait(false);
@@ -97,27 +110,48 @@ public sealed partial class RunRepository
         await using (var ownership = connection.CreateCommand())
         {
             ownership.Transaction = transaction;
-            ownership.CommandText = "SELECT COUNT(*) FROM client_tool_proposals WHERE run_id=$run AND proposal_id=$proposal AND name=$name;";
+            ownership.CommandText = "SELECT COUNT(*) FROM client_tool_proposals WHERE run_id=$run AND proposal_id=$proposal AND name IN ("
+                + BackgroundProcessPolicy.SqlDetachableTools + ");";
             ownership.Parameters.AddWithValue("$run", runId);
             ownership.Parameters.AddWithValue("$proposal", proposalId);
-            ownership.Parameters.AddWithValue("$name", ClientToolNames.CodingCommand);
             if (Convert.ToInt64(await ownership.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) != 1)
                 throw new InvalidOperationException("Der angeforderte Prozess gehört nicht zu diesem Lauf.");
         }
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
+        // A process may not have reported any progress yet. The placeholder (revision 0)
+        // carries the stop request to its first heartbeat; real revisions start at 1.
         command.CommandText = """
-            UPDATE client_tool_progress SET stop_requested=1, stop_reason=$reason
-            WHERE run_id=$run AND proposal_id=$proposal AND stop_requested=0
-              AND EXISTS(SELECT 1 FROM runs WHERE run_id=$run AND state IN ('Queued','Running','WaitingForClient'))
-              AND NOT EXISTS(SELECT 1 FROM client_tool_results WHERE run_id=$run AND proposal_id=$proposal);
+            INSERT INTO client_tool_progress(proposal_id,run_id,revision,progress_json,stop_requested,stop_reason,updated_at)
+            SELECT $proposal,$run,0,$placeholder,1,$reason,$now
+            WHERE EXISTS(SELECT 1 FROM runs WHERE run_id=$run AND state IN ('Queued','Running','WaitingForClient'))
+              AND NOT EXISTS(SELECT 1 FROM client_tool_results WHERE run_id=$run AND proposal_id=$proposal)
+            ON CONFLICT(proposal_id) DO UPDATE SET stop_requested=1, stop_reason=excluded.stop_reason
+            WHERE client_tool_progress.stop_requested=0 AND client_tool_progress.run_id=excluded.run_id;
             """;
         command.Parameters.AddWithValue("$run", runId);
         command.Parameters.AddWithValue("$proposal", proposalId);
         command.Parameters.AddWithValue("$reason", reason);
+        command.Parameters.AddWithValue("$placeholder", JsonSerializer.Serialize(
+            new ClientToolProgress(proposalId, 0, 0, string.Empty, string.Empty, false), _database.JsonOptions));
+        command.Parameters.AddWithValue("$now", MissumAiDatabase.FormatTimestamp(DateTimeOffset.UtcNow));
         var changed = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        if (changed) _notifier.Notify(runId);
         return changed;
+    }
+
+    internal async Task<(bool StopRequested, string? Reason)> GetClientToolStopAsync(string runId, string proposalId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT stop_requested,stop_reason FROM client_tool_progress WHERE run_id=$run AND proposal_id=$proposal;";
+        command.Parameters.AddWithValue("$run", runId);
+        command.Parameters.AddWithValue("$proposal", proposalId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+            ? (reader.GetInt64(0) != 0, reader.IsDBNull(1) ? null : reader.GetString(1)) : (false, null);
     }
 
     internal async Task<bool> RequestPendingCommandStopForSteeringAsync(string runId,
@@ -139,24 +173,35 @@ public sealed partial class RunRepository
     internal async Task<bool> TryQueueClientToolProgressAsync(string runId, string proposalId,
         CancellationToken cancellationToken = default)
     {
+        // Heartbeats arrive every few seconds. Only two decisions need the suspended
+        // run: the pending process reached its background grace period, or a
+        // monitored command is due exactly by CommandMonitoringPolicy.IsDue. Any
+        // other wake-up would only re-suspend the run and widen result races.
+        // Detached background processes are never the pending proposal and never wake it.
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = """
             UPDATE runs SET state='Queued',updated_at=$now
             WHERE run_id=$run AND state='WaitingForClient'
-              AND EXISTS (SELECT 1 FROM run_checkpoints WHERE run_id=$run
-                  AND json_extract(checkpoint_json,'$.pendingProposalId')=$proposal)
+              AND NOT EXISTS (SELECT 1 FROM client_tool_results WHERE run_id=$run AND proposal_id=$proposal)
               AND EXISTS (SELECT 1 FROM client_tool_progress p JOIN run_checkpoints c ON c.run_id=p.run_id
                   WHERE p.run_id=$run AND p.proposal_id=$proposal
-                    AND json_extract(p.progress_json,'$.elapsedMilliseconds')>=30000
-                    AND (COALESCE(json_extract(c.checkpoint_json,'$.commandMonitoring.proposalId'),'')<>$proposal
-                        OR json_extract(c.checkpoint_json,'$.commandMonitoring.lastAttemptAt') IS NULL
-                        OR p.revision>COALESCE(json_extract(c.checkpoint_json,'$.commandMonitoring.lastProgressRevision'),0)
-                            AND (julianday($now)-julianday(json_extract(c.checkpoint_json,'$.commandMonitoring.lastAttemptAt')))*86400>=60))
-              AND NOT EXISTS (SELECT 1 FROM client_tool_results WHERE run_id=$run AND proposal_id=$proposal);
+                    AND json_extract(c.checkpoint_json,'$.pendingProposalId')=$proposal
+                    AND (julianday(json_extract(c.checkpoint_json,'$.pendingDetachAt'))<=julianday($now)
+                      OR json_extract(c.checkpoint_json,'$.pendingDetachAt') IS NULL
+                        AND EXISTS (SELECT 1 FROM client_tool_proposals proposal
+                            WHERE proposal.proposal_id=$proposal AND proposal.name=$command)
+                        AND json_extract(p.progress_json,'$.elapsedMilliseconds')>=$firstCheck
+                        AND (COALESCE(json_extract(c.checkpoint_json,'$.commandMonitoring.proposalId'),'')<>$proposal
+                          OR json_extract(c.checkpoint_json,'$.commandMonitoring.lastAttemptAt') IS NULL
+                          OR p.revision>COALESCE(json_extract(c.checkpoint_json,'$.commandMonitoring.lastProgressRevision'),0)
+                            AND (julianday($now)-julianday(json_extract(c.checkpoint_json,'$.commandMonitoring.lastAttemptAt')))*86400>=$interval)));
             """;
         command.Parameters.AddWithValue("$run", runId);
         command.Parameters.AddWithValue("$proposal", proposalId);
+        command.Parameters.AddWithValue("$command", ClientToolNames.CodingCommand);
+        command.Parameters.AddWithValue("$firstCheck", CommandMonitoringPolicy.FirstCheckMilliseconds);
+        command.Parameters.AddWithValue("$interval", CommandMonitoringPolicy.CheckInterval.TotalSeconds);
         command.Parameters.AddWithValue("$now", MissumAiDatabase.FormatTimestamp(DateTimeOffset.UtcNow));
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
@@ -173,23 +218,42 @@ public sealed partial class RunRepository
             throw new ArgumentException("Ungültige oder zu große Prozessfortschrittsdaten.");
     }
 
-    private static async Task ValidatePendingCommandAsync(SqliteConnection connection, SqliteTransaction transaction,
+    /// <summary>Every unfinished own process tool of an active run, pending or detached into the background.</summary>
+    private static async Task<bool> IsOpenOwnedProcessAsync(SqliteConnection connection, SqliteTransaction transaction,
         string runId, string proposalId, CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
             SELECT COUNT(*) FROM client_tool_proposals p JOIN runs r ON r.run_id=p.run_id
-            WHERE p.run_id=$run AND p.proposal_id=$proposal AND p.name=$name
+            WHERE p.run_id=$run AND p.proposal_id=$proposal AND p.name IN (
+            """ + BackgroundProcessPolicy.SqlDetachableTools + """
+            )
               AND r.state IN ('Queued','Running','WaitingForClient') AND p.expires_at>$now
               AND NOT EXISTS(SELECT 1 FROM client_tool_results result WHERE result.proposal_id=p.proposal_id);
             """;
         command.Parameters.AddWithValue("$run", runId);
         command.Parameters.AddWithValue("$proposal", proposalId);
-        command.Parameters.AddWithValue("$name", ClientToolNames.CodingCommand);
         command.Parameters.AddWithValue("$now", MissumAiDatabase.FormatTimestamp(DateTimeOffset.UtcNow));
-        if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) != 1)
-            throw new InvalidOperationException("Fortschritt gehört nicht zu einem offenen eigenen coding.command-Prozess.");
+        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) == 1;
+    }
+
+    private static async Task<bool> IsTerminalRunProcessAsync(SqliteConnection connection, SqliteTransaction transaction,
+        string runId, string proposalId, CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT COUNT(*) FROM client_tool_proposals p JOIN runs r ON r.run_id=p.run_id
+            WHERE p.run_id=$run AND p.proposal_id=$proposal AND p.name IN (
+            """ + BackgroundProcessPolicy.SqlDetachableTools + """
+            )
+              AND r.state IN ('Completed','Failed','Cancelled')
+              AND NOT EXISTS(SELECT 1 FROM client_tool_results result WHERE result.proposal_id=p.proposal_id);
+            """;
+        command.Parameters.AddWithValue("$run", runId);
+        command.Parameters.AddWithValue("$proposal", proposalId);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) == 1;
     }
 
     private static async Task<ClientToolProgressResponse> ReadCommandStopAsync(SqliteConnection connection,
@@ -216,7 +280,11 @@ public sealed partial class RunRepository
             WHERE run_id=$run AND proposal_id=$proposal AND stop_requested=0
               AND EXISTS(SELECT 1 FROM runs WHERE run_id=$run AND state IN ('Queued','Running','WaitingForClient'))
               AND EXISTS(SELECT 1 FROM client_tool_proposals p
-                  WHERE p.run_id=$run AND p.proposal_id=$proposal AND p.name=$name)
+                  WHERE p.run_id=$run AND p.proposal_id=$proposal AND p.name IN (
+            """ + BackgroundProcessPolicy.SqlDetachableTools + """
+            ))
+              AND EXISTS(SELECT 1 FROM run_checkpoints c WHERE c.run_id=$run
+                  AND json_extract(c.checkpoint_json,'$.pendingProposalId')=$proposal)
               AND NOT EXISTS(SELECT 1 FROM client_tool_results result
                   WHERE result.run_id=$run AND result.proposal_id=$proposal)
               AND EXISTS(
@@ -229,7 +297,6 @@ public sealed partial class RunRepository
             """;
         command.Parameters.AddWithValue("$run", runId);
         command.Parameters.AddWithValue("$proposal", proposalId);
-        command.Parameters.AddWithValue("$name", ClientToolNames.CodingCommand);
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 }

@@ -16,7 +16,8 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
 {
     public const string RunnerImage = "missum-ai/research-runner:3";
     private const long MaximumProjectBytes = 100L * 1024 * 1024 * 1024;
-    private const int MaximumOutputCharacters = 2 * 1024 * 1024;
+    // Per stream. Sandbox output (including the Lean receipt on stdout) is kept complete up to this size.
+    internal const int MaximumOutputCharacters = 64 * 1024 * 1024;
     private static readonly Regex SafeId = new("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly string[] ExecutionInputRoots = ["work", "inputs", "env", "manuscripts"];
@@ -56,7 +57,9 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
             RejectReparsePoint(Path.GetFullPath(storageRoot));
             Directory.CreateDirectory(root);
             RejectReparsePoint(root);
-            foreach (var name in new[] { "inputs", "work", "artifacts", "notebooks", "manuscripts", "env", "runs", "snapshots" })
+            // No inputs/ folder is created: Claude Science cites literature in the publication instead of storing it.
+            // An inputs/ folder of an older project is still mounted read-only and hashed when it exists.
+            foreach (var name in new[] { "work", "artifacts", "notebooks", "manuscripts", "env", "runs", "snapshots" })
             {
                 var path = Path.Combine(root, name);
                 Directory.CreateDirectory(path);
@@ -220,7 +223,7 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
         Add(startInfo, "--user"); Add(startInfo, "10001:10001"); Add(startInfo, "--tmpfs"); Add(startInfo, "/tmp:rw,noexec,nosuid,nodev,size=536870912");
         // There is one authoritative project tree. Its source/data hashes are
         // measured before and after execution; application writes are serialized.
-        AddMount(startInfo, layout.InputsPath, "/sandbox/inputs", readOnly: true);
+        if (Directory.Exists(layout.InputsPath)) AddMount(startInfo, layout.InputsPath, "/sandbox/inputs", readOnly: true);
         AddMount(startInfo, snapshot.ExecutionWorkPath, "/sandbox/work", readOnly: false);
         AddMount(startInfo, layout.ArtifactsPath, "/sandbox/artifacts", readOnly: false);
         AddMount(startInfo, layout.NotebooksPath, "/sandbox/notebooks", readOnly: false);
@@ -604,6 +607,8 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
         ResearchExecutionProfile executionProfile, CancellationToken token)
     {
         var hashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        // An optional root (inputs/ only exists in older projects) contributes nothing.
+        if (!Directory.Exists(root)) return hashes;
         var pending = new Stack<string>(); pending.Push(root);
         while (pending.TryPop(out var directory))
         {

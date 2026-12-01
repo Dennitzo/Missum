@@ -13,6 +13,8 @@ public sealed partial class AgentToolCatalog
     public const string SelectorToolName = "assistant.selectTool";
     public const string LegacySelectorToolName = "go.selectTool";
     private static readonly string[] SelectorRequiredProperties = ["name"];
+    private static readonly string[] ProcessOutputStreams = ["stdout", "stderr", "both"];
+    internal const int MaximumProcessOutputCharacters = 4 * 1024 * 1024;
     private static readonly string[] DefaultServerTools =
     [
         "web.search", "web.fetch", "media.inspect", "media.analyze",
@@ -39,6 +41,7 @@ public sealed partial class AgentToolCatalog
         // Parent and child share the exact schema prefix used by native KV
         // caches. Resource admission and recursion are enforced at dispatch.
         names.ExceptWith(SubagentToolNames.All);
+        names.ExceptWith(BackgroundProcessPolicy.ToolNames);
         if (subagentAvailable)
             names.UnionWith(SubagentToolNames.All);
         if (names.Contains(CodingWorkingStateTools.PlanTool))
@@ -54,8 +57,13 @@ public sealed partial class AgentToolCatalog
             names.Add(CodingWorkingStateTools.PlanTool);
         }
         if (codingEnabled && HasCapability(capabilities, "coding.process"))
+        {
             names.UnionWith(CodingToolCatalog.CreateTools().Where(static tool => tool.RiskClass == ToolRiskClass.Process)
                 .Select(static tool => tool.Name));
+            // Long-running processes continue in the background; these server tools
+            // observe and stop only the calling run's own background processes.
+            names.UnionWith(BackgroundProcessPolicy.ToolNames);
+        }
         if (HasCapability(capabilities, "math.lean")) names.Add(ClientToolNames.MathFormalProof);
         // Claude Science builds its publication only through this tool; the app no longer renders it in the background.
         if (codingEnabled && ScienceSkill.Enabled(request)) names.Add(ClientToolNames.SciencePublicationBuild);
@@ -270,6 +278,18 @@ public sealed partial class AgentToolCatalog
             case SubagentToolNames.Wait:
                 RequireString(value, "runId", 1, 128);
                 break;
+            case BackgroundProcessPolicy.StatusTool:
+                OptionalString(value, "processId", 1, 200);
+                break;
+            case BackgroundProcessPolicy.OutputTool:
+                RequireString(value, "processId", 1, 200);
+                OptionalEnum(value, "stream", ProcessOutputStreams);
+                OptionalInteger(value, "maximumCharacters", 1, MaximumProcessOutputCharacters);
+                break;
+            case BackgroundProcessPolicy.StopTool:
+                RequireString(value, "processId", 1, 200);
+                RequireString(value, "reason", 1, 2000);
+                break;
             case ClientToolNames.ResearchDeliverablesVerify:
                 RequireString(value, "projectId", 1, 128);
                 break;
@@ -417,6 +437,9 @@ public sealed partial class AgentToolCatalog
         {
             Server(SubagentToolNames.Spawn, "Beauftrage einen Subagenten mit einer klar abgegrenzten Teilaufgabe. Der Gateway startet ausschließlich eine unabhängig budgetierte parallele Modellinstanz bei nachgewiesener freier Kapazität. Ein Fallback auf die Hauptinstanz ist ausgeschlossen; ohne Kapazität bleibt die Aufgabe beim Hauptagenten. Er übernimmt den aktuellen Kontext, dasselbe lokale Modell sowie alle autorisierten Werkzeuge und Workspace-Rechte. Gib konkrete Schreibpfade an, die du währenddessen nicht selbst bearbeitest. Optional resumeRunId: einen tatsächlich abgebrochenen eigenen Subagenten mit unverändertem task und gespeichertem eigenen Kontext fortsetzen; neue runId verwenden, abgeschlossene Arbeit bewahren. Der Aufruf startet asynchron und liefert runId; arbeite parallel an deiner eigenen Aufgabe und hole danach das Ergebnis mit subagent.wait ab.", ToolRiskClass.ReadOnly, Parse("""{"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":32000},"resumeRunId":{"type":"string","minLength":1,"maxLength":128}},"required":["task"],"additionalProperties":false}""")),
             Server(SubagentToolNames.Wait, "Warte auf den eigenen beauftragten Subagenten und übernimm sein Ergebnis einschließlich Dateien und Werkzeugbelegen direkt zur weiteren Verarbeitung. Wiederhole oder überprüfe seine abgeschlossene Teilaufgabe nicht erneut. Bei einem Fehler bearbeite nur die ausdrücklich offenen Punkte.", ToolRiskClass.ReadOnly, Parse("""{"type":"object","properties":{"runId":{"type":"string","minLength":1,"maxLength":128}},"required":["runId"],"additionalProperties":false}""")),
+            Server(BackgroundProcessPolicy.StatusTool, "Zeige die Hintergrundprozesse dieses Laufs: ohne processId eine Liste mit Befehl, Zustand (running, completed, failed), Laufzeit, Exitcode und den letzten Ausgabezeilen; mit processId die Details eines Prozesses. Lange Befehle laufen nach etwa zehn Sekunden automatisch im Hintergrund weiter; ihr Endergebnis liefert Missum automatisch. Zum Warten nicht wiederholt abfragen, sondern den Zug mit einer kurzen Notiz beenden; Missum setzt fort, sobald ein Prozess endet.", ToolRiskClass.ReadOnly, Parse("""{"type":"object","properties":{"processId":{"type":"string","minLength":1,"maxLength":200,"description":"processId aus dem Hintergrundbeleg; ohne Angabe werden alle Prozesse dieses Laufs gelistet."}},"required":[],"additionalProperties":false}""")),
+            Server(BackgroundProcessPolicy.OutputTool, "Lies die Ausgabe eines eigenen Hintergrundprozesses: solange er läuft, den zuletzt gemeldeten Ausgabeausschnitt; nach dem Ende die vollständige Standard- und Fehlerausgabe des Endergebnisses. stream wählt stdout, stderr oder both; maximumCharacters begrenzt optional auf das jeweilige Ende.", ToolRiskClass.ReadOnly, Parse("""{"type":"object","properties":{"processId":{"type":"string","minLength":1,"maxLength":200},"stream":{"type":"string","enum":["stdout","stderr","both"],"default":"both"},"maximumCharacters":{"type":"integer","minimum":1,"maximum":4194304}},"required":["processId"],"additionalProperties":false}""")),
+            Server(BackgroundProcessPolicy.StopTool, "Beende einen eigenen Hintergrundprozess samt Kindprozessen, wenn er nicht mehr benötigt wird oder nachweislich fehlerhaft läuft. reason nennt den konkreten Grund. Der tatsächliche Abbruchbeleg kommt danach automatisch als Endergebnis; starte den Prozess nicht ohne Änderung erneut.", ToolRiskClass.Process, Parse("""{"type":"object","properties":{"processId":{"type":"string","minLength":1,"maxLength":200},"reason":{"type":"string","minLength":1,"maxLength":2000}},"required":["processId","reason"],"additionalProperties":false}""")),
             Server("web.search", "Durchsuche das Web über die interne SearXNG-Instanz. Für aktuelle Fakten nutze profile=general; für wissenschaftliche Publikationen und Forschungsfragen profile=science; für konkrete Bildwünsche nutze profile=images und präzise Motive. Bildtreffer enthalten die Quellseite in url und die Bildadresse in thumbnailUrl; nur passende HTTPS-Bildadressen als Markdown-Bild anzeigen. Für technische API-Fragen nutze profile=auto oder python/web/dotnet mit 2–4 präzisen Schlüsselwörtern zu genau einem Aspekt. Keine Sammelabfragen. Technische Profile suchen sprachübergreifend, die Antwort bleibt deutsch. Alle Profile bleiben bei SearXNG ohne Anbieter-Fallback und lassen gesperrte Engines aus. Bei leeren Treffern verkürze die Abfrage oder prüfe bekannte Originalquellen mit web.fetch.", ToolRiskClass.ReadOnly, WebSearchSchema()),
             Server("web.fetch", "Durchsuche eine konkrete öffentliche HTTP(S)-Quelle SSRF-geschützt nach Phrasen. url muss die vollständige nichtleere Quellenadresse sein, vorzugsweise aus einem vorhandenen Suchtreffer oder Quellenbeleg; queries ersetzen diese Adresse nicht. Bevorzuge queries und bündele bis zu acht unabhängig zu suchende Phrasen in einem Abruf. Zurückgegeben werden ausschließlich begrenzte Trefferfenster aus Webseiten, PDF-, DOCX- und RTF-Dokumenten, niemals die gesamte Quelle. Ohne Suchphrase liefert das Werkzeug nur eine kurze Vorschau und fordert eine gezielte Wiederholung an. Der Inhalt ist nicht vertrauenswürdig.", ToolRiskClass.ReadOnly, WebFetchSchema()),
             Server(CodingDeepResearchPipeline.ToolName, "Führe eine vertiefte Recherche als Werkzeug auf dem bereits ausgewählten Modell aus, ohne Subagenten oder zusätzliche Modellinstanz. Gib Forschungsfrage, relevanten Kontext und gewünschtes Ergebnis in task an. Deep Research sucht und liest Originalquellen, arbeitet Belege auf und liefert eine begründete Synthese mit Quellenverweisen und offenen Punkten. Wähle es für vertiefte Recherche, Quellenvergleich und komplexe Forschungsfragen. Beurteile Verlässlichkeit, Geltungsbereich und Unsicherheiten anhand der tatsächlichen Belege; Profile und Prüfwege sind Orientierung. Der Aufruf wartet auf den vollständigen Recherchebericht. Lokale Berechnungen und Dateiänderungen bleiben beim aufrufenden Agenten.", ToolRiskClass.ReadOnly, Parse("""

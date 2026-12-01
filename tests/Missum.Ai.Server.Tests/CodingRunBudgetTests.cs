@@ -515,9 +515,11 @@ public sealed class CodingRunBudgetTests
         await harness.Repository.SaveClientToolResultAsync(runId,
             new ClientToolResult(proposal.ProposalId, "completed", JsonSerializer.SerializeToElement(new { content = "saved" })));
 
+        // The expiry never fails a stored receipt. The result was saved without a continuation
+        // request, so the stranded-run sweep queues it exactly once to collect the receipt.
+        Assert.Equal(1, await harness.Deadlines.QueueExpiredAsync(now.AddMinutes(2)));
+        Assert.Equal(RunState.Queued, (await harness.Repository.GetAsync(runId))!.State);
         Assert.Equal(0, await harness.Deadlines.QueueExpiredAsync(now.AddMinutes(2)));
-        Assert.Equal(RunState.WaitingForClient, (await harness.Repository.GetAsync(runId))!.State);
-        Assert.Equal(0, await harness.Deadlines.QueueExpiredAsync(now.AddDays(7)));
         Assert.NotNull(await harness.Repository.GetClientToolResultAsync(proposal.ProposalId));
 
         Assert.Null(await harness.DriveAsync(runId));

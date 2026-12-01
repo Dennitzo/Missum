@@ -257,9 +257,9 @@ public sealed class CodingToolStepTests
             JsonSerializer.SerializeToElement(new { executable = "powershell.exe", arguments = PowerShellArguments }),
             ToolRiskClass.Process, "Prüfen", DateTimeOffset.UtcNow.AddMinutes(1));
         var input = MissumAiAssistantService.FormatToolInputDetail(proposal);
-        Assert.Contains("powershell.exe", input, StringComparison.Ordinal);
-        Assert.Contains("probe.ps1", input, StringComparison.Ordinal);
-        Assert.Contains("workingDirectory", input, StringComparison.Ordinal);
+        Assert.StartsWith("Befehl: powershell.exe -NoProfile -File probe.ps1", input, StringComparison.Ordinal);
+        Assert.Contains("Arbeitsordner: . (ausgewähltes Projekt)", input, StringComparison.Ordinal);
+        Assert.DoesNotContain("```json", input, StringComparison.Ordinal);
         var result = MissumAiAssistantService.FormatToolResultDetail(JsonSerializer.SerializeToElement(new
         {
             success = false, exitCode = 7, timedOut = false, elapsedMilliseconds = 123, truncated = true,
@@ -359,12 +359,16 @@ public sealed class CodingToolStepTests
             JsonSerializer.SerializeToElement(new { executable = "powershell.exe", arguments, workingDirectory = ".", timeoutSeconds = 120 }),
             ToolRiskClass.Process, "Prüfen", DateTimeOffset.UtcNow.AddMinutes(1));
         var detail = MissumAiAssistantService.FormatToolInputDetail(proposal);
-        Assert.Contains("timeoutSeconds", detail, StringComparison.Ordinal);
+        Assert.Contains("Zeitlimit: 120 s", detail, StringComparison.Ordinal);
+        Assert.Contains("Arbeitsordner: .", detail, StringComparison.Ordinal);
         Assert.InRange(detail.Length, 1_500_000, AssistantToolStep.MaximumDetailCharacters);
-        var json = detail[(detail.IndexOf('\n', detail.IndexOf("```json", StringComparison.Ordinal)) + 1)..detail.LastIndexOf("\n```", StringComparison.Ordinal)];
-        using var parsed = JsonDocument.Parse(json);
-        Assert.Equal(64, parsed.RootElement.GetProperty("arguments").GetArrayLength());
-        Assert.All(parsed.RootElement.GetProperty("arguments").EnumerateArray(), argument => Assert.Equal(new string('\u0001', 4_000), argument.GetString()));
+        Assert.DoesNotContain("```json", detail, StringComparison.Ordinal);
+        // Control characters stay visible as escapes in the readable command line; no argument is dropped.
+        var line = detail.Split('\n')[0];
+        Assert.StartsWith("Befehl: powershell.exe ", line, StringComparison.Ordinal);
+        var shown = line["Befehl: powershell.exe ".Length..].Split(' ');
+        Assert.Equal(64, shown.Length);
+        Assert.All(shown, argument => Assert.Equal(string.Concat(Enumerable.Repeat("\\u0001", 4_000)), argument));
     }
 
     [Fact]

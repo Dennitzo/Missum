@@ -94,7 +94,9 @@ public sealed class LongRunningScienceRepositoryTests
         Assert.True(await repository.SaveClientToolResultAsync(run.RunId, result));
         Assert.False(await repository.SaveClientToolResultAsync(run.RunId, result));
         Assert.True(await repository.TryQueueClientToolContinuationAsync(run.RunId, run.Proposal.ProposalId));
-        Assert.False(await repository.TryQueueClientToolContinuationAsync(run.RunId, run.Proposal.ProposalId));
+        // Replays requeue the still Queued run idempotently; the run state is unchanged.
+        Assert.True(await repository.TryQueueClientToolContinuationAsync(run.RunId, run.Proposal.ProposalId));
+        Assert.Equal(RunState.Queued, (await repository.GetAsync(run.RunId))!.State);
     }
 
     [Fact]

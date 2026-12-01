@@ -86,8 +86,12 @@ public sealed class ScienceSkillTests
         Assert.Contains("Formaler Beweis heißt Lean-Beweis", skill, StringComparison.Ordinal);
         Assert.Contains("KernelAccepted", skill, StringComparison.Ordinal);
         Assert.Contains("kind=lean und required=true", skill, StringComparison.Ordinal);
-        // Every source used is stored in inputs/ and listed in the publication's "Literatur und Daten" chapter.
-        Assert.Contains("im Ordner inputs/", skill, StringComparison.Ordinal);
+        // Sources are cited, not stored: [Key] in the chapter, the same key with the full reference under Fachliteratur.
+        Assert.Contains("nicht als Datei gespeichert", skill, StringComparison.Ordinal);
+        Assert.Contains("[Bohm1952a] D. Bohm, A Suggested Interpretation", skill, StringComparison.Ordinal);
+        Assert.Contains("### Fachliteratur", skill, StringComparison.Ordinal);
+        Assert.Contains("zeichengleich", skill, StringComparison.Ordinal);
+        Assert.DoesNotContain("inputs", skill, StringComparison.Ordinal);
         Assert.Contains("## Literatur und Daten", skill, StringComparison.Ordinal);
     }
 

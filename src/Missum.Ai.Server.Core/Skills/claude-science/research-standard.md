@@ -18,7 +18,6 @@ wiederverwenden. Plots mit Erklärung direkt beim zugehörigen Thema einarbeiten
 
 Projektstruktur, in allen Claude-Science-Projekten gleich (relative Pfade ab dem Projektordner):
 - Publikation.md, Changes.md und README.md liegen direkt im Projektordner.
-- inputs/: Belegquellen, Originaldokumente und Originaldaten mit Herkunft und Abrufdatum.
 - work/: alle Rechen-, Prüf- und Hilfsskripte samt Protokollen.
 - work/lean/: alle Lean-Dateien; math.formalProof legt seine Beweise ebenfalls dort ab.
 - artifacts/: erzeugte Ergebnisdaten wie CSV, JSON oder NPZ.

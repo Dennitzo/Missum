@@ -433,24 +433,39 @@ public sealed partial class RunRepository
         string proposalId,
         CancellationToken cancellationToken = default)
     {
+        // A resumed run stays Queued until it collects a result. A result saved in
+        // that window must still requeue it; otherwise a suspension that already
+        // found the result leaves the run Queued without any queue entry. A
+        // duplicate entry is harmless: a resume without new data re-suspends.
+        // Detached background results wake the run only at its completion barrier;
+        // an active run collects them before its next model turn.
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = """
             UPDATE runs
             SET state = $queued, updated_at = $updated, error_code = NULL
             WHERE run_id = $run
-              AND state IN ($running, $waiting)
-              AND EXISTS (
-                  SELECT 1
-                  FROM run_checkpoints checkpoint
-                  WHERE checkpoint.run_id = $run
-                    AND json_extract(checkpoint.checkpoint_json, '$.pendingProposalId') = $proposal
-              )
               AND EXISTS (
                   SELECT 1
                   FROM client_tool_results result
                   WHERE result.run_id = $run
                     AND result.proposal_id = $proposal
+              )
+              AND (
+                  state IN ($running, $waiting, $queued) AND EXISTS (
+                      SELECT 1
+                      FROM run_checkpoints checkpoint
+                      WHERE checkpoint.run_id = $run
+                        AND json_extract(checkpoint.checkpoint_json, '$.pendingProposalId') = $proposal
+                  )
+                  OR state IN ($waiting, $queued) AND EXISTS (
+                      SELECT 1
+                      FROM run_checkpoints checkpoint, json_each(checkpoint.checkpoint_json, '$.backgroundProcesses') process
+                      WHERE checkpoint.run_id = $run
+                        AND json_extract(checkpoint.checkpoint_json, '$.waitingForBackground') = 1
+                        AND json_extract(process.value, '$.proposalId') = $proposal
+                        AND COALESCE(json_extract(process.value, '$.delivered'), 0) = 0
+                  )
               );
             """;
         command.Parameters.AddWithValue("$queued", RunState.Queued.ToString());
@@ -459,7 +474,9 @@ public sealed partial class RunRepository
         command.Parameters.AddWithValue("$run", runId);
         command.Parameters.AddWithValue("$proposal", proposalId);
         command.Parameters.AddWithValue("$updated", MissumAiDatabase.FormatTimestamp(DateTimeOffset.UtcNow));
-        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+        var queued = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+        if (queued) _notifier.Notify(runId);
+        return queued;
     }
 
     public async Task SaveToolProposalAsync(ToolProposal proposal, CancellationToken cancellationToken = default)

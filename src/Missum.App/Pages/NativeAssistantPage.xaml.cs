@@ -256,6 +256,15 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
 
     private void ApplyEvent(string type, JsonElement data)
     {
+        // Background processes follow every tool-step event, before the active-session filter,
+        // and are rendered after the event has updated run and subagent state.
+        ObserveBackgroundProcessEvent(type, data);
+        try { ApplyEventCore(type, data); }
+        finally { RenderBackgroundProcesses(); }
+    }
+
+    private void ApplyEventCore(string type, JsonElement data)
+    {
         if (type == "tool.details") ObserveToolTabDetails(data);
         if (ApplyPagedHistoryEvent(type, data) || ApplySourcesEvent(type, data)) return;
         if (ApplySubagentEvent(type, data)) { RefreshOpenToolTabs(); return; }
@@ -840,7 +849,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     }
     private void OnAssistantPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
-        if (_activeResearchSessionId == _session || _activeSourcesSession == _session
+        if (_activeResearchSessionId == _session || _activeSourcesSession == _session || _activeProcessesSession == _session
             || _activeSubagentOverviewSession == _session || _activeWorkingPlanSession == _session || _activePlanModeTab is not null) return;
         // Only unhandled wheel input reaches this frame. Nested text/diff viewers
         // consume their own scrolling. The independent outputs sidebar never
@@ -1239,7 +1248,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         _hostSubscription.Dispose();
         _reasoningFlyout?.Hide(); _modelSelectionFlyout?.Hide();
         HideWorkingPlanView();
-        _disposed = true; _computerApprovals.Changed -= OnComputerApprovalsChanged; _draftTimer.Stop(); _renderTimer.Stop(); _microphone.TurnChanged -= OnTranscript; _lifetime.Cancel(); _lifetime.Dispose();
+        _disposed = true; _computerApprovals.Changed -= OnComputerApprovalsChanged; _draftTimer.Stop(); _renderTimer.Stop(); _processesClock?.Stop(); _microphone.TurnChanged -= OnTranscript; _lifetime.Cancel(); _lifetime.Dispose();
     }
 }
 

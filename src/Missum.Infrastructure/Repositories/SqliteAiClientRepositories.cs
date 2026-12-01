@@ -797,7 +797,9 @@ public sealed class SqliteClientToolExecutionRepository(SqliteDatabase database)
     {
         ValidateIdentifier(proposalId, nameof(proposalId));
         var execution = await GetAsync(proposalId, cancellationToken).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(resultJson) || (resultJson.Length > MaximumResultJsonLength && execution?.ToolName != "coding.read"))
+        // Complete file reads and complete process outputs (commands and other background processes) are never cut.
+        if (string.IsNullOrWhiteSpace(resultJson) || (resultJson.Length > MaximumResultJsonLength && execution?.ToolName != "coding.read"
+            && !Missum.Core.Coding.BackgroundProcessTools.IsDetachable(execution?.ToolName)))
         {
             throw new InvalidDataException("Das lokale Client-Toolergebnis ist leer oder zu groß.");
         }

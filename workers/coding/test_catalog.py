@@ -108,6 +108,46 @@ class CatalogTests(unittest.TestCase):
             with patch.object(catalog.time, "monotonic", return_value=5):
                 self.assertEqual(285, catalog.model_load_deadline({"path": value}))
 
+    def test_slow_local_load_continues_while_weights_are_read(self):
+        # A 210 GB model from an HDD: far beyond the former 280 s, but every poll reads more weights.
+        now = [0.0]
+        faults = [0]
+        watch = catalog.ModelLoadWatch({"path": r"E:\Huggingface\hub\model.gguf"}, progress=lambda: (faults[0], 0),
+                                       clock=lambda: now[0])
+        for _ in range(60):  # 60 minutes
+            now[0] += 60
+            faults[0] += 200_000
+            self.assertFalse(watch.exceeded())
+
+    def test_local_load_without_progress_fails_after_the_stall_period(self):
+        now = [0.0]
+        watch = catalog.ModelLoadWatch({"path": r"E:\Huggingface\hub\model.gguf"}, progress=lambda: (10, 4096),
+                                       stall_seconds=600, clock=lambda: now[0])
+        now[0] = 599
+        self.assertFalse(watch.exceeded())
+        now[0] = 600
+        self.assertTrue(watch.exceeded())
+
+    def test_small_background_noise_is_no_load_progress(self):
+        now = [0.0]
+        sample = [(0, 0)]
+        watch = catalog.ModelLoadWatch({"path": r"C:\models\model.gguf"}, progress=lambda: sample[0],
+                                       stall_seconds=600, clock=lambda: now[0])
+        for step in range(1, 11):
+            now[0] = step * 60.0
+            sample[0] = (step * 10, step * 1024)  # router polling, not weight reading
+        self.assertTrue(watch.exceeded())
+
+    def test_without_job_accounting_the_former_local_ceiling_applies(self):
+        with patch.object(catalog.time, "monotonic", return_value=5):
+            watch = catalog.ModelLoadWatch({"path": r"C:\models\model.gguf"})
+        with patch.object(catalog.time, "monotonic", return_value=284):
+            self.assertFalse(watch.exceeded())
+        with patch.object(catalog.time, "monotonic", return_value=285):
+            self.assertTrue(watch.exceeded())
+        network = catalog.ModelLoadWatch({"path": r"\\nas\share\model.gguf"}, progress=lambda: (0, 0))
+        self.assertFalse(network.exceeded())
+
     def test_network_storage_tag_is_advertised_for_main_and_subagent_presets(self):
         gguf(self.root / "model.gguf")
         target = self.root / "models.ini"

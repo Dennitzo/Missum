@@ -26,19 +26,10 @@ internal static partial class NativeToolResultFormatter
                 yield break;
             }
         }
-        if (tool == "math.formalProof")
+        if (Missum.Core.Coding.BackgroundProcessTools.IsDetachable(tool))
         {
-            var lean = Property(output, "lean");
-            if (lean.ValueKind != JsonValueKind.Object) lean = output;
-            var accepted = !failed && First(Text(output, "formalVerification"), Text(lean, "formalVerification")) == "KernelAccepted";
-            var state = accepted ? "Erfolgreich" : failed || status == "completed" ? "Fehlgeschlagen / nicht bestätigt" : "Prüfung läuft";
-            var source = First(Text(input, "source"), Text(lean, "sourceText"));
-            yield return new("Lean-Beweis · " + state, source.Length > 0 ? source : "Beweisquelltext ist in diesem Beleg nicht enthalten.", "lean",
-                First(path, Text(lean, "source")));
-            if (!accepted)
-                foreach (var block in Essentials(lean, errorsOnly: true)) yield return block;
-            if (!accepted && lean.Equals(output) == false)
-                foreach (var block in Essentials(output, errorsOnly: true, descend: false)) yield return block;
+            // Commands and other local processes: command, facts, readable output. Never the step's JSON detail.
+            foreach (var block in ProcessReceipt(tool, input, output, status, failed, path)) yield return block;
             yield break;
         }
         if (failed && tool is "coding.read" or "coding.write" or "coding.edit" or "coding.undo" or "coding.gitDiff" or "research.update" or "coding.list" or "files.list" or "research.code.write")
@@ -113,12 +104,6 @@ internal static partial class NativeToolResultFormatter
         }
         else
         {
-            if (tool == "coding.command")
-            {
-                var command = First(Text(input, "command"), (Text(input, "executable") + " "
-                    + string.Join(" ", Array(input, "arguments").Select(Scalar))).Trim());
-                if (command.Length > 0) yield return new("Befehl", command, "shell");
-            }
             using var blocks = Essentials(output).GetEnumerator();
             if (blocks.MoveNext()) { do { yield return blocks.Current; } while (blocks.MoveNext()); }
             else

@@ -72,8 +72,9 @@ public sealed record AssistantToolStep(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ToolStepDisplayHeader? DisplayHeader = null)
 {
     // Display/storage limit only. Tool collection and model-context budgets are independent.
-    public const int MaximumDetailCharacters = 2_097_152;
-    public const int MaximumStructuredJsonCharacters = 2_097_152;
+    // Complete command and process outputs (64 MiB) must fit, so the persisted receipt is never cut.
+    public const int MaximumDetailCharacters = 64 * 1024 * 1024;
+    public const int MaximumStructuredJsonCharacters = 64 * 1024 * 1024;
     public const int MaximumExplanationCharacters = 2_000;
 
     public static AssistantToolStep Merge(AssistantToolStep? previous, AssistantToolStep incoming)

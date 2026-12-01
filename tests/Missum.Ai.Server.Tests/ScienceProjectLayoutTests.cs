@@ -29,8 +29,10 @@ public sealed class ScienceProjectLayoutTests
     {
         var exception = Assert.Throws<ArgumentException>(() => ScienceProjectLayout.Validate("coding.write", Arguments(path)));
         Assert.Contains(folder, exception.Message, StringComparison.Ordinal);
-        foreach (var expected in new[] { "inputs/", "work/", "work/lean/", "artifacts/", "figures/" })
+        foreach (var expected in new[] { "work/", "work/lean/", "artifacts/", "figures/" })
             Assert.Contains(expected, exception.Message, StringComparison.Ordinal);
+        // inputs/ is no longer named as a destination (literature is cited, not stored).
+        Assert.DoesNotContain("inputs/", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -46,8 +48,10 @@ public sealed class ScienceProjectLayoutTests
     {
         var standard = ScienceSkill.Instructions;
         Assert.Contains("research-standard-v4", standard, StringComparison.Ordinal);
-        foreach (var folder in ScienceProjectLayout.Folders)
+        foreach (var folder in ScienceProjectLayout.Folders.Where(static folder => folder != "inputs"))
             Assert.Contains(folder + "/", standard, StringComparison.Ordinal);
+        // inputs/ stays writable for older projects, but no instruction points there.
+        Assert.DoesNotContain("inputs", standard, StringComparison.Ordinal);
         Assert.Contains("work/lean/", standard, StringComparison.Ordinal);
         Assert.Contains("Keine weiteren Ordner anlegen", standard, StringComparison.Ordinal);
     }

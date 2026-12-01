@@ -36,7 +36,6 @@ public sealed partial class ModelRuntimeClient : IDisposable
             "Model inference attempt {Attempt}/3 ended ({FailureKind}); fragments={GeneratedFragments}, tool={ToolName}, argumentCharacters={ArgumentCharacters}, argumentJsonComplete={ArgumentJsonComplete}.");
     private static readonly TimeSpan StatusCacheDuration = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ModelLoadTimeout = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan ManagedPairLoadTimeout = TimeSpan.FromMinutes(10);
     private readonly HttpClient _httpClient;
     private readonly MissumAiServerOptions _options;
     private readonly ILogger<ModelRuntimeClient> _logger;
@@ -258,7 +257,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
         {
             if (loadTimeout == Timeout.InfiniteTimeSpan)
-                throw new InvalidOperationException($"Das Laden des Netzwerkmodells '{modelId}' wurde durch die Verbindung zur nativen Runtime unterbrochen.", exception);
+                throw new InvalidOperationException($"Das Laden des Modells '{modelId}' wurde durch die Verbindung zur nativen Runtime unterbrochen.", exception);
             throw new TimeoutException($"Das Modell '{modelId}' wurde nicht innerhalb von {loadTimeout.TotalMinutes:0} Minuten geladen.", exception);
         }
         finally { EndModelTransition(); _modelGate.Release(); }
@@ -270,8 +269,11 @@ public sealed partial class ModelRuntimeClient : IDisposable
             return Timeout.InfiniteTimeSpan;
         var restoresManagedPair = selected.IsSubagent
             && owningModel is { ManagedGpuPlacement: true, State: not ("loaded" or "sleeping") };
+        // Managed loads run through the native supervisor, which gives up only when the load stops reading
+        // weights (no progress for 10 minutes). A slow drive (e.g. hundreds of GB from an HDD) therefore gets
+        // all the time it needs; the gateway keeps no own wall-clock limit that would cut it off earlier.
         return selected.ManagedGpuPlacement && !selected.IsSubagent || restoresManagedPair
-            ? ManagedPairLoadTimeout : ModelLoadTimeout;
+            ? Timeout.InfiniteTimeSpan : ModelLoadTimeout;
     }
 
     public async Task<bool> UnloadModelAsync(string modelId, CancellationToken cancellationToken = default)

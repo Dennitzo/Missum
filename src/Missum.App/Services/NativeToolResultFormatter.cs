@@ -99,7 +99,7 @@ internal static partial class NativeToolResultFormatter
         JsonValueKind.String => value.GetString() ?? "", _ => value.ToString(),
     };
     private static readonly JsonSerializerOptions PrettyJson = new() { WriteIndented = true };
-    private static string Label(string key) => key switch
+    internal static string Label(string key) => key switch
     {
         "path" or "file" => "Datei", "content" or "text" or "contentMarkdown" => "Inhalt", "code" => "Code", "oldText" => "Vorher", "newText" => "Nachher",
         "stdout" => "Ausgabe", "stderr" => "Fehlerausgabe", "diagnostics" => "Prüfmeldungen", "diff" or "stagedDiff" => "Änderungen", "exitCode" => "Exitcode",
@@ -114,6 +114,13 @@ internal static partial class NativeToolResultFormatter
         "quantitativeValidation" => "Quantitative Prüfung", "review" => "Fachliche Prüfung", "nextCheck" => "Nächste Prüfung", "expected" => "Erwartet", "actual" => "Gemessen",
         "requirements" => "Anforderungen", "hypotheses" => "Hypothesen", "claims" => "Aussagen", "sections" => "Abschnitte", "changes" => "Ergänzungen", "data" => "Daten",
         "calculationAssessment" => "Berechnungsprüfung", "sourceAssessment" => "Quellenprüfung", "contradictionAssessment" => "Widerspruchsprüfung", "scope" => "Gültigkeitsbereich",
+        "executableResolution" => "Programmauflösung", "evidence" => "Beleg", "evidenceId" => "Belegkennung", "storedBytes" => "Gespeicherte Bytes",
+        "processId" => "Prozess-ID", "cpuMilliseconds" => "CPU-Zeit in Millisekunden", "workingSetBytes" => "Arbeitsspeicher in Bytes",
+        "outputCharacters" => "Ausgabezeichen", "errorCode" => "Fehlercode", "reason" => "Grund", "cancelled" => "Abgebrochen",
+        "processExitVerified" => "Prozessende bestätigt", "partialOutput" => "Teilausgabe", "outputComplete" => "Ausgabe vollständig",
+        "supervisionStopped" => "Von der Prozessüberwachung gestoppt", "command" => "Befehl", "tool" => "Werkzeug",
+        "timeoutSeconds" => "Zeitlimit in Sekunden", "toolchain" => "Werkzeugkette", "generatedSource" => "Erzeugte Quelle",
+        "verificationStatus" => "Prüfstatus", "formalVerification" => "Formale Prüfung", "repetitions" => "Wiederholungen",
         _ => Regex.Replace(key, "([a-zäöüß])([A-ZÄÖÜ])", "$1 $2", RegexOptions.CultureInvariant).Replace('_', ' '),
     };
 }

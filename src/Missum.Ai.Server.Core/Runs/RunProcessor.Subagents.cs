@@ -358,10 +358,9 @@ public sealed partial class RunProcessor
                     continue;
                 }
                 var checkpoint = await _repository.GetCheckpointAsync(runId, cancellation.Token).ConfigureAwait(false);
-                if (checkpoint?.PendingProposalId is { } pending
-                    && await _repository.GetClientToolResultAsync(pending, cancellation.Token).ConfigureAwait(false) is null)
+                if (await GetSubagentResumeDelayAsync(runId, checkpoint, DateTimeOffset.UtcNow, cancellation.Token).ConfigureAwait(false) is { } delay)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(100), cancellation.Token).ConfigureAwait(false);
+                    await Task.Delay(delay, cancellation.Token).ConfigureAwait(false);
                     continue;
                 }
                 await _repository.UpdateStateAsync(runId, RunState.Running, checkpoint?.SelectedModelId,
@@ -400,6 +399,25 @@ public sealed partial class RunProcessor
                         final.State, request.SessionId, final.ErrorCode, relation.Specialization,
                         relation.OriginToolStepId, relation.GpuIndex)).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Null when the suspended child has new work; otherwise how long its runner sleeps before polling again.</summary>
+    internal async Task<TimeSpan?> GetSubagentResumeDelayAsync(string runId, AgentRunCheckpoint? checkpoint, DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        // A pending process is collected when it returns or, after its grace
+        // period, detached so the child keeps working in parallel.
+        if (checkpoint?.PendingProposalId is { } pending
+            && await _repository.GetClientToolResultAsync(pending, cancellationToken).ConfigureAwait(false) is null
+            && !(checkpoint.PendingDetachAt is { } detachAt && detachAt <= now))
+            return TimeSpan.FromMilliseconds(100);
+        // At its completion barrier the child sleeps until a background process ends
+        // or new input arrives; it never spins through empty model-free resumes.
+        if (checkpoint is { WaitingForBackground: true, PendingProposalId: null }
+            && !await _repository.HasDeliverableBackgroundResultAsync(runId, cancellationToken).ConfigureAwait(false)
+            && !await _repository.HasPendingSteeringAsync(runId, cancellationToken).ConfigureAwait(false))
+            return TimeSpan.FromMilliseconds(250);
+        return null;
     }
 
     private async Task RelaySubagentEventsAsync(string childRunId, SubagentRunContext relation, CancellationToken cancellationToken)

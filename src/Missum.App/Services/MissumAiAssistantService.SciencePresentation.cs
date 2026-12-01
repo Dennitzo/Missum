@@ -5,7 +5,7 @@ namespace Missum.App.Services;
 public sealed partial class MissumAiAssistantService
 {
     private static string BuildSciencePlanningPrompt(string prompt) =>
-        prompt + "\n\nWissenschaftlicher Projektkontext für die Planung: Prüfe den vorhandenen Stand in Publikation.md und in inputs/, sofern diese Pfade existieren. "
+        prompt + "\n\nWissenschaftlicher Projektkontext für die Planung: Prüfe den vorhandenen Stand in Publikation.md, einschließlich der zitierten Fachliteratur. "
         + "Trenne Forschungsziel, Annahmen, Herleitung, Belege und Prüfkriterien. Für fachliche Forschungsfragen plane eine Untersuchung oder Prüfung ein. "
         + "Entscheidungen zum Auftrag, die der Nutzer treffen muss, frage zuerst im strukturierten questions-Block ab. "
         + "Plane pro Umsetzungsphase die fachlichen Prüfungen und den vollständigen PDF-Bau mit dem Werkzeug science.buildPublication ein. "
@@ -32,7 +32,10 @@ public sealed partial class MissumAiAssistantService
             + "Gliedere Hauptthemen mit ##, Unterthemen mit ### und weitere Ebenen entsprechend; Missum nummeriert Überschriften und Inhaltsverzeichnis gemeinsam als 1, 1.1, 1.2, 2 usw. "
             + "Der Dokumenttitel mit # bleibt unnummeriert. Missum erzeugt das einzige Inhaltsverzeichnis automatisch; lege in Publikation.md weder ein manuelles Inhaltsverzeichnis noch einen zusätzlichen Navigationsabschnitt wie „Aufbau dieser Arbeit“, „Gliederung der Arbeit“ oder eine Kapitelübersicht an. Verwende keine eigenen Kapitelnummern. "
             + "Führe verwendete Literatur und Datengrundlagen am Ende unter ## Literatur und Daten, gegliedert in ### Fachliteratur und ### Forschungsdaten. "
-            + "Erhalte eindeutige Zitierschlüssel und verlinke die tatsächlich verwendeten Quellen, Datensätze oder Projektdateien mit knappen bibliografischen Angaben; erfinde keine Einträge. "
+            + "Zitiere jede verwendete Quelle im jeweiligen Kapitel mit ihrem Zitierschlüssel in eckigen Klammern, z. B. [Bohm1952a], "
+            + "und führe denselben Schlüssel unter ### Fachliteratur genau einmal mit vollständigem wissenschaftlichem Beleg, z. B. "
+            + "[Bohm1952a] D. Bohm, A Suggested Interpretation of the Quantum Theory in Terms of \"Hidden\" Variables. I, Phys. Rev. 85, 166–179 (1952). DOI 10.1103/PhysRev.85.166. "
+            + "Schlüssel im Text und in Fachliteratur sind zeichengleich; nur tatsächlich gelesene Quellen mit echten Angaben, erfinde keine Einträge. "
             + "Abschnitte können mit den normalen Projektwerkzeugen ergänzt, geändert oder gelöscht werden. "
             + "Plots können beim jeweiligen Thema als Markdown-Abbildung mit relativen Dateipfaden und Erläuterung eingebettet werden. "
             + "Veraltete Projektplots und Skripte dürfen passend zum Auftrag mit den normalen Projektwerkzeugen bearbeitet oder entfernt werden. "
@@ -41,7 +44,7 @@ public sealed partial class MissumAiAssistantService
             + "Verwende mathematischen Fließtext mit LaTeX statt Lean-Syntax, Taktiken oder bloß umformatiertem Quellcode. "
             + "Verweise knapp auf die separate Lean-Datei und das tatsächliche Prüfergebnis; bleibe exakt bei der geprüften Aussage und ihren Voraussetzungen. "
             + "Der aktive Science-Skill steuert Etappen und die zur Aussage passenden Prüfmethoden. "
-            + "Belegquellen und verfügbare Originaldokumente im vorhandenen Projektordner inputs/ speichern und wiederverwenden; keinen zusätzlichen Quellen-Ordner anlegen. Herkunft sowie verwendete Stellen festhalten. "
+            + "Quellen werden nicht als Dateien im Projekt gespeichert, sondern ausschließlich so zitiert. "
             + "Forschungsziel, Herleitung, tatsächliche Prüfung und offene Grenzen klar trennen; eine erfolgreiche Ausführung beweist keine fachliche Richtigkeit."
             + localPdfTool;
     }

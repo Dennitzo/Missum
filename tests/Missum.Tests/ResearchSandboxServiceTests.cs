@@ -56,7 +56,8 @@ public sealed class ResearchSandboxServiceTests : IDisposable
     public async Task CreatesSeparateProjectDirectoriesAndRejectsTraversal()
     {
         var layout = await _service.EnsureProjectAsync("research-project-1");
-        Assert.True(Directory.Exists(layout.InputsPath));
+        // No inputs/ folder is created any more: Claude Science cites literature instead of storing it.
+        Assert.False(Directory.Exists(layout.InputsPath));
         Assert.True(Directory.Exists(layout.WorkPath));
         Assert.True(Directory.Exists(layout.ArtifactsPath));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => _service.WriteTextAsync("research-project-1", "..\\outside.py", "print(1)"));
