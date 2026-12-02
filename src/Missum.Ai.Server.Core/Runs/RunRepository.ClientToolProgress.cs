@@ -95,6 +95,7 @@ public sealed partial class RunRepository
         // dispatch is affected; detached background processes keep running.
         await ApplyPendingHumanSteeringStopAsync(connection, transaction, runId, progress.ProposalId,
             cancellationToken).ConfigureAwait(false);
+        await ApplyRuntimeLimitStopAsync(connection, transaction, runId, progress, cancellationToken).ConfigureAwait(false);
         var response = await ReadCommandStopAsync(connection, transaction, runId, progress.ProposalId, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         _notifier.Notify(runId);
@@ -267,6 +268,42 @@ public sealed partial class RunRepository
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
             ? new(reader.GetInt64(0) != 0, reader.IsDBNull(1) ? null : reader.GetString(1)) : new(false);
+    }
+
+    /// <summary>
+    /// Safety net for <see cref="ClientProcessLimits"/>: a process whose own executor did not end it
+    /// (older clients, tools without an internal deadline) is stopped through the normal stop receipt
+    /// once its reported runtime exceeds its limit plus a short grace period.
+    /// </summary>
+    private static async Task<bool> ApplyRuntimeLimitStopAsync(SqliteConnection connection, SqliteTransaction transaction,
+        string runId, ClientToolProgress progress, CancellationToken cancellationToken)
+    {
+        long requested;
+        await using (var read = connection.CreateCommand())
+        {
+            read.Transaction = transaction;
+            read.CommandText = "SELECT json_extract(proposal_json,'$.arguments.timeoutSeconds') FROM client_tool_proposals WHERE run_id=$run AND proposal_id=$proposal;";
+            read.Parameters.AddWithValue("$run", runId);
+            read.Parameters.AddWithValue("$proposal", progress.ProposalId);
+            requested = await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) switch
+            {
+                long value => value,
+                double value when double.IsFinite(value) => (long)Math.Min(value, long.MaxValue),
+                _ => 0,
+            };
+        }
+        var limit = BackgroundProcessPolicy.RuntimeLimit(requested);
+        if (progress.ElapsedMilliseconds <= (limit + BackgroundProcessPolicy.RuntimeLimitGrace).TotalMilliseconds) return false;
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE client_tool_progress SET stop_requested=1, stop_reason=$reason
+            WHERE run_id=$run AND proposal_id=$proposal AND stop_requested=0;
+            """;
+        command.Parameters.AddWithValue("$run", runId);
+        command.Parameters.AddWithValue("$proposal", progress.ProposalId);
+        command.Parameters.AddWithValue("$reason", BackgroundProcessPolicy.RuntimeLimitReason(limit));
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 
     private static async Task<bool> ApplyPendingHumanSteeringStopAsync(SqliteConnection connection,

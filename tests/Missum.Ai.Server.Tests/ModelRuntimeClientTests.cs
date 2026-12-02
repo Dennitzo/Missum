@@ -1274,7 +1274,6 @@ public sealed class ModelRuntimeClientTests
     [Theory]
     [InlineData("{\"error\":{\"code\":400,\"type\":\"invalid_request_error\",\"message\":\"Unsupported response schema\"}}", "Unsupported response schema")]
     [InlineData("{\"error\":{\"code\":500,\"type\":\"server_error\",\"message\":\"Failed to parse model output\"}}", "Failed to parse model output")]
-    [InlineData("{\"error\":{\"code\":500,\"type\":\"server_error\",\"message\":\"The model produced output that does not match the expected peg-native format\"}}", "expected peg-native format")]
     [InlineData("{\"error\":\"The chat parser rejected the response\"}", "The chat parser rejected the response")]
     [InlineData("{\"error\":{\"message\":\"Unsupported native response format\"}}", "Unsupported native response format")]
     public async Task ExplicitStreamingProviderRejectionPreservesItsDiagnosticWithoutTransportRetry(string frame, string diagnostic)
@@ -1294,6 +1293,41 @@ public sealed class ModelRuntimeClientTests
         Assert.Equal(1, handler.ChatAttempts);
         Assert.DoesNotContain(progress, item => item.State == "generationRetry");
         Assert.False(ModelRuntimeClient.IsRecoverableProviderTransportFailure(error.InnerException!));
+    }
+
+    private const string PegNativeMismatch =
+        "{\"error\":{\"code\":500,\"type\":\"server_error\",\"message\":\"The model produced output that does not match the expected peg-native format\"}}";
+
+    [Fact]
+    public async Task MalformedSampledOutputIsGeneratedAgainWithAFormatHint()
+    {
+        // De-Broglie-Bohm: one malformed sampled tool call failed the whole Science run after a single attempt.
+        var handler = new NativeRuntimeHandler(streamingError: PegNativeMismatch, streamingErrorCount: 1);
+        using var client = CreateClient(new HttpClient(handler));
+        var progress = new List<ModelRuntimeProgress>();
+
+        var result = await client.CompleteChatAsync("gpt-oss-120b", [new("user", "Prüfe die Herleitung.")], [],
+            nativeProgress: (value, _) => { progress.Add(value); return ValueTask.CompletedTask; });
+
+        Assert.NotNull(result);
+        Assert.Equal(2, handler.ChatAttempts);
+        Assert.Contains(progress, item => item.State == "generationRetry" && item.FailureKind == "model_output_format");
+        Assert.DoesNotContain("nicht dem erwarteten Format", handler.ChatBodies[0], StringComparison.Ordinal);
+        Assert.Contains("nicht dem erwarteten Format", handler.ChatBodies[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RepeatedlyMalformedOutputStopsAfterThreeAttemptsWithTheNativeDiagnostic()
+    {
+        var handler = new NativeRuntimeHandler(streamingError: PegNativeMismatch);
+        using var client = CreateClient(new HttpClient(handler));
+
+        var error = await Assert.ThrowsAsync<ModelProviderRequestException>(() => client.CompleteChatAsync(
+            "gpt-oss-120b", [new("user", "Prüfe die Herleitung.")], []));
+
+        Assert.Equal(3, handler.ChatAttempts);
+        Assert.Contains("expected peg-native format", error.Message, StringComparison.Ordinal);
+        Assert.Contains("nach 3 Versuchen", error.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -1448,7 +1482,8 @@ public sealed class ModelRuntimeClientTests
         bool jsonReasoning = false,
         bool malformedStreamingTool = false,
         bool streamingTokenProgress = false,
-        string? streamingError = null) : HttpMessageHandler
+        string? streamingError = null,
+        int streamingErrorCount = int.MaxValue) : HttpMessageHandler
     {
         internal const string ReasoningText = "## Plan\n\n1. Datei prüfen.\n2. `änderung` anwenden.\n\nAbschließend testen.";
         private string? _loadedKey = NativeGeneralId;
@@ -1561,7 +1596,7 @@ public sealed class ModelRuntimeClientTests
                 }
                 OnChatRequest?.Invoke(body);
                 ChatBodies.Add(body);
-                if (streamingError is not null)
+                if (streamingError is not null && ChatBodies.Count <= streamingErrorCount)
                     return new(HttpStatusCode.OK) { Content = new StringContent(
                         "data: " + streamingError + "\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream") };
                 if (streamingTokenProgress)

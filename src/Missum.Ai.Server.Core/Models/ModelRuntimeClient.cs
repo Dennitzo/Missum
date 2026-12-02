@@ -963,6 +963,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
     {
         Exception? last = null;
         string? protocolRepairTool = null;
+        var outputFormatRepair = false;
         double tokenCountingMilliseconds = 0;
         const int maximumAttempts = 3;
         for (var attempt = 1; attempt <= maximumAttempts; attempt++)
@@ -970,9 +971,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
             var requestPhase = "token_counting";
             try
             {
-                var unbudgetedBody = protocolRepairTool is null
-                    ? body
-                    : CreateToolProtocolRepairBody(body, protocolRepairTool);
+                var unbudgetedBody = protocolRepairTool is not null ? CreateToolProtocolRepairBody(body, protocolRepairTool)
+                    : outputFormatRepair ? CreateOutputFormatRepairBody(body) : body;
                 var countingClock = Stopwatch.StartNew();
                 Dictionary<string, object?> requestBody;
                 int inputTokens;
@@ -1062,6 +1062,19 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 LogInferenceRetry(_logger, exception);
                 await Task.Delay(TimeSpan.FromMilliseconds(350 * attempt), cancellationToken).ConfigureAwait(false);
             }
+            catch (StreamingProviderException exception) when (exception.ModelOutputMismatch && attempt < maximumAttempts
+                && !cancellationToken.IsCancellationRequested)
+            {
+                // A malformed sampled output is not a broken request: generate again, with a short format hint.
+                last = exception;
+                outputFormatRepair = true;
+                LogStreamingAttempt(_logger, attempt, "model_output_format", 0, "<none>", 0, false, exception);
+                if (nativeProgress is not null)
+                    await nativeProgress(new ModelRuntimeProgress("generationRetry", Attempt: attempt, FailureKind: "model_output_format"),
+                        cancellationToken).ConfigureAwait(false);
+                LogInferenceRetry(_logger, exception);
+                await Task.Delay(TimeSpan.FromMilliseconds(350 * attempt), cancellationToken).ConfigureAwait(false);
+            }
             catch (StreamingProviderException exception)
             {
                 // An explicit provider rejection is not a missing finish frame.
@@ -1071,6 +1084,23 @@ public sealed partial class ModelRuntimeClient : IDisposable
             }
         }
         throw new ModelGenerationTerminatedException("transport_retry_exhausted", last);
+    }
+
+    /// <summary>Retry body after a malformed sampled output: the same request plus one short format reminder.</summary>
+    internal static IReadOnlyDictionary<string, object?> CreateOutputFormatRepairBody(IReadOnlyDictionary<string, object?> body)
+    {
+        var repaired = body.ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
+        if (!repaired.TryGetValue("messages", out var value) || value is not System.Collections.IEnumerable source) return repaired;
+        var messages = source.Cast<object?>().Where(static item => item is not null).Cast<object>().ToList();
+        messages.Add(new
+        {
+            role = "system",
+            content = "Die vorherige Ausgabe entsprach nicht dem erwarteten Format und wurde verworfen. Antworte erneut: "
+                + "entweder mit normalem Antworttext oder mit vollständigen Werkzeugaufrufen genau im vorgegebenen Werkzeugformat, "
+                + "ohne zusätzlichen Text innerhalb oder zwischen den Werkzeugaufrufen.",
+        });
+        repaired["messages"] = messages.ToArray();
+        return repaired;
     }
 
     internal static IReadOnlyDictionary<string, object?> CreateToolProtocolRepairBody(
@@ -1328,8 +1358,19 @@ public sealed partial class ModelRuntimeClient : IDisposable
         }
     }
 
-    private sealed class StreamingProviderException(string message, System.Net.HttpStatusCode statusCode)
-        : HttpRequestException(message, inner: null, statusCode);
+    private sealed class StreamingProviderException(string message, System.Net.HttpStatusCode statusCode, bool modelOutputMismatch = false)
+        : HttpRequestException(message, inner: null, statusCode)
+    {
+        /// <summary>
+        /// The sampled model output (usually a tool call) did not fit the chat template's parser format. Unlike a
+        /// rejected request this depends on sampling, so a new attempt can produce valid output.
+        /// </summary>
+        internal bool ModelOutputMismatch { get; } = modelOutputMismatch;
+    }
+
+    internal static bool IsModelOutputFormatMismatch(string? message) => message is not null
+        && (message.Contains("does not match the expected peg-native format", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("unparsed peg-native output", StringComparison.OrdinalIgnoreCase));
 
     private static StreamingProviderException CreateStreamingProviderError(JsonElement error)
     {
@@ -1368,7 +1409,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
         var detail = (type is { Length: > 0 } ? type + ": " : "") + message;
         detail = detail[..Math.Min(detail.Length, 2000)];
         detail = string.Concat(detail.Select(static character => char.IsControl(character) ? ' ' : character));
-        return new("Windows llama.cpp meldete einen Fehler im Antwortstream: " + detail, code);
+        return new("Windows llama.cpp meldete einen Fehler im Antwortstream: " + detail, code, IsModelOutputFormatMismatch(message));
     }
 
     private static string? ReadReasoningDelta(JsonElement message)

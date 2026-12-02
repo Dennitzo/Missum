@@ -1121,6 +1121,20 @@ public sealed class LocalCodingToolExecutorTests : IAsyncLifetime
         Assert.InRange(result.GetProperty("elapsedMilliseconds").GetInt32(), 500, 10_000);
     }
 
+    [Theory]
+    [InlineData(null, 3_600)]
+    [InlineData(0, 3_600)]
+    [InlineData(45, 45)]
+    [InlineData(int.MaxValue, 7_200)]
+    public async Task CommandsAlwaysRunWithABoundedTimeLimit(int? requested, int expected)
+    {
+        var arguments = new Dictionary<string, object> { ["executable"] = "cmd.exe", ["arguments"] = new[] { "/d", "/c", "exit 0" } };
+        if (requested.HasValue) arguments["timeoutSeconds"] = requested.Value;
+        var result = await Execute("coding.command", arguments);
+        Assert.True(result.GetProperty("success").GetBoolean());
+        Assert.Equal(expected, result.GetProperty("timeoutSeconds").GetInt32());
+    }
+
     [Fact]
     public async Task CancellationStopsChildProcess()
     {

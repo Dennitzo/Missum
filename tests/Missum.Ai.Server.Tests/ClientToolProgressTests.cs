@@ -55,6 +55,41 @@ public sealed class ClientToolProgressTests
     }
 
     [Theory]
+    [InlineData(null, 3_600)]
+    [InlineData(0, 3_600)]
+    [InlineData(600, 600)]
+    [InlineData(100_000, 7_200)]
+    public async Task ProcessesBeyondTheirRuntimeLimitAreStoppedWithAReason(int? timeoutSeconds, int limitSeconds)
+    {
+        using var environment = new TestServerContext();
+        var repository = new RunRepository(environment.Database, new RunEventNotifier());
+        var run = (await repository.CreateAsync(Request(), null)).Snapshot.RunId;
+        var arguments = timeoutSeconds is { } seconds
+            ? $$"""{"executable":"python","arguments":["check.py"],"timeoutSeconds":{{seconds}}}"""
+            : """{"executable":"python","arguments":["check.py"]}""";
+        var proposal = Proposal(run) with { Arguments = J(arguments) };
+        await repository.SaveToolProposalAsync(proposal);
+        var graceEnd = (limitSeconds + 60) * 1000L;
+
+        var inLimit = new ClientToolProgress(proposal.ProposalId, 1, graceEnd, "", "", false);
+        Assert.False((await repository.SaveClientToolProgressAsync(run, inLimit)).StopRequested);
+        var response = await repository.SaveClientToolProgressAsync(run, inLimit with { Revision = 2, ElapsedMilliseconds = graceEnd + 1 });
+
+        Assert.True(response.StopRequested);
+        Assert.Contains($"länger als {limitSeconds / 60} Minuten", response.Reason, StringComparison.Ordinal);
+        Assert.Equal(RunState.Queued, (await repository.GetAsync(run))!.State);
+    }
+
+    [Theory]
+    [InlineData(0L, 3_600)]
+    [InlineData(-5L, 3_600)]
+    [InlineData(30L, 30)]
+    [InlineData(7_200L, 7_200)]
+    [InlineData(long.MaxValue, 7_200)]
+    public void EffectiveProcessLimitUsesTheDefaultAndNeverExceedsTwoHours(long requested, int expected) =>
+        Assert.Equal(expected, ClientProcessLimits.EffectiveSeconds(requested));
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task HumanSteeringStopsOnlyThePendingCommandBeforeApplyingTheNewPrompt(bool progressBeforeSteering)

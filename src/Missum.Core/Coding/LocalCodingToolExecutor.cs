@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Encodings.Web;
+using Missum.Ai.Contracts;
 
 namespace Missum.Core.Coding;
 
@@ -333,11 +334,13 @@ public sealed class LocalCodingToolExecutor
         var directory = ResolveCommandWorkingDirectory(OptionalString(args, "workingDirectory") ?? ".");
         if (!Directory.Exists(directory)) throw new DirectoryNotFoundException($"Der Arbeitsordner existiert nicht: {directory}");
         var resolvedExecutable = ResolveExecutable(executable, directory);
-        var seconds = Integer(args, "timeoutSeconds", 0, 0, int.MaxValue);
+        var seconds = ClientProcessLimits.EffectiveSeconds(Integer(args, "timeoutSeconds", 0, 0, int.MaxValue));
         var result = await RunProcessAsync(resolvedExecutable, arguments, directory, seconds, cancellationToken, _commandProgress,
             completeOutput: true).ConfigureAwait(false);
         return Serialize(new { result.Success, result.ExitCode, result.TimedOut, result.Stdout, result.Stderr, result.Truncated,
-            result.ElapsedMilliseconds, executable = resolvedExecutable, workingDirectory = directory,
+            result.ElapsedMilliseconds, timeoutSeconds = seconds,
+            message = result.TimedOut ? $"Zeitlimit von {seconds} Sekunden erreicht; Missum hat den Prozess mit allen Kindprozessen beendet." : null,
+            executable = resolvedExecutable, workingDirectory = directory,
             executableResolution = Path.IsPathFullyQualified(resolvedExecutable) ? "absolute-path" : "native-PATH" });
     }
 

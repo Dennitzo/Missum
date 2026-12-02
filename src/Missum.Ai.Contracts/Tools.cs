@@ -43,6 +43,21 @@ public sealed record ToolDescriptor(
     int TimeoutSeconds,
     int MaximumOutputBytes);
 
+/// <summary>
+/// Wall-clock limits of local client processes (coding.command and the other detachable tools).
+/// A process without an explicit limit ends after <see cref="DefaultSeconds"/>; no process may run
+/// longer than <see cref="MaximumSeconds"/>, so a forgotten background process cannot run for hours.
+/// </summary>
+public static class ClientProcessLimits
+{
+    public const int DefaultSeconds = 3_600;
+    public const int MaximumSeconds = 7_200;
+
+    /// <summary>The enforced limit for a requested timeoutSeconds value (0 or negative: default).</summary>
+    public static int EffectiveSeconds(long requestedSeconds) =>
+        requestedSeconds <= 0 ? DefaultSeconds : (int)Math.Min(requestedSeconds, MaximumSeconds);
+}
+
 public static class ClientToolNames
 {
     public const string CodingList = "coding.list";

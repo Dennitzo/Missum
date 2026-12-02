@@ -28,6 +28,18 @@ internal static class BackgroundProcessPolicy
     internal static readonly TimeSpan DetachAfter = TimeSpan.FromSeconds(10);
     internal const int MaximumDeliveredHistory = 32;
 
+    /// <summary>Time the client executor gets to end a process at its own deadline before the gateway stops it.</summary>
+    internal static readonly TimeSpan RuntimeLimitGrace = TimeSpan.FromSeconds(60);
+
+    /// <summary>Wall-clock limit of a client process: explicit timeoutSeconds, else the default, never above the maximum.</summary>
+    internal static TimeSpan RuntimeLimit(long requestedSeconds) =>
+        TimeSpan.FromSeconds(ClientProcessLimits.EffectiveSeconds(requestedSeconds));
+
+    internal static string RuntimeLimitReason(TimeSpan limit) =>
+        $"Zeitlimit überschritten: Der Prozess lief länger als {(int)limit.TotalMinutes} Minuten und wurde von Missum mit allen Kindprozessen beendet. "
+        + "Bei Bedarf in kleinere Schritte mit Zwischenausgaben teilen oder mit passendem timeoutSeconds (höchstens "
+        + ClientProcessLimits.MaximumSeconds + ") neu starten.";
+
     internal const string StatusTool = "process.status";
     internal const string OutputTool = "process.output";
     internal const string StopTool = "process.stop";
