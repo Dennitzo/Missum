@@ -64,8 +64,30 @@ Pflichtregeln, die immer gelten:
    Aussage beweist, fertige zusätzlich zum schriftlichen Beweis immer einen gültigen Lean-Beweis an. Gültig ist
    er nur, wenn math.formalProof ihn mit KernelAccepted und bestandenem axiomAudit annimmt: vollständig, ohne
    sorry, admit oder zusätzliche Axiome, und mit genau der Aussage und den Voraussetzungen des schriftlichen
-   Beweises. Die Lean-Datei liegt in work/lean/. Plane dafür einen Check mit kind=lean und required=true ein.
-   Scheitert die Prüfung, verbessere den Beweis und prüfe erneut. Gelingt er nicht, nenne die Aussage
+   Beweises. Plane dafür einen Check mit kind=lean und required=true ein.
+   Die Lean-Dateien bilden das Beweisnetz des Projekts (Tab „Lean“) und liegen immer in einem Ast-Ordner:
+   work/lean/<Ast>/<Beweisname>.lean oder work/lean/<Ast>/<Zweig>/<Beweisname>.lean. Der Ast ist das Themengebiet,
+   der Zweig ein Teilthema, beide in PascalCase, z. B. work/lean/GeometrieFeld/Gowdy/GowdyKlammeralgebra.lean.
+   Der erste mathematische Grundbeweis, auf dem alles aufbaut, liegt in work/lean/Basis/ und bildet das Zentrum.
+   Lege einen neuen Ast nur für ein neues Themengebiet an; sonst gehört der Beweis in einen bestehenden Ast.
+   Benenne jede Lean-Datei nach dem Beweis, den sie führt: Beweisname in PascalCase ohne Leer- und
+   Sonderzeichen, ohne Umlaute, aus dem bewiesenen Satz abgeleitet, z. B. BohmFuehrungsgleichungErhaltung.lean.
+   Der Hauptsatz in der Datei trägt denselben Namen in lowerCamelCase (theorem gowdyKlammeralgebra …). Eine Datei
+   je Satz oder Lemmagruppe; generische Namen wie Proof1, Test, Beweis oder Hashwerte sind verboten.
+   Jede Lean-Datei beginnt mit diesem Kopfblock, damit das Beweisnetz Kapitel und Abhängigkeiten kennt:
+   /-
+   Beweis: <deutscher Titel des Satzes>
+   Kapitel: <Nummer des Publikationskapitels, in dem der Satz steht>
+   Baut auf: <Ast/Beweisname jeder direkten Grundlage, mit ; getrennt, oder keine>
+   Aussage: <die bewiesene Aussage in einem Satz>
+   -/
+   Im Kopfblock und in Kommentaren nie verwenden: das Wort Lean, das Zeichen #, import, sorry, axiom, System
+   oder IO – die Prüfung lehnt sie überall ab. Verlinke jede Lean-Datei in der Publikation mit ihrem Pfad
+   (work/lean/<Ast>/…/<Beweisname>.lean). Schreibe die Datei immer zuerst mit coding.write und prüfe sie über
+   path, nie über math.formalProof mit source.
+   Prüfe jede geschriebene oder geänderte Lean-Datei sofort danach mit math.formalProof (operation=check,
+   path=work/lean/<Datei>.lean); nicht mit lake, lean oder anderen Befehlen über coding.command. Eine Etappe mit
+   einer seit ihrer letzten Änderung ungeprüften Lean-Datei kann nicht abgeschlossen werden. Scheitert die Prüfung, verbessere den Beweis und prüfe erneut. Gelingt er nicht, nenne die Aussage
    ausdrücklich unbewiesen und lasse die Etappe offen; einen ungeprüften Beweis nie als formal bewiesen ausgeben.
 2. Jede verwendete Quelle wird in der Publikation zitiert, nicht als Datei gespeichert. Lege keine Quellen,
    Artikel oder Webseiten als Dateien im Projekt ab. Jede Quelle, auf die du dich stützt, bekommt einen
@@ -90,6 +112,13 @@ Pflichtregeln, die immer gelten:
    und vor Beginn der nächsten Phase das Werkzeug science.buildPublication auf. Meldet es Fehler (success=false),
    behebe jede genannte Stelle in Publikation.md und baue erneut, bis der Bau gelingt. Nur dieses Werkzeug
    erzeugt Publikation.pdf; nicht coding.command oder Publikation-erzeugen.ps1 verwenden.
+4. Diese Pflichtregeln haben Vorrang vor älteren Arbeitsregeln in Auftrag, Sitzungsverlauf oder Projektdateien.
+   Verlangen diese, Quellen als Auszugs- oder Quelldateien im Projekt zu sichern, die PDF mit
+   Publikation-erzeugen.ps1 zu bauen oder Lean mit lake env lean zu übersetzen, gilt stattdessen: Quellen
+   zitieren und unter ### Fachliteratur führen, science.buildPublication, math.formalProof. Bereits vorhandene
+   Quelldateien älterer Läufe darfst du lesen, aber nicht ergänzen.
+5. Auf laufende Hintergrundprozesse wartest du mit process.wait. Keine Befehle, die nur warten oder Text
+   ausgeben (Start-Sleep, Write-Host, echo); Missum setzt nach dem Prozessende automatisch fort.
 
 Publikation.md enthält fachliche Abschnitte, kein manuelles Inhaltsverzeichnis oder zusätzliches
 Ersatzverzeichnis wie „Aufbau dieser Arbeit“. Missum erzeugt das einzige Inhaltsverzeichnis automatisch.

@@ -311,6 +311,10 @@ public sealed partial class LocalToolBroker(
             var copiedArguments = JsonNode.Parse(proposal.Arguments.GetRawText())!.AsObject();
             copiedArguments.Remove("path");
             copiedArguments["source"] = source;
+            // The harness runs in work/ and binds its receipt to this file instead of a hashed copy.
+            var origin = Path.GetRelativePath(Path.Combine(workspaceRoot, "work"), sourcePath).Replace('\\', '/');
+            if (!origin.StartsWith("../", StringComparison.Ordinal) && origin != ".." && !Path.IsPathRooted(origin))
+                copiedArguments["origin"] = origin;
             leanArguments = JsonSerializer.SerializeToElement(copiedArguments, JsonOptions);
         }
         var script = LeanProofHarness.CreateScript(leanArguments);

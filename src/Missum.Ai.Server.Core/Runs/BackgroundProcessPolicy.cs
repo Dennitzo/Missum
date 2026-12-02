@@ -43,7 +43,9 @@ internal static class BackgroundProcessPolicy
     internal const string StatusTool = "process.status";
     internal const string OutputTool = "process.output";
     internal const string StopTool = "process.stop";
-    internal static readonly string[] ToolNames = [StatusTool, OutputTool, StopTool];
+    /// <summary>Suspends the run after the current tool batch until the next background process ends.</summary>
+    internal const string WaitTool = "process.wait";
+    internal static readonly string[] ToolNames = [StatusTool, OutputTool, StopTool, WaitTool];
 
     internal const string DetachedEventType = "process.background.detached";
     internal const string WaitingEventType = "process.background.waiting";
@@ -64,7 +66,7 @@ internal static class BackgroundProcessPolicy
         + "','" + ClientToolNames.ResearchCodeBenchmark + "','" + ClientToolNames.SciencePublicationBuild + "'";
 
     internal const string RunningMessage = "Läuft als Hintergrundprozess weiter. Arbeite parallel weiter; starte ihn nicht erneut. "
-        + "Status/Ausgabe: process.status / process.output, stoppen: process.stop. Das Endergebnis liefert Missum automatisch.";
+        + "Status/Ausgabe: process.status / process.output, stoppen: process.stop, warten: process.wait. Das Endergebnis liefert Missum automatisch.";
 
     internal const string ContinuationInstruction = "Hintergrundprozess beendet; verarbeite das Ergebnis und setze die offenen Aufgaben fort.";
 
@@ -72,7 +74,7 @@ internal static class BackgroundProcessPolicy
         toolName is not null && DetachableTools.Contains(toolName, StringComparer.Ordinal);
 
     internal static bool IsProcessTool(string? toolName) =>
-        toolName is StatusTool or OutputTool or StopTool;
+        toolName is StatusTool or OutputTool or StopTool or WaitTool;
 
     internal static string InterimReceipt(BackgroundProcessCheckpoint process) => JsonSerializer.Serialize(new
     {

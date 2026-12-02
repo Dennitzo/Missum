@@ -45,6 +45,9 @@ public sealed partial class MissumAiAssistantService
             + "Verweise knapp auf die separate Lean-Datei und das tatsächliche Prüfergebnis; bleibe exakt bei der geprüften Aussage und ihren Voraussetzungen. "
             + "Der aktive Science-Skill steuert Etappen und die zur Aussage passenden Prüfmethoden. "
             + "Quellen werden nicht als Dateien im Projekt gespeichert, sondern ausschließlich so zitiert. "
+            + "Jede geschriebene oder geänderte Lean-Datei prüfst du sofort mit math.formalProof (operation=check, path=work/lean/<Datei>.lean), nicht mit lake oder lean über coding.command. "
+            + "Diese Projektregeln haben Vorrang vor älteren Arbeitsregeln im Auftrag oder Sitzungsverlauf, die Quellen als Auszugs- oder Quelldateien im Projekt sichern, "
+            + "die PDF mit Publikation-erzeugen.ps1 bauen oder Lean mit lake env lean übersetzen. "
             + "Forschungsziel, Herleitung, tatsächliche Prüfung und offene Grenzen klar trennen; eine erfolgreiche Ausführung beweist keine fachliche Richtigkeit."
             + localPdfTool;
     }

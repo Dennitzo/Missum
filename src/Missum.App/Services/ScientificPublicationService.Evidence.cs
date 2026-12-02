@@ -22,7 +22,9 @@ public sealed partial class ScientificPublicationService
             using var receipt = JsonDocument.Parse(check.EvidenceJson);
             var lean = receipt.RootElement.GetProperty("lean");
             var relative = "work/" + Text(lean, "receipt");
-            if (!relative.StartsWith("work/lean/receipt-", StringComparison.Ordinal) || !relative.EndsWith(".json", StringComparison.Ordinal)) continue;
+            if (!(relative.StartsWith("work/lean/receipt-", StringComparison.Ordinal)
+                    || relative.StartsWith("work/lean/.missum/receipts/receipt-", StringComparison.Ordinal))
+                || !relative.EndsWith(".json", StringComparison.Ordinal)) continue;
             string file;
             try { file = ScientificPublicationImages.SafePath(rootPath, relative); }
             catch (Exception exception) when (exception is ArgumentException or InvalidDataException or UnauthorizedAccessException) { continue; }

@@ -28,7 +28,12 @@ public static class LeanProofHarness
         DEADLINE = STARTED + int(CONFIG.get("timeoutSeconds", 300))
         ROOT = pathlib.Path.cwd().resolve()
         PROOF_ROOT = ROOT / "lean"
-        RESULT = {"success": False, "projectId": CONFIG["projectId"], "operation": CONFIG.get("operation", "check"),
+        # Generated audit inputs, receipts and inline drafts stay out of the proof tree.
+        MISSUM_ROOT = PROOF_ROOT / ".missum"
+        AUDIT_ROOT = MISSUM_ROOT / "audit"
+        RECEIPT_ROOT = MISSUM_ROOT / "receipts"
+        DRAFT_ROOT = MISSUM_ROOT / "drafts"
+        RESULT ={"success": False, "projectId": CONFIG["projectId"], "operation": CONFIG.get("operation", "check"),
                   "formalVerification": "NotEstablished", "sourceContract": CONTRACT, "leanVersion": VERSION,
                   "projectDirectory": "lean", "networkAccess": "not-required", "diagnostics": []}
 
@@ -187,10 +192,20 @@ public static class LeanProofHarness
             elif isinstance(source_value, str):
                 source = source_value
                 source_bytes = source.encode("utf-8")
-                source_file = PROOF_ROOT / ("Proof" + hashlib.sha256(source.encode("utf-8")).hexdigest()[:16] + ".lean")
                 # Validate before persisting untrusted source.
                 validate(source)
-                atomic_write(source_file, source)
+                origin = CONFIG.get("origin")
+                if origin is not None:
+                    # The host read this project file and passed its text inline. Bind the
+                    # receipt to that file instead of persisting an anonymous copy.
+                    source_file = safe_path(origin, must_exist=True)
+                    with source_file.open("rb") as origin_stream:
+                        source_bytes = origin_stream.read(256001)
+                    if len(source_bytes) > 256000 or source_bytes.decode("utf-8-sig") != source:
+                        raise ValueError("The Lean file changed before the check; check the current file again.")
+                else:
+                    source_file = DRAFT_ROOT / ("Proof" + hashlib.sha256(source.encode("utf-8")).hexdigest()[:16] + ".lean")
+                    atomic_write(source_file, source)
             else:
                 raise ValueError("A source string or existing project-relative .lean path is required.")
             body = name_examples(validate(source))
@@ -217,7 +232,7 @@ public static class LeanProofHarness
             prefix = "import Lean\n" + ("import Mathlib\n" if use_mathlib else "import Std\n")
             audit_source = prefix + body + "\n" + audit
             audit_hash = hashlib.sha256(audit_source.encode("utf-8")).hexdigest()
-            audit_file = PROOF_ROOT / ("MissumAudit" + audit_hash[:24] + ".lean")
+            audit_file = AUDIT_ROOT / ("MissumAudit" + audit_hash[:24] + ".lean")
             atomic_write(audit_file, audit_source)
             RESULT.update(checkedSource=str(audit_file.relative_to(ROOT)).replace("\\", "/"),
                           checkedSourceSha256=audit_hash, sourceLineOffset=2)
@@ -269,8 +284,8 @@ public static class LeanProofHarness
         try:
             if PROOF_ROOT.is_dir() and not PROOF_ROOT.is_symlink():
                 receipt_name = "receipt-" + uuid.uuid4().hex + ".json"
-                RESULT["receipt"] = "lean/" + receipt_name
-                atomic_write(PROOF_ROOT/receipt_name, json.dumps(RESULT, ensure_ascii=False, indent=2) + "\n")
+                RESULT["receipt"] = "lean/.missum/receipts/" + receipt_name
+                atomic_write(RECEIPT_ROOT/receipt_name,json.dumps(RESULT, ensure_ascii=False, indent=2) + "\n")
         except OSError as receipt_error:
             RESULT.update(success=False, formalVerification="NotEstablished", receiptError=str(receipt_error))
             exit_code = 1

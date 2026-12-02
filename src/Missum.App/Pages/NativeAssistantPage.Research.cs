@@ -122,6 +122,7 @@ public sealed partial class NativeAssistantPage
         HideSubagentOverview();
         _activeSourcesSession = null; _sourcesHost.Visibility = Visibility.Collapsed;
         HideProcessesView();
+        HideLeanView();
         SaveReviewScrollOffset();
         _activeReviewRunId = null;
         ReviewScroll.Visibility = Visibility.Collapsed;
@@ -143,6 +144,8 @@ public sealed partial class NativeAssistantPage
     private void HideResearchView()
     {
         _researchTabSelectionVersion++;
+        // The Lean web is the second full-width Science view; every view switch that hides the publication hides it too.
+        HideLeanView();
         var wasActive = _activeResearchSessionId is not null;
         _activeResearchSessionId = null;
         if (wasActive) UpdateResponsiveLayout();

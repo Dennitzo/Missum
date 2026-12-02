@@ -9,9 +9,8 @@ public sealed class ScienceProjectLayoutTests
     [InlineData("Publikation.md")]
     [InlineData("Changes.md")]
     [InlineData("./README.md")]
-    [InlineData("inputs/smith2021.pdf")]
     [InlineData("work/phase2_check.py")]
-    [InlineData("work\\lean\\Identitaet.lean")]
+    [InlineData("work\\lean\\lakefile.toml")]
     [InlineData("artifacts/phase2/result.csv")]
     [InlineData("figures/bahn.png")]
     [InlineData("Figures/bahn.svg")]
@@ -54,6 +53,44 @@ public sealed class ScienceProjectLayoutTests
         Assert.DoesNotContain("inputs", standard, StringComparison.Ordinal);
         Assert.Contains("work/lean/", standard, StringComparison.Ordinal);
         Assert.Contains("Keine weiteren Ordner anlegen", standard, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LeanFilesAreNamedAfterTheProofTheyCarry()
+    {
+        var standard = ScienceSkill.Instructions;
+        Assert.Contains("work/lean/<Ast>/<Beweisname>.lean", standard, StringComparison.Ordinal);
+        Assert.Contains("work/lean/Basis/", standard, StringComparison.Ordinal);
+        Assert.Contains("Baut auf:", standard, StringComparison.Ordinal);
+        Assert.Contains("PascalCase", standard, StringComparison.Ordinal);
+        Assert.Contains("nie über math.formalProof mit source", standard, StringComparison.Ordinal);
+    }
+
+    private const string LeanHeader = "/-\nBeweis: Gowdy-Klammeralgebra\nKapitel: 21\nBaut auf: GeometrieFeld/ADM/AdmZwang\n"
+        + "Aussage: Die Zwangsbedingungen schließen.\n-/\ntheorem gowdyKlammeralgebra : True := trivial\n";
+
+    private static JsonElement LeanFile(string path, string content) =>
+        JsonSerializer.SerializeToElement(new { path, content });
+
+    [Fact]
+    public void NewLeanFilesJoinTheProofWebWithBranchNameAndHeader()
+    {
+        ScienceProjectLayout.Validate("coding.write", LeanFile("work/lean/GeometrieFeld/Gowdy/GowdyKlammeralgebra.lean", LeanHeader));
+        ScienceProjectLayout.Validate("coding.write", LeanFile("work/lean/Basis/Fuehrungsgleichung.lean", LeanHeader));
+        // Existing flat files of older projects can still be edited.
+        ScienceProjectLayout.Validate("coding.edit", Arguments("work/lean/GowdyAlgebra.lean"));
+
+        var flat = Assert.Throws<ArgumentException>(() =>
+            ScienceProjectLayout.Validate("coding.write", LeanFile("work/lean/GowdyKlammeralgebra.lean", LeanHeader)));
+        Assert.Contains("work/lean/<Ast>/<Beweisname>.lean", flat.Message, StringComparison.Ordinal);
+        var generic = Assert.Throws<ArgumentException>(() =>
+            ScienceProjectLayout.Validate("coding.write", LeanFile("work/lean/Basis/Proof8458364771e1246f.lean", LeanHeader)));
+        Assert.Contains("kein Beweisname", generic.Message, StringComparison.Ordinal);
+        var header = Assert.Throws<ArgumentException>(() =>
+            ScienceProjectLayout.Validate("coding.write", LeanFile("work/lean/Basis/Fuehrungsgleichung.lean", "theorem t : True := trivial\n")));
+        Assert.Contains("Kapitel:", header.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() =>
+            ScienceProjectLayout.Validate("coding.write", LeanFile("work/lean/.missum/receipts/x.json", "{}")));
     }
 
     private static JsonElement Arguments(string path) =>

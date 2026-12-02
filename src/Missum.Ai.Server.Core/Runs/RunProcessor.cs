@@ -757,7 +757,14 @@ public sealed partial class RunProcessor : BackgroundService
                         if (isCoding && htmlRenderUsed && call.Name == ClientToolNames.CodingRenderHtml)
                             throw new ArgumentException("coding.renderHtml darf höchstens einmal pro Lauf ausgeführt werden; die vorhandene Vorschau bleibt erhalten.");
                         if (isCoding) CodingLoopGuard.ThrowIfRenderAlreadyUsed(messages, call);
-                        if (isCoding && ScienceProjectLayout.Applies(request)) ScienceProjectLayout.Validate(call.Name, call.Arguments);
+                        if (isCoding && ScienceProjectLayout.Applies(request))
+                            ScienceProjectLayout.Validate(call.Name, call.Arguments,
+                                availableTools.Any(static item => item.Name == ClientToolNames.MathFormalProof),
+                                availableTools.Any(static item => item.Name == ClientToolNames.SciencePublicationBuild));
+                        if (isCoding)
+                            CodingCommandGuard.ThrowIfIdleWhileBackgroundRuns(call.Name, call.Arguments,
+                                backgroundProcesses.Any(static process => !process.Delivered)
+                                && availableTools.Any(static item => item.Name == BackgroundProcessPolicy.WaitTool));
                     }
                     catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or JsonException or AgentRunLimitException)
                     {
@@ -903,6 +910,10 @@ public sealed partial class RunProcessor : BackgroundService
                         {
                             result = await ExecuteProcessToolAsync(tool.Name, call.Arguments, runId, backgroundProcesses,
                                 cancellationToken).ConfigureAwait(false);
+                            // process.wait: the barrier after this batch delivers a finished process
+                            // or suspends until the next one ends (same path as a turn without tools).
+                            if (tool.Name == BackgroundProcessPolicy.WaitTool && backgroundProcesses.Any(static process => !process.Delivered))
+                                waitingForBackground = true;
                         }
                         else if (tool.Name == CodingWorkingStateTools.PlanTool)
                         {
@@ -912,7 +923,15 @@ public sealed partial class RunProcessor : BackgroundService
                                 if (initialSciencePlan) ScienceInitialPlanGuard.ValidateInitialUpdate(call.Arguments);
                                 var priorPlanSequence = workingState?.Sequence ?? 0;
                                 var beforePlan = workingState ?? CodingWorkingState.Create(ExtractOriginalTask(request));
-                                workingState = revalidatedPlan ?? CodingWorkingStateReducer.ApplyPlanUpdate(beforePlan, call.Arguments);
+                                var candidatePlan = revalidatedPlan ?? CodingWorkingStateReducer.ApplyPlanUpdate(beforePlan, call.Arguments);
+                                if (availableTools.Any(static item => item.Name == ClientToolNames.MathFormalProof))
+                                    ScienceStagePolicy.ThrowIfUncheckedLean(beforePlan, candidatePlan, backgroundProcesses
+                                        .Where(static process => !process.Delivered && process.Call.Name == ClientToolNames.MathFormalProof)
+                                        .Select(static process => process.Call.Arguments.ValueKind == JsonValueKind.Object
+                                            && process.Call.Arguments.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String
+                                            ? path.GetString()! : string.Empty)
+                                        .Where(static path => path.Length > 0).ToArray());
+                                workingState = candidatePlan;
                                 if (initialSciencePlan && workingState.Plan.Count > 0)
                                 {
                                     // Re-acknowledging an inherited open plan is a

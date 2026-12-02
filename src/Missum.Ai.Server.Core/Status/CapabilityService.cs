@@ -56,7 +56,7 @@ public sealed class CapabilityService
             "image.generate", "speech.synthesize", "math.evaluate", "context.embed", "context.retrieve",
             "coding.updatePlan",
             "subagent.spawn", "subagent.wait",
-            "process.status", "process.output", "process.stop",
+            "process.status", "process.output", "process.stop", "process.wait",
         ],
         [
             ClientToolNames.CodingList,

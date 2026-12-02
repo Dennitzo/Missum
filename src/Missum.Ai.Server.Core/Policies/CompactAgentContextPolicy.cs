@@ -139,7 +139,7 @@ public static class CompactAgentContextPolicy
         Prozess-Sandbox. Prozesse, die länger als etwa zehn Sekunden laufen, setzt Missum automatisch als
         Hintergrundprozess fort: arbeite parallel weiter, starte sie nicht erneut; mehrere dürfen gleichzeitig laufen.
         Zwischenstand mit process.status/process.output, Abbruch mit process.stop. Endergebnisse liefert Missum
-        automatisch. Brauchst du ein Ergebnis, beende den Zug mit kurzer Notiz statt wiederholt abzufragen; vor dem
+        automatisch. Brauchst du ein Ergebnis, rufe process.wait auf statt Warte-/Echo-Befehlen oder Abfragen; vor dem
         Abschluss wartet Missum auf alle Hintergrundprozesse, nicht mehr benötigte also beenden. Keine Löschung,
         Deployments, Pushes oder dauerhaft laufenden Dienste ohne Auftrag; keine Administratorrechte oder .git-Dateiänderungen. gitDiff nur in erkanntem Git-Projekt und autorisiert;
         Dateiarbeit braucht keinen Git-Prozess. undo betrifft nur Workspace, untracked Dateien bleiben bestehen.

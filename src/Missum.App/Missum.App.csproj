@@ -57,6 +57,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Assets\LeanNet\lean-net.html" LogicalName="Missum.App.LeanNet.html" />
     <Content Include="Assets\Notices\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

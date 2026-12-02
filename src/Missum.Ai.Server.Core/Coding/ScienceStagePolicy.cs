@@ -128,6 +128,50 @@ internal static class ScienceStagePolicy
 
     }
 
+    /// <summary>
+    /// A Science stage cannot be completed while a Lean file written or edited in this session's working state
+    /// has not been submitted to math.formalProof since its last change. A failed check counts as attempted:
+    /// the skill then requires the statement to stay explicitly unproven, which is not enforced here.
+    /// </summary>
+    internal static void ThrowIfUncheckedLean(CodingWorkingState before, CodingWorkingState updated,
+        IReadOnlyCollection<string>? runningChecks = null)
+    {
+        if (updated.Science is null) return;
+        var completing = updated.Plan.Where(step => step.Status == "completed"
+            && !before.Plan.Any(old => old.Id == step.Id && old.Status == "completed")).Select(static step => step.Id).ToArray();
+        if (completing.Length == 0) return;
+        var openFiles = UncheckedLeanFiles(updated);
+        if (openFiles.Count == 0) return;
+        var issues = completing.Select(id => new PlanValidationIssue("lean_unchecked", "steps.status", id, Kind: "lean", Paths: openFiles)).ToArray();
+        if (runningChecks is { Count: > 0 } && openFiles.All(path => runningChecks.Any(running => SamePath(running, path))))
+            Reject($"Die Lean-Prüfung von {string.Join(", ", openFiles)} läuft noch im Hintergrund. Warte mit process.wait auf ihr Ergebnis "
+                + "und schließe die Etappe erst danach ab; starte die Prüfung nicht erneut.", issues);
+        Reject($"Lean-Datei(en) {string.Join(", ", openFiles)} wurden geschrieben oder geändert, aber seitdem nicht mit math.formalProof geprüft. "
+            + "Prüfe jede Datei jetzt mit math.formalProof (operation=check, path=<Datei>) und behebe Compilerdiagnosen. "
+            + "Gelingt der Beweis nicht, nenne die Aussage ausdrücklich unbewiesen und halte die zugehörige Etappe offen.", issues);
+    }
+
+    internal static IReadOnlyList<string> UncheckedLeanFiles(CodingWorkingState state)
+    {
+        var writes = state.Evidence
+            .Where(static item => item.Success && item.Tool is "coding.write" or "coding.edit"
+                && item.Path is { } path && path.EndsWith(".lean", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(static item => item.Path!.Replace('\\', '/').TrimStart('.', '/'), StringComparer.OrdinalIgnoreCase)
+            .Select(static group => (Path: group.Key, Sequence: group.Max(static item => item.Sequence)));
+        return writes.Where(write => !state.Evidence.Any(check => check.Tool == "math.formalProof" && check.Sequence > write.Sequence
+                && (SamePath(check.Path, write.Path) || SamePath(check.VerificationPath, write.Path))))
+            .Select(static write => write.Path).ToArray();
+    }
+
+    private static bool SamePath(string? candidate, string path)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return false;
+        var normalized = candidate.Replace('\\', '/').TrimStart('.', '/');
+        return normalized.Equals(path, StringComparison.OrdinalIgnoreCase)
+            || normalized.EndsWith("/" + path, StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/" + normalized, StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static string? NormalizeProjectPath(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;

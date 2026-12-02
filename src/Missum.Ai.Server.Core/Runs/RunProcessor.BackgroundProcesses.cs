@@ -39,6 +39,22 @@ public sealed partial class RunProcessor
     {
         var processId = arguments.TryGetProperty("processId", out var idValue) && idValue.ValueKind == JsonValueKind.String
             ? idValue.GetString() : null;
+        if (toolName == BackgroundProcessPolicy.WaitTool)
+        {
+            // The caller suspends the run after this batch when undelivered processes remain;
+            // a finished, undelivered process is delivered right away without suspension.
+            var waiting = processes.Where(static item => !item.Delivered).ToArray();
+            return ProcessToolResult(new
+            {
+                waiting = waiting.Length > 0,
+                processIds = waiting.Select(static item => item.ProposalId).ToArray(),
+                commands = waiting.Select(static item => item.Summary).ToArray(),
+                message = waiting.Length > 0
+                    ? "Missum wartet nach diesem Zug, bis ein Hintergrundprozess endet, und setzt dann automatisch mit dessen Endergebnis fort. "
+                        + "Weitere Warte- oder Abfragebefehle sind nicht nötig."
+                    : "Dieser Lauf hat keine laufenden Hintergrundprozesse; es gibt nichts zu warten. Setze die Arbeit fort.",
+            });
+        }
         if (toolName == BackgroundProcessPolicy.StatusTool && processId is null)
         {
             var listed = new List<object>();
@@ -56,7 +72,7 @@ public sealed partial class RunProcessor
                 message = processes.Count == 0
                     ? "Dieser Lauf hat keine Hintergrundprozesse."
                     : running > 0
-                        ? "Endergebnisse liefert Missum automatisch. Zum Warten den Zug mit einer kurzen Notiz beenden, statt wiederholt abzufragen."
+                        ? "Endergebnisse liefert Missum automatisch. Zum Warten process.wait aufrufen, statt wiederholt abzufragen."
                         : "Alle Hintergrundprozesse sind beendet; ihre Endergebnisse liefert Missum automatisch.",
             });
         }

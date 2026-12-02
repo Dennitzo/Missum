@@ -849,7 +849,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     }
     private void OnAssistantPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
-        if (_activeResearchSessionId == _session || _activeSourcesSession == _session || _activeProcessesSession == _session
+        if (_activeResearchSessionId == _session || _activeLeanSession == _session || _activeSourcesSession == _session || _activeProcessesSession == _session
             || _activeSubagentOverviewSession == _session || _activeWorkingPlanSession == _session || _activePlanModeTab is not null) return;
         // Only unhandled wheel input reaches this frame. Nested text/diff viewers
         // consume their own scrolling. The independent outputs sidebar never
@@ -1241,6 +1241,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         DetachPublicationSectionTabs();
         ClearPlanModeTabs(returnToChat: false);
         DisposeScienceViews();
+        DisposeLeanView();
         DisposeMeetings();
         _researchRefreshTimer?.Stop();
         _ = CancelNativeMediaCaptureAsync();

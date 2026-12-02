@@ -19,7 +19,9 @@ wiederverwenden. Plots mit Erklärung direkt beim zugehörigen Thema einarbeiten
 Projektstruktur, in allen Claude-Science-Projekten gleich (relative Pfade ab dem Projektordner):
 - Publikation.md, Changes.md und README.md liegen direkt im Projektordner.
 - work/: alle Rechen-, Prüf- und Hilfsskripte samt Protokollen.
-- work/lean/: alle Lean-Dateien; math.formalProof legt seine Beweise ebenfalls dort ab.
+- work/lean/: alle Lean-Dateien als Beweisnetz in Ast-Ordnern, work/lean/<Ast>/[<Zweig>/]<Beweisname>.lean;
+  der Grundbeweis liegt in work/lean/Basis/. Jede Datei beginnt mit dem Kopfblock aus Beweis, Kapitel, Baut auf
+  und Aussage.
 - artifacts/: erzeugte Ergebnisdaten wie CSV, JSON oder NPZ.
 - figures/: Abbildungen, die Publikation.md mit dem relativen Pfad figures/… einbindet.
 Keine weiteren Ordner anlegen, etwa analysis/, plots/, proofs/, skripte/, scripts/, data/, reports/ oder

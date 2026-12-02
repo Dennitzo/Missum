@@ -21,7 +21,7 @@ public sealed partial class NativeAssistantPage
         {
             ["general"] = [SessionViewKind.Chat],
             ["coding"] = [SessionViewKind.Chat],
-            ["claudescience"] = [SessionViewKind.Chat, SessionViewKind.Research],
+            ["claudescience"] = [SessionViewKind.Chat, SessionViewKind.Research, SessionViewKind.Lean],
             ["claudemeetings"] = [SessionViewKind.Meeting, SessionViewKind.Transcript, SessionViewKind.Notes, SessionViewKind.Whiteboard],
             ["modelhub"] = [],
         };
@@ -30,7 +30,8 @@ public sealed partial class NativeAssistantPage
     // again. The saved sidebar preference stays untouched.
     private bool _fullWidthHidesInspector = true;
 
-    private bool FullWidthViewActive => _activeResearchSessionId is { } research && research == _session;
+    private bool FullWidthViewActive => (_activeResearchSessionId is { } research && research == _session)
+        || (_activeLeanSession is { } lean && lean == _session);
 
     private SessionViewKind[] CurrentSessionViewLayout() =>
         SessionViewLayouts.TryGetValue(_mode, out var configured) ? configured : SessionViewLayouts["general"];
@@ -107,6 +108,8 @@ public sealed partial class NativeAssistantPage
         var layout = CurrentSessionViewLayout();
         if (!layout.Contains(SessionViewKind.Research) && _researchTabButton is not null)
             SessionTabsPanel.Children.Remove(_researchTabButton);
+        if (!layout.Contains(SessionViewKind.Lean) && _leanTabButton is not null)
+            SessionTabsPanel.Children.Remove(_leanTabButton);
 
         if (!layout.Contains(SessionViewKind.Meeting))
             foreach (var button in _meetingTabButtons.Values) SessionTabsPanel.Children.Remove(button);
@@ -130,10 +133,19 @@ public sealed partial class NativeAssistantPage
                 }
                 continue;
             }
+            if (view == SessionViewKind.Lean)
+            {
+                if (_session != Guid.Empty)
+                {
+                    RenderLeanTab(position);
+                    position++;
+                }
+                continue;
+            }
 
             var tab = _sessionTabs.FirstOrDefault(item => item.Id == _session);
             if (tab is null) continue;
-            var active = ActiveSubagent is null && tab.Id == _session && _activeReviewRunId is null && _activeResearchSessionId is null && _activeSourcesSession is null && _activeProcessesSession is null && _activeSubagentOverviewSession is null && _activeToolTab is null && _activeWorkingPlanSession is null && _activePlanModeTab is null;
+            var active = ActiveSubagent is null && tab.Id == _session && _activeReviewRunId is null && _activeResearchSessionId is null && _activeLeanSession is null && _activeSourcesSession is null && _activeProcessesSession is null && _activeSubagentOverviewSession is null && _activeToolTab is null && _activeWorkingPlanSession is null && _activePlanModeTab is null;
             SetTabText(tab.Label, DisplaySessionTitle(tab.Title));
             ApplyTabAppearance(tab.Container, tab.Select, active);
             SetTabEnabled(tab.Select, !_sessionTabNavigationBusy);
@@ -270,6 +282,7 @@ public sealed partial class NativeAssistantPage
         Notes,
         Whiteboard,
         Transcript,
+        Lean,
     }
 
     private sealed class SessionTabState(Guid id, string title, string mode, Border container, TextBlock label, Button select)

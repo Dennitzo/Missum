@@ -196,6 +196,7 @@ public sealed partial class NativeAssistantPage
         if (_activeSubagentOverviewSession is { } overviewSession && overviewSession != _session) ShowChatView();
         if (_activeSourcesSession is { } sourceSession && sourceSession != _session) ShowChatView();
         if (_activeProcessesSession is { } processSession && processSession != _session) ShowChatView();
+        if (_activeLeanSession is { } leanSession && (leanSession != _session || _mode != "claudescience")) ShowChatView();
         // Same-session status/snapshot updates preserve the selected review tab.
         if (_activeReviewRunId is { } runId && _reviewTabs.FirstOrDefault(tab => tab.RunId == runId)?.SessionId != _session)
             ShowChatView();

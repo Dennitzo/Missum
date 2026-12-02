@@ -48,6 +48,12 @@ public sealed partial class NativeAssistantPage
             await VerifyPublicationBuildSmokeAsync();
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_LEANNET") is { Length: > 0 } leanProject)
+        {
+            if (leanProject == "growing") await VerifyGrowingLeanNetSmokeAsync();
+            else await VerifyLeanNetSmokeAsync(leanProject);
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_SECTIONTAB") == "1")
         {
             await VerifySectionTabSmokeAsync();
@@ -751,9 +757,9 @@ public sealed partial class NativeAssistantPage
         {
             _mode = "claudescience";
             RenderSessionTabs();
-            if (_researchTabButton?.Parent != SessionTabsPanel
-                || SessionViewLayouts["claudescience"].Length != 2)
-                throw new InvalidOperationException("Claude Science must expose only chat and publication as its fixed session views.");
+            if (_researchTabButton?.Parent != SessionTabsPanel || _leanTabButton?.Parent != SessionTabsPanel
+                || SessionViewLayouts["claudescience"].Length != 3)
+                throw new InvalidOperationException("Claude Science must expose chat, publication and Lean as its fixed session views.");
             _activeResearchSessionId = _session;
             ResearchHost.Visibility = Visibility.Visible;
             RenderResearchView();
@@ -810,8 +816,8 @@ public sealed partial class NativeAssistantPage
             Environment.SetEnvironmentVariable("MISSUM_SCIENCE_QA_DIAGNOSTICS", previousScienceDiagnostics);
             _mode = previousMode; ShowChatView(); RenderSessionTabs();
         }
-        if (_mode != "claudescience" && _researchTabButton?.Parent == SessionTabsPanel)
-            throw new InvalidOperationException("Publication tab leaked into another mode.");
+        if (_mode != "claudescience" && (_researchTabButton?.Parent == SessionTabsPanel || _leanTabButton?.Parent == SessionTabsPanel))
+            throw new InvalidOperationException("Publication or Lean tab leaked into another mode.");
     }
 
     private async Task VerifyConversationSelectionSmokeAsync()

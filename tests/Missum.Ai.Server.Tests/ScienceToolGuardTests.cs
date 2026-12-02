@@ -1,0 +1,151 @@
+using System.Text.Json;
+using Missum.Ai.Contracts;
+using Missum.Ai.Server.Core.Coding;
+using Missum.Ai.Server.Core.Models;
+
+namespace Missum.Ai.Server.Tests;
+
+/// <summary>
+/// Older Science task texts still ask for source excerpt files, the project PDF script, lake and wait commands.
+/// These calls are answered with receipts that name the Missum tool replacing them.
+/// </summary>
+public sealed class ScienceToolGuardTests
+{
+    private static JsonElement J(string value) => JsonSerializer.Deserialize<JsonElement>(value);
+
+    private static JsonElement Command(string executable, params string[] arguments) =>
+        JsonSerializer.SerializeToElement(new { executable, arguments, workingDirectory = "." });
+
+    [Theory]
+    [InlineData(ClientToolNames.CodingWrite, "inputs/gowdy_Gowdy1971_excerpts.txt")]
+    [InlineData(ClientToolNames.CodingWrite, "Inputs\\verallg_source_shtanov.txt")]
+    [InlineData(ClientToolNames.CodingEdit, "inputs/gowdy_Gowdy1974_excerpts.txt")]
+    public void SourceFilesAreRedirectedToCitationsInTheLiteratureChapter(string tool, string path)
+    {
+        var exception = Assert.Throws<ArgumentException>(() => ScienceProjectLayout.Validate(tool,
+            JsonSerializer.SerializeToElement(new { path, content = "Bibliographie: R. H. Gowdy …" })));
+        Assert.Contains("nicht als Dateien gespeichert", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("### Fachliteratur", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("Zitierschlüssel", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ThePublicationScriptIsReplacedByTheBuildTool()
+    {
+        var exception = Assert.Throws<ArgumentException>(() => ScienceProjectLayout.Validate(ClientToolNames.CodingCommand,
+            Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ".\\Publikation-erzeugen.ps1")));
+        Assert.Contains("science.buildPublication", exception.Message, StringComparison.Ordinal);
+        // Without the build tool the command stays the only way.
+        ScienceProjectLayout.Validate(ClientToolNames.CodingCommand,
+            Command("powershell.exe", "-File", ".\\Publikation-erzeugen.ps1"), publicationToolAvailable: false);
+    }
+
+    [Theory]
+    [InlineData("lake", "env", "lean", "work/lean/GowdyAlgebra.lean")]
+    [InlineData("C:\\Users\\AMD\\.elan\\bin\\lake.exe", "build")]
+    [InlineData("powershell.exe", "-NoProfile", "-Command", "cd work/lean; lake env lean GowdyAlgebra.lean")]
+    [InlineData("lean", "work/lean/GowdyAlgebra.lean")]
+    public void LeanCommandsAreReplacedByTheFormalProofTool(string executable, params string[] arguments)
+    {
+        var exception = Assert.Throws<ArgumentException>(() => ScienceProjectLayout.Validate(ClientToolNames.CodingCommand,
+            Command(executable, arguments)));
+        Assert.Contains("math.formalProof", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("operation=check", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OrdinaryScriptsAndLeanFileReadsStayPossible()
+    {
+        ScienceProjectLayout.Validate(ClientToolNames.CodingCommand, Command(".venv/Scripts/python.exe", "work/phase21_gowdy_reduktion.py"));
+        ScienceProjectLayout.Validate(ClientToolNames.CodingCommand, Command("python", "work/lean.py"));
+        ScienceProjectLayout.Validate(ClientToolNames.CodingCommand,
+            Command("powershell.exe", "-NoProfile", "-Command", "Get-Content work/lean/GowdyAlgebra.lean | Select-Object -First 5"));
+        ScienceProjectLayout.Validate(ClientToolNames.CodingCommand, Command("lake", "build"), leanToolAvailable: false);
+        ScienceProjectLayout.Validate(ClientToolNames.CodingRead, J("""{"path":"inputs/verallg_source_shtanov.txt"}"""));
+    }
+
+    [Theory]
+    [InlineData("powershell.exe", "-NoProfile", "-Command", "Write-Host 'waiting'")]
+    [InlineData("powershell.exe", "-NoProfile", "-Command", "Start-Sleep -Seconds 10; Write-Host 'waiting for build'")]
+    [InlineData("powershell.exe", "-NoProfile", "-Command", "Get-Date; Write-Host 'build still running'")]
+    [InlineData("powershell", "-NoProfile", "Write-Output 'warte'")]
+    [InlineData("cmd.exe", "/d", "/c", "echo waiting & timeout /t 5")]
+    [InlineData("timeout", "/t", "30")]
+    public void WaitAndEchoCommandsAreIdle(string executable, params string[] arguments) =>
+        Assert.True(CodingCommandGuard.IsIdleCommand(Command(executable, arguments)));
+
+    [Theory]
+    [InlineData("powershell.exe", "-NoProfile", "-Command", "Start-Sleep -Seconds 30; Get-Item .\\publication-build.json")]
+    [InlineData("powershell.exe", "-NoProfile", "-Command", "Get-Content .\\publication-build.json | Select-String status")]
+    [InlineData("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ".\\wait.ps1")]
+    [InlineData("powershell.exe", "-NoProfile", "-Command", "Write-Output 'x' > notes.txt")]
+    [InlineData(".venv/Scripts/python.exe", "work/check.py")]
+    [InlineData("dotnet", "test")]
+    public void CommandsThatDoRealWorkAreNotIdle(string executable, params string[] arguments) =>
+        Assert.False(CodingCommandGuard.IsIdleCommand(Command(executable, arguments)));
+
+    [Fact]
+    public void IdleCommandsAreRefusedOnlyWhileABackgroundProcessRuns()
+    {
+        var idle = Command("powershell.exe", "-NoProfile", "-Command", "Write-Host 'waiting'");
+        CodingCommandGuard.ThrowIfIdleWhileBackgroundRuns(ClientToolNames.CodingCommand, idle, backgroundRunning: false);
+        var exception = Assert.Throws<ArgumentException>(() =>
+            CodingCommandGuard.ThrowIfIdleWhileBackgroundRuns(ClientToolNames.CodingCommand, idle, backgroundRunning: true));
+        Assert.Contains("process.wait", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AStageWithAnUncheckedLeanFileCannotBeCompleted()
+    {
+        var (before, completed) = CompleteAfter(Write("w1", "work/lean/GowdyAlgebra.lean"));
+        var exception = Assert.Throws<PlanValidationException>(() => ScienceStagePolicy.ThrowIfUncheckedLean(before, completed));
+        Assert.Contains("work/lean/GowdyAlgebra.lean", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("math.formalProof", exception.Message, StringComparison.Ordinal);
+        Assert.Equal("lean_unchecked", Assert.Single(exception.Issues).Code);
+
+        // While its check still runs in the background, the receipt asks to wait instead of restarting it.
+        var running = Assert.Throws<PlanValidationException>(() =>
+            ScienceStagePolicy.ThrowIfUncheckedLean(before, completed, ["work/lean/GowdyAlgebra.lean"]));
+        Assert.Contains("process.wait", running.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACheckAfterTheLastChangeReleasesTheStage(bool kernelAccepted)
+    {
+        var (before, completed) = CompleteAfter(Write("w1", "work/lean/GowdyAlgebra.lean"),
+            Check("p1", "work/lean/GowdyAlgebra.lean", kernelAccepted));
+        ScienceStagePolicy.ThrowIfUncheckedLean(before, completed);
+    }
+
+    [Fact]
+    public void AChangeAfterTheCheckNeedsANewCheck()
+    {
+        var (before, completed) = CompleteAfter(Write("w1", "work/lean/GowdyAlgebra.lean"),
+            Check("p1", "work/lean/GowdyAlgebra.lean", true), Write("w2", "work/lean/GowdyAlgebra.lean"));
+        Assert.Throws<PlanValidationException>(() => ScienceStagePolicy.ThrowIfUncheckedLean(before, completed));
+        // Steps that stay open are not affected.
+        ScienceStagePolicy.ThrowIfUncheckedLean(before, before);
+    }
+
+    private static (LmToolCall Call, string Result) Write(string id, string path) =>
+        (new(id, ClientToolNames.CodingWrite, JsonSerializer.SerializeToElement(new { path, content = "theorem t : True := trivial" })),
+            JsonSerializer.Serialize(new { success = true, path }));
+
+    private static (LmToolCall Call, string Result) Check(string id, string path, bool accepted) =>
+        (new(id, ClientToolNames.MathFormalProof, JsonSerializer.SerializeToElement(new { projectId = "research-x", operation = "check", path })),
+            JsonSerializer.Serialize(new { success = accepted, formalVerification = accepted ? "KernelAccepted" : "CompilerRejected",
+                axiomAudit = accepted ? "passed" : "notRun", exitCode = accepted ? 0 : 1 }));
+
+    private static (CodingWorkingState Before, CodingWorkingState Completed) CompleteAfter(params (LmToolCall Call, string Result)[] steps)
+    {
+        var state = CodingWorkingStateReducer.ApplyPlanUpdate(
+            CodingWorkingState.Create("Gowdy-Reduktion") with { Science = new(ScienceSkill.Profile, []) },
+            J("""{"steps":[{"id":"p2","title":"Phase 2: Gowdy-Reduktion","status":"in_progress"}],"scienceStages":[{"id":"p2","question":"Ist die Algebra erster Klasse?","strategy":"Symbolische Rechnung und Lean-Kern","checks":[{"id":"lean","kind":"lean","required":true}]}]}"""));
+        foreach (var (call, result) in steps) state = CodingWorkingStateReducer.ObserveToolResult(state, call, result);
+        var completed = CodingWorkingStateReducer.ApplyPlanUpdate(state,
+            J("""{"steps":[{"id":"p2","title":"Phase 2: Gowdy-Reduktion","status":"completed"}],"scienceStages":[{"id":"p2","outcome":"clarified"}]}"""));
+        return (state, completed);
+    }
+}

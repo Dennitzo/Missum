@@ -272,6 +272,48 @@ public sealed class BackgroundProcessTests
     }
 
     [Fact]
+    public async Task WaitToolSuspendsUntilTheNextResultAndIdleCommandsGetItsHintInstead()
+    {
+        using var harness = new Harness();
+        var run = await harness.SeedAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        harness.Handler.Responses.Enqueue(Harness.Calls(Train));
+        await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
+        var train = (await harness.Repository.GetCheckpointAsync(run))!.PendingProposalId!;
+        await harness.ExpireGracePeriodAsync(run);
+
+        var idle = new LmToolCall("call-idle", ClientToolNames.CodingCommand,
+            J("""{"executable":"powershell.exe","arguments":["-NoProfile","-Command","Write-Host 'waiting'"],"timeoutSeconds":10}"""));
+        var wait = new LmToolCall("call-wait", BackgroundProcessPolicy.WaitTool, J("""{"reason":"Training"}"""));
+        harness.Handler.Responses.Enqueue(Harness.Calls(idle));
+        harness.Handler.Responses.Enqueue(Harness.Calls(wait));
+        await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
+
+        var waiting = (await harness.Repository.GetCheckpointAsync(run))!;
+        Assert.True(waiting.WaitingForBackground);
+        Assert.Null(waiting.PendingProposalId);
+        Assert.Equal(RunState.WaitingForClient, (await harness.Repository.GetAsync(run))!.State);
+        Assert.Equal(3, harness.Handler.MainBodies.Count);
+        // The echo command never became a client proposal; its receipt points to process.wait.
+        var events = await harness.Repository.GetEventsAfterAsync(run, 0);
+        Assert.Single(events, item => item.Type == RunEventTypes.ClientToolProposed);
+        Assert.Contains(harness.Handler.MainBodies[^1].GetProperty("messages").EnumerateArray(), message =>
+            message.GetProperty("content").GetString()?.Contains("rufe process.wait auf", StringComparison.Ordinal) == true);
+        Assert.Contains(events, item => item.Type == BackgroundProcessPolicy.WaitingEventType);
+
+        await harness.Repository.SaveClientToolResultAsync(run, new(train, "completed",
+            J("""{"success":true,"exitCode":0,"stdout":"Genauigkeit 0.97"}""")));
+        Assert.True(await harness.Repository.TryQueueClientToolContinuationAsync(run, train));
+        harness.Handler.Responses.Enqueue(Harness.Text("Das Training erreicht 0.97."));
+        await harness.Processor.ProcessAsync(run, timeout.Token);
+
+        Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
+        var last = harness.Handler.MainBodies[^1].GetProperty("messages").EnumerateArray().ToArray();
+        Assert.Contains(last, message => message.GetProperty("content").GetString()?.Contains("Genauigkeit 0.97", StringComparison.Ordinal) == true);
+        Assert.Contains(last, message => message.GetProperty("content").GetString()?.Contains(BackgroundProcessPolicy.ContinuationInstruction, StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
     public async Task SubagentRunnerSleepsAtItsBarrierAndResumesForADetachDeadlineOrABackgroundResult()
     {
         using var harness = new Harness();

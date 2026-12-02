@@ -549,6 +549,8 @@ public sealed partial class NativeAssistantPage
                 "research.skeptic" => "Ergebnisse kritisch prüfen", "research.verify" => "Belege bewerten",
                 "research.model" => "Recherche bearbeiten", "research.operation" => "Rechercheauftrag",
                 "math.formalProof" => "Lean-Beweis prüfen", "assistant.progress" => "Fortschritt",
+                "process.status" => "Prozessstatus", "process.output" => "Prozessausgabe",
+                "process.stop" => "Prozess stoppen", "process.wait" => "Auf Hintergrundprozess warten",
                 "context.compact" => CompactionReceiptLabel(step),
                 "assistant.continuation" => S(step, "status") switch
                 {
