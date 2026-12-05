@@ -23,7 +23,8 @@ public sealed class CodingDeepResearchTests
         var request = Request();
         RunRequestValidator.Validate(request);
         var tools = new AgentToolCatalog().GetAvailableTools(request);
-        Assert.Equal(22, tools.Count); // includes process.status/output/stop for background processes
+        Assert.Equal(23, tools.Count); // includes process.status/output/stop/wait for background processes
+        Assert.Contains(tools, tool => tool.Name == BackgroundProcessPolicy.WaitTool);
         Assert.False(StagedWebResearchPipeline.IsRequested(request, tools));
         var definitions = RunProcessor.CreateModelToolDefinitions(tools, null, directTools: true);
         Assert.All(ResearchTools, name => Assert.Contains(definitions, tool => tool.Name == name));

@@ -21,7 +21,6 @@ class PrefillTests(unittest.TestCase):
         self.calls = []
         self.cancel_after = None
         self.completions = 0
-        self.slot_revision = None
         self.cache = NativeSessionCache(self.root, self.router, lambda _: "fingerprint", free_reserve=0,
                                         estimate_bytes=lambda *_: 1024, prepare_completion=self.completion)
         self.body = dict(model="model", messages=[dict(role="user", content="text")],
@@ -34,8 +33,7 @@ class PrefillTests(unittest.TestCase):
     def router(self, path, body=None, timeout=15):
         self.calls.append((path, body))
         if path.startswith("slots?"):
-            return [dict(id=0, is_processing=False, n_prompt_tokens=len(self.tokens),
-                         missum_prefix_revision=self.slot_revision)]
+            return [dict(id=0, is_processing=False, n_prompt_tokens=len(self.tokens))]
         if path == "apply-template":
             self.assertEqual(self.body, body)
             return dict(prompt="rendered")
@@ -47,7 +45,7 @@ class PrefillTests(unittest.TestCase):
             encoded = struct.pack("<III", 0x67677371, 3, len(vector))
             encoded += struct.pack("<" + "i" * len(vector), *vector) + b"KV"
             (self.root / body["filename"]).write_bytes(encoded)
-            return dict(n_saved=len(vector), missum_prefix_revision=self.slot_revision)
+            return dict(n_saved=len(vector))
         if "action=restore" in path:
             self.tokens = NativeSessionCache._snapshot_tokens(self.root / body["filename"])
             return dict(n_restored=len(self.tokens))
@@ -136,24 +134,9 @@ class PrefillTests(unittest.TestCase):
         self.assertEqual("prepared", result["status"])
         self.assertEqual(3, result["checkpoints"])
 
-    def test_verified_regular_save_avoids_comparison_snapshot_and_preserves_checkpoint(self):
-        self.tokens = self.prompt[:-2]
-        self.slot_revision = "child-1:save-1"
-        self.assertEqual("saved", self.cache.save("model", "key")["status"])
-        full = self.root / (self.cache._identity("model", "key") + ".bin")
-        before = full.read_bytes()
-        self.calls.clear()
-
-        self.assertEqual("shortPrefill", self.cache.prefill("model", "key", self.body)["reason"])
-        self.assertFalse(any("action=save" in path for path, _ in self.calls))
-        self.assertEqual(0, self.completions)
-        self.assertEqual(before, full.read_bytes())
-
     def test_foreign_use_even_at_same_length_requires_native_snapshot(self):
         self.tokens = self.prompt[:-2]
-        self.slot_revision = "child-1:save-1"
         self.cache.save("model", "key")
-        self.slot_revision = "child-1:restore"
         self.tokens = [999] * len(self.tokens)
         self.calls.clear()
 
@@ -161,11 +144,9 @@ class PrefillTests(unittest.TestCase):
         self.assertEqual(0, result["cachedTokens"])
         self.assertTrue(any("action=save" in path for path, _ in self.calls))
 
-    def test_missing_revision_after_restart_uses_full_comparison(self):
+    def test_saved_resident_prefix_is_verified_by_native_snapshot(self):
         self.tokens = self.prompt[:-2]
-        self.slot_revision = "child-1:save-1"
         self.cache.save("model", "key")
-        self.slot_revision = None
         self.calls.clear()
         self.assertEqual("shortPrefill", self.cache.prefill("model", "key", self.body)["reason"])
         self.assertTrue(any("action=save" in path for path, _ in self.calls))

@@ -116,13 +116,8 @@ The running runtime and previous installations remain available.
 Use `-ProbeModelRoot` to choose the model directory for the check and
 `-ProbePort` to select a different free port pair.
 
-The faster KV prefix comparison uses the bundled llama.cpp patch for `b12167`.
-`build-llama-slot-prefix.ps1` builds the patch in a Visual Studio x64 Developer
-PowerShell, using a checkout of that tag (`-SourceDirectory`) and the official
-CUDA 12 package (`-OfficialCudaDirectory`) and writing to a new `-OutputDirectory`.
-Select the resulting `llama-server.exe` with `ASSISTANT_NATIVE_BINARY_PATH` or
-pass `-NativeBinaryPath` when starting the stack. Official runtimes that lack
-slot validation still perform the full comparison.
+Missum uses only official llama.cpp releases; patched or self-built llama.cpp
+binaries are not supported.
 
 The production stack uses `%USERPROFILE%\.cache\huggingface` or its `hub`
 subdirectory. It rejects legacy `-NativeModelRoot` overrides and ignores old
