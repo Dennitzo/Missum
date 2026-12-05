@@ -329,6 +329,8 @@ public sealed record AppSettings
     public string BackgroundColor { get; init; } = DefaultBackgroundColor;
     /// <summary>Optional translucent "Liquid Glass" window material; off keeps the opaque classic look.</summary>
     public bool IsLiquidGlassEnabled { get; init; }
+    /// <summary>Long term memory: profile, recall, recognition and the ChatGPT chat search. Off stores and loads nothing.</summary>
+    public bool IsMemoryEnabled { get; init; } = true;
     public string Language { get; init; } = DefaultLanguage;
     public WindowPlacement Window { get; init; } = new();
     public double NavigationPaneWidth { get; init; } = 320;

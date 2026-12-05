@@ -5,10 +5,11 @@ using Missum.Ai.Server.Core.Runs;
 namespace Missum.Ai.Server.Core.Coding;
 
 /// <summary>
-/// Recognises coding.command calls that only wait or print text. Local models tend to "wait" for a
-/// background process with commands such as <c>powershell -Command "Write-Host 'waiting'"</c> or
-/// <c>Start-Sleep</c>; while a background process runs, such a call is answered with a receipt that
-/// points to process.wait instead of starting a pointless process.
+/// Recognises coding.command calls that only wait or print text, such as
+/// <c>powershell -Command "Write-Host 'waiting'"</c>, <c>Start-Sleep</c> or <c>python -c "print('test')"</c>.
+/// Such a call is never executed: a model stuck before the call it actually means (coding.updatePlan,
+/// science.buildPublication) otherwise fills hours with successful placeholder commands. While a
+/// background process runs, the receipt points to process.wait.
 /// </summary>
 internal static class CodingCommandGuard
 {
@@ -16,10 +17,25 @@ internal static class CodingCommandGuard
         + "Um auf laufende Hintergrundprozesse zu warten, rufe " + BackgroundProcessPolicy.WaitTool + " auf; Missum setzt automatisch "
         + "mit dem Ergebnis fort, sobald ein Prozess endet. Mitteilungen an den Nutzer gehören in den normalen Antworttext.";
 
+    internal const string PlaceholderCommandMessage = "Dieser Befehl gibt nur Text aus oder wartet und bewirkt nichts; er wurde nicht ausgeführt. "
+        + "Ein Platzhalterbefehl ersetzt keinen Werkzeugaufruf. Rufe das Werkzeug, das du meinst, jetzt direkt auf: "
+        + "coding.updatePlan für den Arbeitsplan (für gespeicherte Einträge genügen id und status), science.buildPublication "
+        + "für die Publikation, sonst das passende Werkzeug. Mitteilungen an den Nutzer gehören in den normalen Antworttext.";
+
     private static readonly HashSet<string> IdleCommands = new(StringComparer.OrdinalIgnoreCase)
     {
         "start-sleep", "sleep", "timeout", "write-host", "write-output", "echo", "get-date", "date", "rem", "pause", "out-host",
     };
+
+    private static readonly HashSet<string> Interpreters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "python", "python3", "pythonw", "py", "node",
+    };
+
+    // Statements of an inline script that have no effect beyond printing a literal or waiting.
+    private static readonly System.Text.RegularExpressions.Regex IdleScriptStatement = new(
+        """^(?:pass|import\s+time|time\.sleep\(\s*\d+(?:\.\d+)?\s*\)|(?:print|console\.log)\(\s*(?:[ru]?'[^'\\{}]*'|[ru]?"[^"\\{}]*"|\d+(?:\.\d+)?)?\s*\))$""",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static readonly HashSet<string> Shells = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -29,11 +45,11 @@ internal static class CodingCommandGuard
     private static readonly char[] StatementSeparators = [';', '\n', '\r', '&'];
     private static readonly char[] TokenSeparators = [' ', '\t', '\r', '\n', ';', '&', '|', '(', ')', '"', '\'', '`', ','];
 
-    /// <exception cref="ArgumentException">The command only waits or prints while background processes run.</exception>
-    internal static void ThrowIfIdleWhileBackgroundRuns(string toolName, JsonElement arguments, bool backgroundRunning)
+    /// <exception cref="ArgumentException">The command only waits or prints text.</exception>
+    internal static void ThrowIfIdle(string toolName, JsonElement arguments, bool backgroundRunning)
     {
-        if (backgroundRunning && toolName == ClientToolNames.CodingCommand && IsIdleCommand(arguments))
-            throw new ArgumentException(IdleCommandMessage);
+        if (toolName == ClientToolNames.CodingCommand && IsIdleCommand(arguments))
+            throw new ArgumentException(backgroundRunning ? IdleCommandMessage : PlaceholderCommandMessage);
     }
 
     /// <summary>True when every statement of the command only sleeps, prints or reads the clock.</summary>
@@ -43,6 +59,7 @@ internal static class CodingCommandGuard
         var executable = Executable(arguments);
         if (executable.Length == 0) return false;
         var name = ProgramName(executable);
+        if (Interpreters.Contains(name)) return IsIdleInlineScript(Arguments(arguments));
         string script;
         if (Shells.Contains(name))
         {
@@ -75,6 +92,18 @@ internal static class CodingCommandGuard
             tokens.AddRange(argument.Split(TokenSeparators, StringSplitOptions.RemoveEmptyEntries));
         }
         return tokens;
+    }
+
+    /// <summary>python -c / node -e scripts whose statements only print literals or sleep; script files are real work.</summary>
+    private static bool IsIdleInlineScript(List<string> values)
+    {
+        var index = values.FindIndex(static value => value is "-c" or "-e" or "-p" or "--eval" or "--print");
+        // Only interpreter switches (-u, -X utf8, -I …) may precede the inline script.
+        if (index < 0 || index == values.Count - 1 || values.Take(index).Any(static value => !value.StartsWith('-') && value != "utf8"))
+            return false;
+        var statements = string.Join(' ', values.Skip(index + 1))
+            .Split([';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return statements.Length > 0 && statements.All(static statement => IdleScriptStatement.IsMatch(statement));
     }
 
     private static string? ShellScript(JsonElement arguments, string shell)

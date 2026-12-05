@@ -59,8 +59,9 @@ public sealed class SubagentOrchestrationTests
         Assert.Equal(report, receipt.RootElement.GetProperty(reportField).GetString());
         Assert.False(receipt.RootElement.TryGetProperty("truncated", out _));
         Assert.Equal(1, handler.ChildTurns);
-        await handler.ReplicaUnloaded.Task.WaitAsync(timeout.Token);
         var child = Assert.Single(await repository.GetSubagentRunsAsync(parent.RunId));
+        // The GPU1 replica stays resident with its main model for the next delegation.
+        Assert.False(handler.ReplicaUnloaded.Task.IsCompleted);
         Assert.Equal(report, CodingTextReconciler.Project(await repository.GetVisibleTextEventsAsync(child.Snapshot.RunId)));
         Assert.True(await repository.HasConsumedSubagentResultAsync(parent.RunId, child.Snapshot.RunId));
         var childEvents = await repository.GetEventsAfterAsync(child.Snapshot.RunId, 0);

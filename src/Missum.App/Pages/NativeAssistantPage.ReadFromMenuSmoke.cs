@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using Missum.App.Services;
 using Missum.Core.Contracts;
 using Missum.Core.Models;
@@ -136,16 +136,16 @@ public sealed partial class NativeAssistantPage
                 {
                     if (ErrorBar.IsOpen) throw new InvalidOperationException(ErrorBar.Message);
                     var ranges = Descendants(body).OfType<TextBlock>()
-                        .SelectMany(block => block.TextHighlighters.SelectMany(highlighter => highlighter.Ranges
-                            .Select(range => (Block: block, Highlighter: highlighter, Range: range)))).ToArray();
+                        .SelectMany(block => Missum.App.Controls.NativeStreamingMarkdown.SpeechMarks(block).Select(range => (Block: block, Range: range))).ToArray();
                     if (ranges.Length == 0) return false;
                     if (ranges.Length != 1 || !ReferenceEquals(ranges[0].Block, target))
                         throw new InvalidOperationException("„Ab hier vorlesen“ hat Text vor dem gewählten Absatz markiert.");
-                    var (_, highlighter, range) = ranges[0];
+                    var (_, range) = ranges[0];
                     var sentence = ReadFromSmokeText(target).Substring(range.StartIndex, range.Length);
                     if (sentence == previous) return false;
                     if (sentence != expected || _messageSpeechSessionId != session.Id || _messageSpeechMessageId != message.Id
-                        || highlighter.Background is not SolidColorBrush background || background.Color != ThemeBrush("MissumAccentBrush", 0).Color
+                        || target.TextHighlighters.Count > 0
+                        || Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementChildVisual(target) is not Microsoft.UI.Composition.ContainerVisual { Children.Count: > 0 }
                         || !_microphone.Current.IsSpeaking)
                         throw new InvalidOperationException("Unerwarteter markierter Satz nach dem Rechtsklick: " + sentence);
                     return true;
@@ -155,7 +155,7 @@ public sealed partial class NativeAssistantPage
                 if (!virtualized) await SaveMathPreviewAsync(body, "native-speech-read-from-preview.png");
                 await WaitForPagingSmokeAsync(() => MarksSentence(second, first), "Die Markierung ist nicht zum nächsten Satz gewandert.");
                 if (virtualized) await StopMessageSpeechAsync();
-                await WaitForPagingSmokeAsync(() => !_speaking && !_microphone.Current.IsSpeaking && target.TextHighlighters.Count == 0,
+                await WaitForPagingSmokeAsync(() => !_speaking && !_microphone.Current.IsSpeaking && Missum.App.Controls.NativeStreamingMarkdown.SpeechMarks(target).Count == 0,
                     "Die Satzmarkierung ist nach dem Vorlesen sichtbar geblieben.");
                 if (virtualized && (!_running || S(DisplayMessages[id], "status") != "streaming"))
                     throw new InvalidOperationException("Der Rechtsklick oder Vorlesestopp hat die laufende Antwort verändert.");

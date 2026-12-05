@@ -17,8 +17,10 @@ import uuid
 
 
 class Probe:
-    def __init__(self, base, control, results):
+    def __init__(self, base, control, results, reasoning_off=None):
         self.base, self.control, self.results = base.rstrip("/"), control.rstrip("/"), results
+        # Templates with their own word for no reasoning (Qwen4: off) reject a bare enable_thinking=false.
+        self.reasoning_off = reasoning_off
 
     def request(self, path, body=None, control=False):
         request = urllib.request.Request((self.control if control else self.base) + "/" + path,
@@ -61,9 +63,11 @@ class Probe:
     def turn(self, scenario, model, key, messages, minimum_cached=0, expected_prepare=None):
         preparation = self.request("sessions/prepare", dict(model=model, sessionKey=key), control=True)
         started = time.monotonic()
+        thinking = dict(enable_thinking=False)
+        effort = dict(reasoning_effort=self.reasoning_off) if self.reasoning_off else {}
         response = self.request("v1/chat/completions", dict(model=model, messages=messages,
             stream=False, cache_prompt=True, temperature=0, max_tokens=64,
-            chat_template_kwargs=dict(enable_thinking=False)))
+            chat_template_kwargs=dict(thinking, **effort), **effort))
         usage = response.get("usage", {})
         cached = usage.get("prompt_tokens_details", {}).get("cached_tokens")
         message = response.get("choices", [{}])[0].get("message", {})

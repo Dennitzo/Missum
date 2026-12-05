@@ -196,7 +196,10 @@ public sealed class UserMemoryRecognitionService(UserMemoryService userMemory, I
             ? UserMemoryScopeKind.Project : candidate.Scope;
         if (entryScope == UserMemoryScopeKind.Project && scope.ProjectKey is null) return null;
 
-        var confirmed = candidate.Confirmed && (intent.ExplicitPermanence || intent.ProjectOnly);
+        // The memory never grants rights: such a statement stays a suggestion and replaces nothing.
+        var permission = UserMemoryPermissionGuard.SoundsLikePermission(content);
+        if (permission && candidate.Replaces is not null) return null;
+        var confirmed = !permission && candidate.Confirmed && (intent.ExplicitPermanence || intent.ProjectOnly);
         var replaced = candidate.Replaces is { Length: > 0 } reference ? ResolveKnown(reference, known) : null;
         if (candidate.Replaces is not null && (!confirmed || replaced is null || replaced.Scope != entryScope
                 || (origin == "backfill" && replaced.UpdatedAt > userMessage.CreatedAt))) return null;
@@ -227,7 +230,7 @@ public sealed class UserMemoryRecognitionService(UserMemoryService userMemory, I
         }
 
         var result = await userMemory.RememberAsync(draft, cancellationToken).ConfigureAwait(false);
-        if (result.EvidenceAdded && result.MergedWithExisting && intent.RepeatedCorrection
+        if (!permission && result.EvidenceAdded && result.MergedWithExisting && intent.RepeatedCorrection
             && result.Entry.Status == UserMemoryStatus.Suggested && result.Entry.SessionId != draft.SessionId)
         {
             try

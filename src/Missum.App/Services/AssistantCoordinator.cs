@@ -2253,6 +2253,7 @@ public sealed partial class AssistantCoordinator(
             "milestone" => ProjectMemoryKind.Milestone,
             "errorresolution" => ProjectMemoryKind.ErrorResolution,
             "verification" => ProjectMemoryKind.Verification,
+            "rejectedapproach" => ProjectMemoryKind.RejectedApproach,
             _ => throw new InvalidOperationException("Die Art des Gedächtniseintrags ist unbekannt."),
         };
 
@@ -2263,6 +2264,7 @@ public sealed partial class AssistantCoordinator(
         ProjectMemoryKind.Milestone => "milestone",
         ProjectMemoryKind.ErrorResolution => "errorResolution",
         ProjectMemoryKind.Verification => "verification",
+        ProjectMemoryKind.RejectedApproach => "rejectedApproach",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Die Art des Gedächtniseintrags ist unbekannt."),
     };
 

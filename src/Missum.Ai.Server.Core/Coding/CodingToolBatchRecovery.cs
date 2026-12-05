@@ -27,6 +27,10 @@ internal static class CodingToolBatchRecovery
             try
             {
                 catalog.Validate(catalog.Resolve(call.Name, availableTools), call.Arguments);
+                // A placeholder command (print/echo/sleep only) is refused at execution; a turn of nothing
+                // else counts as an invalid tool turn, so a stuck model cannot loop on it indefinitely.
+                if (call.Name == Missum.Ai.Contracts.ClientToolNames.CodingCommand && CodingCommandGuard.IsIdleCommand(call.Arguments))
+                    throw new ArgumentException(CodingCommandGuard.PlaceholderCommandMessage);
                 anyValid = true;
             }
             catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or JsonException)

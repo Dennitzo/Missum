@@ -113,7 +113,9 @@ public sealed partial class MissumAiAssistantService(
     ScientificPublicationService? sciencePublications = null,
     UserMemoryService? userMemory = null,
     UserMemoryRecognitionService? userMemoryRecognition = null,
-    PublicationSectionPreviewService? sectionPreviews = null) : IDisposable
+    PublicationSectionPreviewService? sectionPreviews = null,
+    UserMemoryDeferredReview? deferredMemoryReview = null,
+    IProjectMemoryStore? projectMemory = null) : IDisposable
 {
     private const int MaximumPromptRetries = 3;
     private static readonly JsonSerializerOptions JsonOptions = MissumAiProtocol.CreateJsonOptions();
@@ -1785,6 +1787,7 @@ public sealed partial class MissumAiAssistantService(
     {
         var isScienceRun = (await GetExecutionSessionAsync(localRun.SessionId, cancellationToken).ConfigureAwait(false))?.ChatMode == ChatMode.ClaudeScience;
         var refreshSciencePublication = isScienceRun && localRun.Action != PromptTriggerAction.PlanMode;
+        var rejectedApproaches = new RejectedApproachCollector();
         var lastSciencePublicationRefresh = DateTimeOffset.MinValue;
         var ownsClient = suppliedClient is null;
         var client = suppliedClient ?? await CreateClientForActionAsync(localRun.Action, cancellationToken).ConfigureAwait(false);
@@ -2486,6 +2489,7 @@ public sealed partial class MissumAiAssistantService(
                         }
                         break;
                     case RunEventTypes.ServerToolStarted:
+                        rejectedApproaches.Observe(item);
                         if (IsDeepResearchInternalToolEvent(item, subagentStates.Values)) break;
                         var startedServerStepId = StringProperty(item.Data, "callId") ?? StringProperty(item.Data, "toolCallId")
                             ?? ContinuationFallbackToolStepId(item.RunId, item.Id);
@@ -2506,6 +2510,7 @@ public sealed partial class MissumAiAssistantService(
                             Model: model)).ConfigureAwait(false);
                         break;
                     case RunEventTypes.ServerToolCompleted:
+                        rejectedApproaches.Observe(item);
                         if (IsDeepResearchInternalToolEvent(item, subagentStates.Values)) break;
                         var serverToolName = StringProperty(item.Data, "tool") ?? "web.search";
                         var serverStepId = StringProperty(item.Data, "callId") ?? StringProperty(item.Data, "toolCallId")
@@ -2684,6 +2689,7 @@ public sealed partial class MissumAiAssistantService(
                         break;
                     case RunEventTypes.RunCompleted:
                         pump.Stop();
+                        await HarvestRejectedApproachesAsync(localRun.SessionId, localRun.ServerRunId, rejectedApproaches).ConfigureAwait(false);
                         var completed = item.Data.Deserialize<RunCompletedEvent>(JsonOptions);
                         return await CompleteAsync(
                             item.RunId,
@@ -2692,6 +2698,8 @@ public sealed partial class MissumAiAssistantService(
                             completed?.SessionTitle).ConfigureAwait(false);
                     case RunEventTypes.RunFailed:
                         pump.Stop();
+                        // A dead end stays a dead end when the run failed later for another reason.
+                        await HarvestRejectedApproachesAsync(localRun.SessionId, localRun.ServerRunId, rejectedApproaches).ConfigureAwait(false);
                         await FinishOpenToolStepsAsync("failed").ConfigureAwait(false);
                         await stream.AcknowledgeAsync(item.RunId, item.Id, "failed", model, force: true).ConfigureAwait(false);
                         var failed = item.Data.Deserialize<RunFailedEvent>(JsonOptions);
@@ -2709,6 +2717,7 @@ public sealed partial class MissumAiAssistantService(
                             failed?.Retryable ?? false);
                     case RunEventTypes.RunCancelled:
                         pump.Stop();
+                        await HarvestRejectedApproachesAsync(localRun.SessionId, localRun.ServerRunId, rejectedApproaches).ConfigureAwait(false);
                         await FinishOpenToolStepsAsync("cancelled").ConfigureAwait(false);
                         await stream.AcknowledgeAsync(item.RunId, item.Id, "cancelled", model, force: true).ConfigureAwait(false);
                         await runs.UpdateAsync(
@@ -3508,6 +3517,12 @@ public sealed partial class MissumAiAssistantService(
 
         var intent = UserMemoryIntentScanner.Scan(userMessage.Content);
         if (!intent.WorthReviewing) return null;
+        if (!intent.RequiresImmediateReview && deferredMemoryReview is not null)
+        {
+            // Only a possible rule (a correction, "stattdessen"): reviewed after the answer, when idle.
+            deferredMemoryReview.Enqueue(sessionId, userMessage.Id);
+            return null;
+        }
         try
         {
             var session = await chats.GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
@@ -3524,6 +3539,8 @@ public sealed partial class MissumAiAssistantService(
                     .ConfigureAwait(false);
             }
             await userMemoryRecognition.RecordProcessedAsync(userMessage, outcome, cancellationToken).ConfigureAwait(false);
+            // A change the user made in this chat applies to this chat right away.
+            if (outcome.Changed) userMemory.MarkChangedInSession(session.Id);
             var note = await BuildMemoryNoteAsync(session, outcome, intent, cancellationToken).ConfigureAwait(false);
             if (note is not null)
             {
@@ -3621,13 +3638,9 @@ public sealed partial class MissumAiAssistantService(
         {
             var profile = await userMemory.ProfileForSessionAsync(session, cancellationToken).ConfigureAwait(false);
             if (!profile.HasContent && string.IsNullOrWhiteSpace(note)) return null;
-            var text = profile.Text;
-            // The fingerprint describes exactly what is delivered, so an extra action note cannot
-            // silently reuse a prefix that was built without it.
-            var fingerprint = string.IsNullOrWhiteSpace(note)
-                ? profile.Fingerprint
-                : UserMemoryKey.Fingerprint(text + "\n" + note);
-            return new Missum.Ai.Contracts.UserProfileSection(text, fingerprint, profile.Revision, note);
+            // The note is placed at the end of the context by the gateway; it never changes the
+            // profile section, whose fingerprint therefore describes the profile alone.
+            return new Missum.Ai.Contracts.UserProfileSection(profile.Text, profile.Fingerprint, profile.Revision, note);
         }
         catch (OperationCanceledException)
         {
@@ -3754,6 +3767,9 @@ public sealed partial class MissumAiAssistantService(
             var researchOptions = CreateDeepResearchOptions(trigger, coding: true, sessionId);
             await EnsureResearchProjectAsync(researchOptions, codingSession, originalPrompt, _activeCodingWorkspace,
                 cancellationToken).ConfigureAwait(false);
+            // Knowledge of earlier runs in this project, at the end of the context; memory.note adds to it.
+            var projectRecall = await BuildProjectRecallAsync(codingSession, originalPrompt, cancellationToken).ConfigureAwait(false);
+            var codingClientTools = WithMemoryNote(extensionClientTools, await OffersMemoryNoteAsync(codingSession, action, cancellationToken).ConfigureAwait(false));
             return new RunRequest(
                 MissumAiProtocol.Version,
                 RunMode.Coding,
@@ -3777,10 +3793,10 @@ public sealed partial class MissumAiAssistantService(
                 ReasoningEffort: await ResolveRequestedReasoningAsync(client, codingModel, "coding", cancellationToken).ConfigureAwait(false),
                 DeepResearch: deepResearch,
                 WorkflowProfile: isPlanMode ? null : isScienceSession ? "claude-science-v1" : null,
-                ClientTools: extensionClientTools,
+                ClientTools: codingClientTools,
                 ResearchOptions: researchOptions,
                 ContextProfileVersion: compactContext ? "compact-v1" : null,
-                UserProfile: userProfileSection);
+                UserProfile: WithRecall(userProfileSection, projectRecall));
         }
         var contextProfile = SessionContextProfile.General;
         var selectedModel = CurrentSettings.SelectedModel?.Trim();
@@ -3859,10 +3875,13 @@ public sealed partial class MissumAiAssistantService(
             && Directory.Exists(codingSession.CodingWorkspacePath)
             ? Path.GetFullPath(codingSession.CodingWorkspacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             : null;
-        // Extended memory: ChatGPT may always search earlier chats of every mode and project.
-        var generalClientTools = isChatGpt
+        // Extended memory: ChatGPT searches earlier chats of every mode and project while memory is on.
+        var generalClientTools = isChatGpt && !UserMemoryService.Disabled
             ? [.. extensionClientTools ?? [], ToClientToolDescriptor(SessionMemorySearchTool.Descriptor)]
             : extensionClientTools;
+        // ChatGPT notes into its own room, Meetings into the project; both recall from there.
+        generalClientTools = WithMemoryNote(generalClientTools, await OffersMemoryNoteAsync(codingSession, action, cancellationToken).ConfigureAwait(false));
+        var generalRecall = await BuildProjectRecallAsync(codingSession, originalPrompt, cancellationToken).ConfigureAwait(false);
 
         var mode = action is PromptTriggerAction.WebSearch ? RunMode.General : RunMode.Auto;
         return new RunRequest(
@@ -3886,7 +3905,7 @@ public sealed partial class MissumAiAssistantService(
             ClientTools: generalClientTools,
             ResearchOptions: generalResearchOptions,
             ContextProfileVersion: compactContext ? "compact-v1" : null,
-            UserProfile: userProfileSection);
+            UserProfile: WithRecall(userProfileSection, generalRecall));
     }
 
     internal static string? ResolvePreferredModel(AppSettings current) =>
@@ -4506,7 +4525,7 @@ public sealed partial class MissumAiAssistantService(
     internal static bool IsChatGptClientToolAllowed(string name, ToolRiskClass riskClass) => riskClass == ToolRiskClass.ReadOnly
         ? name is ClientToolNames.DocumentsList or ClientToolNames.DocumentsSearch or ClientToolNames.DocumentsReadPages
             or ClientToolNames.DocumentRead or SessionMemoryToolContract.Name
-        : name == BuiltInExtensionCatalog.BrowserUseToolName;
+        : name is BuiltInExtensionCatalog.BrowserUseToolName or MemoryNoteToolContract.Name;
 
     internal static bool IsClientToolAllowed(PromptTriggerAction? action, ToolRiskClass riskClass) =>
         action != PromptTriggerAction.PlanMode || riskClass == ToolRiskClass.ReadOnly;

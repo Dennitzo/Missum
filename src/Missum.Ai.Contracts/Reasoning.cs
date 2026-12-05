@@ -5,6 +5,12 @@ public sealed record ModelReasoningProfile(
     IReadOnlyList<string> SupportedEfforts,
     string? DefaultEffort)
 {
+    /// <summary>
+    /// The template's own word for "no reasoning" (Qwen4: "off"). Missum always offers that state as
+    /// "none"; the native request carries this word instead, because the template rejects "none".
+    /// </summary>
+    public string? DisabledValue { get; init; }
+
     public bool IsConfigurable => SupportedEfforts.Count > 0;
 
     public bool Supports(string? effort) =>

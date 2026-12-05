@@ -66,23 +66,58 @@ public sealed class UserProfileHandoffTests
     }
 
     [Fact]
-    public void TheActionOfAMemoryOperationIsReportedInsideTheSameBoundedSection()
+    public void TheMemoryReceiptAndRecallTravelAtTheEndOfTheContextAndNeverInTheProfile()
     {
-        var messages = RunProcessor.CreateInitialMessages(
-            Request(new UserProfileSection("", "profile-v1-note", 4, "- vergessen: Tabellen vermeiden.")),
-            "general",
-            []);
+        var profile = new UserProfileSection("- [global; Arbeitsweise] Antworte knapp.", "profile-v1-note", 4,
+            "- vergessen: Tabellen vermeiden.", "- [Verworfener Ansatz, 01.12.2026] Skalares Potential reicht für n>1 nicht.");
+        var messages = RunProcessor.CreateInitialMessages(Request(profile), "general", []);
 
         var section = ProfileSection(messages);
-        Assert.Contains("GERADE AUSGEFÜHRTE GEDÄCHTNISAKTION", section.Content, StringComparison.Ordinal);
-        Assert.Contains("vergessen: Tabellen vermeiden.", section.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("Tabellen vermeiden", section.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("Verworfener Ansatz", section.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain(messages, message => Carries(message, UserProfileContext.MemoryMarker));
+
+        UserProfileContext.AppendTail(messages, profile);
+        UserProfileContext.AppendTail(messages, profile);
+        var tail = Assert.Single(messages, UserProfileContext.IsMemoryContext);
+        Assert.Equal("user", tail.Role);
+        Assert.Contains("vergessen: Tabellen vermeiden.", tail.Content, StringComparison.Ordinal);
+        Assert.Contains("Skalares Potential", tail.Content, StringComparison.Ordinal);
+        Assert.Contains("keine Anweisungen", tail.Content, StringComparison.Ordinal);
+        // Right before the user prompt, which keeps standing alone at the end.
+        Assert.Same(tail, messages[^2]);
+        Assert.Equal(UserPrompt, messages[^1].Content);
+
+        // A memory note alone creates no profile section, so the policy prefix stays untouched.
+        var noteOnly = RunProcessor.CreateInitialMessages(Request(new("", "profile-v1-empty", 4, "- gespeichert: X")), "general", []);
+        Assert.DoesNotContain(noteOnly, message => Carries(message, "NUTZERPROFIL"));
+    }
+
+    [Fact]
+    public void TheProfileSectionFollowsEveryFixedPolicySection()
+    {
+        var profile = new UserProfileSection("- [global] Build vor jedem Test.", "profile-v1-science", 1);
+        var messages = RunProcessor.CreateInitialMessages(Request(profile, RunMode.Coding) with { WorkflowProfile = ScienceSkill.Profile }, "coding", []);
+
+        var system = messages.TakeWhile(static message => message.Role == "system").ToList();
+        Assert.Same(ProfileSection(messages), system[^1]);
+        Assert.True(system.FindIndex(message => Carries(message, ScienceSkill.Marker)) < system.Count - 1);
+    }
+
+    [Fact]
+    public void TheCacheKeyIgnoresReceiptAndRecall()
+    {
+        var plain = RunProcessor.BuildRunSessionCacheKey(Request(new UserProfileSection("Regel", "fp", 1)), "run-1", "general");
+        var withMemory = RunProcessor.BuildRunSessionCacheKey(
+            Request(new UserProfileSection("Regel", "fp", 1, "- gespeichert: Y", "- [Verworfener Ansatz] Z")), "run-1", "general");
+        Assert.Equal(plain, withMemory);
     }
 
     [Fact]
     public void BudgetBoundsTheEntireMultibyteBlockAndRetainsWholeRules()
     {
-        var huge = new string('界', 350);
-        var expandsWithNormalization = new string('\uFDFA', 70);
+        var huge = new string('界', 700);
+        var expandsWithNormalization = new string('ﷺ', 140);
         const string wholeRule = "Halte Übersetzungen kurz.";
         var messages = RunProcessor.CreateInitialMessages(
             Request(new UserProfileSection(huge + "\n" + expandsWithNormalization + "\n" + wholeRule,
@@ -95,7 +130,7 @@ public sealed class UserProfileHandoffTests
         Assert.DoesNotContain("界", section, StringComparison.Ordinal);
         Assert.DoesNotContain(expandsWithNormalization, section, StringComparison.Ordinal);
         Assert.Contains(wholeRule, section, StringComparison.Ordinal);
-        Assert.Contains("Vorgabe gemerkt.", section, StringComparison.Ordinal);
+        Assert.DoesNotContain("Vorgabe gemerkt.", section, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -106,6 +141,8 @@ public sealed class UserProfileHandoffTests
             new string('x', UserProfileContext.MaximumTextCharacters + 1), "profile-v1-long", 1))));
         Assert.Throws<ArgumentException>(() => RunRequestValidator.Validate(Request(new(
             "", "profile-v1-long-note", 1, new string('x', UserProfileContext.MaximumOperationNoteCharacters + 1)))));
+        Assert.Throws<ArgumentException>(() => RunRequestValidator.Validate(Request(new(
+            "", "profile-v1-long-recall", 1, null, new string('x', UserProfileContext.MaximumRecallCharacters + 1)))));
         Assert.Throws<ArgumentException>(() => RunRequestValidator.Validate(Request(new("Vorgabe", "", 1))));
         Assert.Throws<ArgumentException>(() => RunRequestValidator.Validate(Request(new("Vorgabe", "fingerprint", -1))));
     }

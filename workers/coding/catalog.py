@@ -30,6 +30,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from session_cache import NativeSessionCache, PreparationCancelledError, PreparationProgress, PreparationTimeoutError
 
 SHARD = re.compile(r"^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$", re.IGNORECASE)
+# One named accelerator ("CUDA0", "Vulkan1"): the model's KV cache does not depend on which one.
+SINGLE_DEVICE_PLACEMENT = re.compile(r"(?:CUDA|Vulkan|ROCm|SYCL|Metal)\d+", re.IGNORECASE)
 MTP_MARKER = re.compile(r"(?:^|[-_.])mtp(?=[-_.]|$)", re.IGNORECASE)
 QUANTIZATION = r"(?:ud[-_.])?(?:(?:iq|tq|q|bf|f|fp)\d+(?:_[a-z0-9]+)*|mxfp\d+(?:_[a-z0-9]+)*)"
 QUANTIZATION_SUFFIX = re.compile(r"(?:^|[-_.])" + QUANTIZATION + r"$", re.IGNORECASE)
@@ -51,6 +53,14 @@ MTP_SWITCH_ENVIRONMENT = "MISSUM_MTP_DISABLED"
 MTP_REQUIRED_FLAGS = ("--spec-type", "--spec-draft-model", "--spec-draft-n-max")
 _MTP_CAPABILITY = {}
 _METADATA_CACHE = {}
+# Counter instance of each GPU's physical node on a linked WDDM adapter ("CUDA0" -> instance),
+# learned from the first single-GPU load of this supervisor process.
+_LINKED_NODES = {}
+LINKED_NODE = re.compile(r"^(luid_0x[0-9a-f]+_0x[0-9a-f]+)_phys_(\d+)$", re.IGNORECASE)
+LINKED_NODE_MINIMUM_GROWTH = 1024**3
+# llama-fit-params projects weights, KV and compute buffers of the main context. Each native
+# process also holds its own CUDA context, and the multimodal projector comes on top.
+NATIVE_PROCESS_OVERHEAD_BYTES = 512 * 1024**2
 SCALAR_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 
 
@@ -326,6 +336,9 @@ def _mapped_reasoning_levels(statements):
     return list(mapping)
 
 
+DISABLED_REASONING_WORDS = ("off", "disabled")
+
+
 def reasoning_profile(metadata):
     """Only select effort values supported by this model's actual template."""
     template = metadata.get("tokenizer.chat_template", "")
@@ -341,10 +354,18 @@ def reasoning_profile(metadata):
     if not levels and (architecture == "gpt-oss" or "gpt-oss" in metadata.get("general.name", "").lower()) and "reasoning_effort" in template:
         levels = ["low", "medium", "high"]
     if levels:
+        # A template with its own word for "no reasoning" (Qwen4: xhigh, high, low, off) gets one
+        # "none" in its place. The gateway sends the template's word, which the preset records.
+        disabled = next((word for word in DISABLED_REASONING_WORDS if word in levels), None)
+        if disabled is not None:
+            levels = ["none"] + [level for level in levels if level not in (disabled, "none")]
         if not mapped and "enable_thinking" in thinking_controls and "none" not in levels:
             levels.insert(0, "none")
         highest = next((level for level in ("max", "ultra", "xhigh", "high", "medium", "low", "minimal") if level in levels), None)
-        return {"enabled": True, "effort": highest, "budget": -1, "levels": levels, "mode": "llama-native"}
+        profile = {"enabled": True, "effort": highest, "budget": -1, "levels": levels, "mode": "llama-native"}
+        if disabled is not None:
+            profile["disabled"] = disabled
+        return profile
     if "enable_thinking" in thinking_controls:
         return {"enabled": True, "effort": None, "budget": -1, "levels": ["none", "on"], "mode": "llama-toggle"}
     if "thinking" in thinking_controls:
@@ -934,6 +955,8 @@ def write_presets(root, target, placements=None, managed_gpu=False, fit_target="
             tags += f",missum-reasoning-mode:{profile['mode']},missum-reasoning-levels:{'|'.join(profile['levels'])}"
             default = profile["effort"] or ("on" if "on" in profile["levels"] else "none" if profile["levels"] == ["none"] else "auto")
             tags += f",missum-reasoning-default:{default}"
+            if profile.get("disabled"):
+                tags += f",missum-reasoning-off:{profile['disabled']}"
         lines += [f"[{model_id}]", f"model = {path.as_posix()}", f"tags = {tags}"]
         if model["role"] != "embedding":
             metadata = model_metadata(path, allow_metadata_only=True) or {}
@@ -1016,6 +1039,32 @@ def write_presets(root, target, placements=None, managed_gpu=False, fit_target="
     return models
 
 
+def preset_signature(preset):
+    try:
+        status = Path(preset).stat()
+        return status.st_mtime_ns, status.st_size
+    except OSError:
+        return None
+
+
+def refresh_catalog(manager, preset):
+    """Rewrite the presets and reload the router only when they changed.
+
+    The router re-reads every preset's GGUF on a reload (about 3 s for 45 models on
+    a USB hard disk), so clients no longer force one on every model-list request;
+    a new download or a removed model reaches the router here within one cycle.
+    """
+    before = preset_signature(preset)
+    manager.refresh()
+    if preset_signature(preset) == before:
+        return False
+    try:
+        manager.router("v1/models?reload=1", timeout=60)
+    except (OSError, ValueError) as error:
+        print(f"Native catalog reload failed: {error}", file=sys.stderr, flush=True)
+    return True
+
+
 def create_windows_job(process):
     """Ensure only this supervisor's native server tree ends with the supervisor."""
     if os.name != "nt":
@@ -1054,16 +1103,125 @@ def create_windows_job(process):
 
 
 def gpu_inventory():
-    """Match CUDA's PCI_BUS_ID ordering to physical nvidia-smi indices."""
+    """Match CUDA's PCI_BUS_ID ordering to physical nvidia-smi indices.
+
+    GPUs of a linked WDDM adapter (NVLink/SLI bridge) all report the same adapter-wide free
+    memory through NVML, blind to the allocations of other processes. Their free memory then
+    comes from Windows' per-node counters instead (see apply_linked_adapter_memory).
+    """
     try:
-        result = subprocess.run(["nvidia-smi", "--query-gpu=index,pci.bus_id,memory.free", "--format=csv,noheader,nounits"],
+        result = subprocess.run(["nvidia-smi", "--query-gpu=index,pci.bus_id,memory.free,memory.total",
+                                 "--format=csv,noheader,nounits"],
                                 capture_output=True, text=True, timeout=10,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0, check=True)
         rows = sorted(csv.reader(result.stdout.splitlines()), key=lambda row: row[1].strip())
-        return [{"index": int(row[0]), "device": f"CUDA{position}", "free": int(row[2]) * 1024 * 1024}
-                for position, row in enumerate(rows)]
+        devices = [{"index": int(row[0]), "device": f"CUDA{position}", "free": int(row[2]) * 1024 * 1024,
+                    **({"total": int(row[3]) * 1024 * 1024} if len(row) > 3 and row[3].strip() else {})}
+                   for position, row in enumerate(rows)]
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return []
+    return apply_linked_adapter_memory(devices, linked_adapter_usage())
+
+
+def linked_adapter_usage():
+    """Dedicated bytes per physical node of linked WDDM adapters: {counter instance: bytes}.
+
+    Only adapters with more than one physical node are returned. Empty outside Windows or
+    when the performance counters are unavailable.
+    """
+    if os.name != "nt":
+        return {}
+    try:
+        from ctypes import wintypes
+        pdh = ctypes.WinDLL("pdh.dll")
+        for name in ("PdhOpenQueryW", "PdhAddEnglishCounterW", "PdhCollectQueryData",
+                     "PdhGetFormattedCounterArrayW", "PdhCloseQuery"):
+            getattr(pdh, name).restype = wintypes.DWORD
+        pdh.PdhOpenQueryW.argtypes = [wintypes.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)]
+        pdh.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)]
+        pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+        pdh.PdhGetFormattedCounterArrayW.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                                      ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+        pdh.PdhCloseQuery.argtypes = [ctypes.c_void_p]
+
+        class Value(ctypes.Structure):
+            _fields_ = [("status", wintypes.DWORD), ("value", ctypes.c_longlong)]
+
+        class Item(ctypes.Structure):
+            _fields_ = [("name", ctypes.c_wchar_p), ("value", Value)]
+
+        query, counter = ctypes.c_void_p(), ctypes.c_void_p()
+        if pdh.PdhOpenQueryW(None, 0, ctypes.byref(query)):
+            return {}
+        try:
+            if (pdh.PdhAddEnglishCounterW(query, "\\GPU Adapter Memory(*)\\Dedicated Usage", 0, ctypes.byref(counter))
+                    or pdh.PdhCollectQueryData(query)):
+                return {}
+            size, count, large = wintypes.DWORD(0), wintypes.DWORD(0), 0x00000400  # PDH_FMT_LARGE
+            if pdh.PdhGetFormattedCounterArrayW(counter, large, ctypes.byref(size), ctypes.byref(count), None) != 0x800007D2:
+                return {}  # PDH_MORE_DATA announces the required buffer size
+            buffer = ctypes.create_string_buffer(size.value)
+            if pdh.PdhGetFormattedCounterArrayW(counter, large, ctypes.byref(size), ctypes.byref(count), buffer):
+                return {}
+            items = ctypes.cast(buffer, ctypes.POINTER(Item))
+            usage = {items[index].name: int(items[index].value.value) for index in range(count.value)
+                     if items[index].value.status in (0, 1) and items[index].name}
+        finally:
+            pdh.PdhCloseQuery(query)
+    except (OSError, AttributeError, ValueError):
+        return {}
+    groups = {}
+    for name in usage:
+        if match := LINKED_NODE.match(name):
+            groups.setdefault(match[1].lower(), []).append(name)
+    return {name: usage[name] for group in groups.values() if len(group) > 1 for name in group}
+
+
+def _linked_group(usage, devices):
+    """The nodes of the one linked adapter that holds exactly these GPUs, or None."""
+    groups = {}
+    for name in usage:
+        if match := LINKED_NODE.match(name):
+            groups.setdefault(match[1].lower(), []).append(name)
+    matching = [sorted(group) for group in groups.values() if len(group) == len(devices) > 1]
+    return matching[0] if len(matching) == 1 else None
+
+
+def apply_linked_adapter_memory(devices, usage):
+    """Replace NVML's adapter-wide free memory by the usage of each GPU's own node.
+
+    A GPU whose node is not known yet is charged with the fullest node, so admission stays
+    conservative until the first single-GPU load shows which node belongs to which GPU.
+    """
+    nodes = _linked_group(usage, devices)
+    if not nodes:
+        return devices
+    fullest = max(usage[name] for name in nodes)
+    for gpu in devices:
+        if "total" in gpu:
+            node = _LINKED_NODES.get(gpu["device"])
+            used = usage[node] if node in nodes else fullest
+            gpu["free"] = min(gpu["free"], max(0, gpu["total"] - used))
+    return devices
+
+
+def learn_linked_node(device, before, after, devices):
+    """Remember the node a single-GPU load filled; with two GPUs the other node is the other GPU."""
+    nodes = _linked_group(after, devices)
+    if not nodes or not device:
+        return None
+    growth = {name: after[name] - before.get(name, after[name]) for name in nodes}
+    node = max(growth, key=growth.get)
+    if growth[node] < LINKED_NODE_MINIMUM_GROWTH:
+        return None
+    for other in [name for name, mapped in _LINKED_NODES.items() if mapped == node]:
+        del _LINKED_NODES[other]
+    _LINKED_NODES[device] = node
+    if len(nodes) == 2:
+        partner = next((gpu["device"] for gpu in devices if gpu["device"] != device), None)
+        if partner:
+            _LINKED_NODES[partner] = next(name for name in nodes if name != node)
+    return node
 
 
 def available_host_memory():
@@ -1104,6 +1262,12 @@ def model_file_bytes(model):
     # Only counted when speculation really applies to this load.
     paths += [item for item in mtp_linked_paths(model) if item.is_file()]
     return sum(item.stat().st_size for item in paths)
+
+
+def model_lazy_bytes(model):
+    """File-backed tables llama.cpp keeps in host memory (Qwen's lazy PLE), never on a GPU."""
+    return sum((model_metadata(path, allow_metadata_only=True, inspect_mtp=True) or {}).get("lazy_ple_bytes", 0)
+               for path in model_shards(Path(model["path"])) if path.is_file())
 
 
 def file_identity(paths):
@@ -1234,6 +1398,33 @@ def choose_single_gpu(model, devices, reserve_mib=2048):
     return candidates[0]["device"] if candidates else None
 
 
+def parse_fit_projection(output, device, model, policy):
+    """Bytes one instance needs on `device`, from llama-fit-params' memory breakdown.
+
+    The breakdown row reads "<device> (<name>) | total = free + (self = model + context +
+    compute) + unaccounted" in MiB. Only "self" is used: free memory comes from Missum's own
+    per-GPU reading, which also sees linked adapters correctly.
+    """
+    rows = []
+    for name in device.split(","):
+        match = re.search(r"-\s*" + re.escape(name) + r" \([^)]*\)\s*\|[^(|]*\((\d+) = (\d+) \+\s*(\d+) \+\s*(\d+)\)", output)
+        if not match:
+            return None
+        rows.append([int(value) * 1024**2 for value in match.groups()])
+    # Each device holds its own CUDA context; the projector stays on the first device. The MTP
+    # draft context mirrors the main window (measured on Qwen4-35B-A3B: within 1.2 GiB of the real
+    # allocation from 64k to 512k tokens) and sits with the output layer on the last device.
+    extras = [NATIVE_PROCESS_OVERHEAD_BYTES] * len(rows)
+    if model.get("projector") and model["role"] != "embedding":
+        extras[0] += Path(model["projector"]).stat().st_size
+    context = sum(row[2] for row in rows)
+    if policy.get("mtpMode"):
+        extras[-1] += context
+    return dict(bytes=sum(row[0] for row in rows) + sum(extras), weights=sum(row[1] for row in rows),
+                context=context, compute=sum(row[3] for row in rows), extra=sum(extras),
+                rows=[row[0] + extra for row, extra in zip(rows, extras)])
+
+
 def estimate_replica_bytes(model, context, weight_bytes=None):
     """Admission estimate from GGUF dimensions; native allocation is final authority.
 
@@ -1258,7 +1449,7 @@ def estimate_replica_bytes(model, context, weight_bytes=None):
     # Admission must not treat an unknown KV layout as a zero-byte cache.
     # Additional runtime buffers and the separate per-device reserve cover
     # CUDA graphs and batching before a native allocation is attempted.
-    weights = model_file_bytes(model) if weight_bytes is None else weight_bytes
+    weights = model_file_bytes(model) - model_lazy_bytes(model) if weight_bytes is None else weight_bytes
     return (int(weights * 1.05) + kv + int(recurrent_extra * 1.1) + 512 * 1024**2
             if kv is not None else None)
 
@@ -1373,13 +1564,20 @@ class GpuLoadManager:
         self.policies = {}
         self.allocations = {}
         self.agent_failures = {}
+        # Projections of llama-fit-params per load policy, and the free GPU memory measured
+        # before the last main-model load (the placement plan's view while models are resident).
+        self.projections = {}
+        self.projection_lock = threading.Lock()
+        self.baseline_devices = None
+        self.capacity_cache = None
         self.router_allreduce = os.environ.get("GGML_CUDA_ALLREDUCE", "").strip().lower() or None
         self.router_cuda_graphs_disabled = "GGML_CUDA_DISABLE_GRAPHS" in os.environ
         self.lock = threading.RLock()
         self.binary = Path(binary) if binary else None
         self.sessions = NativeSessionCache(Path(state) / "session-cache", self.router, self.session_fingerprint,
                                            estimate_bytes=self.session_size_estimate,
-                                           prepare_completion=self.prepare_completion)
+                                           prepare_completion=self.prepare_completion,
+                                           fingerprint_aliases=self.session_fingerprint_aliases)
 
     def session_model(self, model_id):
         # This lookup is read-only: fingerprint checks do not rewrite/reload
@@ -1394,7 +1592,14 @@ class GpuLoadManager:
         metadata = model_metadata(Path(self.session_model(model_id)["path"]), allow_metadata_only=True) or {}
         return estimate_q8_session_bytes(metadata, tokens)
 
-    def session_fingerprint(self, model_id):
+    def session_fingerprint_aliases(self, model_id):
+        """Fingerprints a single-GPU model had before they became device neutral: one per GPU index."""
+        placement = self.placements.get(model_id)
+        if placement is not None and not SINGLE_DEVICE_PLACEMENT.fullmatch(str(placement)):
+            return []
+        return [self.session_fingerprint(model_id, placement=f"CUDA{index}") for index in range(8)]
+
+    def session_fingerprint(self, model_id, placement=None):
         model = self.session_model(model_id)
         path = Path(model["path"])
         shard = SHARD.match(path.name)
@@ -1417,9 +1622,15 @@ class GpuLoadManager:
         # fails visibly and falls back to a cold prompt. Keeping it out lets a
         # session survive loading the same model with another context limit
         # (262k ↔ 1M). RoPE scaling, which changes the KV values, stays below.
+        # A slot snapshot holds the KV values per layer, not per device: a single-GPU model
+        # that loads on CUDA1 after a restart reuses the cache it saved on CUDA0.
+        if placement is None:
+            placement = self.placements.get(model_id)
+            if placement is not None and SINGLE_DEVICE_PLACEMENT.fullmatch(str(placement)):
+                placement = "single-gpu"
         fingerprint = dict(version=2, files=identity, cache="q8_0", slots=1,
                            template=native_history_template(metadata.get("tokenizer.chat_template", "")),
-                           placement=self.placements.get(model_id), fit=self.fit_target, gpuLayers=self.gpu_layers,
+                           placement=placement, fit=self.fit_target, gpuLayers=self.gpu_layers,
                            split="layer" if policy["split"] == "none" else policy["split"])
         if policy.get("experimentalRope"):
             fingerprint["experimentalRope"] = policy["experimentalRope"]
@@ -1788,6 +1999,310 @@ class GpuLoadManager:
                 result.update(allowed=False, reason=cache["reason"])
             return result
 
+    def _preload_subagent(self, model_id):
+        """Keep the eligible GPU1 replica resident next to its GPU0 main model.
+
+        Admission failures do not invalidate a usable primary. A native replica
+        allocation failure is sticky until the primary is actually reloaded;
+        ordinary free-memory rejection is rechecked on the next primary reuse.
+        """
+        replica = model_id + "@subagent"
+        try:
+            availability = self._secondary_agent_status(model_id)
+            if not availability["allowed"]:
+                return dict(availability, loaded=False, reused=False)
+            result = self.load(replica)
+            return dict(availability, loaded=True, reused=result.get("reused", False))
+        except (OSError, RuntimeError, ValueError) as error:
+            reason = self.agent_failures.get(model_id) or "subagent.runtime_load_failed"
+            self.agent_failures[model_id] = reason
+            self.record(replica, self.placements.get(replica), "preload-failed", str(error)[-4000:])
+            return dict(allowed=False, reason=reason, modelId=model_id, instanceId=replica,
+                        gpuIndex=1, loaded=False, reused=False)
+
+    def project_device_bytes(self, model, device, policy):
+        """Device memory one instance of this load needs, projected before any weights are read.
+
+        llama-fit-params builds the model and its context without allocating them and reports
+        weights, KV and compute buffers for exactly this context and batch. The projector and
+        the process' CUDA context come on top, and an MTP draft keeps a second context of the
+        same window. None without that tool or a readable projection.
+        """
+        if not self.binary:
+            return None
+        tool = self.binary.with_name("llama-fit-params" + (".exe" if os.name == "nt" else ""))
+        if not tool.is_file():
+            return None
+        context = policy.get("context") or model["context"]
+        arguments = [str(tool), "-m", Path(model["path"]).as_posix(), "--device", device, "-c", str(context),
+                     "-ngl", "999", "-fa", policy.get("flashAttention", "on"), "-ctk", policy.get("cacheK", "q8_0"),
+                     "-ctv", policy.get("cacheV", "q8_0"), "-np", "1", "--fit", "on",
+                     "--fit-target", str(self.fit_target), "-lv", "4"]
+        if "," in device:
+            arguments += ["-sm", "layer"]
+        for setting, flag in (("batchSize", "-b"), ("ubatchSize", "-ub")):
+            if setting in policy:
+                arguments += [flag, str(policy[setting])]
+        if policy.get("experimentalRope") == YARN4_CACHE_PROFILE and context > model["context"]:
+            arguments += ["--rope-scaling", "yarn", "--rope-scale", "4", "--yarn-orig-ctx", str(model["context"])]
+        try:
+            result = subprocess.run(arguments, capture_output=True, text=True, timeout=180,
+                                    env=runtime_environment(os.environ, Path(self.state)),
+                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return parse_fit_projection((result.stdout or "") + (result.stderr or ""), device, model, policy)
+
+    def _projection(self, model, model_id, device, devices, context_length, maximum, mtp_options):
+        """(policy, cached llama-fit-params projection or None) for one load policy.
+
+        A device list ("CUDA0,CUDA1") projects the layer split across those GPUs.
+        """
+        policy, _ = self._load_policy(model, None if "," in device else device, context_length, maximum, False,
+                                      model_id, mtp_options, True, None, devices)
+        key = json.dumps([model_id, device, str(self.binary), {name: policy.get(name) for name in (
+            "context", "batchSize", "ubatchSize", "mtpMode", "experimentalRope", "cacheK", "cacheV")}], sort_keys=True)
+        with self.projection_lock:
+            projection = self.projections.get(key)
+        if projection is None:
+            projection = self.project_device_bytes(model, device, policy)
+            if projection is not None:
+                with self.projection_lock:
+                    self.projections[key] = projection
+        return policy, projection
+
+    def _context_capacity(self, model, model_id, device, devices, maximum, mtp_options, split=False):
+        """Largest window (in steps of 1024 tokens) at which one instance plus the reserve fits.
+
+        On one GPU it is measured against the smaller of GPU0 and GPU1, so the other GPU holds a
+        second instance at that window as well. With `split` the instance spreads its layers over
+        GPU0 and GPU1 and every GPU must stay within its own free memory. KV cache, an MTP draft and
+        attention compute grow with the window, slightly faster than linearly: projections at the
+        model maximum and at 4096 tokens bracket the answer and regula falsi closes in from below
+        in a few steps. The result, with the bytes per token near it, is kept in context-capacity.json.
+        """
+        reserve = int(self.fit_target) * 1024**2
+        considered = sorted([item for item in devices if item["index"] in (0, 1)] or devices[:1],
+                            key=lambda item: item["device"])
+        if split:
+            if len(considered) < 2:
+                return None
+            device = ",".join(item["device"] for item in considered)
+            capacities = [item["free"] - reserve for item in considered]
+            capacity, capacity_gpu = sum(capacities), None
+
+            def excess(projection):
+                return max(row - room for row, room in zip(projection["rows"], capacities))
+        else:
+            smaller = min(considered, key=lambda item: item["free"])
+            capacity, capacity_gpu = smaller["free"] - reserve, smaller["index"]
+
+            def excess(projection):
+                return projection["bytes"] - capacity
+        policy, _ = self._load_policy(model, None if split else device, maximum, maximum, False, model_id,
+                                      mtp_options, True, None, devices)
+        key = hashlib.sha256(json.dumps([model_id, model_file_identity(model), runtime_file_identity(self.binary),
+            {name: policy.get(name) for name in ("batchSize", "ubatchSize", "mtpMode", "cacheK", "cacheV")},
+            capacity // (256 * 1024**2), str(self.fit_target), maximum, split], sort_keys=True, default=str).encode()).hexdigest()
+        stored = self._capacity_store()
+        if key in stored:
+            return stored[key]
+        points = {}
+
+        def need(context):
+            if context not in points:
+                _, projection = self._projection(model, model_id, device, devices, context, maximum, mtp_options)
+                points[context] = projection
+            return points[context]
+
+        top, bottom = need(maximum), need(min(4096, maximum))
+        if top is None or bottom is None:
+            return None
+        if excess(top) <= 0:
+            low, high = maximum, None
+        elif excess(bottom) > 0:
+            low, high = 0, min(4096, maximum)
+        else:
+            # Illinois variant of regula falsi: when one end keeps moving, the other end's weight
+            # halves, so a curved need still converges in a few projections.
+            low, high = min(4096, maximum), maximum
+            low_gap, high_gap, side = excess(bottom), excess(top), 0
+            for _ in range(6):
+                guess = int(low - low_gap * (high - low) / (high_gap - low_gap)) // 1024 * 1024
+                if not low < guess < high:
+                    guess = (low + high) // 2 // 1024 * 1024
+                if not low < guess < high or need(guess) is None:
+                    break
+                gap = excess(points[guess])
+                if gap <= 0:
+                    low, low_gap = guess, gap
+                    high_gap = high_gap / 2 if side < 0 else high_gap
+                    side = -1
+                else:
+                    high, high_gap = guess, gap
+                    low_gap = low_gap / 2 if side > 0 else low_gap
+                    side = 1
+                if high - low <= max(1024, low // 100):
+                    break
+        # Growth per token near the answer, split into its parts, and the part that does not grow.
+        measured = sorted(context for context, projection in points.items() if projection is not None)
+        upper = high if high in points else max(measured)
+        lower = low if low in points and low != upper else min(measured)
+        result = dict(context=low, capped=low == maximum, maximum=maximum, capacityBytes=capacity,
+                      capacityGpu=capacity_gpu, weightsBytes=top["weights"])
+        if upper > lower:
+            span = upper - lower
+            first, second = points[lower], points[upper]
+            per_token = (second["bytes"] - first["bytes"]) / span
+            kv = max(0, (second["context"] - first["context"]) / span)
+            compute = max(0, (second["compute"] - first["compute"]) / span)
+            result.update(bytesPerToken=int(per_token), contextBytesPerToken=int(kv),
+                          computeBytesPerToken=int(compute),
+                          draftBytesPerToken=int(kv) if policy.get("mtpMode") else 0,
+                          fixedBytes=int(first["bytes"] - per_token * lower))
+        stored[key] = result
+        self._save_capacity_store(stored)
+        return result
+
+    def _capacity_store(self):
+        if self.capacity_cache is None:
+            try:
+                value = json.loads((Path(self.state) / "context-capacity.json").read_text(encoding="utf-8"))
+                self.capacity_cache = value if isinstance(value, dict) else {}
+            except (OSError, ValueError):
+                self.capacity_cache = {}
+        return self.capacity_cache
+
+    def _save_capacity_store(self, stored):
+        while len(stored) > 256:
+            stored.pop(next(iter(stored)))
+        path = Path(self.state) / "context-capacity.json"
+        try:
+            temporary = path.with_suffix(".new")
+            temporary.write_text(json.dumps(stored), encoding="utf-8")
+            temporary.replace(path)
+        except OSError:
+            pass  # Only a cache: the next plan computes it again.
+
+    def _single_gpu_decision(self, model, model_id, device, devices, context_length, maximum, mtp_options):
+        """Projected need of one instance on `device` and whether GPU0 and GPU1 can hold it."""
+        policy, projection = self._projection(model, model_id, device, devices, context_length, maximum, mtp_options)
+        if projection is None:
+            return None
+        gpu = next((item for item in devices if item["device"] == device), None)
+        partner = next((item for item in devices if item["index"] == 1), None)
+        required = projection["bytes"] + int(self.fit_target) * 1024**2
+        fits = gpu is not None and gpu["free"] >= required
+        return dict(placement="single-gpu" if fits else "multi-gpu", context=policy["context"],
+                    requiredBytes=required, freeBytes=gpu["free"] if gpu else None, projection=projection,
+                    subagentExpected=bool(fits and partner and model["role"] != "embedding"
+                                          and partner["free"] >= required))
+
+    def _precheck_single_gpu(self, model, model_id, device, devices, context_length, maximum, mtp_options):
+        """Keep the main agent on GPU0 only when its configured context fits there.
+
+        Decided before reading weights, from the policy the load would use. Then an equal
+        GPU1 holds the subagent replica. A context that does not fit loads across all GPUs
+        at once instead of failing on GPU0 first. Without a projection the native
+        allocation trial decides as before.
+        """
+        decision = self._single_gpu_decision(model, model_id, device, devices, context_length, maximum, mtp_options)
+        if decision is None:
+            return device
+        fits = decision["placement"] == "single-gpu"
+        self.record(model_id, device if fits else None, "placement-precheck", decision)
+        return device if fits else None
+
+    def placement_plan(self, model_id, context_length=None):
+        """What loading this model with this context limit would do, without loading anything.
+
+        Missum unloads its other models before a new main model loads, so their memory
+        counts as free: while any model is resident, the free memory measured before the
+        last main-model load stands in for the current one.
+        """
+        model = next((item for item in discover_models(self.root) if item["id"] == model_id), None)
+        if model is None:
+            raise ValueError("Model is not in the local catalog")
+        maximum = model.get("experimentalContextMaximum", model["context"])
+        if context_length is not None and (type(context_length) is not int or not 2048 <= context_length <= maximum):
+            raise ValueError("Context limit must be between 2048 and the model's supported maximum")
+        plan = dict(modelId=model_id, contextLength=context_length or model["context"], placement="multi-gpu",
+                    subagentExpected=False, source="weights", requiredBytes=None, gpus=[])
+        if model["role"] == "embedding":
+            return dict(plan, placement="not-applicable")
+        current = gpu_inventory()
+        resident = any(item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")
+                       for item in self.router("v1/models")["data"])
+        if not resident:
+            self.baseline_devices = [dict(gpu) for gpu in current]
+        devices = [dict(gpu) for gpu in (self.baseline_devices if resident and self.baseline_devices else current)]
+        plan["gpus"] = [dict(index=gpu["index"], device=gpu["device"], freeBytes=gpu["free"]) for gpu in devices]
+        if not devices:
+            return dict(plan, placement="unknown", source="no-gpu")
+        plan["modelMaximumContext"] = maximum
+        device = choose_single_gpu(model, devices, self.fit_target)
+        mtp_options = mtp_load_options(model, binary=self.binary)
+        if device is None:
+            # The weights alone exceed GPU0: only the window across both GPUs can be named.
+            plan = dict(plan, maxSingleGpuContext=0)
+            self._add_multi_gpu_capacity(plan, model, model_id, devices, maximum, mtp_options)
+            return plan
+        decision = self._single_gpu_decision(model, model_id, device, devices, context_length, maximum, mtp_options)
+        if decision is None:
+            return dict(plan, placement="unknown", source="no-projection")
+        plan = dict(plan, contextLength=decision["context"], placement=decision["placement"],
+                    subagentExpected=decision["subagentExpected"], requiredBytes=decision["requiredBytes"],
+                    weightsBytes=decision["projection"]["weights"], source="llama-fit-params")
+        # The largest window on one GPU, with its growth per token and the part that does not grow:
+        # a caller can scale them to another quantization of the same model.
+        capacity = self._context_capacity(model, model_id, device, devices, maximum, mtp_options)
+        if capacity is not None:
+            plan.update(maxSingleGpuContext=capacity["context"], contextCapped=capacity["capped"],
+                        capacityBytes=capacity["capacityBytes"], capacityGpu=capacity["capacityGpu"],
+                        **{name: capacity[name] for name in ("bytesPerToken", "contextBytesPerToken",
+                           "computeBytesPerToken", "draftBytesPerToken", "fixedBytes") if name in capacity})
+            if not capacity["capped"]:
+                self._add_multi_gpu_capacity(plan, model, model_id, devices, maximum, mtp_options)
+        return plan
+
+    def _add_multi_gpu_capacity(self, plan, model, model_id, devices, maximum, mtp_options):
+        """The largest window with the layers split over GPU0 and GPU1, as multi* fields of the plan."""
+        capacity = self._context_capacity(model, model_id, None, devices, maximum, mtp_options, split=True)
+        if capacity is not None:
+            plan.update(maxMultiGpuContext=capacity["context"], multiContextCapped=capacity["capped"],
+                        multiCapacityBytes=capacity["capacityBytes"], multiWeightsBytes=capacity["weightsBytes"],
+                        **{"multi" + name[0].upper() + name[1:]: capacity[name] for name in (
+                            "bytesPerToken", "contextBytesPerToken", "computeBytesPerToken", "draftBytesPerToken",
+                            "fixedBytes") if name in capacity})
+
+    def _load_policy(self, model, device, context_length, maximum, replica, base, mtp_options,
+                     allow_performance, forced_policy, devices):
+        policy = forced_policy or self.resolve_load_policy(model, device)
+        if context_length is not None and not replica:
+            policy = dict(policy, context=context_length, contextPolicy="user-limit")
+            if context_length > model["context"]:
+                policy.update(contextMaximum=maximum, experimentalRope=YARN4_CACHE_PROFILE)
+            # Fit GPU layers into available VRAM while retaining the
+            # explicitly requested KV window. CPU-backed weights stay mmap'ed.
+            if not device:
+                policy.update(fit="on", gpuLayers="auto", split="layer", fitContext=context_length)
+        if replica:
+            # Both instances use the same physical KV dimensions and
+            # template. A child never spills onto its parent's device.
+            props = self.router("props?model=" + urllib.parse.quote(base, safe=""))
+            policy = dict(policy, context=props["default_generation_settings"]["n_ctx"])
+            parent_policy = self.policies.get(base, {})
+            if parent_policy.get("experimentalRope"):
+                policy.update(contextMaximum=parent_policy["contextMaximum"],
+                              experimentalRope=parent_policy["experimentalRope"])
+            for key in ("batchSize", "ubatchSize", "promptLookup"):
+                if key in parent_policy:
+                    policy[key] = parent_policy[key]
+        policy = dict(policy, **mtp_options)
+        performance = (moe_performance_options(model, policy, devices, self.binary)
+                       if allow_performance else {})
+        return vision_batch_policy(model, dict(policy, **performance)), performance
+
     def load(self, model_id, context_length=None):
         with self.lock:
             self._check_model_load_stopped()
@@ -1839,7 +2354,10 @@ class GpuLoadManager:
                 status = existing.get("status", {})
                 if status.get("value") not in ("loaded", "sleeping") or status.get("failed"):
                     raise RuntimeError("Native model load failed; see gpu-placement.jsonl and llama.stderr.log")
-                return {"success": True, "reused": True}
+                result = {"success": True, "reused": True}
+                if not replica:
+                    result["subagent"] = self._preload_subagent(base)
+                return result
             devices = gpu_inventory()
             if replica:
                 availability = self._secondary_agent_status(base)
@@ -1847,6 +2365,8 @@ class GpuLoadManager:
                     raise ValueError(availability["reason"])
                 device = next(item["device"] for item in devices if item["index"] == 1)
             else:
+                if not active:
+                    self.baseline_devices = [dict(gpu) for gpu in devices]
                 device = choose_single_gpu(model, devices, self.fit_target)
                 self.agent_failures.pop(base, None)
             forced_policy = None
@@ -1880,33 +2400,13 @@ class GpuLoadManager:
                 parent = self.policies.get(base, {})
                 mtp_options = {key: parent[key] for key in mtp_options if key in parent}
                 candidates = candidates[:1] if mtp_options else []
+            elif device:
+                device = self._precheck_single_gpu(model, model_id, device, devices, context_length,
+                                                   maximum, mtp_options)
             allow_performance = not replica
             for attempt in range(5 + max(0, len(candidates) - 1)):
-                policy = forced_policy or self.resolve_load_policy(model, device)
-                if context_length is not None and not replica:
-                    policy = dict(policy, context=context_length, contextPolicy="user-limit")
-                    if context_length > model["context"]:
-                        policy.update(contextMaximum=maximum, experimentalRope=YARN4_CACHE_PROFILE)
-                    # Fit GPU layers into available VRAM while retaining the
-                    # explicitly requested KV window. CPU-backed weights stay mmap'ed.
-                    if not device:
-                        policy.update(fit="on", gpuLayers="auto", split="layer", fitContext=context_length)
-                if replica:
-                    # Both instances use the same physical KV dimensions and
-                    # template. A child never spills onto its parent's device.
-                    props = self.router("props?model=" + urllib.parse.quote(base, safe=""))
-                    policy = dict(policy, context=props["default_generation_settings"]["n_ctx"])
-                    parent_policy = self.policies.get(base, {})
-                    if parent_policy.get("experimentalRope"):
-                        policy.update(contextMaximum=parent_policy["contextMaximum"],
-                                      experimentalRope=parent_policy["experimentalRope"])
-                    for key in ("batchSize", "ubatchSize", "promptLookup"):
-                        if key in parent_policy:
-                            policy[key] = parent_policy[key]
-                policy = dict(policy, **mtp_options)
-                performance = (moe_performance_options(model, policy, devices, self.binary)
-                               if allow_performance else {})
-                policy = vision_batch_policy(model, dict(policy, **performance))
+                policy, performance = self._load_policy(model, device, context_length, maximum, replica, base,
+                                                        mtp_options, allow_performance, forced_policy, devices)
                 if attempt == 0:
                     self.sessions.invalidate(model_id)
                 self.placements[model_id] = device
@@ -1916,6 +2416,7 @@ class GpuLoadManager:
                 logs = [self.state / "llama.stderr.log", self.state / "llama.stdout.log"]
                 offsets = {log: log.stat().st_size if log.exists() else 0 for log in logs}
                 self.record(model_id, device, "loading")
+                nodes_before = linked_adapter_usage() if device else {}
                 self.router("models/load", {"model": model_id})
                 # No fixed wall-clock limit for local weights: a slow drive keeps the load alive while it reads.
                 watch = ModelLoadWatch(model, self.load_progress)
@@ -1924,10 +2425,16 @@ class GpuLoadManager:
                     item = next(item for item in self.router("v1/models")["data"] if item["id"] == model_id)
                     status = item.get("status", {})
                     if status.get("value") in ("loaded", "sleeping") and not status.get("failed"):
-                        after = next((item for item in gpu_inventory() if item["device"] == device), None)
-                        before = next((item for item in devices if item["device"] == device), None)
-                        if after and before and before["free"] > after["free"]:
-                            self.allocations[model_id] = before["free"] - after["free"]
+                        nodes_after = linked_adapter_usage() if nodes_before else {}
+                        node = learn_linked_node(device, nodes_before, nodes_after, devices) if nodes_after else None
+                        if node:
+                            # A linked adapter shows this load only on its own node.
+                            self.allocations[model_id] = nodes_after[node] - nodes_before[node]
+                        else:
+                            after = next((item for item in gpu_inventory() if item["device"] == device), None)
+                            before = next((item for item in devices if item["device"] == device), None)
+                            if after and before and before["free"] > after["free"]:
+                                self.allocations[model_id] = before["free"] - after["free"]
                         self.record(model_id, device, "loaded")
                         if performance:
                             self.record(model_id, device, "moe-performance-loaded", {
@@ -1939,7 +2446,10 @@ class GpuLoadManager:
                                         {"mode": policy["mtpMode"],
                                          "draft": Path(policy["mtpPath"]).name if policy.get("mtpPath") else None,
                                          "draftTokens": mtp_draft_tokens()})
-                        return {"success": True, "device": device, "fallback": attempt > 0}
+                        result = {"success": True, "device": device, "fallback": attempt > 0}
+                        if not replica:
+                            result["subagent"] = self._preload_subagent(base)
+                        return result
                     if status.get("failed") or status.get("value") == "failed":
                         break
                     time.sleep(0.25)
@@ -2065,7 +2575,7 @@ def start_gpu_control(manager, host, port):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if self.path not in ("/models/load", "/sessions/prepare", "/sessions/save", "/sessions/fork", "/sessions/delete", "/sessions/prefill", "/sessions/barrier",
-                                     "/sessions/reset-epoch",
+                                     "/sessions/reset-epoch", "/placement/plan",
                                      "/agents/status", "/agents/prepare") or not 0 < length <= (
                                          32 * 1024**2 if self.path == "/sessions/prefill" else 16 * 1024**2 if self.path == "/agents/prepare" else 1024**2 if self.path == "/sessions/delete" else 8192):
                     raise ValueError("Invalid GPU control request")
@@ -2094,6 +2604,8 @@ def start_gpu_control(manager, host, port):
                         result = manager.session_fork(body["sourceModel"], body["sourceSessionKey"], body["model"], body["sessionKey"])
                 elif self.path == "/agents/status":
                     result = manager.agent_status(body["model"], body.get("contextLength"))
+                elif self.path == "/placement/plan":
+                    result = manager.placement_plan(body["model"], body.get("contextLength"))
                 elif self.path == "/agents/prepare":
                     result = manager.agent_prepare(body["model"], body.get("parentSessionCacheKey"),
                         body.get("childSessionCacheKey"), body.get("prefill"),
@@ -2169,7 +2681,7 @@ def main():
     def refresh():
         while not stopped.wait(10):
             try:
-                gpu_manager.refresh()
+                refresh_catalog(gpu_manager, preset)
             except OSError as error:
                 print(f"Native catalog refresh failed: {error}", file=sys.stderr, flush=True)
 

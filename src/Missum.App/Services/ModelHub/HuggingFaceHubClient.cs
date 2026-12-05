@@ -126,6 +126,26 @@ public sealed partial class HuggingFaceHubClient : IDisposable
         return after < 0 ? "" : text[(after + 1)..].TrimStart('\n');
     }
 
+    /// <summary>
+    /// The attention layout from the first megabyte of a GGUF file (one ranged request), or null when the
+    /// header is longer, unreadable or the file is protected.
+    /// </summary>
+    public async Task<GgufShape?> GetGgufShapeAsync(string repo, string commit, string path, CancellationToken cancellationToken)
+    {
+        ValidateRepo(repo);
+        using var request = new HttpRequestMessage(HttpMethod.Get, ResolveUri(repo, commit, path));
+        request.Headers.Range = new RangeHeaderValue(0, GgufHeader.ProbeBytes - 1);
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) return null;
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        // A server that ignores the range sends the whole file: read only the probe.
+        var buffer = new byte[GgufHeader.ProbeBytes];
+        var read = 0;
+        while (read < buffer.Length && await stream.ReadAsync(buffer.AsMemory(read), cancellationToken).ConfigureAwait(false) is > 0 and var count)
+            read += count;
+        return GgufHeader.TryRead(buffer.AsSpan(0, read));
+    }
+
     /// <summary>The resolve URL for one file; it redirects to a signed CDN address that expires.</summary>
     public static Uri ResolveUri(string repo, string commit, string path) =>
         new(BaseUri, $"{repo}/resolve/{commit}/{string.Join('/', path.Split('/').Select(Uri.EscapeDataString))}");

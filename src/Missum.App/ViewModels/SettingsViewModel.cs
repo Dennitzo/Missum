@@ -32,6 +32,7 @@ public sealed partial class SettingsViewModel(
         || AccentColor != _preferencesBaseline.AccentColor
         || BackgroundColor != _preferencesBaseline.BackgroundColor
         || IsLiquidGlassEnabled != _preferencesBaseline.IsLiquidGlassEnabled
+        || IsMemoryEnabled != _preferencesBaseline.IsMemoryEnabled
         || Language != _preferencesBaseline.Language;
 
     public ObservableCollection<LocalAiModel> Models { get; } = [];
@@ -80,6 +81,9 @@ public sealed partial class SettingsViewModel(
     public partial bool IsLiquidGlassEnabled { get; set; }
 
     [ObservableProperty]
+    public partial bool IsMemoryEnabled { get; set; } = true;
+
+    [ObservableProperty]
     public partial string Language { get; set; } = AppSettings.DefaultLanguage;
 
     [ObservableProperty]
@@ -108,6 +112,7 @@ public sealed partial class SettingsViewModel(
         AccentColor = current.AccentColor;
         BackgroundColor = current.BackgroundColor;
         IsLiquidGlassEnabled = current.IsLiquidGlassEnabled;
+        IsMemoryEnabled = current.IsMemoryEnabled;
         Language = current.Language;
         IsServerReady = shell.IsAiServerReady;
         ConnectionStatus = NativeText.Get("Nicht geprüft");
@@ -122,6 +127,7 @@ public sealed partial class SettingsViewModel(
 
     public async Task<MissumAiConnectionStatus?> SaveAsync(CancellationToken cancellationToken = default)
     {
+        var modelRootChanged = NativeModelRoot != ConfiguredModelRoot(_preferencesBaseline);
         await SavePreferencesAsync(cancellationToken);
         App.Current.ApplyTheme(Theme);
         App.Current.ApplyAccentColor(AccentColor);
@@ -139,7 +145,32 @@ public sealed partial class SettingsViewModel(
             if (missumAi.NativeRuntimeError is { } error)
                 throw new InvalidOperationException($"Modellordner gespeichert. Initialisierung fehlgeschlagen: {error}");
             await nativeRuntime!.ConfirmConfiguredModelRootAsync(NativeModelRoot, cancellationToken);
+            if (modelRootChanged && !status.IsReady && await WaitForGatewayAfterModelRootAsync(cancellationToken) is { } restarted)
+            {
+                status = restarted;
+                ConnectionStatus = status.Message;
+                IsServerReady = status.IsReady;
+                shell.ApplyAiConnectionState(status.IsReachable, status.IsReady);
+            }
             if (status.IsReachable) await RefreshModelsAsync(cancellationToken);
+        }
+        return status;
+    }
+
+    /// <summary>
+    /// The native runtime switched to the new folder and restarted the gateway once (NativeModelRuntimeService);
+    /// the connection is checked until the gateway answers with the new folder (up to 90 s).
+    /// </summary>
+    private async Task<MissumAiConnectionStatus?> WaitForGatewayAfterModelRootAsync(CancellationToken cancellationToken)
+    {
+        ConnectionStatus = "Modellordner gewechselt – Gateway startet neu und liest den neuen Ordner …";
+        MissumAiConnectionStatus? status = null;
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(90);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+            status = await missumAi.TestAsync(cancellationToken);
+            if (status.IsReady) break;
         }
         return status;
     }
@@ -171,6 +202,7 @@ public sealed partial class SettingsViewModel(
             AccentColor = AccentColor,
             BackgroundColor = BackgroundColor,
             IsLiquidGlassEnabled = IsLiquidGlassEnabled,
+            IsMemoryEnabled = IsMemoryEnabled,
             Language = Language,
         };
 

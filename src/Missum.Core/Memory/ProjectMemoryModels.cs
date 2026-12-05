@@ -9,6 +9,8 @@ public enum ProjectMemoryKind
     Milestone,
     ErrorResolution,
     Verification,
+    /// <summary>An approach an agent run tried and rejected, with its reason; spares later runs the same dead end.</summary>
+    RejectedApproach,
 }
 
 public sealed record ProjectMemoryScope(string ProjectKey, string? ProjectId)
@@ -147,6 +149,9 @@ public sealed record ProjectMemoryUpdate(
     string Content,
     string Source,
     DateTimeOffset? LastConfirmedAt);
+
+/// <summary>Outcome of one model note: the stored or the already existing entry.</summary>
+public sealed record ProjectMemoryNoteResult(ProjectMemoryEntry? Entry, bool Created, bool CaptureDisabled);
 
 public sealed record ProjectMemorySettings(
     string ProjectKey,

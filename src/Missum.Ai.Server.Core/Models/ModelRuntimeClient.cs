@@ -81,8 +81,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
             // A model operation can take minutes. Do not wait behind it or query
             // a child that is being removed; the router remains independently checkable.
             var models = ownsModelGate
-                ? await GetRuntimeModelsAsync(timeout.Token).ConfigureAwait(false)
-                : ApplyTransitionStatus(await ReadRuntimeCatalogAsync(timeout.Token).ConfigureAwait(false));
+                ? await GetRuntimeModelsAsync(timeout.Token, allowReload: false).ConfigureAwait(false)
+                : ApplyTransitionStatus(await ReadRuntimeCatalogAsync(timeout.Token, allowReload: false).ConfigureAwait(false));
             var status = new ModelStatusSnapshot(true, _options.ModelRuntimeUri.ToString(), BuildRuntimeStatuses(models), DateTimeOffset.UtcNow);
             // A transition snapshot must not outlive the operation that produced it.
             return ownsModelGate ? Cache(status) : status;
@@ -732,9 +732,9 @@ public sealed partial class ModelRuntimeClient : IDisposable
         throw new InvalidDataException("Vision input is not a supported PNG, JPEG, or WebP image.");
     }
 
-    private async Task<RuntimeModel[]> GetRuntimeModelsAsync(CancellationToken cancellationToken)
+    private async Task<RuntimeModel[]> GetRuntimeModelsAsync(CancellationToken cancellationToken, bool allowReload = true)
     {
-        var models = await ReadRuntimeCatalogAsync(cancellationToken).ConfigureAwait(false);
+        var models = await ReadRuntimeCatalogAsync(cancellationToken, allowReload).ConfigureAwait(false);
         var reconciled = false;
         for (var index = 0; index < models.Length; index++)
         {
@@ -755,7 +755,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 models[index] = models[index] with { LoadedContextLength = Math.Min(loadedContext, models[index].MaximumContextLength),
                     ReasoningEfforts = reasoning?.SupportedEfforts ?? models[index].ReasoningEfforts,
                     DefaultReasoningEffort = reasoning is null ? models[index].DefaultReasoningEffort : reasoning.DefaultEffort,
-                    ReasoningFamily = reasoning?.Family ?? models[index].ReasoningFamily };
+                    ReasoningFamily = reasoning?.Family ?? models[index].ReasoningFamily,
+                    ReasoningDisabledValue = reasoning is null ? models[index].ReasoningDisabledValue : reasoning.DisabledValue };
             }
             catch (Exception exception) when (!reconciled && !cancellationToken.IsCancellationRequested
                 && exception is HttpRequestException or JsonException)
@@ -763,7 +764,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 // A native model switch can remove the child after /models but
                 // before /props. Reconcile once, and only accept a demonstrated
                 // residency change; a broken still-resident child remains an error.
-                var refreshed = await ReadRuntimeCatalogAsync(cancellationToken).ConfigureAwait(false);
+                var refreshed = await ReadRuntimeCatalogAsync(cancellationToken, allowReload).ConfigureAwait(false);
                 if (refreshed.FirstOrDefault(model => model.Id == modelId)?.State is "loaded" or "sleeping") throw;
                 models = refreshed;
                 reconciled = true;
@@ -774,9 +775,26 @@ public sealed partial class ModelRuntimeClient : IDisposable
         return models;
     }
 
-    private async Task<RuntimeModel[]> ReadRuntimeCatalogAsync(CancellationToken cancellationToken)
+    // "?reload=1" makes the router re-read every preset's GGUF from the model folder: about 3 s for 45 models
+    // on a USB hard disk, and parallel reloads queue. The supervisor reloads the router itself whenever it
+    // rewrites models.ini, so the gateway reloads only as a rare fallback, one at a time, never in a status probe.
+    internal static readonly TimeSpan CatalogReloadInterval = TimeSpan.FromMinutes(5);
+    private long _lastCatalogReloadTicks;
+    private int _catalogReloading;
+
+    private async Task<RuntimeModel[]> ReadRuntimeCatalogAsync(CancellationToken cancellationToken, bool allowReload = true)
     {
-        using var response = await _httpClient.GetAsync("v1/models?reload=1", cancellationToken).ConfigureAwait(false);
+        var reload = allowReload
+            && DateTimeOffset.UtcNow.UtcTicks - Interlocked.Read(ref _lastCatalogReloadTicks) >= CatalogReloadInterval.Ticks
+            && Interlocked.CompareExchange(ref _catalogReloading, 1, 0) == 0;
+        HttpResponseMessage response;
+        try
+        {
+            response = await _httpClient.GetAsync(reload ? "v1/models?reload=1" : "v1/models", cancellationToken).ConfigureAwait(false);
+            if (reload && response.IsSuccessStatusCode) Interlocked.Exchange(ref _lastCatalogReloadTicks, DateTimeOffset.UtcNow.UtcTicks);
+        }
+        finally { if (reload) Interlocked.Exchange(ref _catalogReloading, 0); }
+        using var _ = response;
         response.EnsureSuccessStatusCode();
         using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), cancellationToken: cancellationToken).ConfigureAwait(false);
         return ReadRuntimeModels(document.RootElement, _options.GeneralContextLength, _options.VisionContextLength, _options.EmbeddingContextLength);
@@ -864,25 +882,6 @@ public sealed partial class ModelRuntimeClient : IDisposable
         while ((await ReadRuntimeCatalogAsync(timeout.Token).ConfigureAwait(false))
             .Any(model => model.Id == modelId && model.State is "loaded" or "loading" or "sleeping"))
             await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token).ConfigureAwait(false);
-    }
-
-    internal async Task EjectSubagentAsync(string instanceId, CancellationToken cancellationToken)
-    {
-        if (!instanceId.EndsWith("@subagent", StringComparison.Ordinal))
-            throw new ArgumentException("Nur Subagent-Instanzen können hier entladen werden.", nameof(instanceId));
-        await _subagentTurnGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            await _modelGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                if ((await ReadRuntimeCatalogAsync(cancellationToken).ConfigureAwait(false))
-                    .Any(model => model.Id == instanceId && model.State is "loaded" or "loading" or "sleeping"))
-                    await UnloadRuntimeInstanceAsync(instanceId, cancellationToken).ConfigureAwait(false);
-            }
-            finally { InvalidateStatus(); _modelGate.Release(); }
-        }
-        finally { _subagentTurnGate.Release(); }
     }
 
     private async Task<string?> UpdateSessionCacheAsync(string operation, string model, string? sessionKey,
@@ -1086,18 +1085,37 @@ public sealed partial class ModelRuntimeClient : IDisposable
         throw new ModelGenerationTerminatedException("transport_retry_exhausted", last);
     }
 
-    /// <summary>Retry body after a malformed sampled output: the same request plus one short format reminder.</summary>
+    /// <summary>
+    /// Retry body after a malformed sampled output: the same request plus one short format reminder.
+    /// llama.cpp's peg-native parsers accept only the tools offered in this request, and with
+    /// tool_choice=none no tool call at all. A tool-free request (a context summary, for example) keeps
+    /// its tool list only so the prompt prefix matches the session cache; models still answer it with a
+    /// tool call they know from the history. Its retry drops the tool list, so the template no longer
+    /// presents them, and asks for plain text.
+    /// </summary>
     internal static IReadOnlyDictionary<string, object?> CreateOutputFormatRepairBody(IReadOnlyDictionary<string, object?> body)
     {
         var repaired = body.ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
+        var toolFree = repaired.TryGetValue("tool_choice", out var choice) && choice is "none";
+        if (toolFree)
+        {
+            repaired.Remove("tools");
+            repaired.Remove("tool_choice");
+            repaired.Remove("parallel_tool_calls");
+        }
         if (!repaired.TryGetValue("messages", out var value) || value is not System.Collections.IEnumerable source) return repaired;
         var messages = source.Cast<object?>().Where(static item => item is not null).Cast<object>().ToList();
         messages.Add(new
         {
             role = "system",
-            content = "Die vorherige Ausgabe entsprach nicht dem erwarteten Format und wurde verworfen. Antworte erneut: "
-                + "entweder mit normalem Antworttext oder mit vollständigen Werkzeugaufrufen genau im vorgegebenen Werkzeugformat, "
-                + "ohne zusätzlichen Text innerhalb oder zwischen den Werkzeugaufrufen.",
+            content = toolFree
+                ? "Die vorherige Ausgabe entsprach nicht dem erwarteten Format und wurde verworfen: Sie enthielt einen Werkzeugaufruf, "
+                    + "obwohl in dieser Anfrage keine Werkzeuge verfügbar sind. Antworte erneut ausschließlich mit normalem Text, "
+                    + "ohne Werkzeugaufrufe."
+                : "Die vorherige Ausgabe entsprach nicht dem erwarteten Format und wurde verworfen. Antworte erneut: "
+                    + "entweder mit normalem Antworttext oder mit vollständigen Werkzeugaufrufen genau im vorgegebenen Werkzeugformat, "
+                    + "ohne zusätzlichen Text innerhalb oder zwischen den Werkzeugaufrufen. Rufe nur Werkzeuge auf, die in dieser "
+                    + "Anfrage angeboten werden, und verwende nur deren Parameter.",
         });
         repaired["messages"] = messages.ToArray();
         return repaired;
@@ -2216,12 +2234,13 @@ public sealed partial class ModelRuntimeClient : IDisposable
         if (string.Equals(profile.Family, "llama-native", StringComparison.Ordinal)
             || string.Equals(profile.Family, ModelReasoningProfiles.GptOssFamily, StringComparison.Ordinal))
         {
-            body["reasoning_effort"] = string.Equals(effort, "none", StringComparison.OrdinalIgnoreCase)
-                ? "none"
-                : effort;
+            var disabled = string.Equals(effort, "none", StringComparison.OrdinalIgnoreCase);
+            // A template with its own word for "no reasoning" (Qwen4: "off") rejects "none" and
+            // rejects that word together with enable_thinking=true.
+            body["reasoning_effort"] = disabled ? profile.DisabledValue ?? "none" : effort;
             if (profile.Family == "llama-native")
                 body["chat_template_kwargs"] = new Dictionary<string, object?> {
-                    ["enable_thinking"] = effort != "none",
+                    ["enable_thinking"] = !disabled,
                     ["reasoning_strength"] = effort
                 };
             return;
@@ -2320,7 +2339,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 permittedContext, state is ("loaded" or "sleeping") && permittedContext == context ? context : 0, name, null, null, !embedding, vision, reasoning.SupportedEfforts, reasoning.DefaultEffort, reasoning.Family,
                 managed,
                 isSubagent, baseModelId, tags.Contains("missum-model-storage:network", StringComparer.Ordinal),
-                permittedContext > context ? context : 0)); // Legacy catalog read alias.
+                permittedContext > context ? context : 0, // Legacy catalog read alias.
+                reasoning.DisabledValue));
         }
         return [.. models];
     }
@@ -2432,7 +2452,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
 
     private static ModelReasoningProfile ResolveRuntimeReasoningProfile(RuntimeModel model, string role) =>
         new(model.ReasoningFamily ?? ModelReasoningProfiles.Resolve(model.Id, role).Family,
-            model.ReasoningEfforts, model.DefaultReasoningEffort);
+            model.ReasoningEfforts, model.DefaultReasoningEffort) { DisabledValue = model.ReasoningDisabledValue };
 
     private ModelStatusSnapshot Cache(ModelStatusSnapshot status)
     {
@@ -2535,5 +2555,6 @@ public sealed partial class ModelRuntimeClient : IDisposable
         bool IsSubagent = false,
         string? BaseModelId = null,
         bool NetworkStorage = false,
-        int TrainingContextLength = 0);
+        int TrainingContextLength = 0,
+        string? ReasoningDisabledValue = null);
 }

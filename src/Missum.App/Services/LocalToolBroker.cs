@@ -26,7 +26,9 @@ public sealed partial class LocalToolBroker(
     Missum.Core.Research.IResearchSandboxService? researchSandbox = null,
     ComputerDesktopBroker? computerDesktop = null,
     ComputerActionApprovalService? computerApproval = null,
-    SciencePublicationBuildService? publicationBuilds = null)
+    SciencePublicationBuildService? publicationBuilds = null,
+    Missum.Core.Memory.IProjectMemoryStore? projectMemory = null,
+    UserMemoryService? userMemory = null)
 {
     private const int MaximumResultCharacters = 4 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = MissumAiProtocol.CreateJsonOptions();
@@ -91,6 +93,8 @@ public sealed partial class LocalToolBroker(
                 return await ExecuteBrowserUseAsync(proposal, sessionId, codingWorkspacePath, researchActorAgentId, cancellationToken).ConfigureAwait(false);
             if (proposal.Name == SessionMemoryToolContract.Name)
                 return await ExecuteSessionMemorySearchAsync(proposal, sessionId, cancellationToken).ConfigureAwait(false);
+            if (proposal.Name == MemoryNoteToolContract.Name)
+                return await ExecuteMemoryNoteAsync(proposal, sessionId, cancellationToken).ConfigureAwait(false);
             ExtensionToolDescriptor? extensionTool = null;
             if (extensionActions?.TryGetToolByModelName(proposal.Name, out var registeredTool) == true
                 && registeredTool is not null

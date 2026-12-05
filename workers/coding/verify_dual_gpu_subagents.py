@@ -21,8 +21,10 @@ def main():
     parser.add_argument("--control", default="http://127.0.0.1:8082")
     parser.add_argument("--model", required=True)
     parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--reasoning-off", default="none",
+                        help="the template's own word for no reasoning (Qwen4: off)")
     args = parser.parse_args()
-    probe = Probe(args.base, args.control, [])
+    probe = Probe(args.base, args.control, [], reasoning_off=args.reasoning_off)
     report = dict(passed=False, model=args.model, layer="native-dual-gpu", rows=[], overlapObserved=False)
     stop = threading.Event()
     try:
@@ -46,8 +48,8 @@ def main():
 
         preparation = probe.request("agents/prepare", dict(model=args.model,
             parentSessionCacheKey=parent_key, childSessionCacheKey=child_key,
-            prefill=dict(messages=branch_prompt("Subagent"), reasoning_effort="none",
-                chat_template_kwargs=dict(enable_thinking=False, reasoning_effort="none"))), control=True)
+            prefill=dict(messages=branch_prompt("Subagent"), reasoning_effort=args.reasoning_off,
+                chat_template_kwargs=dict(enable_thinking=False, reasoning_effort=args.reasoning_off))), control=True)
         report["preparation"] = preparation
         if preparation.get("cacheStatus") != "forked" or preparation.get("cachedTokens", 0) <= 0:
             raise AssertionError("Child did not restore a forked KV snapshot")
@@ -67,7 +69,10 @@ def main():
             raise AssertionError("Parent and child have different KV geometry")
         for model_id, key in ((args.model, parent_key), (child_model, child_key)):
             prepared = probe.request("sessions/prepare", dict(model=model_id, sessionKey=key), control=True)
-            if prepared.get("status") != "resident":
+            # A slot that was only restored reports no prompt tokens before its first inference
+            # (llama.cpp b12991), so the child restores its own forked snapshot once more.
+            accepted = ("resident",) if model_id == args.model else ("resident", "restored")
+            if prepared.get("status") not in accepted:
                 raise AssertionError("Forked prefix must remain resident before parallel inference")
 
         def sample_overlap():
@@ -88,7 +93,7 @@ def main():
             started = time.time()
             response = probe.request("v1/chat/completions", dict(model=model, messages=prompt, stream=False,
                 id_slot=0, cache_prompt=True, temperature=0, max_tokens=256,
-                reasoning_effort="none", chat_template_kwargs=dict(enable_thinking=False, reasoning_effort="none")))
+                reasoning_effort=args.reasoning_off, chat_template_kwargs=dict(enable_thinking=False, reasoning_effort=args.reasoning_off)))
             finished = time.time()
             usage = response.get("usage", {})
             cached = usage.get("prompt_tokens_details", {}).get("cached_tokens")

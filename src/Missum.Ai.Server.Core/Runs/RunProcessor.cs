@@ -305,9 +305,15 @@ public sealed partial class RunProcessor : BackgroundService
                 ResearchManagedByAgent: researchManagedByAgent,
                 ContextProfileVersion: contextProfileVersion, PlanFormatVersion: CodingPlanFormat.CurrentVersion);
             string? subagentContinuationParent = null;
+            // The KV cache of a session belongs to one model. With the same model and the same
+            // explicit tool selection a continued session keeps its evaluated tool list (see SessionToolCatalog).
+            var keepSessionTools = false;
             if (isCoding && await _repository.GetCodingSessionContextWithSourceAsync(runId, request, cancellationToken).ConfigureAwait(false) is { } codingPrevious)
             {
                 var previous = codingPrevious.Checkpoint;
+                keepSessionTools = SessionToolCatalog.SameModel(previous, selection.ModelId)
+                    && SessionToolCatalog.SameExplicitSelection(
+                        await _repository.GetRequestAsync(codingPrevious.SourceRunId, cancellationToken).ConfigureAwait(false), request);
                 if ((previous.WorkingState?.Science is not null) != ScienceSkill.Enabled(request))
                     previous = previous with { PreserveSessionPromptPrefix = false, ContextTools = null, ToolCatalogSignature = null };
                 // "Fortsetzen" of a stopped or failed run keeps its stored plan instead of planning again.
@@ -321,7 +327,8 @@ public sealed partial class RunProcessor : BackgroundService
                     SciencePlanInitialized = resumePlan,
                     PreserveSessionPromptPrefix = previous.PreserveSessionPromptPrefix,
                     ContextProfileVersion = previous.PreserveSessionPromptPrefix ? previous.ContextProfileVersion : contextProfileVersion,
-                    ContextTools = previous.PreserveSessionPromptPrefix ? previous.ContextTools : null,
+                    ContextTools = previous.PreserveSessionPromptPrefix
+                        ? SessionToolCatalog.Frozen(previous, keepSessionTools) : null,
                     ToolCatalogSignature = previous.PreserveSessionPromptPrefix ? previous.ToolCatalogSignature : null,
                     UseStableSubagentToolCatalog = previous.PreserveSessionPromptPrefix
                         ? previous.UseStableSubagentToolCatalog : useStableSubagentToolCatalog,
@@ -333,6 +340,8 @@ public sealed partial class RunProcessor : BackgroundService
             else if (!isCoding && await _repository.GetGeneralSessionContextAsync(runId, request, cancellationToken).ConfigureAwait(false) is { } generalPrevious
                 && GeneralSessionContext.TryContinue(generalPrevious, request, checkpoint.Messages, out var continued))
             {
+                keepSessionTools = SessionToolCatalog.SameModel(generalPrevious.Checkpoint, selection.ModelId)
+                    && SessionToolCatalog.SameExplicitSelection(generalPrevious.Request, request);
                 checkpoint = checkpoint with { Messages = continued, PreserveSessionPromptPrefix = true,
                     ContextProfileVersion = generalPrevious.Checkpoint.ContextProfileVersion,
                     ContextTools = generalPrevious.Checkpoint.ContextTools,
@@ -354,8 +363,12 @@ public sealed partial class RunProcessor : BackgroundService
                     ? StagedWebResearchPipeline.RemoveFromMainAgentTools(effectiveTools) : effectiveTools;
                 if (checkpoint.ContextTools is { } savedTools)
                 {
+                    // Same model: keep the evaluated list even when tools were added or removed
+                    // meanwhile (a restart, a new app version), so the restored KV cache stays
+                    // valid. A tool that is unavailable now is refused when called; a new tool
+                    // arrives with the next chat. Another model has no cache to keep.
                     var requestedTools = CreateModelToolDefinitions(availableTools, null, directTools: true, contextProfileVersion);
-                    if (!HaveEquivalentContextTools(savedTools, requestedTools))
+                    if (!keepSessionTools && !HaveEquivalentContextTools(savedTools, requestedTools))
                         checkpoint = checkpoint with { ContextTools = requestedTools,
                             ToolCatalogSignature = ToolContextProfiles.Signature(requestedTools, selection.ModelId) };
                 }
@@ -383,6 +396,13 @@ public sealed partial class RunProcessor : BackgroundService
                     EarlySubagentDelegationPending = continuationMessages.Count == checkpoint.Messages.Count
                         && checkpoint.EarlySubagentDelegationPending,
                 };
+            }
+            if (request.Subagent is null && UserProfileContext.CreateTailMessage(request.UserProfile) is not null)
+            {
+                // Memory receipt and recall of this turn: at the end of the context, kept in the history.
+                var withMemory = checkpoint.Messages.ToList();
+                UserProfileContext.AppendTail(withMemory, request.UserProfile);
+                checkpoint = checkpoint with { Messages = withMemory };
             }
             if (isCoding && request.DeepResearch && !researchManagedByAgent && !ScienceInitialPlanGuard.Applies(request))
                 checkpoint = ScheduleExplicitDeepResearch(checkpoint, runId, ExtractOriginalTask(request), request.ResearchOptions);
@@ -450,7 +470,9 @@ public sealed partial class RunProcessor : BackgroundService
         // Forks and resumed children must use the parent's evaluated schema,
         // including legacy sessions that predate compact context profiles.
         var contextTools = compactContext || useStableSubagentToolCatalog ? checkpoint.ContextTools?.ToArray()
-            ?? CreateModelToolDefinitions(availableTools, null, directTools: true, contextProfileVersion) : null;
+            ?? CreateModelToolDefinitions(availableTools, null, directTools: true, contextProfileVersion)
+            // A legacy coding session continued with the same model keeps its frozen tool list.
+            : isCoding ? checkpoint.ContextTools?.ToArray() : null;
         var toolCatalogSignature = checkpoint.ToolCatalogSignature;
         var currentPlan = CreateModelToolDefinitions(availableTools, null, directTools: true, contextProfileVersion)
             .FirstOrDefault(tool => tool.Name == CodingWorkingStateTools.PlanTool);
@@ -762,7 +784,7 @@ public sealed partial class RunProcessor : BackgroundService
                                 availableTools.Any(static item => item.Name == ClientToolNames.MathFormalProof),
                                 availableTools.Any(static item => item.Name == ClientToolNames.SciencePublicationBuild));
                         if (isCoding)
-                            CodingCommandGuard.ThrowIfIdleWhileBackgroundRuns(call.Name, call.Arguments,
+                            CodingCommandGuard.ThrowIfIdle(call.Name, call.Arguments,
                                 backgroundProcesses.Any(static process => !process.Delivered)
                                 && availableTools.Any(static item => item.Name == BackgroundProcessPolicy.WaitTool));
                     }
@@ -1198,8 +1220,10 @@ public sealed partial class RunProcessor : BackgroundService
                 var instruction = ScienceInitialPlanGuard.Instruction(runId, workingState);
                 if (!ScienceInitialPlanGuard.HasInstruction(messages, instruction)) messages.Add(new("system", instruction));
             }
-            var selectableTools = initialSciencePlanRequired || compactContext || useStableSubagentToolCatalog ? availableTools.ToArray() : budgetSummary ? [] : isCoding
-                ? CodingPlanProgressGuard.OfferedTools(availableTools, workingState) : availableTools.ToArray();
+            // coding.updatePlan stays offered after unchanged plans: native peg-native parsers reject a call to
+            // a tool that is not offered before Missum sees it. Repeats are refused with a no-op receipt instead.
+            var selectableTools = !initialSciencePlanRequired && !compactContext && !useStableSubagentToolCatalog && budgetSummary
+                ? [] : availableTools.ToArray();
             var modelTools = contextTools ?? CreateModelToolDefinitions(selectableTools, selectedToolName, isCoding || useStableSubagentToolCatalog);
             if (computerObservationRequired)
             {
@@ -2955,14 +2979,14 @@ public sealed partial class RunProcessor : BackgroundService
                 + (effectiveTools.Contains(SubagentToolNames.Spawn, StringComparer.Ordinal)
                     ? "\n\n" + SubagentAgentPolicy.Manager : "")),
         };
-        // Personal long term context is placed as its own bounded section right after the base
-        // policy. The user prompt keeps standing alone, so tools such as deep research still read
-        // the real order instead of a merged instruction.
-        if (UserProfileContext.CreateMessage(request.UserProfile) is { } profileMessage) messages.Add(profileMessage);
         if (ScienceSkill.Enabled(request)) messages.Add(new("system", ScienceSkill.Instructions));
         ImageSkill.Ensure(messages, effectiveTools);
         if (effectiveTools.Contains(ClientToolNames.MathFormalProof, StringComparer.Ordinal))
             messages[0] = messages[0] with { Content = messages[0].Content + "\n\n" + LeanAgentPolicy.Instructions };
+        // Personal long term context is its own bounded section behind every fixed policy section,
+        // so a profile change keeps the policy prefix. The user prompt keeps standing alone, so tools
+        // such as deep research still read the real order instead of a merged instruction.
+        if (UserProfileContext.CreateMessage(request.UserProfile) is { } profileMessage) messages.Add(profileMessage);
         foreach (var message in request.Messages)
         {
             var parts = new List<string>();

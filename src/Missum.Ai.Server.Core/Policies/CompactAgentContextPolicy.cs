@@ -175,6 +175,7 @@ public static class CompactAgentContextPolicy
             localWork ? General : GeneralReadOnly, MathFormattingPolicy.Instructions };
         if (!localWork && GeneralAgentPolicies.IsFastAnswerRun(request)) sections.Add(FastAnswer);
         if (toolNames.Contains(SessionMemoryToolContract.Name, StringComparer.Ordinal)) sections.Add(GeneralAgentPolicies.SessionMemory);
+        if (toolNames.Contains(MemoryNoteToolContract.Name, StringComparer.Ordinal)) sections.Add(GeneralAgentPolicies.MemoryNotes);
         if (request.Mode == RunMode.Coding) sections.Add(Coding);
         if (toolNames.Contains(SubagentToolNames.Spawn, StringComparer.Ordinal)) sections.Add(Delegation);
         return string.Join("\n\n", sections);

@@ -199,7 +199,9 @@ class GpuPlacementTests(unittest.TestCase):
         self.assertNotEqual(first, second)
 
     def test_default_layer_and_single_gpu_keep_existing_snapshot_identity(self):
-        for devices, placement in (([], None), (self.gpus, "CUDA0")):
+        # A single-GPU snapshot is device neutral: the model may load on another card after a
+        # restart. Its former CUDA-specific identity stays reachable as an alias.
+        for devices, placement, identity in (([], None, None), (self.gpus, "CUDA0", "single-gpu")):
             with self.subTest(placement=placement):
                 manager, _, _ = self.successful_manager()
                 with patch.object(catalog, "gpu_inventory", return_value=devices), patch.dict(
@@ -210,8 +212,10 @@ class GpuPlacementTests(unittest.TestCase):
                 expected = dict(version=2,
                                 files=[(str(path.resolve()), path.stat().st_size, path.stat().st_mtime_ns)],
                                 cache="q8_0", slots=1, template=None,
-                                placement=placement, fit="2048", gpuLayers="auto", split="layer")
+                                placement=identity, fit="2048", gpuLayers="auto", split="layer")
                 self.assertEqual(manager.session_fingerprint(self.model["id"]), expected)
+                if placement is not None:
+                    self.assertIn(dict(expected, placement=placement), manager.session_fingerprint_aliases(self.model["id"]))
 
     def test_tensor_uses_explicit_context_without_fit_or_cpu_offload_and_freezes_limit(self):
         manager, _, _ = self.successful_manager()
@@ -261,6 +265,218 @@ class GpuPlacementTests(unittest.TestCase):
             policy = catalog.model_runtime_policy(embedding, split_mode="tensor")
         self.assertEqual((policy["split"], policy["context"], policy["cacheK"], policy["fit"]),
                          ("layer", 8192, "f16", "on"))
+
+    def placement_manager(self):
+        manager, state, calls = self.successful_manager()
+        placements = []
+        router = manager.router
+
+        def recording(path, body=None):
+            if path == "models/load":
+                placements.append(manager.placements[body["model"]])
+            return router(path, body)
+
+        manager.router = recording
+        return manager, placements
+
+    def precheck_log(self):
+        log = [json.loads(line) for line in (self.root / "gpu-placement.jsonl").read_text().splitlines()]
+        return next(item for item in log if item["outcome"] == "placement-precheck")
+
+    def test_precheck_loads_across_both_gpus_when_the_configured_context_exceeds_gpu_zero(self):
+        manager, placements = self.placement_manager()
+        projection = dict(bytes=47 * 1024**3, weights=0, context=0, compute=0, extra=0)
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
+                manager, "project_device_bytes", return_value=projection) as project:
+            result = manager.load(self.model["id"], 16384)
+        # No allocation trial on GPU0 that has to fail before the split load.
+        self.assertEqual([None], placements)
+        self.assertFalse(result["fallback"])
+        self.assertEqual(("CUDA0", 16384), (project.call_args.args[1], project.call_args.args[2]["context"]))
+        self.assertEqual("multi-gpu", self.precheck_log()["detail"]["placement"])
+        self.assertEqual("subagent.primary_uses_multiple_gpus", result["subagent"]["reason"])
+
+    def test_precheck_keeps_gpu_zero_and_expects_the_subagent_when_the_context_fits_both_gpus(self):
+        manager, placements = self.placement_manager()
+        projection = dict(bytes=20 * 1024**3, weights=0, context=0, compute=0, extra=0)
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
+                manager, "project_device_bytes", return_value=projection), patch.object(
+                manager, "_preload_subagent", return_value={}) as preload:
+            manager.load(self.model["id"], 16384)
+        self.assertEqual(["CUDA0"], placements)
+        detail = self.precheck_log()["detail"]
+        self.assertEqual(("single-gpu", True), (detail["placement"], detail["subagentExpected"]))
+        self.assertEqual(22 * 1024**3, detail["requiredBytes"])
+        preload.assert_called_once_with(self.model["id"])
+
+    @staticmethod
+    def curve(base, per_token, growth=0):
+        """A projection that grows per token of window, slightly faster at large windows.
+
+        Split over two GPUs, each GPU gets half, and the second compute buffer adds a quarter per token.
+        """
+        def project(model, device, policy):
+            context = policy["context"]
+            split = device is not None and "," in device
+            total = int(base + context * per_token * (1.25 if split else 1) + context * context * growth)
+            return dict(bytes=total, weights=base // 2, context=context * per_token // 2,
+                        compute=context * per_token // 4, extra=0, rows=[total // 2, total - total // 2] if split else [total])
+        return project
+
+    def test_placement_plan_names_the_largest_context_across_both_gpus(self):
+        manager, _ = self.placement_manager()
+        gib = 1024**3
+        # 60 GiB never fits one GPU; split, GPU1 (40 GiB free, 38 GiB after the reserve) holds half of it.
+        project = self.curve(60 * gib, 512 * 1024)
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
+                manager, "project_device_bytes", side_effect=project) as project_calls:
+            plan = manager.placement_plan(self.model["id"])
+        self.assertEqual(0, plan["maxSingleGpuContext"])
+        found = plan["maxMultiGpuContext"]
+        self.assertIn("CUDA0,CUDA1", [call.args[1] for call in project_calls.call_args_list])
+        rows = project(None, "CUDA0,CUDA1", dict(context=found))["rows"]
+        self.assertLessEqual(rows[1], 38 * gib)
+        best = max(context for context in range(4096, 32769, 1024)
+                   if project(None, "CUDA0,CUDA1", dict(context=context))["rows"][1] <= 38 * gib)
+        self.assertGreaterEqual(found, best * 0.98)
+        self.assertEqual((False, (46 + 38) * gib), (plan["multiContextCapped"], plan["multiCapacityBytes"]))
+        self.assertAlmostEqual(640 * 1024, plan["multiBytesPerToken"], delta=1024)
+
+    def test_placement_plan_reports_the_pair_or_main_agent_only_without_loading(self):
+        manager, placements = self.placement_manager()
+        gib = 1024**3
+        # 39 GiB plus the reserve at 32k fits GPU0 (48 GiB) but not GPU1 (40 GiB).
+        project = self.curve(1 * gib, 38 * gib / 32768)
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
+                manager, "project_device_bytes", side_effect=project) as project_calls:
+            pair = manager.placement_plan(self.model["id"], 16384)
+            calls = project_calls.call_count
+            again = manager.placement_plan(self.model["id"], 16384)
+            main_only = manager.placement_plan(self.model["id"], 32768)
+        self.assertEqual([], placements)
+        # Cached: the repeated plan and the 32k decision (the model maximum, already projected) add nothing.
+        self.assertEqual(calls, project_calls.call_count)
+        self.assertEqual(pair, again)
+        self.assertEqual(("single-gpu", True, 16384, "llama-fit-params"),
+                         (pair["placement"], pair["subagentExpected"], pair["contextLength"], pair["source"]))
+        self.assertEqual(("single-gpu", False), (main_only["placement"], main_only["subagentExpected"]))
+        with self.assertRaises(ValueError):
+            manager.placement_plan(self.model["id"], 1000)
+
+    def test_placement_plan_finds_the_largest_context_on_the_smaller_gpu(self):
+        manager, _ = self.placement_manager()
+        gib = 1024**3
+        # 20 GiB fixed, 256 KiB per token and a little more at large windows; GPU1 is the smaller GPU.
+        project = self.curve(20 * gib, 256 * 1024, growth=2)
+        gpus = [self.gpus[0], dict(self.gpus[1], free=25 * gib)]
+        with patch.object(catalog, "gpu_inventory", return_value=gpus), patch.object(
+                manager, "project_device_bytes", side_effect=project) as project_calls:
+            plan = manager.placement_plan(self.model["id"])
+        capacity = 25 * gib - 2048 * 1024**2
+        best = max(context for context in range(4096, 32769, 1024)
+                   if project(None, None, dict(context=context))["bytes"] <= capacity)
+        found = plan["maxSingleGpuContext"]
+        self.assertLessEqual(project(None, None, dict(context=found))["bytes"], capacity)
+        self.assertGreaterEqual(found, best * 0.98)
+        self.assertEqual((False, 1, capacity, 32768), (plan["contextCapped"], plan["capacityGpu"],
+                                                       plan["capacityBytes"], plan["modelMaximumContext"]))
+        self.assertAlmostEqual(256 * 1024, plan["bytesPerToken"], delta=256 * 1024 * 0.2)
+        self.assertLessEqual(sum("," not in call.args[1] for call in project_calls.call_args_list), 8)
+        # A restarted supervisor reads the answer instead of projecting again.
+        restarted, _ = self.placement_manager()
+        with patch.object(catalog, "gpu_inventory", return_value=gpus), patch.object(
+                restarted, "project_device_bytes", side_effect=project) as again:
+            self.assertEqual(found, restarted.placement_plan(self.model["id"])["maxSingleGpuContext"])
+        self.assertEqual(1, again.call_count)  # Only the decision at the model maximum.
+
+    def test_placement_plan_caps_at_the_model_maximum_and_reports_no_room(self):
+        manager, _ = self.placement_manager()
+        gib = 1024**3
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
+                manager, "project_device_bytes", side_effect=self.curve(10 * gib, 64 * 1024)):
+            roomy = manager.placement_plan(self.model["id"])
+        self.assertEqual((32768, True), (roomy["maxSingleGpuContext"], roomy["contextCapped"]))
+        tight, _ = self.placement_manager()
+        (self.root / "context-capacity.json").unlink()
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
+                tight, "project_device_bytes", side_effect=self.curve(39 * gib, 64 * 1024)):
+            none = tight.placement_plan(self.model["id"])
+        self.assertEqual((0, False), (none["maxSingleGpuContext"], none["contextCapped"]))
+
+    def test_placement_plan_counts_resident_models_as_free_memory(self):
+        manager, state, _ = self.successful_manager()
+        gib = 1024**3
+        empty = [dict(gpu) for gpu in self.gpus]
+        loaded = [dict(self.gpus[0], free=4 * gib), dict(self.gpus[1], free=4 * gib)]
+        projection = dict(bytes=30 * gib, weights=0, context=0, compute=0, extra=0)
+        with patch.object(catalog, "gpu_inventory", return_value=empty), patch.object(
+                manager, "project_device_bytes", return_value=projection), patch.object(
+                manager, "_preload_subagent", return_value={}):
+            manager.load(self.model["id"], 16384)
+        with patch.object(catalog, "gpu_inventory", return_value=loaded), patch.object(
+                manager, "project_device_bytes", return_value=projection):
+            plan = manager.placement_plan(self.model["id"], 16384)
+        self.assertTrue(state["loaded"])
+        self.assertEqual(("single-gpu", True), (plan["placement"], plan["subagentExpected"]))
+        self.assertEqual(48 * gib, plan["gpus"][0]["freeBytes"])
+
+    def test_without_a_projection_the_allocation_trial_decides_as_before(self):
+        manager, placements = self.placement_manager()
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
+                manager, "project_device_bytes", return_value=None), patch.object(
+                manager, "_preload_subagent", return_value={}):
+            manager.load(self.model["id"])
+        self.assertEqual(["CUDA0"], placements)
+        self.assertFalse((self.root / "gpu-placement.jsonl").read_text().count("placement-precheck"))
+
+    def test_fit_projection_adds_projector_cuda_context_and_mtp_window(self):
+        output = ("0.01.254.352 I common_memory_breakdown_print: |   - CUDA0 (Quadro RTX 8000) | "
+                  "49151 = 47100 + (28710 = 22724 +    3421 +    2564) +      -26659 |\n")
+        projector = self.root / "mmproj-F16.gguf"
+        projector.write_bytes(b"0" * 4096)
+        mib, overhead = 1024**2, catalog.NATIVE_PROCESS_OVERHEAD_BYTES
+        plain = catalog.parse_fit_projection(output, "CUDA0", dict(self.model, projector=None), {})
+        self.assertEqual(28710 * mib + overhead, plain["bytes"])
+        vision = dict(self.model, projector=projector, role="general")
+        full = catalog.parse_fit_projection(output, "CUDA0", vision, {"mtpMode": "embedded"})
+        self.assertEqual(28710 * mib + overhead + 4096 + 3421 * mib, full["bytes"])
+        self.assertEqual((22724 * mib, 3421 * mib, 2564 * mib), (full["weights"], full["context"], full["compute"]))
+        self.assertIsNone(catalog.parse_fit_projection(output, "CUDA1", vision, {}))
+
+    def test_linked_adapter_gpus_get_their_own_node_memory_after_the_first_single_gpu_load(self):
+        catalog._LINKED_NODES.clear()
+        self.addCleanup(catalog._LINKED_NODES.clear)
+        gib = 1024**3
+        node0, node1 = "luid_0x00000000_0x00015577_phys_0", "luid_0x00000000_0x00015577_phys_1"
+
+        def devices():
+            return [dict(index=0, device="CUDA0", free=46 * gib, total=48 * gib),
+                    dict(index=1, device="CUDA1", free=46 * gib, total=48 * gib)]
+
+        before, loaded = {node0: 2 * gib, node1: 2 * gib}, {node0: 2 * gib, node1: 35 * gib}
+        # Until a load shows which node is which GPU, both are charged with the fullest node.
+        self.assertEqual([13 * gib, 13 * gib], [gpu["free"] for gpu in catalog.apply_linked_adapter_memory(devices(), loaded)])
+        self.assertEqual(node1, catalog.learn_linked_node("CUDA0", before, loaded, devices()))
+        self.assertEqual({"CUDA0": node1, "CUDA1": node0}, catalog._LINKED_NODES)
+        self.assertEqual([13 * gib, 46 * gib], [gpu["free"] for gpu in catalog.apply_linked_adapter_memory(devices(), loaded)])
+        # Separate adapters keep NVML's own per-GPU values; small changes teach nothing.
+        self.assertEqual(46 * gib, catalog.apply_linked_adapter_memory(devices(), {node0: 30 * gib})[0]["free"])
+        self.assertIsNone(catalog.learn_linked_node("CUDA1", loaded, dict(loaded, **{node0: 2 * gib + 1}), devices()))
+
+    def test_single_gpu_load_measures_its_allocation_on_the_linked_node(self):
+        catalog._LINKED_NODES.clear()
+        self.addCleanup(catalog._LINKED_NODES.clear)
+        gib = 1024**3
+        node0, node1 = "luid_0x00000000_0x00015577_phys_0", "luid_0x00000000_0x00015577_phys_1"
+        manager, placements = self.placement_manager()
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
+                catalog, "linked_adapter_usage", side_effect=[{node0: 2 * gib, node1: 2 * gib},
+                                                              {node0: 2 * gib, node1: 32 * gib}]), patch.object(
+                manager, "_preload_subagent", return_value={}):
+            manager.load(self.model["id"])
+        self.assertEqual(["CUDA0"], placements)
+        self.assertEqual(30 * gib, manager.allocations[self.model["id"]])
+        self.assertEqual(node1, catalog._LINKED_NODES["CUDA0"])
 
 
 class MeasuredModelProfileTests(unittest.TestCase):

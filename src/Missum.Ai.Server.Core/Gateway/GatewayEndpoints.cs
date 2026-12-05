@@ -32,6 +32,7 @@ internal static partial class GatewayEndpoints
         endpoints.MapGet("/v1/models/status", WriteModelStatusAsync);
         endpoints.MapGet("/v1/models/coding", WriteCodingModelStatusAsync);
         endpoints.MapPost("/v1/models/prepare", PrepareModelAsync);
+        endpoints.MapPost("/v1/models/placement", WriteModelPlacementAsync);
         endpoints.MapPost("/v1/sessions/context/compact", CompactSessionContextAsync);
         endpoints.MapGet("/v1/gpu/status", WriteGpuStatusAsync);
         endpoints.MapGet("/v1/services/status", WriteServiceStatusAsync);
@@ -118,6 +119,18 @@ internal static partial class GatewayEndpoints
     {
         var runtime = context.RequestServices.GetRequiredService<ModelRuntimeClient>();
         await WriteJsonAsync(context, await runtime.GetCodingModelsAsync(context.RequestAborted).ConfigureAwait(false)).ConfigureAwait(false);
+    }
+
+    // Read-only pre-check: projects the placement without loading or unloading any model.
+    private static async Task WriteModelPlacementAsync(HttpContext context)
+    {
+        var request = await ReadJsonAsync<ModelPreparationRequest>(context).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(request.ModelId) || request.ModelId.Length > 512
+            || request.ContextLength < 0 || request.ContextLength is > 0 and < 2048)
+            throw new ArgumentException("Ein installiertes Modell und ein gültiges Kontextlimit sind erforderlich.");
+        var runtime = context.RequestServices.GetRequiredService<ModelRuntimeClient>();
+        await WriteJsonAsync(context, await runtime.GetPlacementPlanAsync(request.ModelId, request.ContextLength,
+            context.RequestAborted).ConfigureAwait(false)).ConfigureAwait(false);
     }
 
     private static async Task WriteGpuStatusAsync(HttpContext context)

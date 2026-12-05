@@ -158,7 +158,7 @@ public sealed class UserMemoryBackfillService(
         IAssistantRunScheduler scheduler,
         CancellationToken cancellationToken)
     {
-        if (UserMemoryService.Disabled) return new Report(0, 0, 0, 0, true);
+        if (UserMemoryService.EnvironmentDisabled) return new Report(0, 0, 0, 0, true);
         var total = new Report(0, 0, 0, 0, false);
         await memories.MigrateLegacyEntriesAsync(cancellationToken).ConfigureAwait(false);
         while (!cancellationToken.IsCancellationRequested)
@@ -176,7 +176,8 @@ public sealed class UserMemoryBackfillService(
                 scheduler.Changed += InterruptForChat;
                 try
                 {
-                    if (scheduler.Snapshot.IsIdle)
+                    // Switched off in the settings: wait, the user may switch it on again.
+                    if (scheduler.Snapshot.IsIdle && !UserMemoryService.Disabled)
                     {
                         var settings = readSettings();
                         var modelId = settings.SelectedModel?.Trim();

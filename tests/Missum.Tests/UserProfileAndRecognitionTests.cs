@@ -77,11 +77,12 @@ public sealed class UserProfileAndRecognitionTests
     }
 
     [Fact]
-    public void EveryProfileLineNamesTheSessionAndMessageItCameFrom()
+    public void ProfileLinesCarryOnlyTheRuleAndItsLabel()
     {
+        // Source references cost about 45 bytes per rule; the memory page shows the origin instead.
         var result = UserProfileFormatter.Build([Entry("Tabellen statt Fließtext.", sourceMessageId: "message-12345678")]);
-        Assert.Contains("(Quelle: Sitzung session1, Nachricht message1", result.Text, StringComparison.Ordinal);
-        Assert.Contains("[global; Arbeitsweise]", result.Text, StringComparison.Ordinal);
+        Assert.Equal("- [global; Arbeitsweise] Tabellen statt Fließtext.", result.Text);
+        Assert.DoesNotContain("Quelle", result.Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -98,7 +99,6 @@ public sealed class UserProfileAndRecognitionTests
         Assert.True(result.Included.Count < entries.Length);
         Assert.All(result.Included, entry => Assert.Contains(entry.Content, result.Text, StringComparison.Ordinal));
         Assert.All(result.ExcludedByBudget, entry => Assert.DoesNotContain(entry.Content, result.Text, StringComparison.Ordinal));
-        Assert.Contains("NUTZERPROFIL", result.Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public sealed class UserProfileAndRecognitionTests
     {
         var entries = Enumerable.Range(0, 12).Select(i => Entry($"{i}. " + string.Concat(Enumerable.Repeat("🧬実μ", 34))));
         var profile = UserProfileFormatter.Build(entries);
-        Assert.InRange(Encoding.UTF8.GetByteCount(profile.Text), 1, 1_000);
+        Assert.InRange(Encoding.UTF8.GetByteCount(profile.Text), 1, UserProfileFormatter.DefaultTokenBudget);
         Assert.NotEmpty(profile.ExcludedByBudget);
         Assert.Empty(UserProfileFormatter.Build(entries, tokenBudget: 10).Text);
     }

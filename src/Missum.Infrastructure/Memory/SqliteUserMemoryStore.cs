@@ -137,7 +137,12 @@ public sealed partial class SqliteProjectMemoryStore
             filters.Add("status IN ('suggested','active','superseded')");
         }
 
-        if (NullIfBlank(query.ProjectKey) is { } projectKey)
+        if (query.AllProjects)
+        {
+            // Every scope: global entries (unless excluded) and the entries of all projects.
+            if (!query.IncludeGlobal) filters.Add("scope = 'project'");
+        }
+        else if (NullIfBlank(query.ProjectKey) is { } projectKey)
         {
             filters.Add(query.IncludeGlobal
                 ? "(scope = 'global' OR project_key = $project)"

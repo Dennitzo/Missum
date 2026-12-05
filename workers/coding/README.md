@@ -91,6 +91,38 @@ Weights (all GGUF shards and any projector) plus the configured VRAM reserve
 must fit before attempting physical GPU0 for the main agent. CUDA device indices are
 mapped using PCI bus order, independently of physical NVIDIA indices.
 
+Before a main model is loaded, a pre-check decides its placement from the
+configured context limit. `llama-fit-params` (shipped next to `llama-server`)
+projects weights, KV cache and compute buffers for exactly that context, batch
+and cache type on GPU0 without allocating anything. The projector file, 512 MiB
+for the process' CUDA context and, for MTP models, a second context of the same
+window are added. When this plus the reserve fits GPU0, the main agent loads on
+GPU0 and an equal GPU1 holds its subagent replica; otherwise the model loads
+across all GPUs at once instead of failing on GPU0 first. The decision is
+recorded as `placement-precheck` with the projected and free bytes. Without
+`llama-fit-params` the allocation trial below decides as before.
+
+`POST /placement/plan` (`{"model": "<id>", "contextLength": <n|null>}`) answers the
+same question without loading anything: `placement` (`single-gpu`, `multi-gpu`,
+`not-applicable`, `unknown`), `subagentExpected`, `requiredBytes` and the free
+bytes per GPU. While a model is resident, the free memory measured before the
+last main-model load stands in for the current one, because Missum unloads its
+models before loading another. Projections are cached per load policy.
+
+The plan also names `maxSingleGpuContext`: the largest window (1024-token steps)
+at which one instance plus the reserve fits the smaller of GPU0 and GPU1, so the
+other GPU holds a second instance too (`contextCapped` when the model maximum
+fits). Projections at the model maximum and at 4096 tokens bracket it, and the
+Illinois variant of regula falsi closes in, since KV, an MTP draft and attention
+compute grow slightly faster than linearly. The growth per token near the answer
+(`bytesPerToken` with `contextBytesPerToken`, `draftBytesPerToken`,
+`computeBytesPerToken`), the part that does not grow (`fixedBytes`) and the free
+bytes (`capacityBytes`, `capacityGpu`) let the Model Hub scale the result to
+other quantizations of the model. Results are kept in `context-capacity.json`.
+This is display information only; loading decides as described above. The
+gateway exposes the plan as `POST /v1/models/placement`; the Model Hub shows the
+value in its "Max. Kontext" column.
+
 The single-GPU trial uses the full training context, all GPU layers, one device
 and no automatic CPU offloading. llama itself validates the KV/cache/compute
 allocation. A confirmed allocation failure allows exactly one retry using the
@@ -98,6 +130,13 @@ existing multi-GPU fitting policy after the failed child has exited. Other
 errors are not disguised as VRAM failures. No running model's placement is
 changed by catalog refresh. Decisions and failures are recorded in
 `%USERPROFILE%/.missum/native-runtime/gpu-placement.jsonl`.
+
+GPUs bridged into one linked WDDM adapter (NVLink/SLI) report the same,
+adapter-wide free memory for every GPU through NVML and CUDA, and miss other
+processes' allocations. There, the free memory of each GPU comes from Windows'
+`GPU Adapter Memory` counter of its own physical node. The first single-GPU load
+shows which node belongs to which GPU; until then every GPU is charged with the
+fullest node.
 
 Subagents use a separate router preset `<exact-native-model-id>@subagent` and
 one native slot on physical GPU1. The main agent keeps its GPU0 model and slot.
@@ -114,6 +153,8 @@ the same control endpoint for an already loaded main model also prepares a
 missing replica; an existing compatible pair is reused without resetting either
 slot or its KV state. The response retains the main model's `success`/`reused`
 fields and includes a `subagent` object with admission, load and reuse status.
+The replica stays resident while its main model is loaded; the gateway does not
+unload it after a delegation, and selecting another model unloads both.
 A blocked or failed secondary load leaves the main model available. A native
 secondary allocation failure is retained until an actual main-model unload/load;
 ordinary insufficient free VRAM is checked again on subsequent model reuse.
@@ -298,12 +339,16 @@ Job Object binds only this supervisor's server and router children to its
 lifetime. Other applications and their installations are not stopped or
 reconfigured. Processes are launched hidden.
 
-The scanner refreshes `%USERPROFILE%/.missum/native-runtime/models.ini` every ten seconds.
+The scanner refreshes `%USERPROFILE%/.missum/native-runtime/models.ini` every ten seconds
+and reloads the router (`v1/models?reload=1`) only when the file changed. A reload re-reads
+every preset's GGUF, about 3 s for 45 models on a USB hard disk, and parallel reloads queue.
 This user-profile path remains the same when launching Missum from a normal Windows
 process or an MSIX application. A Windows restart ends the native processes;
 opening Missum starts them again. No scheduled task or Windows service is installed.
-Refreshing the Coding dropdown calls `/v1/models/coding`; the gateway requests
-the native router's `v1/models?reload=1`. Stable path-derived IDs distinguish
+Refreshing the Coding dropdown calls `/v1/models/coding`; the gateway reads the native
+router's `v1/models` and forces a reload at most every five minutes, never in its 5 s status
+probe. After a change of the AI model folder the app restarts the runtime on the new folder
+and then the gateway container once, so it drops the old folder's model list. Stable path-derived IDs distinguish
 quantizations and snapshots. Unloaded models load when their role is requested. The
 router keeps at most one model resident. Idle sleep is explicitly disabled
 (`--sleep-idle-seconds -1`, also inherited by every child preset). The installed

@@ -16,7 +16,9 @@ namespace Missum.Ai.Server.Tests;
 public sealed class CodingWorkingStateIntegrationTests
 {
     private static readonly string[] CompactionAndMainReasoningPhases = ["reasoningStarted", "reasoningCompleted", "reasoningStarted", "reasoningCompleted"];
-    private static readonly string[] PlanItemRequiredFields = ["id", "title"];
+    // title is only needed for new IDs; stored entries are updated with id and status (the grammar of strict
+    // native parsers would otherwise force a 2-bit model to copy every long title character by character).
+    private static readonly string[] PlanItemRequiredFields = ["id"];
 
     private static readonly string[] Capabilities = ["coding", "coding.evidence"];
     private static readonly string[] ForbiddenArguments = ["delete"];
@@ -1519,10 +1521,9 @@ public sealed class CodingWorkingStateIntegrationTests
             if (ordinal <= 2)
                 return Task.FromResult(harness.Handler.ToolResponse("plan-noop-" + ordinal, CodingWorkingStateTools.PlanTool,
                     new { steps = new[] { new { id = "run-tests", status = "in_progress" } }, phase = "review" }));
-            if (ordinal == 3)
-                Assert.DoesNotContain(ModelRuntimeClient.ToTransportToolName(CodingWorkingStateTools.PlanTool), offered);
-            else
-                Assert.Contains(ModelRuntimeClient.ToTransportToolName(CodingWorkingStateTools.PlanTool), offered);
+            // The plan tool stays offered after unchanged plans: strict native parsers (llama.cpp peg-native)
+            // reject a call to a hidden tool before Missum can answer it with a no-op receipt.
+            Assert.Contains(ModelRuntimeClient.ToTransportToolName(CodingWorkingStateTools.PlanTool), offered);
             return Task.FromResult(ordinal <= 4
                 ? harness.Handler.ToolResponse("test-" + ordinal, ClientToolNames.CodingCommand,
                     new { executable = "python", arguments = PlanRecoveryTestArguments })

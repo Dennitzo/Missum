@@ -9,8 +9,7 @@ public sealed partial class NativeStreamingMarkdown
 {
     private (int Start, int End)? _spokenRange;
     private IReadOnlyList<SpeechSection?> _speechSections = [];
-    private readonly List<SpeechHighlightView> _speechHighlights = [];
-    private ScrollViewer? _highlightedFormula;
+    private readonly Dictionary<FrameworkElement, SpeechUnderline> _speechUnderlines = [];
     private TextBlock? _speechFallback;
 
     internal void SetSpeechHighlight(int start, int length)
@@ -52,14 +51,16 @@ public sealed partial class NativeStreamingMarkdown
 
     private void ApplySpeechHighlight()
     {
-        if (_spokenRange is null && _speechHighlights.Count == 0 && _highlightedFormula is null) return;
-        var next = new List<(IList<TextHighlighter> Collection, TextRange Range)>();
+        if (_spokenRange is null && _speechUnderlines.Count == 0) return;
+        // The spoken text keeps its own colors: no TextHighlighter (it would also repaint the
+        // foreground). Only an accent underline below the spoken characters marks it.
+        var next = new List<(FrameworkElement Owner, TextRange Range)>();
         ScrollViewer? formula = null;
         if (_spokenRange is { } range && Source.StartsWith(_publishedSource, StringComparison.Ordinal))
         {
             if (_speechFallback is { } fallback && range.Start < _publishedSource.Length)
             {
-                next.Add((fallback.TextHighlighters, new TextRange { StartIndex = range.Start,
+                next.Add((fallback, new TextRange { StartIndex = range.Start,
                     Length = Math.Min(range.End, _publishedSource.Length) - range.Start }));
             }
 
@@ -76,46 +77,30 @@ public sealed partial class NativeStreamingMarkdown
                         var cellRanges = ProjectTableRowSpeechRanges(markup, section.Specification.MathTokenPrefix,
                             rowLocation, range.Start, range.End);
                         foreach (var (cell, cellRange) in table.CellsInRow(row).Zip(cellRanges))
-                            if (cellRange is { } visibleCell) next.Add((cell.TextHighlighters, visibleCell));
+                            if (cellRange is { } visibleCell) next.Add((cell.TextView, visibleCell));
                     }
                 }
                 else if (section.Specification.Kind == SectionKind.Math && section.Element is ScrollViewer math)
                     formula = math;
                 else if (ProjectSpeechRange(section.Specification, location, range.Start, range.End) is { } visible)
-                    next.Add((section.MathText?.TextHighlighters ?? section.Text.TextHighlighters, visible));
+                    next.Add((section.MathText?.TextView ?? (FrameworkElement)section.Text, visible));
             }
         }
 
-        for (var index = _speechHighlights.Count - 1; index >= 0; index--)
+        var underlined = next.GroupBy(static mark => mark.Owner)
+            .ToDictionary(static group => group.Key, static group => group.Select(static mark => mark.Range).ToArray());
+        if (formula is not null) underlined[formula] = [];
+        foreach (var owner in _speechUnderlines.Keys.Where(owner => !underlined.ContainsKey(owner)).ToArray())
         {
-            var active = _speechHighlights[index];
-            var match = next.FindIndex(item => ReferenceEquals(item.Collection, active.Collection)
-                && item.Range.StartIndex == active.Range.StartIndex && item.Range.Length == active.Range.Length);
-            if (match >= 0)
-            {
-                next.RemoveAt(match);
-                continue;
-            }
-            active.Collection.Remove(active.Highlighter);
-            _speechHighlights.RemoveAt(index);
+            _speechUnderlines[owner].Clear();
+            _speechUnderlines.Remove(owner);
         }
-        foreach (var (collection, visibleRange) in next)
+        foreach (var (owner, ranges) in underlined)
         {
-            var highlighter = new TextHighlighter
-            {
-                Background = NativeThemeBrushes.Resource("MissumAccentBrush", Microsoft.UI.Colors.MediumPurple),
-                Foreground = NativeThemeBrushes.Resource("MissumAccentTextBrush", Microsoft.UI.Colors.Black),
-            };
-            highlighter.Ranges.Add(visibleRange);
-            collection.Add(highlighter);
-            _speechHighlights.Add(new(collection, highlighter, visibleRange));
+            if (!_speechUnderlines.TryGetValue(owner, out var underline))
+                _speechUnderlines[owner] = underline = new SpeechUnderline(owner);
+            underline.Show(ranges);
         }
-
-        if (_highlightedFormula == formula) return;
-        if (_highlightedFormula is not null) _highlightedFormula.ClearValue(Control.BackgroundProperty);
-        _highlightedFormula = formula;
-        if (formula is not null)
-            formula.Background = NativeThemeBrushes.Resource("MissumAccentSubtleBrush", Microsoft.UI.Colors.MediumPurple);
     }
 
     internal static IEnumerable<TextRange?> ProjectTableRowSpeechRanges(string markup, string mathTokenPrefix,
@@ -234,5 +219,4 @@ public sealed partial class NativeStreamingMarkdown
         }
     }
 
-    private sealed record SpeechHighlightView(IList<TextHighlighter> Collection, TextHighlighter Highlighter, TextRange Range);
 }

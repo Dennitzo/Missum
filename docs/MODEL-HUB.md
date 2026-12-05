@@ -63,6 +63,57 @@ Es gibt kein Eingabefeld und keine Sitzungen (der Modus hält intern eine verbor
   - **Offload VRAM + RAM** (gelb): VRAM plus 85 % des RAM abzüglich 8 GiB Systemreserve. Der Tooltip nennt den RAM-Anteil.
   - **Zu groß** (rot): passt auch mit Offload nicht. Der Download bleibt möglich, nach einer Rückfrage.
 
+## Max. Kontext (`ContextCapacityEstimator`)
+
+Die Liste hat je Spalte eine Überschrift: Quantisierung, Größe, Speicherbedarf („Passt in VRAM“), Max. Kontext und
+Download. Neben „Passt in VRAM“ zeigt jede Quantisierung das größte Kontextlimit, das noch auf **eine** GPU passt, immer
+in Token, etwa „bis ca. 628k Token“. Liegt es über dem Modellmaximum, steht „bis 1M Token (Max.)“. Passt nicht einmal ein kleines Fenster auf eine
+GPU, steht „–“. Der Wert ist eine Hilfe für das Kontextlimit, das man nach dem Download im Composer einstellt. Am Laden
+ändert er nichts.
+
+Gerechnet wird gegen die **kleinere** von GPU0 und GPU1, abzüglich 2 GiB Reserve. Bis zu diesem Limit passt eine zweite
+Instanz auf die andere GPU. Eine Instanz braucht einen festen Anteil (Gewichte, Projektor, CUDA-Kontext,
+Grundpuffer) und einen Anteil, der pro Token Fenster wächst (q8_0-KV-Cache, ein zweites Fenster für einen
+MTP-Entwurf, Attention-Rechenpuffer). Der Tooltip nennt beide Anteile und den freien Speicher, gegen den gerechnet wurde.
+
+- **Gefüllter Punkt (geprüft):** Die Quantisierung liegt im AI-Modellordner, auch wenn der Hub in einen anderen
+  Download-Ordner lädt, denn die Katalog-ID hängt nur vom Pfad im Hugging-Face-Cache ab. Der Hub fragt
+  `POST /v1/models/placement` ab. Der Supervisor projiziert mit `llama-fit-params` auf den echten Dateien, ohne etwas zu
+  laden. Zuerst rechnet er beim Modellmaximum und bei 4096 Token, dann nähert er sich mit der Illinois-Variante der
+  Regula falsi dem größten passenden Fenster in 1024er-Schritten (meist 4 bis 7 Projektionen, je 1–2 s). Das Ergebnis
+  steht in `context-capacity.json` im State-Ordner der Runtime. Läuft gerade ein Modell von Missum, zählt sein Speicher
+  als frei, weil Missum es vor dem Laden entlädt. Den Docker-Stack oder die native Runtime startet der Hub dafür nicht.
+- **Ring (geschätzt)**, in dieser Reihenfolge:
+  1. **Hochgerechnet:** Eine andere Quantisierung desselben Modells ist schon geprüft. Der Anteil pro Token und der
+     freie Speicher werden übernommen, die Gewichte im gemessenen GPU-Anteil der Dateien skaliert. So bleiben Tabellen,
+     die llama.cpp im Arbeitsspeicher hält (Qwens „lazy PLE“), auch bei den anderen Quantisierungen außen vor.
+  2. **GGUF-Kopf mit Kalibrierung:** Der Hub liest per Range-Anfrage das erste Megabyte der kleinsten Quantisierung
+     (einmal je Modellversion). Daraus kommen Architektur, Attention-Schichten (Intervall bzw. KV-Köpfe je Schicht),
+     KV-Köpfe, Kopfgröße und Vorhersageschichten. Eine Kalibriertabelle je Architektur korrigiert die Formel. Sie stammt
+     aus `llama-fit-params`-Messungen an den lokalen Modellen in `E:\Huggingface\hub` (Qwen3.8, Qwen4, Qwen3VL,
+     DeepSeek-V4/V4.1, Muse-Spark; 16k und 64k Token, auf zwei GPUs verteilt):
+
+     | Architektur | KV gemessen / Formel | Rechenpuffer pro Token (2 GPUs) | Gewichte auf der GPU |
+     |---|---|---|---|
+     | qwen35 | 1,0 | 12,3 KB | 100 % |
+     | qwen4exp | 1,25 (Indexer) | 12,9 KB | 70 % (lazy PLE) |
+     | qwen3vlmoe | 1,35 | 13 KB | 100 % |
+     | deepseek4 | 0,08 (komprimierter KV) | 16,8 KB | 100 % |
+     | deepseek41 | 0,96 | 16,8 KB | 56 % (Engram) |
+     | muse-spark | 0,26 | 32,8 KB | 100 % |
+     | andere | 1,0 | 14 KB | 100 % |
+
+     Pro Token: KV × Faktor × 1,1, bei MTP doppelt, plus Rechenpuffer (auf einer GPU 57 % des Werts für zwei GPUs).
+     Fest: Gewichte × GPU-Anteil × 1,05 + Projektor + 2 GiB je GPU.
+  3. **Parameterzahl:** etwa 1,6 MB KV pro Milliarde Parameter und 1k Token, plus Standard-Rechenpuffer.
+
+Welcher Wert erscheint, folgt der Spalte „Passt in VRAM“ daneben: eine GPU, „· 2 GPUs“ verteilt auf beide GPUs, oder bei
+„Offload VRAM + RAM“ ein Fenster mit Arbeitsspeicher (ohne eigenen Zusatz im Kontextfeld; der Tooltip nennt ihn). Dann
+zählt auch der nutzbare Arbeitsspeicher (85 % abzüglich
+8 GiB), in dem llama.cpp Schichten auslagert (langsamer). Diese Stufe ist immer geschätzt.
+
+  Ohne Antwort des Gateways gilt die Gesamtgröße der kleineren GPU statt ihres freien Speichers.
+
 ## Downloads (`ModelDownloadService`)
 
 - **Ablage:** wie der Hugging-Face-Cache, `<Ordner>\hub\models--unsloth--X\snapshots\<commit>\<Pfad>`, zuletzt `refs\main`.

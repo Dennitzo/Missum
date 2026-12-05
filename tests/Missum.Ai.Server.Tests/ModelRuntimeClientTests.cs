@@ -324,6 +324,36 @@ public sealed class ModelRuntimeClientTests
     }
 
     [Theory]
+    [InlineData("single-gpu", true, true)]
+    [InlineData("single-gpu", false, false)]
+    [InlineData("multi-gpu", true, false)]
+    [InlineData("unknown", true, false)]
+    public void PlacementPlanOffersASubagentOnlyForAGpuZeroMainAgent(string placement, bool subagentExpected, bool expected)
+    {
+        var plan = ModelRuntimeClient.ReadPlacementPlan(JsonSerializer.SerializeToElement(new
+        {
+            modelId = NativeGeneralId, contextLength = 258555, placement, subagentExpected,
+            requiredBytes = 37_275_433_216L, source = "llama-fit-params",
+            weightsBytes = 23_827_841_024L, maxSingleGpuContext = 627_712, contextCapped = false, modelMaximumContext = 1_048_576,
+            bytesPerToken = 34_530L, contextBytesPerToken = 13_700L, computeBytesPerToken = 7_100L, draftBytesPerToken = 13_700L,
+            fixedBytes = 25_400_000_000L, capacityBytes = 47_250_000_000L, capacityGpu = 1,
+            maxMultiGpuContext = 1_048_576, multiContextCapped = true, multiBytesPerToken = 52_000L, multiFixedBytes = 28_000_000_000L,
+            multiWeightsBytes = 23_900_000_000L, multiCapacityBytes = 94_500_000_000L,
+        }), NativeGeneralId);
+        Assert.Equal((1_048_576, true, 52_000L, 28_000_000_000L, 23_900_000_000L, 94_500_000_000L),
+            (plan.MaxMultiGpuContext!.Value, plan.MultiContextCapped, plan.MultiBytesPerToken!.Value, plan.MultiFixedBytes!.Value,
+             plan.MultiWeightsBytes!.Value, plan.MultiCapacityBytes!.Value));
+        Assert.Equal((23_827_841_024L, 627_712, false, 1_048_576), (plan.WeightsBytes!.Value, plan.MaxSingleGpuContext!.Value,
+            plan.ContextCapped, plan.ModelMaximumContext!.Value));
+        Assert.Equal((34_530L, 13_700L, 7_100L, 13_700L, 25_400_000_000L, 47_250_000_000L, 1),
+            (plan.BytesPerToken!.Value, plan.ContextBytesPerToken!.Value, plan.ComputeBytesPerToken!.Value, plan.DraftBytesPerToken!.Value,
+             plan.FixedBytes!.Value, plan.CapacityBytes!.Value, plan.CapacityGpu!.Value));
+        Assert.Equal(expected, plan.SubagentPossible);
+        Assert.Equal(placement is "single-gpu" or "multi-gpu", plan.IsKnown);
+        Assert.Equal((258555, 37_275_433_216L, "llama-fit-params"), (plan.ContextLength, plan.RequiredBytes!.Value, plan.Source));
+    }
+
+    [Theory]
     [InlineData(0, NativeQwenId)]
     [InlineData(0, NativeGeneralId + "@subagent")]
     [InlineData(1, NativeGeneralId)]
@@ -559,6 +589,20 @@ public sealed class ModelRuntimeClientTests
         Assert.Equal("Original historical reasoning.", repeated.Single(message => message.Role == "assistant").ReasoningContent);
         Assert.DoesNotContain(repeated, ModelRuntimeClient.IsLanguageReminder);
         Assert.Equal(messages.Skip(1), repeated.Skip(1));
+    }
+
+    [Fact]
+    public async Task StatusProbesNeverForceTheRouterToRescanTheModelFolder()
+    {
+        // "?reload=1" re-reads every GGUF: about 3 s for 45 models on a USB hard disk, parallel ones queue past the
+        // 5 s probe. The supervisor reloads on preset changes; the gateway reloads rarely and never while probing.
+        var handler = new NativeRuntimeHandler();
+        using var client = CreateClient(new HttpClient(handler));
+
+        await client.GetStatusAsync();
+        Assert.Contains("/v1/models", handler.RequestQueries);
+        Assert.DoesNotContain(handler.RequestQueries, query => query.Contains("reload", StringComparison.Ordinal));
+        Assert.Equal(TimeSpan.FromMinutes(5), ModelRuntimeClient.CatalogReloadInterval);
     }
 
     [Fact]
@@ -1327,7 +1371,51 @@ public sealed class ModelRuntimeClientTests
 
         Assert.Equal(3, handler.ChatAttempts);
         Assert.Contains("expected peg-native format", error.Message, StringComparison.Ordinal);
-        Assert.Contains("nach 3 Versuchen", error.Message, StringComparison.Ordinal);
+        // The connection worked; the message names the format problem instead of a broken connection.
+        Assert.Contains("in 3 Versuchen keine Ausgabe im Format", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Verbindung", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ToolFreeRetryDropsTheToolListAndAsksForPlainText()
+    {
+        // De-Broglie-Bohm with Muse Spark: the context summary kept the tool list for the prompt cache with
+        // tool_choice=none; the model answered three times with coding.updatePlan/coding.command calls, which
+        // llama.cpp's peg-native parser rejects without offered tools.
+        var body = new Dictionary<string, object?>
+        {
+            ["messages"] = new object[] { new { role = "user", content = "Fasse zusammen." } },
+            ["tools"] = new object[] { new { type = "function" } },
+            ["tool_choice"] = "none",
+            ["parallel_tool_calls"] = true,
+        };
+
+        var repaired = ModelRuntimeClient.CreateOutputFormatRepairBody(body);
+
+        Assert.False(repaired.ContainsKey("tools"));
+        Assert.False(repaired.ContainsKey("tool_choice"));
+        Assert.False(repaired.ContainsKey("parallel_tool_calls"));
+        var hint = JsonSerializer.Serialize(((object[])repaired["messages"]!)[^1]);
+        Assert.Contains("mit normalem Text, ohne Werkzeugaufrufe", hint, StringComparison.Ordinal);
+        Assert.True(body.ContainsKey("tools"));
+    }
+
+    [Fact]
+    public void RetryWithOfferedToolsKeepsThemAndNamesOnlyOfferedTools()
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["messages"] = new object[] { new { role = "user", content = "Arbeite weiter." } },
+            ["tools"] = new object[] { new { type = "function" } },
+            ["tool_choice"] = "auto",
+        };
+
+        var repaired = ModelRuntimeClient.CreateOutputFormatRepairBody(body);
+
+        Assert.True(repaired.ContainsKey("tools"));
+        Assert.Equal("auto", repaired["tool_choice"]);
+        Assert.Contains("nur Werkzeuge auf, die in dieser Anfrage angeboten werden",
+            JsonSerializer.Serialize(((object[])repaired["messages"]!)[^1]), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -1492,6 +1580,7 @@ public sealed class ModelRuntimeClientTests
         public List<string> ChatBodies { get; } = [];
         public List<string> ModelOperations { get; } = [];
         public List<string> RequestPaths { get; } = [];
+        public List<string> RequestQueries { get; } = [];
         public List<JsonElement> CacheBodies { get; } = [];
         public List<JsonElement> LoadBodies { get; } = [];
         public int ChatAttempts { get; private set; }
@@ -1511,6 +1600,7 @@ public sealed class ModelRuntimeClientTests
         {
             var path = request.RequestUri?.AbsolutePath ?? string.Empty;
             RequestPaths.Add(path);
+            RequestQueries.Add(path + (request.RequestUri?.Query ?? string.Empty));
             // These fixtures use short prompts. The optional prefill probe
             // does not prepare, save or change the resident session.
             if (path == "/sessions/prefill") return Json("{\"status\":\"skipped\",\"reason\":\"shortPrefill\"}");

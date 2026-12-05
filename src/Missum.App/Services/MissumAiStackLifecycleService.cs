@@ -127,6 +127,34 @@ public sealed partial class MissumAiStackLifecycleService : IDisposable
         finally { _gate.Release(); }
     }
 
+    /// <summary>
+    /// Restarts the local gateway container once, e.g. after the AI model folder changed, so it drops the model list,
+    /// error state and session caches of the old folder and reads the new one from the native runtime.
+    /// The caller checks that the gateway is idle. False when this profile does not manage the stack.
+    /// </summary>
+    public async Task<bool> RestartGatewayAsync(Uri gateway, CancellationToken cancellationToken = default)
+    {
+        if (Volatile.Read(ref _stopping) != 0 || !CanManage(gateway)) return false;
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref _stopping) != 0) return false;
+            var endpoint = await ResolveDockerEndpointAsync(cancellationToken).ConfigureAwait(false);
+            await EnsureDockerDaemonAsync(endpoint, cancellationToken).ConfigureAwait(false);
+            var containers = await ReadContainersAsync(endpoint, includeRunners: false, cancellationToken).ConfigureAwait(false);
+            ValidateInstalledStack(containers, gateway, requireInstalled: true);
+            var container = containers.Single(static container => container.IsCompose && container.Service == "gateway");
+            var result = await DockerAsync(endpoint,
+                container.Running ? ["restart", "--time", "15", container.Id] : ["start", container.Id], cancellationToken).ConfigureAwait(false);
+            EnsureSuccess(result, "Der Missum-Gateway konnte nach dem Wechsel des Modellordners nicht neu gestartet werden");
+            // The next availability check inspects the stack again instead of a cached result.
+            _lastFailure = null;
+            _nextProbe = default;
+            return true;
+        }
+        finally { _gate.Release(); }
+    }
+
     public void BeginShutdown() => Interlocked.Exchange(ref _stopping, 1);
 
     public async Task StopAsync(Uri gateway, CancellationToken cancellationToken = default)

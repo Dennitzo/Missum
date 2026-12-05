@@ -81,13 +81,18 @@ public sealed record UserMemoryDraft(
     Guid? SupersedesId = null,
     DateTimeOffset? ObservedAt = null);
 
+/// <summary>
+/// Which memories to list. Without a project key only global entries are returned; maintenance and
+/// the memory page set <see cref="AllProjects"/> to see every project's entries as well.
+/// </summary>
 public sealed record UserMemoryQuery(
     UserMemoryStatus? Status = null,
     string? ProjectKey = null,
     bool IncludeGlobal = true,
     bool IncludeForgotten = false,
     int Limit = 200,
-    bool PreferRecent = false);
+    bool PreferRecent = false,
+    bool AllProjects = false);
 
 /// <summary>
 /// A duplicate adds evidence to the existing entry. A forget mark blocks old chats from

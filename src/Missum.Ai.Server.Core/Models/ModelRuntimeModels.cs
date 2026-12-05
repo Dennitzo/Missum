@@ -114,6 +114,10 @@ public sealed class ModelProviderRequestException(string phase, int attempts, Ex
         var operation = phase switch { "token_counting" => "Prompt-Tokenzählung", "model_selection" => "Modellerkennung", "model_loading" => "Modellvorbereitung", _ => "Modellanfrage" };
         var detail = exception.Message[..Math.Min(exception.Message.Length, 1000)];
         detail = string.Concat(detail.Select(static character => char.IsControl(character) ? ' ' : character)).Trim();
+        // The connection worked: llama.cpp could not read the sampled output in the model's tool format.
+        if (ModelRuntimeClient.IsModelOutputFormatMismatch(exception.Message))
+            return $"Das native Windows-llama-Modell hat bei der {operation} in {attempts} Versuchen keine Ausgabe im Format seines "
+                + $"Chat-Templates erzeugt (meist ein Werkzeugaufruf, der in dieser Anfrage nicht angeboten war). {detail}";
         return $"Die Verbindung zum nativen Windows-llama-Modell ist bei der {operation} nach {attempts} Versuchen fehlgeschlagen. {detail}";
     }
 }

@@ -90,6 +90,11 @@ public sealed class MissumAiClient : IDisposable
         CancellationToken cancellationToken = default) =>
         PostAsync<ModelPreparationRequest, ModelPreparationResponse>("v1/models/prepare", request, cancellationToken);
 
+    /// <summary>Pre-check without loading: main agent on GPU0 with or without a GPU1 subagent, or across all GPUs.</summary>
+    public Task<ModelPlacementPlan> GetModelPlacementAsync(ModelPreparationRequest request,
+        CancellationToken cancellationToken = default) =>
+        PostAsync<ModelPreparationRequest, ModelPlacementPlan>("v1/models/placement", request, cancellationToken);
+
     public async Task<SessionContextCompactionResponse> CompactSessionContextAsync(SessionContextCompactionRequest request,
         CancellationToken cancellationToken = default)
     {

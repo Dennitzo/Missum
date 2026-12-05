@@ -16,9 +16,6 @@ internal static class CodingPlanProgressGuard
         || !SameFacts(before.Facts, after.Facts) || !SameFacts(before.RejectedHypotheses, after.RejectedHypotheses)
         || System.Text.Json.JsonSerializer.Serialize(before.Science) != System.Text.Json.JsonSerializer.Serialize(after.Science);
 
-    internal static AgentToolSpec[] OfferedTools(IReadOnlyList<AgentToolSpec> available, CodingWorkingState? state) =>
-        available.Where(tool => state is not { ConsecutivePlanNoOps: >= 2 } || tool.Name != CodingWorkingStateTools.PlanTool).ToArray();
-
     internal static LmToolCall RestoreHiddenPlanCall(LmToolCall call, CodingWorkingState? state)
     {
         if (state is not { ConsecutivePlanNoOps: >= 2 }
@@ -27,11 +24,10 @@ internal static class CodingPlanProgressGuard
             return call;
         }
 
-        // After two unchanged plans the schema is deliberately hidden from the
-        // next prompt. A model can nevertheless repeat the exact transport name
-        // it saw earlier. Recover only this one known hidden tool so its truthful
-        // no-op receipt advances the persisted guard to the hard limit; every
-        // other unoffered or fabricated tool still fails ordinary validation.
+        // Earlier versions hid the plan tool after two unchanged plans, so a
+        // checkpoint can still hold its raw transport name. Recover only this one
+        // known tool so its truthful no-op receipt advances the persisted guard
+        // to the hard limit; every other unknown name still fails validation.
         return call with { Name = CodingWorkingStateTools.PlanTool };
     }
 
@@ -50,7 +46,7 @@ internal static class CodingPlanProgressGuard
                 ? "Führe jetzt den offenen Schritt mit einem angebotenen Werkzeug aus. Für autorisierte Tests verwende coding.command und dessen tatsächlichen Exitcode. "
                 : "Führe einen tatsächlich verfügbaren Arbeitsschritt aus. coding.command ist für diesen Lauf nicht freigegeben; falls ein Testbefehl benötigt wird, benenne diese Einschränkung konkret. ")
             + (state.ConsecutivePlanNoOps >= 2
-                ? "coding.updatePlan wird bis zum nächsten anderen Werkzeugergebnis vorübergehend nicht angeboten. Wiederhole diesen Plan nicht."
+                ? "Jedes weitere unveränderte coding.updatePlan wird ebenso abgelehnt; nach " + MaximumNoOps + " unveränderten Plänen endet der Lauf. Führe jetzt einen anderen Arbeitsschritt aus."
                 : "Wiederhole diesen Plan nicht; eine Ankündigung ersetzt keine Ausführung.");
         return new(JsonSerializer.SerializeToElement(new
         {

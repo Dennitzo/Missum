@@ -65,6 +65,10 @@ public interface IUserMemoryStore
         CancellationToken cancellationToken = default);
 
     Task<UserProfileMemory> GetProfileAsync(string scopeKey, CancellationToken cancellationToken = default);
+
+    /// <summary>The profile a chat was evaluated with; it survives a restart so the chat's KV cache stays valid.</summary>
+    Task<UserProfileMemory?> GetSessionProfileAsync(string sessionId, CancellationToken cancellationToken = default);
+    Task SaveSessionProfileAsync(string sessionId, UserProfileMemory profile, CancellationToken cancellationToken = default);
     /// <summary>Stores the next revision. A concurrent refresh can win and return false here.</summary>
     Task<bool> SaveProfileAsync(UserProfileMemory profile, CancellationToken cancellationToken = default);
 

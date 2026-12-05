@@ -4,7 +4,9 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Missum.Ai.Contracts;
 using Missum.App.Controls;
+using Missum.App.Services;
 using Missum.App.Services.ModelHub;
 using Windows.Storage.Pickers;
 using Windows.UI;
@@ -656,18 +658,55 @@ public sealed partial class NativeAssistantPage
             _hubQuantPanel.Children.Add(new TextBlock { Text = NativeText.Get("Dieses Repository enthält keine ladbaren GGUF-Dateien."), Foreground = ThemeBrush("MissumMutedTextBrush", 160) });
             return;
         }
+        PrepareHubCapacityBasis(_hubDetails);
+        _hubQuantPanel.Children.Add(HubQuantizationHeader());
         foreach (var quantization in _hubQuantizations) _hubQuantPanel.Children.Add(HubQuantizationRow(_hubDetails, quantization));
+    }
+
+    // Fixed widths keep the size, "Passt in VRAM" and "Max. Kontext" as columns down the list, under their headings.
+    private static Grid HubQuantizationGrid()
+    {
+        var grid = new Grid { ColumnSpacing = 14 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(215) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        return grid;
+    }
+
+    /// <summary>One heading per column, aligned with the rows below (same columns, same inner padding).</summary>
+    private static Border HubQuantizationHeader()
+    {
+        var grid = HubQuantizationGrid();
+        (string Text, int Column, HorizontalAlignment Alignment)[] headings =
+        [
+            (NativeText.Select("Quantisierung", "Quantization"), 0, HorizontalAlignment.Left),
+            (NativeText.Select("Größe", "Size"), 1, HorizontalAlignment.Left),
+            (NativeText.Select("Speicherbedarf", "Memory"), 2, HorizontalAlignment.Left),
+            (NativeText.Select("Max. Kontext", "Max. context"), 3, HorizontalAlignment.Left),
+            (NativeText.Select("Download", "Download"), 5, HorizontalAlignment.Right),
+        ];
+        foreach (var (text, column, alignment) in headings)
+        {
+            var heading = new TextBlock
+            {
+                Text = text, FontSize = 12, FontWeight = FontWeights.SemiBold, HorizontalAlignment = alignment,
+                Foreground = ThemeBrush("MissumMutedTextBrush", 170),
+            };
+            Grid.SetColumn(heading, column);
+            grid.Children.Add(heading);
+        }
+        // Row borders are 1 px wide; the extra pixel keeps the headings over the row contents.
+        return new Border { Child = grid, Padding = new Thickness(15, 0, 13, 2), Tag = "hub-quant-header" };
     }
 
     private Border HubQuantizationRow(HubModelDetails details, HubQuantization quantization)
     {
         var job = Downloads.Find(details.Id, details.Commit, quantization.Label);
         var status = HubQuantizationStatus(details, quantization, job);
-        var grid = new Grid { ColumnSpacing = 14 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var grid = HubQuantizationGrid();
 
         var label = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
         label.Children.Add(new TextBlock { Text = quantization.Label, FontSize = 14, FontWeight = FontWeights.SemiBold });
@@ -681,13 +720,33 @@ public sealed partial class NativeAssistantPage
         Grid.SetColumn(size, 1);
         grid.Children.Add(size);
 
-        var fit = _hubSystem is null ? null : ModelFitEstimator.Estimate(quantization, details.Parameters, _hubSystem);
+        // One GPU first: the per-token window decides the fit, both GPUs only when one GPU is too small.
+        ModelFit? fit = null;
+        ContextCapacity? capacity = null;
+        if (_hubSystem is not null)
+        {
+            var single = HubContextCapacity(details, quantization, multiGpu: false);
+            var split = _hubSystem.Gpus.Count > 1 ? HubContextCapacity(details, quantization, multiGpu: true) : null;
+            // Larger than the GPUs: the window with system RAM decides offload or too large, like the column beside it.
+            var offload = ModelFitEstimator.FitsDefaultWindow(single) || ModelFitEstimator.FitsDefaultWindow(split)
+                ? null : HubOffloadCapacity(details, quantization);
+            fit = ModelFitEstimator.FromCapacity(ModelFitEstimator.Estimate(quantization, details.Parameters, _hubSystem), single, split, _hubSystem, offload);
+            capacity = fit.Level switch
+            {
+                ModelFitLevel.SingleGpu => single,
+                ModelFitLevel.MultiGpu => split is { MaxContext: > 0 } ? split : single,
+                _ => offload ?? single,
+            };
+        }
         var badge = HubFitBadge(fit);
         Grid.SetColumn(badge, 2);
         grid.Children.Add(badge);
+        var context = HubContextBadge(capacity);
+        Grid.SetColumn(context, 3);
+        grid.Children.Add(context);
 
         var action = HubQuantizationAction(details, quantization, job, status, fit);
-        Grid.SetColumn(action, 3);
+        Grid.SetColumn(action, 5);
         grid.Children.Add(action);
         return new Border
         {
@@ -729,6 +788,161 @@ public sealed partial class NativeAssistantPage
         {
             ToolTipService.SetToolTip(border, fit.Detail + "\nGeschätzt für " + ModelFitEstimator.DefaultContext.ToString("N0", CultureInfo.GetCultureInfo("de-DE")) + " Token Kontext.");
             AutomationProperties.SetName(border, fit.Label + ". " + fit.Detail);
+        }
+        return border;
+    }
+
+    // The supervisor's answer per catalog id; failed requests are retried after a minute.
+    private readonly Dictionary<string, ModelPlacementPlan> _hubPlans = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTimeOffset> _hubPlanFailures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _hubPlanRequests = new(StringComparer.OrdinalIgnoreCase);
+    // Free memory of the smaller GPU as the supervisor measured it last; estimates use it too.
+    private long? _hubCapacityBytes;
+    private long? _hubMultiCapacityBytes;
+    // Per render of a model: a local quantization the supervisor already checked, to scale the others from.
+    private (HubQuantization? Measured, ModelPlacementPlan? Plan) _hubCapacityBasis;
+
+    private static string HubCatalogId(HubModelDetails details, HubQuantization quantization) =>
+        ModelHubCatalogId.For(details.Id, details.Commit, quantization.Primary.Path);
+
+    private string HubGatewayFolder =>
+        _settings.Current.LocalAiModelDirectory is { Length: > 0 } folder ? folder : ModelHubCatalogId.DefaultFolder;
+
+    /// <summary>
+    /// The gateway lists this quantization: its files lie in the AI model folder, whether or not that is the
+    /// hub's download folder. The catalog id depends only on the path inside the Hugging Face cache.
+    /// </summary>
+    private bool HubGatewayChecks(HubModelDetails details, HubQuantization quantization) =>
+        ModelDownloadService.IsInstalled(HubGatewayFolder, details.Id, details.Commit, quantization)
+        || HubQuantizationStatus(details, quantization).State == LocalQuantizationState.Current
+            && ModelHubCatalogId.GatewaySees(HubFolder, _settings.Current.LocalAiModelDirectory);
+
+    private void PrepareHubCapacityBasis(HubModelDetails details)
+    {
+        _hubCapacityBasis = (null, null);
+        foreach (var quantization in _hubQuantizations.Where(q => HubGatewayChecks(details, q)))
+            if (_hubPlans.TryGetValue(HubCatalogId(details, quantization), out var plan)
+                && (plan.FixedBytes is > 0 && plan.BytesPerToken is > 0 || plan.MultiFixedBytes is > 0 && plan.MultiBytesPerToken is > 0))
+            {
+                _hubCapacityBasis = (quantization, plan);
+                return;
+            }
+    }
+
+    // Larger than the GPUs: llama keeps some layers in system RAM; always an estimate.
+    private ContextCapacity HubOffloadCapacity(HubModelDetails details, HubQuantization quantization)
+    {
+        var system = _hubSystem!;
+        _hubShapes.TryGetValue(details.Id + "@" + details.Commit, out var shape);
+        return ContextCapacityEstimator.Estimate(quantization, details.Parameters, shape, system,
+            details.ContextLength ?? ModelFitEstimator.DefaultContext, system.Gpus.Count > 1 ? _hubMultiCapacityBytes : _hubCapacityBytes,
+            offload: true);
+    }
+
+    /// <summary>
+    /// The largest context limit that fits one GPU (the smaller one, so the other holds a second instance), or both
+    /// GPUs with <paramref name="multiGpu"/>: checked by the supervisor for a quantization the gateway sees, else
+    /// scaled from a checked one of the same model, else estimated from the GGUF header or the parameter count.
+    /// </summary>
+    private ContextCapacity? HubContextCapacity(HubModelDetails details, HubQuantization quantization, bool multiGpu)
+    {
+        var system = _hubSystem!;
+        var maximum = details.ContextLength ?? ModelFitEstimator.DefaultContext;
+        if (HubGatewayChecks(details, quantization))
+        {
+            var id = HubCatalogId(details, quantization);
+            if (_hubPlans.TryGetValue(id, out var plan) && ContextCapacityEstimator.FromPlan(plan, system, multiGpu) is { } checkedCapacity)
+                return checkedCapacity;
+            if (!_hubPlans.ContainsKey(id)
+                && (!_hubPlanFailures.TryGetValue(id, out var failed) || DateTimeOffset.UtcNow - failed > TimeSpan.FromMinutes(1)))
+                _ = LoadHubPlanAsync(id);
+        }
+        if (_hubCapacityBasis is { Measured: { } measured, Plan: { } measuredPlan } && !ReferenceEquals(measured, quantization)
+            && ContextCapacityEstimator.FromCheckedSibling(quantization, measured, measuredPlan,
+                measuredPlan.ModelMaximumContext ?? maximum, system, multiGpu) is { } scaled)
+            return scaled;
+        // The attention layout is the same for every quantization: one header probe per repository version.
+        var shapeKey = details.Id + "@" + details.Commit;
+        if (!_hubShapes.TryGetValue(shapeKey, out var shape)) _ = LoadHubShapeAsync(shapeKey, details);
+        return ContextCapacityEstimator.Estimate(quantization, details.Parameters, shape, system, maximum,
+            multiGpu ? _hubMultiCapacityBytes : _hubCapacityBytes, multiGpu);
+    }
+
+    // GGUF attention layout per "repo@commit"; null when the header could not be read.
+    private readonly Dictionary<string, GgufShape?> _hubShapes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _hubShapeRequests = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task LoadHubShapeAsync(string key, HubModelDetails details)
+    {
+        if (_hubQuantizations.Count == 0 || !_hubShapeRequests.Add(key)) return;
+        GgufShape? shape = null;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            var probe = _hubQuantizations.OrderBy(q => q.TotalBytes).First();
+            shape = await _hub.GetGgufShapeAsync(details.Id, details.Commit, probe.Primary.Path, timeout.Token);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or IOException or ArgumentException) { }
+        _hubShapes[key] = shape;
+        if (!_disposed && IsModelHubMode && shape is not null && _hubDetails?.Id == details.Id) RenderHubQuantizations();
+    }
+
+    private async Task LoadHubPlanAsync(string id)
+    {
+        if (!_hubPlanRequests.Add(id)) return;
+        try
+        {
+            // The first plan of a quantization projects a few windows (up to about 15 s); later ones are cached.
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(100));
+            // A display never starts the Docker stack or the native runtime; without them the estimate stays.
+            using var client = await App.Current.GetService<MissumAiConnectionService>().CreateClientAsync(
+                baseAddressOverride: null, ensureProfileNativeRuntime: false, timeout.Token);
+            var plan = await client.GetModelPlacementAsync(new ModelPreparationRequest(id, 0), timeout.Token);
+            if (plan.MaxSingleGpuContext is not null)
+            {
+                _hubPlans[id] = plan;
+                if (plan.CapacityBytes is > 0) _hubCapacityBytes = plan.CapacityBytes;
+                if (plan.MultiCapacityBytes is > 0) _hubMultiCapacityBytes = plan.MultiCapacityBytes;
+            }
+            else _hubPlanFailures[id] = DateTimeOffset.UtcNow;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Gateway or native runtime not running: the estimate stays until the next attempt.
+            _hubPlanFailures[id] = DateTimeOffset.UtcNow;
+        }
+        finally { _hubPlanRequests.Remove(id); }
+        if (!_disposed && IsModelHubMode && _hubPlans.ContainsKey(id)) RenderHubQuantizations();
+    }
+
+    private static Border HubContextBadge(ContextCapacity? capacity)
+    {
+        var color = capacity is null || capacity.MaxContext <= 0 ? Color.FromArgb(255, 0x88, 0x88, 0x8E) : FitGreen;
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        // A filled dot is the supervisor's check on the downloaded files, a ring only an estimate.
+        content.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+        {
+            Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center,
+            Fill = capacity?.Exact == true ? new SolidColorBrush(color) : null,
+            Stroke = new SolidColorBrush(color), StrokeThickness = capacity?.Exact == true ? 0 : 1.5,
+        });
+        content.Children.Add(new TextBlock { Text = capacity?.Label ?? "Rechne …", FontSize = 12, Foreground = new SolidColorBrush(color), VerticalAlignment = VerticalAlignment.Center });
+        var border = new Border
+        {
+            Child = content,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(9, 4, 10, 5),
+            CornerRadius = new CornerRadius(9),
+            Background = new SolidColorBrush(Color.FromArgb(28, color.R, color.G, color.B)),
+            Tag = capacity?.Exact == true ? "hub-context-checked" : "hub-context-estimate",
+        };
+        if (capacity is not null)
+        {
+            ToolTipService.SetToolTip(border, capacity.Detail);
+            AutomationProperties.SetName(border, "Max. Kontext " + capacity.Label + ". " + capacity.Detail);
         }
         return border;
     }

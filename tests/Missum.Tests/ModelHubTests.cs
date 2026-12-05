@@ -153,6 +153,185 @@ public sealed class ModelHubTests
     }
 
     [Fact]
+    public void OneGpuComesFirstWhenItsWindowFitsAndTwoGpusOnlyWhenNot()
+    {
+        static HubQuantization Quant(long bytes) => new("Q", [new HubFile("a.gguf", bytes, null)], []);
+        static ContextCapacity Window(int tokens, bool multiGpu) =>
+            new(tokens, false, ContextCapacitySource.GgufHeader, 25_000, 30 * Gb, 46 * Gb, "x", "", multiGpu);
+        var gpu = 46_080L << 20; // Quadro RTX 8000 as the driver reports it
+        var two = new SystemResourceSnapshot([new GpuInfo(0, "RTX A", gpu, 0), new GpuInfo(1, "RTX A", gpu, 0)], 224L << 30, 200L << 30);
+        // Like Qwen4-35B-A3B UD-Q5_K_S: the files with vision and MTP exceed one GPU, but llama keeps part of them in
+        // the files, so the per-token window on one GPU is large.
+        var bySize = ModelFitEstimator.Estimate(Quant(44 * Gb), 35_000_000_000, two);
+        Assert.Equal(ModelFitLevel.MultiGpu, bySize.Level);
+        var single = ModelFitEstimator.FromCapacity(bySize, Window(450_000, false), Window(900_000, true), two);
+        Assert.Equal((ModelFitLevel.SingleGpu, "Passt in VRAM", 1), (single.Level, single.Label, single.GpuCount));
+        Assert.Equal(30 * Gb + 25_000L * ModelFitEstimator.DefaultContext, single.NeededBytes);
+        // One GPU only below the default window: both GPUs.
+        var split = ModelFitEstimator.FromCapacity(bySize, Window(8_192, false), Window(300_000, true), two);
+        Assert.Equal((ModelFitLevel.MultiGpu, "Passt in VRAM · 2 GPUs"), (split.Level, split.Label));
+        // A model whose maximum is below the default window still fits one GPU.
+        var small = ModelFitEstimator.FromCapacity(bySize, Window(8_192, false) with { Capped = true }, null, two);
+        Assert.Equal(ModelFitLevel.SingleGpu, small.Level);
+        // No window anywhere: the size estimate stays.
+        Assert.Same(bySize, ModelFitEstimator.FromCapacity(bySize, Window(0, false), Window(0, true), two));
+        // Larger than the GPUs: the window with RAM beside it decides, even where the size estimate says "Zu groß".
+        var tooBigBySize = ModelFitEstimator.Estimate(Quant(400 * Gb), 800_000_000_000, two);
+        Assert.Equal(ModelFitLevel.Insufficient, tooBigBySize.Level);
+        var withRam = Window(227_000, false) with { FixedBytes = 150 * Gb, Source = ContextCapacitySource.GgufHeader };
+        var offloaded = ModelFitEstimator.FromCapacity(tooBigBySize, Window(0, false), Window(0, true), two, withRam);
+        Assert.Equal((ModelFitLevel.Offload, "Offload VRAM + RAM"), (offloaded.Level, offloaded.Label));
+        Assert.True(offloaded.RamPartBytes > 0);
+        // And the other way round: no window with RAM is "Zu groß", even where the size estimate says offload.
+        var offloadBySize = ModelFitEstimator.Estimate(Quant(150 * Gb), 300_000_000_000, two);
+        Assert.Equal(ModelFitLevel.Offload, offloadBySize.Level);
+        Assert.Equal((ModelFitLevel.Insufficient, "Zu groß"),
+            (ModelFitEstimator.FromCapacity(offloadBySize, Window(0, false), Window(0, true), two, Window(0, false)) is var none ? (none.Level, none.Label) : default));
+    }
+
+    [Fact]
+    public void MaxContextIsWhereTheGrowthPerTokenReachesTheSmallerGpu()
+    {
+        static HubQuantization Quant(long bytes) => new("Q", [new HubFile("a.gguf", bytes, null)], []);
+        var gpu = 48L << 30;
+        var two = new SystemResourceSnapshot([new GpuInfo(0, "RTX A", gpu, 0), new GpuInfo(1, "RTX A", gpu, 0)], 224L << 30, 200L << 30);
+        // 30 B parameters: about 46.9 KB of KV per token plus the default compute; the files take the GPU, plus 2 GiB.
+        var estimate = ContextCapacityEstimator.Estimate(Quant(18 * Gb), 30_000_000_000, null, two, 1_048_576);
+        var perToken = 30.0 * 1.6e6 / 1024 + 14_000 * 0.57;
+        var expected = (int)(Math.Floor(((gpu - (2L << 30)) - (18 * Gb * 1.05 + (2L << 30))) / perToken / 1024) * 1024);
+        Assert.Equal((false, ContextCapacitySource.Parameters), (estimate.Exact, estimate.Source));
+        Assert.InRange(estimate.MaxContext, expected - 1024, expected + 1024);
+        expected = estimate.MaxContext;
+        Assert.Equal("bis ca. " + ContextCapacityEstimator.ShortTokens(expected) + " Token", estimate.Label);
+        Assert.Contains("kleinere GPU", estimate.Detail, StringComparison.Ordinal);
+        Assert.Contains("zweite Instanz", estimate.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("Subagent", estimate.Detail, StringComparison.Ordinal);
+        // A smaller second GPU sets the limit; one GPU alone is counted against itself.
+        var uneven = new SystemResourceSnapshot([new GpuInfo(0, "RTX A", gpu, 0), new GpuInfo(1, "RTX B", 24L << 30, 0)], 224L << 30, 200L << 30);
+        Assert.True(ContextCapacityEstimator.Estimate(Quant(18 * Gb), 30_000_000_000, null, uneven, 1_048_576).MaxContext < estimate.MaxContext);
+        var one = new SystemResourceSnapshot([new GpuInfo(0, "RTX", gpu, 0)], 64L << 30, 40L << 30);
+        Assert.DoesNotContain("zweite Instanz", ContextCapacityEstimator.Estimate(Quant(18 * Gb), 30_000_000_000, null, one, 1_048_576).Detail, StringComparison.Ordinal);
+        // The model maximum caps the value; files larger than a GPU give no value.
+        var capped = ContextCapacityEstimator.Estimate(Quant(2 * Gb), 2_000_000_000, null, two, 32_768);
+        Assert.Equal((32_768, true, "bis 33k Token (Max.)"), (capped.MaxContext, capped.Capped, capped.Label));
+        var tooBig = ContextCapacityEstimator.Estimate(Quant(60 * Gb), 60_000_000_000, null, two, 1_048_576);
+        Assert.Equal((0, "–"), (tooBig.MaxContext, tooBig.Label));
+        Assert.DoesNotContain("zweite Instanz", tooBig.Detail, StringComparison.Ordinal);
+        // Split over both GPUs: both sizes count, the second GPU adds its own compute buffer and CUDA context.
+        var split = ContextCapacityEstimator.Estimate(Quant(60 * Gb), 60_000_000_000, null, two, 1_048_576, multiGpu: true);
+        Assert.True(split.MultiGpu);
+        Assert.InRange(split.MaxContext, 4096, 1_048_576);
+        Assert.EndsWith(" · 2 GPUs", split.Label, StringComparison.Ordinal);
+        Assert.Contains("beiden GPUs", split.Detail, StringComparison.Ordinal);
+        Assert.Equal(0, ContextCapacityEstimator.Estimate(Quant(60 * Gb), 60_000_000_000, null, one, 1_048_576, multiGpu: true).MaxContext);
+        // Larger than both GPUs: the RAM llama may use for offloaded layers counts too.
+        var offloaded = ContextCapacityEstimator.Estimate(Quant(180 * Gb), 816_000_000_000, null, two, 1_048_576, offload: true);
+        Assert.InRange(offloaded.MaxContext, 4096, 1_048_576);
+        Assert.EndsWith(" Token", offloaded.Label, StringComparison.Ordinal);
+        Assert.DoesNotContain("RAM", offloaded.Label, StringComparison.Ordinal);
+        Assert.Contains("Arbeitsspeicher", offloaded.Detail, StringComparison.Ordinal);
+        Assert.Contains("Arbeitsspeicher", offloaded.Detail, StringComparison.Ordinal);
+        Assert.Equal(0, ContextCapacityEstimator.Estimate(Quant(400 * Gb), 816_000_000_000, null, two, 1_048_576, offload: true).MaxContext);
+        // The supervisor's measured free memory replaces the GPU size.
+        Assert.True(ContextCapacityEstimator.Estimate(Quant(18 * Gb), 30_000_000_000, null, two, 1_048_576, 40L << 30).MaxContext < estimate.MaxContext);
+
+        // The supervisor's search on downloaded files.
+        var plan = new Missum.Ai.Contracts.ModelPlacementPlan("coding/m~1", 1_048_576, "multi-gpu", false, 64L << 30, "llama-fit-params", 23_827_841_024)
+        {
+            MaxSingleGpuContext = 627_712, ModelMaximumContext = 1_048_576, BytesPerToken = 34_530, ContextBytesPerToken = 13_700,
+            DraftBytesPerToken = 13_700, ComputeBytesPerToken = 7_130, FixedBytes = 25_400_000_000, CapacityBytes = 47_250_000_000, CapacityGpu = 1,
+        };
+        var checkedCapacity = ContextCapacityEstimator.FromPlan(plan, two)!;
+        Assert.Equal((627_712, true, "bis ca. 628k Token"), (checkedCapacity.MaxContext, checkedCapacity.Exact, checkedCapacity.Label));
+        Assert.Contains("Pro Token etwa 33,7 KB (KV-Cache 13,4 KB, MTP-Entwurf 13,4 KB, Rechenpuffer 7 KB)", checkedCapacity.Detail, StringComparison.Ordinal);
+        Assert.Contains("llama-fit-params", checkedCapacity.Detail, StringComparison.Ordinal);
+        Assert.Null(ContextCapacityEstimator.FromPlan(Missum.Ai.Contracts.ModelPlacementPlan.Unavailable("coding/m~1", "runtime_control_unavailable"), two));
+
+        // Other quantizations of the checked model: the same growth per token, weights scaled by their device share.
+        var q4 = new HubQuantization("UD-Q4_K_XL", [new HubFile("Q4/m-00001-of-00002.gguf", 24_719_106_144, null), new HubFile("Q4/m-00002-of-00002.gguf", 11_520_258_240, null)], []);
+        var q4s = new HubQuantization("UD-Q4_K_S", [new HubFile("Q4S/m.gguf", 37_100_000_000, null)], []);
+        var q8 = new HubQuantization("Q8_0", [new HubFile("Q8/m.gguf", 62_900_000_000, null)], []);
+        var scaledQ4s = ContextCapacityEstimator.FromCheckedSibling(q4s, q4, plan, 1_048_576, two)!;
+        var scaledQ8 = ContextCapacityEstimator.FromCheckedSibling(q8, q4, plan, 1_048_576, two)!;
+        Assert.Equal(ContextCapacitySource.ScaledFromChecked, scaledQ4s.Source);
+        Assert.InRange(scaledQ4s.MaxContext, 560_000, 640_000);
+        Assert.InRange(scaledQ8.MaxContext, 100_000, 150_000);
+        Assert.Contains("UD-Q4_K_XL", scaledQ8.Detail, StringComparison.Ordinal);
+        Assert.Null(ContextCapacityEstimator.FromCheckedSibling(q8, q4, plan with { WeightsBytes = null }, 1_048_576, two));
+
+        // Across both GPUs, checked and scaled the same way.
+        var withSplit = plan with
+        {
+            MaxMultiGpuContext = 1_048_576, MultiContextCapped = true, MultiBytesPerToken = 52_000, MultiFixedBytes = 28_000_000_000,
+            MultiWeightsBytes = 23_900_000_000, MultiCapacityBytes = 94_500_000_000,
+        };
+        Assert.Equal("bis 1M Token (Max.) · 2 GPUs", ContextCapacityEstimator.FromPlan(withSplit, two, multiGpu: true)!.Label);
+        var bf16 = new HubQuantization("BF16", [new HubFile("BF16/m.gguf", 116_000_000_000, null)], []);
+        var scaledSplit = ContextCapacityEstimator.FromCheckedSibling(bf16, q4, withSplit, 1_048_576, two, multiGpu: true)!;
+        var q8Split = ContextCapacityEstimator.FromCheckedSibling(q8, q4, withSplit, 1_048_576, two, multiGpu: true)!;
+        Assert.InRange(q8Split.MaxContext, 500_000, 1_048_576);
+        Assert.InRange(scaledSplit.MaxContext, 4096, q8Split.MaxContext - 1);
+        Assert.Null(ContextCapacityEstimator.FromPlan(plan, two, multiGpu: true));
+    }
+
+    private static readonly string[] HeaderTokens = ["a", "b"];
+    private static readonly int[] PerLayerKvHeads = [0, 0, 0, 8, 0, 0, 0, 8];
+
+    [Fact]
+    public void GgufHeaderGivesTheAttentionLayoutOfHybridModels()
+    {
+        static byte[] Header(params (string Key, object Value)[] entries)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            void Text(string value) { var bytes = System.Text.Encoding.UTF8.GetBytes(value); writer.Write((ulong)bytes.Length); writer.Write(bytes); }
+            writer.Write("GGUF"u8.ToArray());
+            writer.Write(3u);
+            writer.Write(0UL);
+            writer.Write((ulong)entries.Length);
+            foreach (var (key, value) in entries)
+            {
+                Text(key);
+                switch (value)
+                {
+                    case string text: writer.Write(8u); Text(text); break;
+                    case int number: writer.Write(4u); writer.Write((uint)number); break;
+                    case int[] numbers: writer.Write(9u); writer.Write(5u); writer.Write((ulong)numbers.Length); foreach (var item in numbers) writer.Write(item); break;
+                    case string[] texts: writer.Write(9u); writer.Write(8u); writer.Write((ulong)texts.Length); foreach (var item in texts) Text(item); break;
+                }
+            }
+            return stream.ToArray();
+        }
+
+        // Qwen4-35B-A3B: one full-attention layer in four, one prediction layer, recurrent state elsewhere.
+        var qwen4 = GgufHeader.TryRead(Header(("general.architecture", "qwen4exp"), ("qwen4exp.block_count", 41),
+            ("qwen4exp.attention.head_count", 16), ("qwen4exp.attention.head_count_kv", 2), ("qwen4exp.attention.key_length", 256),
+            ("qwen4exp.attention.value_length", 256), ("qwen4exp.full_attention_interval", 4), ("qwen4exp.nextn_predict_layers", 1),
+            ("qwen4exp.expert_count", 256), ("qwen4exp.ssm.state_size", 128), ("qwen4exp.ssm.inner_size", 4096),
+            ("qwen4exp.ssm.conv_kernel", 4), ("qwen4exp.ssm.group_count", 16), ("tokenizer.ggml.tokens", HeaderTokens)))!;
+        Assert.Equal((10, 10_880L, 2048, 1), (qwen4.AttentionLayers, qwen4.KvBytesPerToken, qwen4.MicroBatch, qwen4.NextnLayers));
+        Assert.True(qwen4.RecurrentStateBytes > 0);
+        // Per-layer KV heads mark recurrent layers with 0.
+        var mixed = GgufHeader.TryRead(Header(("general.architecture", "hybrid"), ("hybrid.block_count", 8),
+            ("hybrid.embedding_length", 4096), ("hybrid.attention.head_count", 32), ("hybrid.attention.head_count_kv", PerLayerKvHeads)))!;
+        Assert.Equal((2, 8, 128), (mixed.AttentionLayers, mixed.KvHeads, mixed.KeyLength));
+        Assert.Null(GgufHeader.TryRead("GGUF"u8.ToArray()));
+        Assert.Null(GgufHeader.TryRead(Header(("general.architecture", "unknown"))));
+
+        // With the layout, a hybrid model is no longer charged like a dense one: its window grows far less per token.
+        var gpu = 48L << 30;
+        var two = new SystemResourceSnapshot([new GpuInfo(0, "RTX A", gpu, 0), new GpuInfo(1, "RTX A", gpu, 0)], 224L << 30, 200L << 30);
+        var small = new HubQuantization("UD-IQ3_XXS", [new HubFile("m-UD-IQ3_XXS.gguf", 28_700 * 1_000_000L, null)], []);
+        var shaped = ContextCapacityEstimator.Estimate(small, 35_000_000_000, qwen4, two, 1_048_576);
+        var dense = ContextCapacityEstimator.Estimate(small, 35_000_000_000, null, two, 1_048_576);
+        Assert.Equal(ContextCapacitySource.GgufHeader, shaped.Source);
+        Assert.True(shaped.MaxContext > dense.MaxContext * 3 / 2);
+        Assert.InRange(shaped.BytesPerToken, 30_000, 40_000); // measured on one GPU: 34.5 KB
+        Assert.Contains("GGUF-Kopf", shaped.Detail, StringComparison.Ordinal);
+        Assert.Contains("MTP-Entwurf", shaped.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ParsesNvidiaSmiAndStripsFrontMatter()
     {
         var gpus = SystemResources.ParseGpus("1, NVIDIA RTX 6000, 49140, 1200\n0, NVIDIA RTX 6000, 49140, 300\n");

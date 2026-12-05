@@ -77,10 +77,14 @@ class PreparationProgress:
 
 class NativeSessionCache:
     def __init__(self, directory, router, fingerprint, maximum_bytes=64 * 1024**3,
-                 free_reserve=4 * 1024**3, estimate_bytes=None, prepare_completion=None):
+                 free_reserve=4 * 1024**3, estimate_bytes=None, prepare_completion=None,
+                 fingerprint_aliases=None):
         self.directory = Path(directory).resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.router, self.fingerprint = router, fingerprint
+        # Earlier fingerprints of the same loaded configuration (a single-GPU model used to be
+        # keyed by its GPU index). Their snapshots are adopted instead of evaluated again.
+        self.fingerprint_aliases = fingerprint_aliases
         self.maximum_bytes, self.free_reserve = maximum_bytes, free_reserve
         self.estimate_bytes = estimate_bytes
         self.prepare_completion = prepare_completion
@@ -317,6 +321,8 @@ class NativeSessionCache:
             self.resident.pop(model, None)
             result = dict(status="bypass" if identity is None else "miss")
             path = self.directory / (identity + ".bin") if identity else None
+            if path and not path.is_file():
+                self._adopt_alias_snapshot(model, key, identity)
             if path and path.is_file():
                 try:
                     response = self.router("slots/0?action=restore",
@@ -346,6 +352,31 @@ class NativeSessionCache:
             # A later call must be allowed to reuse the interrupted prefix once
             # cancellation has drained. Actual unloads call invalidate().
             return self._record(model, "prepare", dict(status="unavailable", detail=str(error)[:500]))
+
+    def _adopt_alias_snapshot(self, model, key, identity):
+        """Rename the newest snapshot saved under an earlier fingerprint to the current identity."""
+        if not self.fingerprint_aliases:
+            return False
+        canonical = self._canonical_key(key)
+        candidates = []
+        try:
+            aliases = self.fingerprint_aliases(model) or []
+        except Exception:
+            return False
+        for alias in aliases:
+            alias_identity = hashlib.sha256(json.dumps([model, canonical, alias], sort_keys=True).encode()).hexdigest()
+            source = self.directory / (alias_identity + ".bin")
+            if alias_identity != identity and source.is_file():
+                candidates.append((source.stat().st_mtime, alias_identity))
+        if not candidates:
+            return False
+        _, alias_identity = max(candidates)
+        for suffix in (".bin", ".json", ".prefill.bin"):
+            source = self.directory / (alias_identity + suffix)
+            if source.is_file():
+                source.replace(self.directory / (identity + suffix))
+        self._record(model, "prepare", dict(status="adopted", fromIdentity=alias_identity[:12]))
+        return True
 
     def _prune(self, required=0, protected=None, replacing=None):
         protected = set(protected or ()) | {

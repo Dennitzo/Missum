@@ -331,6 +331,28 @@ class CatalogTests(unittest.TestCase):
         catalog.write_presets(self.root, target)
         self.assertNotIn("[coding/", target.read_text())
 
+    def test_periodic_refresh_reloads_the_router_only_when_presets_change(self):
+        # A reload re-reads every GGUF (seconds on a USB hard disk), so unchanged presets never trigger one.
+        target = self.root / "models.ini"
+
+        class Manager:
+            def __init__(self, root):
+                self.root, self.reloads = root, []
+
+            def refresh(self):
+                return catalog.write_presets(self.root, target)
+
+            def router(self, path, body=None, timeout=15):
+                self.reloads.append(path)
+
+        manager = Manager(self.root)
+        self.assertTrue(catalog.refresh_catalog(manager, target))
+        self.assertFalse(catalog.refresh_catalog(manager, target))
+        gguf(self.root / "qwen.gguf")
+        self.assertTrue(catalog.refresh_catalog(manager, target))
+        self.assertFalse(catalog.refresh_catalog(manager, target))
+        self.assertEqual(manager.reloads, ["v1/models?reload=1"] * 2)
+
     def test_embedding_uses_native_embedding_pooling_and_its_actual_context(self):
         gguf(self.root / "bge-m3-Q8.gguf", architecture="bert", context=8192, pooling=2)
         models = catalog.discover_models(self.root)
@@ -503,6 +525,19 @@ class CatalogTests(unittest.TestCase):
         text = target.read_text()
         self.assertIn("reasoning = on\nreasoning-effort = xhigh", text)
         self.assertIn("reasoning-budget = -1", text)
+
+    def test_template_off_word_is_published_once_as_none(self):
+        # Qwen4 validates xhigh, high, low and off; off is its own "no reasoning" value.
+        template = ("{%- set enable_thinking = enable_thinking | default(none) -%}"
+                    "{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}{%- endif -%}"
+                    "{%- if enable_thinking is none -%}{%- elif enable_thinking -%}{%- else -%}{%- endif -%}")
+        gguf(self.root / "Qwen4-35B-A3B.gguf", architecture="qwen4exp", context=262144, template=template)
+        target = self.root / "models.ini"
+        models = catalog.write_presets(self.root, target)
+        self.assertEqual(["none", "xhigh", "high", "low"], models[0]["reasoning"]["levels"])
+        self.assertEqual("off", models[0]["reasoning"]["disabled"])
+        text = target.read_text()
+        self.assertIn("missum-reasoning-levels:none|xhigh|high|low,missum-reasoning-default:xhigh,missum-reasoning-off:off", text)
 
     def test_future_model_exports_declared_levels_without_name_rules(self):
         gguf(self.root / "future.gguf", template="{% if reasoning_strength in ['low', 'high', 'custom_level'] %}{% endif %}")

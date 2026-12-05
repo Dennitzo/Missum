@@ -29,18 +29,86 @@ public static class ModelFitEstimator
     private const double UsableRamShare = .85;
 
     /// <summary>Memory a quantization needs at the default context.</summary>
-    public static long Needed(HubQuantization quantization, long? parameters)
+    public static long Needed(HubQuantization quantization, long? parameters) => Needed(quantization, parameters, DefaultContext);
+
+    /// <summary>Memory a quantization needs at a context length.</summary>
+    public static long Needed(HubQuantization quantization, long? parameters, int context)
     {
         var weights = (long)(quantization.TotalBytes * 1.05);
-        // Without layer metadata before the download, the q8_0 KV cache for 32k tokens is
-        // approximated from the parameter count (about 1.6 MB per billion parameters and 1k tokens),
-        // never below 6 % of the files.
+        // Without layer metadata before the download, the q8_0 KV cache is approximated from the
+        // parameter count (about 1.6 MB per billion parameters and 1k tokens), never below 6 % of
+        // the files at 32k tokens. Hybrid attention models need less; the native pre-check after
+        // the download measures the real value.
         var kv = parameters is > 0
-            ? (long)(parameters.Value / 1e9 * 1.6e6 * (DefaultContext / 1024.0))
+            ? (long)(parameters.Value / 1e9 * 1.6e6 * (context / 1024.0))
             : 0;
-        kv = Math.Max(kv, (long)(quantization.ModelBytes * .06));
+        kv = Math.Max(kv, (long)(quantization.ModelBytes * .06 * context / DefaultContext));
         return weights + kv + 512L * 1024 * 1024;
     }
+
+    /// <summary>
+    /// One instance at a context from the GGUF attention layout, counted like the native pre-check: weights,
+    /// q8_0 KV of the attention layers only, compute buffers that grow with window × micro batch (measured on
+    /// Qwen4-35B-A3B and Qwen3VL-30B-A3B), a second window for an MTP draft, and the CUDA context.
+    /// </summary>
+    public static long Needed(HubQuantization quantization, GgufShape shape, int context)
+    {
+        var weights = (long)(quantization.TotalBytes * 1.05);
+        var kv = (long)((shape.KvBytesPerToken + 24) * (double)context * 1.1) + (long)(shape.RecurrentStateBytes * 1.1);
+        var compute = (long)(1.5 * Gib) + (long)(context * (double)shape.MicroBatch * 2.5);
+        var draft = HasDraft(quantization, shape) ? kv : 0;
+        return weights + kv + compute + draft + 512L * 1024 * 1024;
+    }
+
+    internal static bool HasDraft(HubQuantization quantization, GgufShape shape) =>
+        shape.NextnLayers > 0 || quantization.Companions.Any(c => ModelHubQuantizations.IsDraft(c.Path));
+
+    /// <summary>
+    /// The fit from the per-token context estimate, which knows the tables llama leaves in the files and the measured
+    /// growth per token: one GPU as soon as the default window fits there, both GPUs only when it does not. Without a
+    /// window on either, the window with system RAM decides: offload as soon as any window fits there, else too
+    /// large. Without that estimate the size estimate stays.
+    /// </summary>
+    public static ModelFit FromCapacity(ModelFit fit, ContextCapacity? oneGpu, ContextCapacity? split, SystemResourceSnapshot system,
+        ContextCapacity? offload = null)
+    {
+        var gpus = system.Gpus;
+        if (gpus.Count > 0 && oneGpu is { } one && FitsDefaultWindow(one))
+        {
+            var needed = NeededAtDefault(one);
+            return new ModelFit(ModelFitLevel.SingleGpu, needed, needed, 0, 1, "Passt in VRAM",
+                $"Braucht etwa {ModelHubFormat.Gigabytes(needed)} – passt auf eine GPU ({ModelHubFormat.Gigabytes(gpus.Min(g => g.TotalBytes))}).");
+        }
+        if (gpus.Count > 1 && split is { } two && FitsDefaultWindow(two))
+        {
+            var needed = NeededAtDefault(two);
+            return new ModelFit(ModelFitLevel.MultiGpu, needed, needed, 0, gpus.Count, $"Passt in VRAM · {gpus.Count} GPUs",
+                $"Braucht etwa {ModelHubFormat.Gigabytes(needed)} – passt nicht auf eine GPU und wird auf {gpus.Count} GPUs verteilt ({ModelHubFormat.Gigabytes(system.VramTotalBytes)} VRAM).");
+        }
+        if (offload is null) return fit;
+        // Like the "+ RAM" window beside it: offload whenever a window fits VRAM and RAM together.
+        var vram = Math.Max(0, gpus.Sum(g => g.TotalBytes - GpuReserve));
+        var ram = Math.Max(0, (long)(system.RamTotalBytes * UsableRamShare) - SystemReserve);
+        if (offload.MaxContext > 0)
+        {
+            var needed = NeededAtDefault(offload);
+            var inRam = Math.Max(0, needed - vram);
+            return new ModelFit(ModelFitLevel.Offload, needed, Math.Min(needed, vram), inRam, gpus.Count, "Offload VRAM + RAM",
+                gpus.Count == 0
+                    ? $"Braucht etwa {ModelHubFormat.Gigabytes(needed)} – läuft ohne GPU nur im Arbeitsspeicher (langsam)."
+                    : $"Braucht etwa {ModelHubFormat.Gigabytes(needed)} – {ModelHubFormat.Gigabytes(Math.Min(needed, vram))} im VRAM, etwa {ModelHubFormat.Gigabytes(inRam)} im RAM (langsamer).");
+        }
+        var tooLarge = offload.FixedBytes > 0 ? offload.FixedBytes : fit.NeededBytes;
+        return new ModelFit(ModelFitLevel.Insufficient, tooLarge, vram, Math.Max(0, tooLarge - vram), gpus.Count, "Zu groß",
+            $"Braucht etwa {ModelHubFormat.Gigabytes(tooLarge)} – mehr als VRAM ({ModelHubFormat.Gigabytes(system.VramTotalBytes)}) und nutzbarer RAM ({ModelHubFormat.Gigabytes(ram)}) zusammen.");
+    }
+
+    /// <summary>The default window, or the model's whole maximum when that is smaller, fits.</summary>
+    public static bool FitsDefaultWindow(ContextCapacity? capacity) =>
+        capacity is not null && (capacity.MaxContext >= DefaultContext || capacity.Capped && capacity.MaxContext > 0);
+
+    private static long NeededAtDefault(ContextCapacity capacity) =>
+        capacity.FixedBytes + capacity.BytesPerToken * Math.Min(DefaultContext, capacity.MaxContext);
 
     public static ModelFit Estimate(HubQuantization quantization, long? parameters, SystemResourceSnapshot system)
     {

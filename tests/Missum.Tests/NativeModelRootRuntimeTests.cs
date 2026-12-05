@@ -51,6 +51,31 @@ public sealed class NativeModelRootRuntimeTests
         Assert.False(running);
     }
 
+    [Fact]
+    public async Task FolderSwitchRestartsTheGatewayOnceAfterTheRuntimeServesTheNewFolder()
+    {
+        var desired = @"C:\Users\AMD\.cache\huggingface\hub";
+        var actual = desired;
+        var running = true;
+        var events = new List<string>();
+        using var service = new NativeModelRuntimeService(_ => true, _ => Task.FromResult(running),
+            _ => throw new InvalidOperationException("Must start with the captured selected folder"),
+            stop: _ => { events.Add("stop"); running = false; return Task.CompletedTask; },
+            gatewayIdle: (_, _) => Task.FromResult<bool?>(true),
+            modelRoot: () => desired, runningModelRoot: _ => Task.FromResult<string?>(actual),
+            startAtModelRoot: (root, _) => { events.Add("start " + root); actual = root; running = true; return Task.CompletedTask; },
+            validateModelRoot: (_, _) => Task.CompletedTask,
+            restartGateway: (gateway, _) => { events.Add("gateway " + gateway.Port); return Task.FromResult(true); });
+
+        // The same folder: neither runtime nor gateway restarts.
+        await service.EnsureStartedAsync(Gateway, CancellationToken.None);
+        Assert.Empty(events);
+        desired = @"E:\Huggingface\hub";
+        await service.EnsureStartedAsync(Gateway, CancellationToken.None);
+        await service.EnsureStartedAsync(Gateway, CancellationToken.None);
+        Assert.Equal(["stop", @"start E:\Huggingface\hub", "gateway 8080"], events);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(null)]

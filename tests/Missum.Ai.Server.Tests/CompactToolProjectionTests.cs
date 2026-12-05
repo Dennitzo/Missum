@@ -9,7 +9,9 @@ namespace Missum.Ai.Server.Tests;
 
 public sealed class CompactToolProjectionTests
 {
-    private static readonly string[] PlanItemRequiredFields = ["id", "title"];
+    // title is only needed for new IDs; stored entries are updated with id and status (the grammar of strict
+    // native parsers would otherwise force a 2-bit model to copy every long title character by character).
+    private static readonly string[] PlanItemRequiredFields = ["id"];
 
     [Theory]
     [InlineData(false)]
@@ -33,7 +35,7 @@ public sealed class CompactToolProjectionTests
             Assert.Equal(spec.Schema.GetProperty("properties").GetProperty(list).GetProperty("items")
                 .GetProperty("required").GetRawText(), items.GetProperty("required").GetRawText());
             Assert.Equal(400, items.GetProperty("properties").GetProperty("title").GetProperty("maxLength").GetInt32());
-            Assert.Contains("Originaltitel exakt unverändert",
+            Assert.Contains("Originaltitel bleibt",
                 items.GetProperty("properties").GetProperty("title").GetProperty("description").GetString(), StringComparison.Ordinal);
             Assert.Contains("pending",
                 items.GetProperty("properties").GetProperty("status").GetProperty("description").GetString(), StringComparison.Ordinal);
@@ -42,7 +44,7 @@ public sealed class CompactToolProjectionTests
         Assert.Contains("steps und acceptanceCriteria", description, StringComparison.Ordinal);
         Assert.Contains("im selben Aufruf", description, StringComparison.Ordinal);
         Assert.Contains("atomar", description, StringComparison.Ordinal);
-        Assert.Contains("Originaltitel exakt unverändert", description, StringComparison.Ordinal);
+        Assert.Contains("Originaltitel bleibt", description, StringComparison.Ordinal);
         Assert.Contains("vollständigen geordneten Plan", description, StringComparison.Ordinal);
         Assert.Contains("erledigter Etappen", description, StringComparison.Ordinal);
         Assert.DoesNotContain("Nur bei neuer ID", description, StringComparison.Ordinal);

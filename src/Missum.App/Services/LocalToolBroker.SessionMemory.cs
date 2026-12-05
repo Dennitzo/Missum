@@ -17,6 +17,8 @@ public sealed partial class LocalToolBroker
             ?? throw new InvalidOperationException("Die Sitzung der Gedächtnissuche wurde nicht gefunden.");
         if (session.ChatMode != ChatMode.General)
             throw new UnauthorizedAccessException("Die chatübergreifende Gedächtnissuche ist nur im ChatGPT-Modus freigegeben.");
+        if (UserMemoryService.Disabled)
+            throw new UnauthorizedAccessException("Das Gedächtnis ist in den Einstellungen ausgeschaltet; frühere Chats werden nicht durchsucht.");
         var payload = await SessionMemorySearchTool.ExecuteAsync(chats, sessionId, proposal.Arguments, cancellationToken)
             .ConfigureAwait(false);
         return Result(proposal, "completed", payload);

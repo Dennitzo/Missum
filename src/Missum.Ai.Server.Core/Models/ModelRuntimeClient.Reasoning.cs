@@ -85,9 +85,12 @@ public sealed partial class ModelRuntimeClient
         if (reasoningPrefix is not null && Tag(reasoningPrefix + "mode:") is { } mode)
         {
             var levels = (Tag(reasoningPrefix + "levels:") ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)
-                .Where(IsEffortIdentifier).Distinct(StringComparer.Ordinal).Take(24).ToArray();
+                .Where(IsEffortIdentifier).Distinct(StringComparer.Ordinal).Take(24).ToList();
+            var disabled = Tag(reasoningPrefix + "off:") is { } off && IsEffortIdentifier(off) ? off : null;
+            // Supervisors before the "off" tag published the template word beside "none".
+            disabled = NormalizeDisabledLevel(levels) ?? disabled;
             var preferred = Tag(reasoningPrefix + "default:");
-            return new(mode, levels, levels.Contains(preferred) ? preferred : null);
+            return new(mode, levels, preferred is not null && levels.Contains(preferred) ? preferred : null) { DisabledValue = disabled };
         }
         if (!data.TryGetProperty("chat_template", out var value) || value.ValueKind != JsonValueKind.String) return null;
         var template = value.GetString() ?? "";
@@ -102,9 +105,10 @@ public sealed partial class ModelRuntimeClient
                 if (!levelsFromTemplate.Contains(literal.Groups[1].Value)) levelsFromTemplate.Add(literal.Groups[1].Value);
         if (levelsFromTemplate.Count > 0)
         {
+            var disabled = NormalizeDisabledLevel(levelsFromTemplate);
             if (enableThinkingToggle && !levelsFromTemplate.Contains("none")) levelsFromTemplate.Insert(0, "none");
             var highest = HighestReasoningLevels.FirstOrDefault(levelsFromTemplate.Contains);
-            return new("llama-native", levelsFromTemplate, highest);
+            return new("llama-native", levelsFromTemplate, highest) { DisabledValue = disabled };
         }
         if (enableThinkingToggle) return new("llama-toggle", ["none", "on"], "on");
         // Some native templates consume thinking directly and have no alias to
@@ -114,6 +118,22 @@ public sealed partial class ModelRuntimeClient
         // A template consuming an unconstrained effort string does not prove which
         // values the model was trained for. Retain catalog evidence or native defaults.
         return null;
+    }
+
+    private static readonly string[] DisabledReasoningWords = ["off", "disabled"];
+
+    /// <summary>
+    /// A template that names its own "no reasoning" value (Qwen4: xhigh, high, low, off) gets one
+    /// "none" in its place, so Missum offers that state once and with its usual label. Returns the
+    /// template's word, which the native request has to carry.
+    /// </summary>
+    internal static string? NormalizeDisabledLevel(List<string> levels)
+    {
+        var disabled = DisabledReasoningWords.FirstOrDefault(levels.Contains);
+        if (disabled is null) return null;
+        levels.RemoveAll(level => level == disabled || level == "none");
+        levels.Insert(0, "none");
+        return disabled;
     }
 
     internal static bool TemplateUsesBooleanControl(string template, string variable)

@@ -24,6 +24,8 @@ public sealed class NativeModelRuntimeService : IDisposable
     private readonly Func<CancellationToken, Task<string?>>? _runningModelRoot;
     private readonly Func<string, CancellationToken, Task>? _startAtModelRoot;
     private readonly Func<string, CancellationToken, Task>? _validateModelRoot;
+    // After a switch of the AI model folder the gateway restarts once and reads the new folder from this runtime.
+    private readonly Func<Uri, CancellationToken, Task<bool>>? _restartGateway;
     private string? _checkedModelRoot;
     private int _stopping;
     private bool _stopped;
@@ -33,7 +35,8 @@ public sealed class NativeModelRuntimeService : IDisposable
     public NativeModelRuntimeService()
         : this(AssistantRuntimeProfile.Resolve()) { }
 
-    public NativeModelRuntimeService(AssistantRuntimeProfile profile, SettingsCoordinator? settings = null)
+    public NativeModelRuntimeService(AssistantRuntimeProfile profile, SettingsCoordinator? settings = null,
+        MissumAiStackLifecycleService? stack = null)
         : this(
             IsLocalGateway,
             token => ProbeAsync(profile.NativePort, token),
@@ -45,7 +48,8 @@ public sealed class NativeModelRuntimeService : IDisposable
             modelRoot: () => settings?.Current.LocalAiModelDirectory ?? ResolveModelRoot(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
             runningModelRoot: token => ReadRunningModelRootAsync(profile.NativeStateDirectory, token),
             startAtModelRoot: (root, token) => RunInstalledRuntimeAsync(profile, "Start", token, modelRoot: root),
-            validateModelRoot: ValidateModelRootAsync)
+            validateModelRoot: ValidateModelRootAsync,
+            restartGateway: stack is null ? null : (gateway, token) => stack.RestartGatewayAsync(gateway, token))
     {
         _cacheCleanup = new(profile);
     }
@@ -58,7 +62,8 @@ public sealed class NativeModelRuntimeService : IDisposable
         NativeSessionCacheCleanupService? cacheCleanup = null,
         Func<string>? modelRoot = null, Func<CancellationToken, Task<string?>>? runningModelRoot = null,
         Func<string, CancellationToken, Task>? startAtModelRoot = null,
-        Func<string, CancellationToken, Task>? validateModelRoot = null)
+        Func<string, CancellationToken, Task>? validateModelRoot = null,
+        Func<Uri, CancellationToken, Task<bool>>? restartGateway = null)
     {
         _isLocalGateway = isLocalGateway;
         _probe = probe;
@@ -75,6 +80,7 @@ public sealed class NativeModelRuntimeService : IDisposable
         _runningModelRoot = runningModelRoot;
         _startAtModelRoot = startAtModelRoot;
         _validateModelRoot = validateModelRoot;
+        _restartGateway = restartGateway;
     }
 
     public async Task EnsureStartedAsync(Uri gateway, CancellationToken cancellationToken)
@@ -97,6 +103,7 @@ public sealed class NativeModelRuntimeService : IDisposable
                 return;
             }
             _checkedModelRoot = desiredRoot;
+            var switchedModelRoot = false;
             var running = await _probe(cancellationToken).ConfigureAwait(false);
             if (running && desiredRoot is not null && _runningModelRoot is not null)
             {
@@ -124,6 +131,7 @@ public sealed class NativeModelRuntimeService : IDisposable
                     }
                     await _stop(cancellationToken).ConfigureAwait(false);
                     running = false;
+                    switchedModelRoot = true;
                 }
             }
             if (!running)
@@ -133,6 +141,9 @@ public sealed class NativeModelRuntimeService : IDisposable
                 else await _start(cancellationToken).ConfigureAwait(false);
                 if (!await _probe(cancellationToken).ConfigureAwait(false))
                     throw new InvalidOperationException($"Windows llama.cpp wurde gestartet, ist auf {_runtimeEndpoint} aber noch nicht erreichbar.");
+                // The gateway still holds the old folder's model list, errors and caches.
+                if (switchedModelRoot && _restartGateway is not null)
+                    await _restartGateway(gateway, cancellationToken).ConfigureAwait(false);
             }
             await FlushDeletedSessionCachesAsync(cancellationToken).ConfigureAwait(false);
             _lastFailure = null;

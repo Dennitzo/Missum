@@ -14,11 +14,99 @@ public sealed class UserMemoryService(IUserMemoryStore memories, IChatRepository
 {
     public const string DisabledEnvironmentVariable = "MISSUM_USER_MEMORY_DISABLED";
     public const int ProfileTokenBudget = UserProfileFormatter.DefaultTokenBudget;
+    /// <summary>A suggestion nobody kept leaves the memory page after this time instead of waiting forever.</summary>
+    public static readonly TimeSpan SuggestionLifetime = TimeSpan.FromDays(30);
+
+    private static volatile bool s_switchedOffInSettings;
+
+    // Profile each chat started with. A running chat keeps it, so its native prompt prefix and KV cache
+    // key stay valid, also after a restart (stored per chat); a memory change made in that chat replaces it.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, UserProfileMemory> _sessionProfiles = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _changedInSession = new();
+
+    /// <summary>The settings switch "Gedächtnis verwenden"; applied at start and after every save.</summary>
+    public static void ApplySettings(AppSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        s_switchedOffInSettings = !settings.IsMemoryEnabled;
+    }
 
     /// <summary>Escape hatch for operators and acceptance runs, read per request.</summary>
-    public static bool Disabled
+    public static bool EnvironmentDisabled
         => Environment.GetEnvironmentVariable(DisabledEnvironmentVariable)?.Trim().ToLowerInvariant()
             is "1" or "true" or "yes" or "on";
+
+    public static bool SwitchedOffInSettings => s_switchedOffInSettings;
+
+    /// <summary>Off by setting or by the operator variable: nothing is recognised, stored or loaded.</summary>
+    public static bool Disabled => s_switchedOffInSettings || EnvironmentDisabled;
+
+    /// <summary>The user changed the memory in this chat; its next request takes the current profile.</summary>
+    public void MarkChangedInSession(Guid sessionId) => _changedInSession[sessionId] = 0;
+
+    /// <summary>
+    /// Start-up care: a statement that sounds like a permission is never active (it returns to the
+    /// suggestions), and suggestions nobody kept expire. Returns the number of changed entries.
+    /// </summary>
+    public async Task<int> MaintainAsync(CancellationToken cancellationToken)
+    {
+        var changed = 0;
+        // Every scope: a project rule from a chat that no longer exists still has to be found.
+        var active = await memories.ListAsync(new UserMemoryQuery(Status: UserMemoryStatus.Active, Limit: 2_000, AllProjects: true),
+            cancellationToken).ConfigureAwait(false);
+        var projectKeys = new HashSet<string?>(StringComparer.Ordinal);
+        foreach (var entry in active.Where(static entry => UserMemoryPermissionGuard.SoundsLikePermission(entry.Content)))
+        {
+            try
+            {
+                await memories.SetStatusAsync(entry.Id, entry.Revision, UserMemoryStatus.Suggested, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                projectKeys.Add(entry.ProjectKey);
+                changed++;
+            }
+            catch (ProjectMemoryVersionConflictException)
+            {
+                // Changed meanwhile; the next start looks again.
+            }
+        }
+
+        var expiredBefore = DateTimeOffset.UtcNow - SuggestionLifetime;
+        var suggestions = await memories.ListAsync(new UserMemoryQuery(Status: UserMemoryStatus.Suggested, Limit: 2_000, AllProjects: true),
+            cancellationToken).ConfigureAwait(false);
+        foreach (var entry in suggestions.Where(entry => entry.UpdatedAt < expiredBefore))
+        {
+            try
+            {
+                await memories.ForgetAsync(entry.Id, entry.Revision, cancellationToken).ConfigureAwait(false);
+                changed++;
+            }
+            catch (ProjectMemoryVersionConflictException)
+            {
+                // Changed meanwhile; the next start looks again.
+            }
+        }
+
+        foreach (var projectKey in projectKeys) await RefreshAfterChangeAsync(projectKey, cancellationToken).ConfigureAwait(false);
+        return changed;
+    }
+
+    /// <summary>Knowledge room of ChatGPT: one room across all projects, never part of a project.</summary>
+    public static readonly ProjectMemoryScope ChatGptRoom = ProjectMemoryScope.Parse("room:chatgpt");
+
+    /// <summary>
+    /// Where the knowledge of a chat lives: ChatGPT in its cross-project room, every other mode in
+    /// the project of the chat. Null when a project chat has no project.
+    /// </summary>
+    public async Task<(ProjectMemoryScope Scope, string Label)?> KnowledgeScopeAsync(ChatSession session, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        if (session.ChatMode == ChatMode.General) return (ChatGptRoom, "ChatGPT");
+        if (session.ChatMode == ChatMode.ModelHub) return null;
+        var resolved = await ResolveScopeAsync(session, cancellationToken).ConfigureAwait(false);
+        return resolved.ProjectKey is { Length: > 0 } key
+            ? (ProjectMemoryScope.Parse(key, resolved.ProjectId), resolved.Label ?? "Projekt")
+            : null;
+    }
 
     public async Task<UserMemoryScopeContext> ResolveScopeAsync(
         ChatSession session,
@@ -42,13 +130,33 @@ public sealed class UserMemoryService(IUserMemoryStore memories, IChatRepository
         return UserMemoryScopeResolver.Resolve(session.CodingWorkspacePath, groupWorkspace, groupId, groupLabel);
     }
 
+    /// <summary>
+    /// The profile of one chat. It is frozen at the chat's first request and kept for later turns,
+    /// unless the user changed the memory in this chat or the chat moved to another project.
+    /// </summary>
     public async Task<UserProfileMemory> ProfileForSessionAsync(
         ChatSession session,
         CancellationToken cancellationToken)
     {
         if (Disabled) return UserProfileMemory.Empty(string.Empty);
         var scope = await ResolveScopeAsync(session, cancellationToken).ConfigureAwait(false);
-        return await ProfileForProjectAsync(scope.ProjectKey, cancellationToken).ConfigureAwait(false);
+        var scopeKey = scope.ProjectKey ?? string.Empty;
+        var changed = _changedInSession.TryRemove(session.Id, out _);
+        if (!changed)
+        {
+            if (_sessionProfiles.TryGetValue(session.Id, out var frozen) && frozen.ScopeKey == scopeKey) return frozen;
+            // After a restart of Missum the chat keeps the profile its KV cache was built with.
+            if (await memories.GetSessionProfileAsync(session.Id.ToString("D"), cancellationToken).ConfigureAwait(false) is { } stored
+                && stored.ScopeKey == scopeKey)
+            {
+                _sessionProfiles[session.Id] = stored;
+                return stored;
+            }
+        }
+        var current = await ProfileForProjectAsync(scope.ProjectKey, cancellationToken).ConfigureAwait(false);
+        _sessionProfiles[session.Id] = current;
+        await memories.SaveSessionProfileAsync(session.Id.ToString("D"), current, cancellationToken).ConfigureAwait(false);
+        return current;
     }
 
     public Task<UserProfileMemory> ProfileForSessionAsync(

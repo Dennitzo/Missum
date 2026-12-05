@@ -71,6 +71,11 @@ public sealed class ScienceToolGuardTests
     [InlineData("powershell", "-NoProfile", "Write-Output 'warte'")]
     [InlineData("cmd.exe", "/d", "/c", "echo waiting & timeout /t 5")]
     [InlineData("timeout", "/t", "30")]
+    [InlineData("python.exe", "-c", "print('test')")]
+    [InlineData("python.exe", "-c", "print('calling science build via tool')")]
+    [InlineData("python", "-c", "import time; time.sleep(1); print('done')")]
+    [InlineData(".venv/Scripts/python.exe", "-u", "-c", "print(\"ready\")")]
+    [InlineData("node", "-e", "console.log('waiting')")]
     public void WaitAndEchoCommandsAreIdle(string executable, params string[] arguments) =>
         Assert.True(CodingCommandGuard.IsIdleCommand(Command(executable, arguments)));
 
@@ -81,17 +86,27 @@ public sealed class ScienceToolGuardTests
     [InlineData("powershell.exe", "-NoProfile", "-Command", "Write-Output 'x' > notes.txt")]
     [InlineData(".venv/Scripts/python.exe", "work/check.py")]
     [InlineData("dotnet", "test")]
+    [InlineData("python.exe", "-c", "import pathlib; print(pathlib.Path('Publikation.md').stat().st_size)")]
+    [InlineData("python.exe", "-c", "import numpy; print('ok')")]
+    [InlineData("python.exe", "-c", "print(f'{1+1}')")]
+    [InlineData("python.exe", "-V")]
+    [InlineData("python.exe", "work/print_test.py", "-c", "print('x')")]
     public void CommandsThatDoRealWorkAreNotIdle(string executable, params string[] arguments) =>
         Assert.False(CodingCommandGuard.IsIdleCommand(Command(executable, arguments)));
 
     [Fact]
-    public void IdleCommandsAreRefusedOnlyWhileABackgroundProcessRuns()
+    public void IdleCommandsAreAlwaysRefusedAndPointToTheMeantTool()
     {
-        var idle = Command("powershell.exe", "-NoProfile", "-Command", "Write-Host 'waiting'");
-        CodingCommandGuard.ThrowIfIdleWhileBackgroundRuns(ClientToolNames.CodingCommand, idle, backgroundRunning: false);
-        var exception = Assert.Throws<ArgumentException>(() =>
-            CodingCommandGuard.ThrowIfIdleWhileBackgroundRuns(ClientToolNames.CodingCommand, idle, backgroundRunning: true));
-        Assert.Contains("process.wait", exception.Message, StringComparison.Ordinal);
+        // De-Broglie-Bohm (Muse Spark): stuck before coding.updatePlan, the model ran print('test') for hours.
+        var idle = Command("python.exe", "-c", "print('test')");
+        var placeholder = Assert.Throws<ArgumentException>(() =>
+            CodingCommandGuard.ThrowIfIdle(ClientToolNames.CodingCommand, idle, backgroundRunning: false));
+        Assert.Contains("coding.updatePlan", placeholder.Message, StringComparison.Ordinal);
+        Assert.Contains("science.buildPublication", placeholder.Message, StringComparison.Ordinal);
+        var waiting = Assert.Throws<ArgumentException>(() =>
+            CodingCommandGuard.ThrowIfIdle(ClientToolNames.CodingCommand, idle, backgroundRunning: true));
+        Assert.Contains("process.wait", waiting.Message, StringComparison.Ordinal);
+        CodingCommandGuard.ThrowIfIdle(ClientToolNames.CodingCommand, Command("python.exe", "work/check.py"), backgroundRunning: false);
     }
 
     [Fact]

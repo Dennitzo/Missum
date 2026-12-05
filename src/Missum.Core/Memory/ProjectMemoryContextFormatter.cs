@@ -64,6 +64,7 @@ public static class ProjectMemoryContextFormatter
         ProjectMemoryKind.Milestone => "Meilenstein",
         ProjectMemoryKind.ErrorResolution => "Fehlerlösung",
         ProjectMemoryKind.Verification => "Verifikation",
+        ProjectMemoryKind.RejectedApproach => "Verworfener Ansatz",
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 }

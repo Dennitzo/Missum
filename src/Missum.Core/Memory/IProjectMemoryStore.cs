@@ -16,4 +16,21 @@ public interface IProjectMemoryStore
     Task DeleteAsync(Guid id, long expectedVersion, CancellationToken cancellationToken = default);
     Task<ProjectMemorySettings> GetSettingsAsync(ProjectMemoryScope scope, CancellationToken cancellationToken = default);
     Task<ProjectMemorySettings> SetAutoCaptureAsync(ProjectMemoryScope scope, bool enabled, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Stores one note the model recorded, unless the project already holds the same text or its
+    /// automatic capture is off.
+    /// </summary>
+    Task<ProjectMemoryNoteResult> NoteAsync(ProjectMemoryDraft draft, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Stores what one finished run left behind, exactly once per run key and only while automatic
+    /// capture is on for the project. An entry whose text the project already holds is skipped.
+    /// Returns the entries that were added; null when the run was harvested before.
+    /// </summary>
+    Task<IReadOnlyList<ProjectMemoryEntry>?> HarvestAsync(
+        ProjectMemoryScope scope,
+        string runKey,
+        IReadOnlyList<ProjectMemoryDraft> drafts,
+        CancellationToken cancellationToken = default);
 }

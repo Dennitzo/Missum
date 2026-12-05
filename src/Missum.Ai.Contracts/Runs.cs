@@ -69,14 +69,16 @@ public sealed record RunRequest(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] UserProfileSection? UserProfile = null);
 
 /// <summary>
-/// Personal context and the current memory action, separate from the user prompt.
-/// The gateway derives its cache identity from the bounded model text.
+/// Personal context, separate from the user prompt. <see cref="Text"/> is the stable profile; the
+/// gateway derives its cache identity from it. The memory receipt of this turn and recalled entries
+/// from earlier sessions change per turn and are placed at the end of the context instead.
 /// </summary>
 public sealed record UserProfileSection(
     string Text,
     string Fingerprint,
     long Revision,
-    string? OperationNote = null);
+    string? OperationNote = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Recall = null);
 
 /// <summary>Gateway-created branch of an existing run. Permissions and model selection are inherited.</summary>
 public sealed record SubagentRunContext(

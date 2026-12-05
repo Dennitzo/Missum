@@ -71,10 +71,7 @@ public sealed class CodingPlanProgressTests
             ClientCapabilities: processAllowed ? ["coding", "coding.process"] : ["coding"]);
         var available = new AgentToolCatalog().GetAvailableTools(request);
         var state = CodingWorkingState.Create("Run tests") with { Phase = "review", ConsecutivePlanNoOps = 2 };
-        var offered = CodingPlanProgressGuard.OfferedTools(available, state);
-        Assert.Equal(processAllowed, offered.Any(tool => tool.Name == ClientToolNames.CodingCommand));
-        Assert.DoesNotContain(offered, tool => tool.Name == CodingWorkingStateTools.PlanTool);
-        Assert.Equal(available.Count - 1, offered.Length);
+        Assert.Equal(processAllowed, available.Any(tool => tool.Name == ClientToolNames.CodingCommand));
         var receipt = CodingPlanProgressGuard.NoOpReceipt(state, available);
         Assert.False(receipt.Succeeded);
         Assert.False(receipt.Result.GetProperty("changed").GetBoolean());
@@ -82,6 +79,9 @@ public sealed class CodingPlanProgressTests
         Assert.Empty(receipt.Result.GetProperty("storedSteps").EnumerateArray());
         Assert.Empty(receipt.Result.GetProperty("storedAcceptanceCriteria").EnumerateArray());
         Assert.Contains(processAllowed ? "tatsächlichen Exitcode" : "nicht freigegeben", receipt.ErrorMessage, StringComparison.Ordinal);
+        // The plan tool stays offered (strict native parsers would reject a hidden one); the repeat is refused here.
+        Assert.Contains("ebenso abgelehnt", receipt.ErrorMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("nicht angeboten", receipt.ErrorMessage, StringComparison.Ordinal);
     }
 
     [Fact]

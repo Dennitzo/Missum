@@ -47,6 +47,7 @@ public static class RunRequestValidator
         if (request.UserProfile is { } profile
             && (profile.Text is null || profile.Text.Length > UserProfileContext.MaximumTextCharacters
                 || profile.OperationNote is { Length: > UserProfileContext.MaximumOperationNoteCharacters }
+                || profile.Recall is { Length: > UserProfileContext.MaximumRecallCharacters }
                 || profile.Revision < 0 || string.IsNullOrWhiteSpace(profile.Fingerprint) || profile.Fingerprint.Length > 128))
             throw new ArgumentException("Das Nutzerprofil wurde ungültig oder zu groß übermittelt.");
         if (request.DeepResearch && (request.AllowedServerTools is not { } researchTools

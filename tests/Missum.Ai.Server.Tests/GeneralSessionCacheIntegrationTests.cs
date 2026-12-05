@@ -138,6 +138,86 @@ public sealed class GeneralSessionCacheIntegrationTests
         Assert.DoesNotContain(native.Operations, operation => operation.Path == "/agents/prepare");
     }
 
+    private static readonly ToolDescriptor MemoryNotesTool = new(MemoryNoteToolContract.Name, "Pflegt das Projektgedächtnis.",
+        ToolRiskClass.LocalMutation, JsonSerializer.SerializeToElement(new
+        {
+            type = "object", properties = new { action = new { type = "string" } }, required = new[] { "action" }, additionalProperties = false,
+        }), TimeoutSeconds: 15, MaximumOutputBytes: 16_384);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARestartWithANewAppOrGatewayVersionKeepsTheEvaluatedToolList(bool legacyProfile)
+    {
+        // The De-Broglie-Bohm session after an update: the app now attaches memory.notes and the
+        // gateway describes one tool differently. Same model, same selection: the KV cache stays valid.
+        using var context = new TestServerContext();
+        context.Options.ModelRuntimeUri = new("http://native.test:19090");
+        context.Options.CodingModelId = NativeHandler.ModelA;
+        using var native = new NativeHandler();
+        using var services = new Services(context, native);
+        var request = Request("restart-session-" + legacyProfile, [Message("user", "Prüfe das Projekt.")], NativeHandler.ModelA) with
+        {
+            Mode = RunMode.Coding, PreferredCodingModelId = NativeHandler.ModelA, ClientCapabilities = ["coding"],
+            CodingOptions = new(WorkspacePath: "C:/cache-test", ContinueSessionContext: true),
+        };
+        var available = new AgentToolCatalog().GetAvailableTools(request, subagentAvailable: false);
+        var saved = RunProcessor.CreateModelToolDefinitions(available, null, directTools: true).ToArray();
+        saved[0] = saved[0] with { Description = saved[0].Description + " (ältere Fassung)" };
+        var evaluated = ModelRuntimeClient.PrepareLanguageBoundMessages(RunProcessor.CreateInitialMessages(request, "coding",
+            available.Select(tool => tool.Name).ToArray()));
+        var checkpoint = new AgentRunCheckpoint([.. evaluated, new("assistant", "Gespeicherte Prüfung.")], 1, 0, 100, 10,
+            PreserveSessionPromptPrefix: true, SelectedModelId: NativeHandler.ModelA,
+            ContextTools: legacyProfile ? null : saved, LastModelTools: legacyProfile ? saved : null);
+        var previousRun = (await services.Repository.CreateAsync(request, null)).Snapshot.RunId;
+        await services.Repository.SaveCheckpointAsync(previousRun, checkpoint);
+        Assert.True(await services.Repository.FinalizeConversationAsync(previousRun, new(null, NativeHandler.ModelA, 100, 10)));
+        var followUp = request with { ClientTools = [MemoryNotesTool], Messages = [.. request.Messages,
+            Message("assistant", "Gespeicherte Prüfung."), Message("user", "Setze die Prüfung nach dem Neustart fort.")] };
+
+        await services.CompleteAsync(followUp);
+
+        var sent = Assert.Single(native.Requests).Body;
+        Assert.Equal(ModelRuntimeClient.PrepareTransportTools(NativeHandler.ModelA, saved).GetRawText(), sent.GetProperty("tools").GetRawText());
+        var sentMessages = sent.GetProperty("messages").EnumerateArray().ToArray();
+        for (var index = 0; index < checkpoint.Messages.Count; index++)
+            Assert.Equal(checkpoint.Messages[index].Content, sentMessages[index].GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task AnotherModelGetsTheCurrentToolList()
+    {
+        using var context = new TestServerContext();
+        context.Options.ModelRuntimeUri = new("http://native.test:19090");
+        context.Options.CodingModelId = NativeHandler.ModelA;
+        using var native = new NativeHandler();
+        using var services = new Services(context, native);
+        var request = Request("switched-model-session", [Message("user", "Prüfe das Projekt.")], NativeHandler.ModelA) with
+        {
+            Mode = RunMode.Coding, PreferredCodingModelId = NativeHandler.ModelA, ClientCapabilities = ["coding"],
+            CodingOptions = new(WorkspacePath: "C:/cache-test", ContinueSessionContext: true),
+        };
+        var available = new AgentToolCatalog().GetAvailableTools(request, subagentAvailable: false);
+        var saved = RunProcessor.CreateModelToolDefinitions(available, null, directTools: true).ToArray();
+        saved[0] = saved[0] with { Description = saved[0].Description + " (ältere Fassung)" };
+        var evaluated = ModelRuntimeClient.PrepareLanguageBoundMessages(RunProcessor.CreateInitialMessages(request, "coding",
+            available.Select(tool => tool.Name).ToArray()));
+        var checkpoint = new AgentRunCheckpoint([.. evaluated, new("assistant", "Gespeicherte Prüfung.")], 1, 0, 100, 10,
+            PreserveSessionPromptPrefix: true, SelectedModelId: NativeHandler.ModelB, LastModelTools: saved);
+        var previousRun = (await services.Repository.CreateAsync(request, null)).Snapshot.RunId;
+        await services.Repository.SaveCheckpointAsync(previousRun, checkpoint);
+        Assert.True(await services.Repository.FinalizeConversationAsync(previousRun, new(null, NativeHandler.ModelB, 100, 10)));
+        var followUp = request with { Messages = [.. request.Messages,
+            Message("assistant", "Gespeicherte Prüfung."), Message("user", "Weiter mit dem anderen Modell.")] };
+
+        await services.CompleteAsync(followUp);
+
+        var sent = Assert.Single(native.Requests).Body;
+        var current = RunProcessor.CreateModelToolDefinitions(new AgentToolCatalog().GetAvailableTools(followUp, subagentAvailable: false),
+            null, directTools: true);
+        Assert.Equal(ModelRuntimeClient.PrepareTransportTools(NativeHandler.ModelA, current).GetRawText(), sent.GetProperty("tools").GetRawText());
+    }
+
     [Fact]
     public async Task ExplicitSubagentCapabilityRemovalRetiresItsSchemasWithoutRewritingHistory()
     {

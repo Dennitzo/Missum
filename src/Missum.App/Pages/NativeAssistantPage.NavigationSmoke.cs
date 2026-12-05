@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using Missum.App.Controls;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml;
@@ -16,6 +16,13 @@ public sealed partial class NativeAssistantPage
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE") is { Length: > 0 } computerDirectory)
         {
             await VerifyComputerUseScenarioSmokeAsync(computerDirectory);
+            return 0;
+        }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_OPENPROJECT") is { Length: > 0 } projectDirectory)
+        {
+            // Manual test instance: opens a Codex chat in this project folder without a folder
+            // dialog and leaves the app to the tester.
+            await NavigateAsync("session.projectCreate", new { workspacePath = Path.GetFullPath(projectDirectory), chatMode = "coding" });
             return 0;
         }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_BROWSERUSE") is { Length: > 0 } browserDirectory)
@@ -62,6 +69,11 @@ public sealed partial class NativeAssistantPage
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MODELHUB") == "1")
         {
             await VerifyModelHubSmokeAsync();
+            return 0;
+        }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MODELHUB") == "context")
+        {
+            await VerifyModelHubContextSmokeAsync();
             return 0;
         }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MEETINGS") is "live-host" or "live-guest")
@@ -214,6 +226,21 @@ public sealed partial class NativeAssistantPage
             return await VerifyIconPaletteSmokeAsync();
         }
         var original = _snapshot.Clone();
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "memory-notes")
+            return await VerifyMemoryNotesPageSmokeAsync();
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "speech")
+        {
+            // Read-aloud mark only: footer audio actions and the accent underline of the spoken block.
+            var priorSpeechFixture = _selectionInputSmokeActive;
+            _selectionInputSmokeActive = true;
+            try
+            {
+                await VerifyStreamingMessageFooterSmokeAsync(original);
+                await VerifySpeechUnderlineSmokeAsync(original);
+            }
+            finally { _selectionInputSmokeActive = priorSpeechFixture; }
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "math")
         {
             await VerifyChatMathFixtureAsync(original);

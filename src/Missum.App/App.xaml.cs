@@ -158,6 +158,7 @@ public partial class App : Application
                 services.AddSingleton<UserMemoryService>();
                 services.AddSingleton<UserMemoryRecognitionService>();
                 services.AddSingleton<UserMemoryBackfillService>();
+                services.AddSingleton<UserMemoryDeferredReview>();
                 services.AddSingleton<DocumentContextPreparationService>();
                 services.AddSingleton<SessionContextPreparationService>();
                 services.AddSingleton<DocumentPdfExporter>();
@@ -293,6 +294,10 @@ public partial class App : Application
             var settings = GetService<SettingsCoordinator>();
             await settings.InitializeAsync();
             NativeText.Initialize(Resources, settings.Current.Language);
+            // "Gedächtnis verwenden" applies to the very next request after saving.
+            UserMemoryService.ApplySettings(settings.Current);
+            settings.Changed += static (_, args) => UserMemoryService.ApplySettings(args.Current);
+            await MaintainUserMemoryAsync();
             await settings.UpdateAsync(current => ApplyRuntimeProfile(current, RuntimeProfile));
             _lifecycleGateway = Uri.TryCreate(settings.Current.MissumAiServerUrl, UriKind.Absolute, out var gateway)
                 && gateway.Scheme is "http" or "https" ? gateway : RuntimeProfile.GatewayUri;
@@ -769,6 +774,19 @@ public partial class App : Application
     }
 
     private CancellationTokenSource? _userMemoryBackfillCancellation;
+
+    /// <summary>Start-up care of the memory; a failure only costs the care, never the start.</summary>
+    private async Task MaintainUserMemoryAsync()
+    {
+        try
+        {
+            await GetService<UserMemoryService>().MaintainAsync(CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            AppLog.UserMemoryBackfillStopped(GetService<ILogger<App>>(), exception);
+        }
+    }
     private Task? _userMemoryBackfill;
 
     /// <summary>
@@ -777,7 +795,7 @@ public partial class App : Application
     /// </summary>
     private void StartUserMemoryBackfill()
     {
-        if (UserMemoryService.Disabled || Environment.GetEnvironmentVariable("ASSISTANT_DISABLE_RUNTIME_AUTOSTART") == "1") return;
+        if (UserMemoryService.EnvironmentDisabled || Environment.GetEnvironmentVariable("ASSISTANT_DISABLE_RUNTIME_AUTOSTART") == "1") return;
         var cancellation = new CancellationTokenSource();
         _userMemoryBackfillCancellation = cancellation;
         _userMemoryBackfill = Task.Run(async () =>
@@ -787,8 +805,12 @@ public partial class App : Application
                 await Task.Delay(TimeSpan.FromSeconds(20), cancellation.Token).ConfigureAwait(false);
                 var settings = GetService<SettingsCoordinator>();
                 var backfill = GetService<UserMemoryBackfillService>();
-                await backfill.RunUntilDoneAsync(() => settings.Current, GetService<IAssistantRunScheduler>(), cancellation.Token)
+                var scheduler = GetService<IAssistantRunScheduler>();
+                // Reviews deferred until after an answer share the idle time with the archive review.
+                var deferred = GetService<UserMemoryDeferredReview>().RunAsync(() => settings.Current, scheduler, cancellation.Token);
+                await backfill.RunUntilDoneAsync(() => settings.Current, scheduler, cancellation.Token)
                     .ConfigureAwait(false);
+                await deferred.ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

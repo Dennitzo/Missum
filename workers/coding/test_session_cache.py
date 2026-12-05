@@ -393,6 +393,21 @@ class SessionCacheTests(unittest.TestCase):
         self.assertEqual(2, len(list(self.root.glob("*.bin"))))
         self.assertEqual(original_metadata, original.with_suffix(".json").read_bytes())
 
+    def test_snapshot_saved_under_a_gpu_specific_fingerprint_is_adopted_after_a_restart(self):
+        # Before: a single-GPU model was keyed by its GPU index and missed its cache whenever a
+        # restart placed it on the other card. Now the fingerprint is device neutral.
+        self.version = "CUDA1"
+        self.cache.prepare("model", "session")
+        self.cache.save("model", "session")
+        self.tokens = 0
+        self.version = "single-gpu"
+        reopened = NativeSessionCache(self.root, self.router, lambda _: self.version,
+                                      fingerprint_aliases=lambda _: ["CUDA0", "CUDA1"])
+        self.assertEqual(dict(status="restored", restoredTokens=100), reopened.prepare("model", "session"))
+        self.assertEqual("resident", reopened.prepare("model", "session")["status"])
+        events = [json.loads(line) for line in (self.root / "events.jsonl").read_text().splitlines()]
+        self.assertIn("adopted", [event["status"] for event in events])
+
     def test_model_version_change_does_not_restore_incompatible_snapshot(self):
         self.cache.prepare("model", "session")
         self.cache.save("model", "session")

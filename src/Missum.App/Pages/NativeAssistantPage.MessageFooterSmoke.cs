@@ -94,25 +94,44 @@ public sealed partial class NativeAssistantPage
                 automatic ? source : null, automatic ? playback : null, client, stepId);
             ApplyEvent("speech.progress", JsonSerializer.SerializeToElement(SpeechPlaybackProgressBridge.ToPayload(progress), JsonOptions));
         }
+        // The spoken block is marked by an accent underline layer only: no filled background.
+        async Task AssertSpeechUnderlineAsync(string message, bool expected, string phase)
+        {
+            UpdateLayout();
+            await Task.Delay(60, _lifetime.Token);
+            var blocks = Descendants(MessageBody(_messageViews[message].View)).OfType<TextBlock>().ToArray();
+            var underlines = blocks.Select(Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementChildVisual)
+                .OfType<Microsoft.UI.Composition.ContainerVisual>().Where(static visual => visual.Children.Count > 0).ToArray();
+            // The spoken text keeps its colors: no highlighter may repaint background or foreground.
+            if (blocks.Any(static block => block.TextHighlighters.Count > 0))
+                throw new InvalidOperationException($"Vorlesen ({phase}) färbt den Text noch ein.");
+            if (expected != (underlines.Length > 0))
+                throw new InvalidOperationException($"Vorlesen ({phase}): Akzent-Unterstreichung {(expected ? "fehlt" : "bleibt stehen")}.");
+            if (expected)
+            {
+                var accent = NativeThemeBrushes.ReadableAccent.Color;
+                var line = (Microsoft.UI.Composition.SpriteVisual)underlines[0].Children.First();
+                if (((Microsoft.UI.Composition.CompositionColorBrush)line.Brush).Color != accent || line.Size.Y > 3 || line.Size.X < 8)
+                    throw new InvalidOperationException("Vorlesen: Die Unterstreichung hat nicht die Akzentfarbe oder keine Linienform.");
+                await SaveMathPreviewAsync(MessageBody(_messageViews[message].View), "native-speech-underline.png");
+            }
+        }
         void AssertHighlight(string message, string? expected, string phase, NativeStreamingMarkdown? source = null)
         {
             UpdateLayout();
             var ranges = Descendants(MessageBody(_messageViews[message].View)).OfType<TextBlock>()
-                .SelectMany(block => block.TextHighlighters.SelectMany(highlighter => highlighter.Ranges
-                    .Select(range => (Block: block, Highlighter: highlighter, Range: range)))).ToArray();
+                .SelectMany(block => NativeStreamingMarkdown.SpeechMarks(block).Select(range => (Block: block, Range: range))).ToArray();
             if (expected is null && ranges.Length == 0) return;
             if (ranges.Length == 1 && expected is not null)
             {
-                var (block, highlighter, range) = ranges[0];
+                var (block, range) = ranges[0];
                 var visible = block.Inlines.Count == 0 ? block.Text : string.Concat(block.Inlines.Select(InlineText));
                 if (range.StartIndex >= 0 && range.Length == expected.Length && range.StartIndex + range.Length <= visible.Length
                     && visible.AsSpan(range.StartIndex, range.Length).SequenceEqual(expected)
-                    && (source is null || Descendants(source).Contains(block))
-                    && highlighter.Background is SolidColorBrush background && background.Color == ThemeBrush("MissumAccentBrush", 0).Color
-                    && highlighter.Foreground is SolidColorBrush foreground && foreground.Color == ThemeBrush("MissumAccentTextBrush", 0).Color)
+                    && (source is null || Descendants(source).Contains(block)))
                     return;
             }
-            throw new InvalidOperationException($"Die native Vorlesemarkierung entspricht in Phase {phase} nicht dem gesprochenen Satz und der Akzentfarbe. Markierungen: {ranges.Length}.");
+            throw new InvalidOperationException($"Die native Vorlesemarkierung entspricht in Phase {phase} nicht dem gesprochenen Satz. Markierungen: {ranges.Length}.");
         }
         static string InlineText(Inline inline) => inline switch
         {
@@ -249,10 +268,12 @@ public sealed partial class NativeAssistantPage
                 throw new InvalidOperationException("Manuelles Vorlesen ist während des Textstreamings nicht am Nachrichten-Footer steuerbar.");
             AssertHighlight(id, firstText, "manuelles Vorlesen");
             AssertHighlight(other, null, "andere Nachricht bei manuellem Vorlesen");
+            await AssertSpeechUnderlineAsync(id, expected: true, "manuelles Vorlesen");
             await Invoke(pause, 2);
             if (AutomationProperties.GetName(pause) != "Vorlesen fortsetzen")
                 throw new InvalidOperationException("Der Footer bietet nach Pause keine Fortsetzen-Aktion.");
             AssertHighlight(id, null, "Pause");
+            await AssertSpeechUnderlineAsync(id, expected: false, "Pause");
             await Invoke(pause, 3);
             if (AutomationProperties.GetName(pause) != "Vorlesen pausieren")
                 throw new InvalidOperationException("Fortsetzen hat die Pause-Aktion im Footer nicht wiederhergestellt.");

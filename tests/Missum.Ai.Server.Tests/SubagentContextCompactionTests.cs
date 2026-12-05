@@ -80,10 +80,9 @@ public sealed class SubagentContextCompactionTests
 
         Assert.True(result.Succeeded, result.ErrorMessage);
         Assert.Equal(RunState.Completed, (await repository.GetAsync(child.RunId))!.State);
-        // Finishing a child flushes the resident slot without an explicit key,
-        // then unloads its independent instance. Await that cleanup before
-        // checking the ordered cache requests instead of racing the runner.
-        await handler.UnloadRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // The child's instance stays resident next to its main model: finishing
+        // neither unloads it nor flushes its slot under an anonymous key.
+        Assert.False(handler.UnloadRequested.Task.IsCompleted);
         Assert.Equal(1, handler.Summaries);
         Assert.Equal(1, handler.Answers);
         Assert.Equal(exactOverflow ? 3 : 2, handler.TokenCounts);
@@ -94,14 +93,12 @@ public sealed class SubagentContextCompactionTests
         var role = mode == RunMode.Coding ? "coding" : "general";
         var key = RunProcessor.BuildRunSessionCacheKey(childRequest, child.RunId, role);
         Assert.NotEqual(key, RunProcessor.BuildRunSessionCacheKey(request, parent.RunId, role));
-        Assert.True(handler.CacheBodies.Count >= 2); // Owned cache operations plus the final resident-slot flush.
-        Assert.Equal("/sessions/save", handler.CacheOperations[^1]);
-        Assert.Equal(JsonValueKind.Null, handler.CacheBodies[^1].GetProperty("sessionKey").ValueKind);
+        Assert.NotEmpty(handler.CacheBodies);
         Assert.All(handler.CacheBodies, body =>
         {
             Assert.Equal(Instance, body.GetProperty("model").GetString());
+            Assert.Equal(key, body.GetProperty("sessionKey").GetString());
         });
-        Assert.All(handler.CacheBodies.SkipLast(1), body => Assert.Equal(key, body.GetProperty("sessionKey").GetString()));
         Assert.All(handler.CacheBodies.Where(body => body.GetProperty("sessionId").ValueKind != JsonValueKind.Null), body =>
         {
             Assert.Equal(childRequest.SessionId, body.GetProperty("sessionId").GetString());
