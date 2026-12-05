@@ -1,7 +1,5 @@
 ﻿![Missum in Liquid Glass with an English example chat, tool calls, work plan, and open menus](Missum.png)
 
-*Product preview from the Windows Portable build using sample data. The panels below the chat show separate captures of the mode and tool menus.*
-
 # Missum
 
 Native WinUI 3 desktop application inspired by the supplied ChatGPT/Codex reference.
