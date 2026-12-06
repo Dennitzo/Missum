@@ -60,9 +60,43 @@ public sealed class AssistantHost : IAsyncDisposable
             var settingsService = _services.GetRequiredService<AssistantSettingsService>();
             settingsService.Changed += OnSettingsChanged;
             settingsService.RestoreHandler = RestoreBackupAsync;
-
+            // Unternehmensführung: company runs start without a UI request. They reach every open page through
+            // the pages' own subscriptions (current navigation state), and Anhalten cancels through the coordinator.
+            if (_services.GetService<Company.CompanyOperationsService>() is { } companyOperations)
+            {
+                companyOperations.LiveUpdates = update => _coordinator.EmitMissumAiUpdateAsync(update, BroadcastAsync, "company-run");
+                companyOperations.RunsChanged = BroadcastSnapshotAsync;
+                companyOperations.CancelSessions = sessions => _coordinator.CancelSessionsAsync(sessions);
+            }
         }
         return Task.CompletedTask;
+    }
+
+    /// <summary>Delivers an event to every subscribed page; each page filters by its own session.</summary>
+    private async Task BroadcastAsync(string type, object payload, string? requestId)
+    {
+        await _eventGate.WaitAsync(_lifetime.Token).ConfigureAwait(false);
+        try
+        {
+            foreach (var callback in _clients.Values.ToArray())
+                if (callback is not null) await callback(type, payload, requestId).ConfigureAwait(false);
+        }
+        finally { _eventGate.Release(); }
+    }
+
+    /// <summary>A fresh state snapshot for every page, built for that page's own view (mode, active session).</summary>
+    private async Task BroadcastSnapshotAsync()
+    {
+        foreach (var (clientId, callback) in _clients.ToArray())
+        {
+            if (callback is null) continue;
+            object snapshot;
+            using (AssistantClientExecutionScope.Enter(_views, clientId))
+                snapshot = await _coordinator.BuildSnapshotAsync(_lifetime.Token).ConfigureAwait(false);
+            await _eventGate.WaitAsync(_lifetime.Token).ConfigureAwait(false);
+            try { await callback("state.snapshot", snapshot, "company-run").ConfigureAwait(false); }
+            finally { _eventGate.Release(); }
+        }
     }
 
     public IDisposable Subscribe(string clientId, Func<string, object, string?, Task> receive)

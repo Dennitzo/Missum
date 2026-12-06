@@ -106,6 +106,7 @@ internal sealed class AssistantSessionActivationService(
             ChatMode.ClaudeScience => current.ActiveClaudeScienceSessionId,
             ChatMode.ClaudeMeetings => current.ActiveClaudeMeetingsSessionId,
             ChatMode.ModelHub => current.ActiveModelHubSessionId,
+            ChatMode.Management => current.ActiveManagementSessionId,
             _ => null,
         };
         var sessionChanged = current.SelectedChatMode != session.ChatMode
@@ -146,6 +147,13 @@ internal sealed class AssistantSessionActivationService(
             {
                 SelectedChatMode = ChatMode.ModelHub,
                 ActiveModelHubSessionId = session.Id,
+                ActiveSessionId = session.Id,
+                LastRoute = "assistant",
+            },
+            ChatMode.Management => value with
+            {
+                SelectedChatMode = ChatMode.Management,
+                ActiveManagementSessionId = session.Id,
                 ActiveSessionId = session.Id,
                 LastRoute = "assistant",
             },

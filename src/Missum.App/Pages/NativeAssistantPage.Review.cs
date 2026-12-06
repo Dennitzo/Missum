@@ -180,9 +180,14 @@ public sealed partial class NativeAssistantPage
         // In Claude Meetings the tabs replace the chat body entirely.
         var meetings = _mode == MeetingsMode;
         var modelHub = IsModelHubMode;
-        BodyGrid.Visibility = meetings || modelHub ? Visibility.Collapsed : Visibility.Visible;
+        // Unternehmen: the cockpit is the default view; the planning chat is one of its tabs.
+        var cockpit = ManagementCockpitVisible;
+        BodyGrid.Visibility = meetings || modelHub || cockpit ? Visibility.Collapsed : Visibility.Visible;
         MeetingsHost.Visibility = meetings ? Visibility.Visible : Visibility.Collapsed;
         if (_hubHost is not null) _hubHost.Visibility = modelHub ? Visibility.Visible : Visibility.Collapsed;
+        if (_mgmtHost is not null) _mgmtHost.Visibility = cockpit ? Visibility.Visible : Visibility.Collapsed;
+        // The cockpit tabs use the full width: the right sidebar belongs to the company session only.
+        UpdateResponsiveLayout();
     }
 
     private void SaveReviewScrollOffset()

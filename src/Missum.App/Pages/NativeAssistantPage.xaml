@@ -60,6 +60,8 @@
     <TextBox x:Name="SearchBox" Grid.Row="1" Margin="0,0,20,0" PlaceholderText="{StaticResource UiSearchChats}" Visibility="Collapsed" TextChanged="OnSearchChanged"/>
     <!-- Reserve a permanent gutter for the native scrollbar, including its expanded hover state. -->
     <ScrollViewer Grid.Row="2" MinWidth="0" HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"><StackPanel Spacing="7" Margin="0,0,20,0" MinWidth="0">
+     <!-- Unternehmensführung: the operation card (start, stop) directly below the mode title. -->
+     <StackPanel x:Name="ManagementOperationHost"/>
      <Grid x:Name="ProjectsHeader" Background="Transparent" Margin="0,10,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions><TextBlock Text="{StaticResource UiProjects}" FontSize="13" Foreground="{ThemeResource MissumMutedTextBrush}" Margin="10,0,0,0" VerticalAlignment="Center"/><Button x:Name="AddProjectButton" Opacity="0" Grid.Column="1" Style="{StaticResource RoundIconButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" Click="OnAddProject" ToolTipService.ToolTip="{StaticResource UiAddProject}" AutomationProperties.Name="{StaticResource UiAddProject}"><FontIcon Glyph="&#xE710;" FontSize="13" Foreground="{ThemeResource MissumIconAddBrush}"/></Button></Grid>
      <StackPanel x:Name="ProjectsPanel" Spacing="4"/>
     </StackPanel></ScrollViewer>

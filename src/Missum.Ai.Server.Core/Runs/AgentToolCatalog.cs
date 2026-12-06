@@ -67,6 +67,9 @@ public sealed partial class AgentToolCatalog
         if (HasCapability(capabilities, "math.lean")) names.Add(ClientToolNames.MathFormalProof);
         // Claude Science builds its publication only through this tool; the app no longer renders it in the background.
         if (codingEnabled && ScienceSkill.Enabled(request)) names.Add(ClientToolNames.SciencePublicationBuild);
+        // Unternehmensführung: the company record tools follow the capability, so Science task runs keep their own profile.
+        if (Company.CompanyToolCatalog.Enabled(capabilities)) names.UnionWith(CompanyToolNames.All);
+        if (codingEnabled && Company.CompanyToolCatalog.SiteEnabled(capabilities)) names.UnionWith(CompanyToolNames.SiteTools);
         if (HasCapability(capabilities, "documentIo"))
         {
             names.UnionWith([ClientToolNames.DocumentRead, ClientToolNames.DocumentCreate]);
@@ -197,6 +200,7 @@ public sealed partial class AgentToolCatalog
 
     public static bool IsReservedToolName(string? name) =>
         IsSelectorToolName(name) || name is not null && (name.StartsWith("research.", StringComparison.Ordinal)
+            || name.StartsWith("company.", StringComparison.Ordinal) || name.StartsWith("site.", StringComparison.Ordinal)
             || CreateTools().ContainsKey(name));
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Validation intentionally stays on the catalog service API.")]
@@ -251,6 +255,7 @@ public sealed partial class AgentToolCatalog
     private static void ValidateToolSpecific(string name, JsonElement value)
     {
         if (WorkspaceTools.IsLocal(name)) { WorkspaceTools.Validate(name, value); return; }
+        if (CompanyToolNames.IsCompanyTool(name)) { Company.CompanyToolCatalog.Validate(name, value); return; }
         if (name == CodingWorkingStateTools.PlanTool)
         {
             CodingWorkingStateTools.Validate(value);
@@ -470,7 +475,9 @@ public sealed partial class AgentToolCatalog
                 + "checkOnly=true prüft nur, ohne die PDF zu ersetzen.", ToolRiskClass.Process,
                 Parse("""{"type":"object","properties":{"checkOnly":{"type":"boolean","default":false}},"required":[],"additionalProperties":false}""")),
         };
-        return tools.Concat(WorkspaceToolSpecs()).Concat(CodingToolCatalog.CreateTools()).Concat(CodingWorkingStateTools.CreateTools()).ToDictionary(static tool => tool.Name, StringComparer.Ordinal);
+        return tools.Concat(WorkspaceToolSpecs()).Concat(CodingToolCatalog.CreateTools()).Concat(CodingWorkingStateTools.CreateTools())
+            .Concat(Company.CompanyToolCatalog.CreateTools()).Concat(Company.CompanyToolCatalog.CreateSiteTools())
+            .ToDictionary(static tool => tool.Name, StringComparer.Ordinal);
     }
 
     private static AgentToolSpec Server(string name, string description, ToolRiskClass risk, JsonElement schema) =>

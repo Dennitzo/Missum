@@ -109,7 +109,7 @@ public sealed partial class MissumAiAssistantService
         try
         {
             var session = await GetExecutionSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
-            if (session is null || session.ChatMode is ChatMode.General or ChatMode.ModelHub) return;
+            if (session is null || session.ChatMode is ChatMode.General or ChatMode.ModelHub or ChatMode.Management) return;
             var scope = await ProjectScopeAsync(session, CancellationToken.None).ConfigureAwait(false);
             if (scope is null) return;
             var source = string.Create(CultureInfo.InvariantCulture, $"Lauf {runId} · Sitzung {sessionId:D}");

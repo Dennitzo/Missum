@@ -25,6 +25,9 @@ public static class RunRequestValidator
         "math.lean",
         "research.deliverables",
         "subagents",
+        // Unternehmensführung: company record tools and, in website task runs, the site generator.
+        "company",
+        "company.site",
     };
     private static readonly HashSet<string> ServerTools = new(StringComparer.Ordinal)
     {
@@ -35,11 +38,11 @@ public static class RunRequestValidator
     public static void Validate(RunRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.WorkflowProfile is not (null or Missum.Ai.Server.Core.Coding.ScienceSkill.Profile))
+        if (request.WorkflowProfile is not (null or Missum.Ai.Server.Core.Coding.ScienceSkill.Profile or Missum.Ai.Server.Core.Company.ManagementSkill.Profile))
             throw new ArgumentException("Unsupported workflow profile.");
         if (request.WorkflowProfile is not null && (request.Mode != RunMode.Coding || string.IsNullOrWhiteSpace(request.CodingOptions?.WorkspacePath)
             || request.ClientCapabilities?.Contains("coding", StringComparer.OrdinalIgnoreCase) != true))
-            throw new ArgumentException("Science- und Design-Skill benötigen einen Coding-Lauf mit Projektordner und Coding-Werkzeugen.");
+            throw new ArgumentException("Science- und Unternehmensführungs-Skill benötigen einen Coding-Lauf mit Projektordner und Coding-Werkzeugen.");
         if (request.ContextProfileVersion is not (null or "legacy" or "compact-v1"))
             throw new ArgumentException("Unsupported context profile.");
         if (request.Subagent is not null)

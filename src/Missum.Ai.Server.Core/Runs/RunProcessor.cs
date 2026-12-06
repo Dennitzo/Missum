@@ -2980,6 +2980,8 @@ public sealed partial class RunProcessor : BackgroundService
                     ? "\n\n" + SubagentAgentPolicy.Manager : "")),
         };
         if (ScienceSkill.Enabled(request)) messages.Add(new("system", ScienceSkill.Instructions));
+        if (Company.ManagementSkill.Enabled(request)) messages.Add(new("system", Company.ManagementSkill.Instructions));
+        else if (effectiveTools.Contains(CompanyToolNames.Task, StringComparer.Ordinal)) messages.Add(new("system", Company.ManagementSkill.TaskInstructions));
         ImageSkill.Ensure(messages, effectiveTools);
         if (effectiveTools.Contains(ClientToolNames.MathFormalProof, StringComparer.Ordinal))
             messages[0] = messages[0] with { Content = messages[0].Content + "\n\n" + LeanAgentPolicy.Instructions };

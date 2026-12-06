@@ -11,6 +11,7 @@ namespace Missum.App.Controls;
 public sealed partial class NativeStreamingMarkdown : StackPanel
 {
     internal const double BodyFontSize = 16;
+    internal const double BodyLineHeight = 26;
     private readonly List<SectionView> _sections = [];
     private readonly PreparationQueue _preparations = new();
     internal string Source => _preparations.Source;

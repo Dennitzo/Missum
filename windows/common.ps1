@@ -223,9 +223,18 @@ function Invoke-MissumAiCompose {
     )
 
     $docker = Resolve-MissumDockerCommand
-    & $docker compose --env-file $Paths.EnvironmentFile -f $Paths.ComposeFile @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "docker compose failed with exit code $LASTEXITCODE."
+    # Docker writes build progress to stderr. With redirected output, Windows PowerShell 5.1 turns every
+    # stderr line into an error record, which 'Stop' would make fatal; success is judged by the exit code.
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $docker compose --env-file $Paths.EnvironmentFile -f $Paths.ComposeFile @Arguments
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousPreference
+    }
+    if ($exitCode -ne 0) {
+        throw "docker compose failed with exit code $exitCode."
     }
 }
 

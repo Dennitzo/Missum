@@ -10,6 +10,7 @@ public enum ExtensionChatMode
     ClaudeMeetings = 3,
     // 4 belonged to the removed Claude Design mode.
     ModelHub = 5,
+    Management = 6,
 }
 
 public enum ExtensionActionKind

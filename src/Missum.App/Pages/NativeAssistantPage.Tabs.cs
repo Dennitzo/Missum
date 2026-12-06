@@ -24,6 +24,8 @@ public sealed partial class NativeAssistantPage
             ["claudescience"] = [SessionViewKind.Chat, SessionViewKind.Research, SessionViewKind.Lean],
             ["claudemeetings"] = [SessionViewKind.Meeting, SessionViewKind.Transcript, SessionViewKind.Notes, SessionViewKind.Whiteboard],
             ["modelhub"] = [],
+            // Unternehmensführung draws its own tab strip from the company record (views are data, not code).
+            ["management"] = [SessionViewKind.Chat],
         };
 
     // The Science publication uses the full width: opening it hides the right sidebar until the chat is shown
@@ -117,6 +119,8 @@ public sealed partial class NativeAssistantPage
             foreach (var tab in _sessionTabs) SessionTabsPanel.Children.Remove(tab.Container);
 
         var position = 0;
+        if (IsManagementMode) position = RenderManagementTabs(position);
+        else foreach (var button in _mgmtTabButtons.Values) SessionTabsPanel.Children.Remove(button);
         foreach (var view in layout)
         {
             if (view is SessionViewKind.Meeting or SessionViewKind.Transcript or SessionViewKind.Notes or SessionViewKind.Whiteboard)
@@ -145,7 +149,7 @@ public sealed partial class NativeAssistantPage
 
             var tab = _sessionTabs.FirstOrDefault(item => item.Id == _session);
             if (tab is null) continue;
-            var active = ActiveSubagent is null && tab.Id == _session && _activeReviewRunId is null && _activeResearchSessionId is null && _activeLeanSession is null && _activeSourcesSession is null && _activeProcessesSession is null && _activeSubagentOverviewSession is null && _activeToolTab is null && _activeWorkingPlanSession is null && _activePlanModeTab is null;
+            var active = ActiveSubagent is null && tab.Id == _session && !ManagementCockpitVisible && _activeReviewRunId is null && _activeResearchSessionId is null && _activeLeanSession is null && _activeSourcesSession is null && _activeProcessesSession is null && _activeSubagentOverviewSession is null && _activeToolTab is null && _activeWorkingPlanSession is null && _activePlanModeTab is null;
             SetTabText(tab.Label, DisplaySessionTitle(tab.Title));
             ApplyTabAppearance(tab.Container, tab.Select, active);
             SetTabEnabled(tab.Select, !_sessionTabNavigationBusy);
@@ -160,6 +164,7 @@ public sealed partial class NativeAssistantPage
 
     private async Task ActivateSessionTabAsync(Guid sessionId)
     {
+        if (IsManagementMode) _mgmtView = ManagementChatView;
         if (_sessionTabNavigationBusy || _disposed) return;
         ShowChatView();
         ShowParentConversation();

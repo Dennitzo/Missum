@@ -37,11 +37,34 @@ if ([string]::IsNullOrWhiteSpace($NativeBinaryPath)) {
         @($candidate -split '[\\/]' | Where-Object { $_ -in @('.unsloth', 'unsloth', 'unsloth_studio') }).Count -gt 0) {
         $candidate = $null
     }
+    $releaseFile = Join-Path $llamaInstallRoot 'current-release.json'
+    $released = $null
+    if (Test-Path -LiteralPath $releaseFile -PathType Leaf) {
+        try { $released = [string](Get-Content -LiteralPath $releaseFile -Raw | ConvertFrom-Json).serverPath }
+        catch { throw "Missum llama.cpp runtime information is invalid: $releaseFile" }
+    }
     if ([string]::IsNullOrWhiteSpace($candidate)) {
-        $releaseFile = Join-Path $llamaInstallRoot 'current-release.json'
-        if (Test-Path -LiteralPath $releaseFile -PathType Leaf) {
-            try { $candidate = [string](Get-Content -LiteralPath $releaseFile -Raw | ConvertFrom-Json).serverPath }
-            catch { throw "Missum llama.cpp runtime information is invalid: $releaseFile" }
+        $candidate = $released
+    } elseif (-not [string]::IsNullOrWhiteSpace($released) -and (Test-Path -LiteralPath $released -PathType Leaf)) {
+        # A stack rebuild must never downgrade the model runtime: when the configured executable is an older
+        # Missum-installed build than the verified current release, the current release wins (newer model
+        # formats such as new tokenizers only load there). Explicit -NativeBinaryPath stays an override.
+        $versionsRoot = [IO.Path]::GetFullPath((Join-Path $llamaInstallRoot 'versions')).TrimEnd([IO.Path]::DirectorySeparatorChar)
+        $buildOf = {
+            param([string] $Path)
+            $full = [IO.Path]::GetFullPath($Path)
+            if ([IO.Path]::GetFileName($full) -ne 'llama-server.exe') { return $null }
+            $folder = [IO.Path]::GetDirectoryName($full)
+            if (-not [string]::Equals([IO.Path]::GetDirectoryName($folder), $versionsRoot, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+            $tag = [IO.Path]::GetFileName($folder)
+            if ($tag -match '^b([0-9]+)$') { return [int]$Matches[1] }
+            return $null
+        }
+        $configuredBuild = & $buildOf $candidate
+        $releasedBuild = & $buildOf $released
+        if ($null -ne $configuredBuild -and $null -ne $releasedBuild -and $releasedBuild -gt $configuredBuild) {
+            Write-Host "Configured llama.cpp b$configuredBuild is older than the installed release b$releasedBuild; using b$releasedBuild." -ForegroundColor Yellow
+            $candidate = $released
         }
     }
     $NativeBinaryPath = $candidate

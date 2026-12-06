@@ -61,11 +61,13 @@ public sealed partial class NativeAssistantPage
             && (!Guid.TryParse(S(message, "sessionId"), out var owner) || owner == _session);
     }
 
-    private bool HasActiveModelOperation()
+    private bool HasActiveModelOperation(bool ownerHasPriority = false)
     {
         if (_running || _sendPending) return true;
         if (S(_snapshot, "isAiBusy") == "True"
-            && (!Guid.TryParse(S(_snapshot, "activeRunSessionId"), out var owner) || !_finishedSessions.Contains(owner))) return true;
+            && (!Guid.TryParse(S(_snapshot, "activeRunSessionId"), out var owner) || !_finishedSessions.Contains(owner))
+            // The company's own background run makes room for the owner („Fortsetzen“ yields it like a new prompt).
+            && !(ownerHasPriority && Guid.TryParse(S(_snapshot, "activeRunSessionId"), out var background) && background != _session && Companies.IsUnattended(background))) return true;
         return _snapshot.ValueKind == JsonValueKind.Object
             && _snapshot.TryGetProperty("runQueue", out var queue)
             && queue.ValueKind == JsonValueKind.Object
@@ -103,13 +105,13 @@ public sealed partial class NativeAssistantPage
         step.Visibility = IsNewestAssistantContinuation(messageId, message) && (!_running || pending)
             ? Visibility.Visible : Visibility.Collapsed;
         var enabled = !_disposed && _navigationState.CanEditComposer && !_continuationRequestPending
-            && !HasActiveModelOperation() && Guid.TryParse(messageId, out _);
+            && !HasActiveModelOperation(ownerHasPriority: true) && Guid.TryParse(messageId, out _);
         step.SetState(enabled, pending);
     }
 
     private async Task ContinueAssistantMessageAsync(string messageId)
     {
-        if (_disposed || !_navigationState.CanEditComposer || _continuationRequestPending || HasActiveModelOperation()
+        if (_disposed || !_navigationState.CanEditComposer || _continuationRequestPending || HasActiveModelOperation(ownerHasPriority: true)
             || !_messages.TryGetValue(messageId, out var message)
             || !IsNewestAssistantContinuation(messageId, message)
             || !Guid.TryParse(messageId, out var parsedMessageId)) return;

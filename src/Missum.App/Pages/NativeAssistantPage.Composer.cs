@@ -29,7 +29,7 @@ public sealed partial class NativeAssistantPage
         style.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("MissumMenuStrokeBrush", 49)));
         flyout.FlyoutPresenterStyle = style;
         var panel = new StackPanel { Width = 232, Spacing = 2 };
-        foreach (var (mode, title, description) in new[] { ("general", "ChatGPT", "Schnelle Antworten, Recherche und Gedächtnis"), ("coding", "Codex", "Erstellen, debuggen und ausliefern"), ("claudescience", "Claude Science", "Deep Research, Analysen und Nachweise"), ("claudemeetings", "Claude Meetings", "Live-Meetings mit Notizen und Whiteboard"), ("modelhub", ModelHubTitle, "Neueste Unsloth-Modelle finden und laden") })
+        foreach (var (mode, title, description) in new[] { ("general", "ChatGPT", "Schnelle Antworten, Recherche und Gedächtnis"), ("coding", "Codex", "Erstellen, debuggen und ausliefern"), ("claudescience", "Claude Science", "Deep Research, Analysen und Nachweise"), ("claudemeetings", "Claude Meetings", "Live-Meetings mit Notizen und Whiteboard"), ("modelhub", ModelHubTitle, "Neueste Unsloth-Modelle finden und laden"), ("management", ManagementTitle, "Firma aufbauen, leiten und nachvollziehbar führen") })
         {
             var row = new Grid();
             var text = new StackPanel { Spacing = 2 };

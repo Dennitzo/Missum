@@ -33,6 +33,13 @@ $docker = Resolve-MissumDockerCommand
 $runnerArguments = @('build', '--tag', $ResearchRunnerImage)
 if ($Pull) { $runnerArguments += '--pull' }
 $runnerArguments += Resolve-MissumRepositoryPath -RelativePath 'deploy\missum-ai\research-runner'
-& $docker @runnerArguments
-if ($LASTEXITCODE -ne 0) { throw "Research runner build failed with exit code $LASTEXITCODE." }
+# Docker reports build progress on stderr; with redirected output PowerShell 5.1 would treat it as fatal.
+$ErrorActionPreference = 'Continue'
+try {
+    & $docker @runnerArguments
+    $runnerExitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = 'Stop'
+}
+if ($runnerExitCode -ne 0) { throw "Research runner build failed with exit code $runnerExitCode." }
 Write-Host "Missum AI $ImageVersion gateway/workers and $ResearchRunnerImage were built successfully." -ForegroundColor Green
