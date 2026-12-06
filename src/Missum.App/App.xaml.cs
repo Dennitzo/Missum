@@ -116,6 +116,7 @@ public partial class App : Application
                 services.AddSingleton<Missum.Core.Research.IResearchSandboxService, ResearchSandboxService>();
                 services.AddSingleton<AssistantSessionActivationService>();
                 services.AddSingleton<NativeModelRuntimeService>();
+                services.AddSingleton<LlamaRuntimeUpdateService>();
                 services.AddSingleton<MissumAiStackLifecycleService>();
                 services.AddSingleton<MissumAiConnectionService>();
                 services.AddSingleton<ModelCapabilityRegistry>();

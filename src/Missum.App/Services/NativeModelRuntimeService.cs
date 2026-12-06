@@ -161,6 +161,34 @@ public sealed class NativeModelRuntimeService : IDisposable
 
     public void BeginShutdown() => Interlocked.Exchange(ref _stopping, 1);
 
+    /// <summary>
+    /// Restarts this PC's runtime so it runs the currently pinned llama-server (after an update or a rollback).
+    /// Refused while the gateway reports running or queued AI work; an unreachable gateway has no work to lose.
+    /// </summary>
+    public async Task RestartAsync(Uri gateway, CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _stopping) != 0) throw new InvalidOperationException("Missum wird gerade beendet.");
+        if (AutostartDisabled() || !_isLocalGateway(gateway))
+            throw new InvalidOperationException("Die native llama.cpp-Laufzeit wird nicht von diesem PC aus gestartet.");
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (await _gatewayIdle(gateway, cancellationToken).ConfigureAwait(false) is false)
+                throw new InvalidOperationException("Gerade läuft ein AI-Auftrag. Die Laufzeit wird erst neu gestartet, wenn nichts mehr läuft.");
+            if (await _probe(cancellationToken).ConfigureAwait(false)) await _stop(cancellationToken).ConfigureAwait(false);
+            var root = _modelRoot?.Invoke();
+            if (root is not null && _startAtModelRoot is not null) await _startAtModelRoot(root, cancellationToken).ConfigureAwait(false);
+            else await _start(cancellationToken).ConfigureAwait(false);
+            if (!await _probe(cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException($"Windows llama.cpp wurde gestartet, ist auf {_runtimeEndpoint} aber nicht erreichbar.");
+            _checkedModelRoot = root;
+            _lastFailure = null;
+            _stopped = false;
+            _nextProbe = _now().AddSeconds(5);
+        }
+        finally { _gate.Release(); }
+    }
+
     internal async Task ConfirmConfiguredModelRootAsync(string root, CancellationToken token)
     {
         if (_runningModelRoot is not null

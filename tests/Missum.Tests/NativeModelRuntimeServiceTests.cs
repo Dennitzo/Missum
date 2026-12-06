@@ -53,6 +53,29 @@ public sealed class NativeModelRuntimeServiceTests
     }
 
     [Fact]
+    public async Task RestartStopsTheRunningRuntimeAndStartsItAgainOnlyWhenIdle()
+    {
+        var running = true;
+        var log = new List<string>();
+        var idle = false;
+        using var service = new NativeModelRuntimeService(_ => true, _ => Task.FromResult(running),
+            _ => { log.Add("start"); running = true; return Task.CompletedTask; },
+            stop: _ => { log.Add("stop"); running = false; return Task.CompletedTask; },
+            gatewayIdle: (_, _) => Task.FromResult<bool?>(idle));
+        var gateway = new Uri("http://localhost:8080");
+
+        // A running AI job is never cut off by an update.
+        var busy = await Assert.ThrowsAsync<InvalidOperationException>(() => service.RestartAsync(gateway, CancellationToken.None));
+        Assert.Contains("AI-Auftrag", busy.Message, StringComparison.Ordinal);
+        Assert.Empty(log);
+
+        idle = true;
+        await service.RestartAsync(gateway, CancellationToken.None);
+        Assert.Equal(["stop", "start"], log);
+        Assert.True(running);
+    }
+
+    [Fact]
     public async Task ShutdownStopsOnceAndPreventsRestart()
     {
         var stops = 0;

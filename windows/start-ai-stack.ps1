@@ -57,7 +57,8 @@ if ([string]::IsNullOrWhiteSpace($NativeBinaryPath)) {
             $folder = [IO.Path]::GetDirectoryName($full)
             if (-not [string]::Equals([IO.Path]::GetDirectoryName($folder), $versionsRoot, [StringComparison]::OrdinalIgnoreCase)) { return $null }
             $tag = [IO.Path]::GetFileName($folder)
-            if ($tag -match '^b([0-9]+)$') { return [int]$Matches[1] }
+            # Version folders: b<build> (earlier official builds) or b<build>-mix-<commit>-<variant> (Unsloth builds).
+            if ($tag -match '^b([0-9]+)(-|$)') { return [int]$Matches[1] }
             return $null
         }
         $configuredBuild = & $buildOf $candidate

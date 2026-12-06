@@ -77,11 +77,12 @@ public sealed class MemoryStageOneTests
 
         var overview = await UserMemoryPresentation.LoadAsync(store, environment.Get<IChatRepository>(), CancellationToken.None);
 
-        Assert.Equal("KASPA-APPSTORE (ohne Chat)", Assert.Single(overview.Suggestions).ProjectLabel);
+        // No "(ohne Chat)": the project keeps its own name (spelled like its folder when it exists).
+        Assert.Equal("KASPA-APPSTORE", Assert.Single(overview.Suggestions).ProjectLabel, ignoreCase: true);
         var project = Assert.Single(overview.Projects);
         Assert.Equal(orphanProject, project.Scope.ProjectKey);
-        Assert.Equal("Tests mit xUnit schreiben.", Assert.Single(project.Entries).Content);
-        Assert.Equal("Alpha (ohne Chat)", UserMemoryPresentation.OrphanLabel("workspace:C:/Projekte/Alpha"));
+        Assert.Equal("Tests mit xUnit schreiben.", Assert.Single(project.Rules).Content);
+        Assert.Equal("Alpha", UserMemoryPresentation.ProjectNameFromKey("workspace:C:/Projekte-gibt-es-nicht/Alpha"));
     }
 
     [Fact]

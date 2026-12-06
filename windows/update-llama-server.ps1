@@ -4,14 +4,16 @@ param(
     [string] $DataRoot,
     [string] $InstallRoot,
     [string] $ProbeModelRoot,
-    [ValidatePattern('^b[0-9]+$')][string] $ReleaseTag,
+    # Release of unslothai/llama.cpp (e.g. b13019-mix-d3b4684); empty = the latest release.
+    [ValidatePattern('^b[0-9]+(-[A-Za-z0-9]+)*$')][string] $ReleaseTag,
+    # Build variant (asset suffix such as cuda13-older); 'auto' picks it for the installed NVIDIA GPUs and driver.
+    [ValidatePattern('^(auto|[a-z0-9]+(-[A-Za-z0-9]+)*)$')][string] $Variant = 'auto',
     [ValidateRange(1024, 65534)][int] $ProbePort = 18081
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
-$cudaVersion = '12.4'
 
 if (-not $DataRoot) { $DataRoot = $env:ASSISTANT_STACK_DATA_ROOT }
 $paths = if ($DataRoot) { Get-MissumAiStackDefaults -DataRoot $DataRoot } else { Get-MissumAiStackDefaults }
@@ -30,54 +32,31 @@ if (-not (Test-Path -LiteralPath $ProbeModelRoot -PathType Container)) {
     throw "Model folder unavailable for the compatibility check: $ProbeModelRoot"
 }
 
-function Get-LatestCudaBuild {
-    $headers = @{
-        Accept = 'application/vnd.github+json'
-        'User-Agent' = 'Missum-llama-server-updater'
-        'X-GitHub-Api-Version' = '2022-11-28'
-    }
-    $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=30' `
-        -Headers $headers -TimeoutSec 45
-    foreach ($release in ($releases | Sort-Object published_at -Descending)) {
-        $tag = [string]$release.tag_name
-        if ($release.draft -or $tag -notmatch '^b[0-9]+$') { continue }
-        $assetNames = @($release.assets | Where-Object { $_.digest -match '^sha256:[0-9a-fA-F]{64}$' } |
-            Select-Object -ExpandProperty name)
-        if ($assetNames -contains "llama-$tag-bin-win-cuda-$CudaVersion-x64.zip" -and
-            $assetNames -contains "cudart-llama-bin-win-cuda-$CudaVersion-x64.zip") { return $tag }
-    }
-    throw "No recent official Windows x64 build with verified CUDA $CudaVersion assets was found."
-}
-
-function Write-AtomicText {
-    param([string] $Path, [string] $Text)
-    $temporary = $Path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
-    try {
-        [IO.File]::WriteAllText($temporary, $Text, [Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary, $Path, [NullString]::Value) }
-        else { [IO.File]::Move($temporary, $Path) }
-    } finally {
-        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
-    }
-}
-
 $null = New-Item -ItemType Directory -Path $paths.DataRoot -Force
 $lockPath = Join-Path $paths.DataRoot 'native-llama-update.lock'
 $updateLock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
 try {
-    if (-not $ReleaseTag) { $ReleaseTag = Get-LatestCudaBuild }
-    Write-Host "Checking official llama.cpp $ReleaseTag (Windows x64, CUDA $CudaVersion)."
+    Write-Host "Checking Unsloth llama.cpp $(if ($ReleaseTag) { $ReleaseTag } else { '(latest release)' }), build $Variant."
     $probeRoot = Join-Path $InstallRoot ('verification-' + [Guid]::NewGuid().ToString('N'))
     $resolvedPath = Join-Path $probeRoot 'candidate.path'
     $runtimeManager = Join-Path $PSScriptRoot 'manage-coding-llama.ps1'
-    & (Join-Path $PSScriptRoot 'manage-llama-server.ps1') -Action Update -ReleaseTag $ReleaseTag `
-        -InstallRoot $InstallRoot -CudaVersion $CudaVersion -ResolvedPathFile $resolvedPath -SkipFirewall
+    $updateArguments = @{ Action = 'Update'; InstallRoot = $InstallRoot; Variant = $Variant; ResolvedPathFile = $resolvedPath; SkipFirewall = $true }
+    if ($ReleaseTag) { $updateArguments['ReleaseTag'] = $ReleaseTag }
+    & (Join-Path $PSScriptRoot 'manage-llama-server.ps1') @updateArguments
     $binary = [IO.Path]::GetFullPath((Get-Content -LiteralPath $resolvedPath -Raw).Trim())
-    $versionRoot = [IO.Path]::GetFullPath((Join-Path $InstallRoot "versions\$ReleaseTag")).TrimEnd('\') + '\'
-    if (-not $binary.StartsWith($versionRoot, [StringComparison]::OrdinalIgnoreCase) -or
-        [IO.Path]::GetFileName($binary) -ne 'llama-server.exe') {
-        throw "The installer did not resolve the requested build $ReleaseTag."
+    $installed = Get-Content -LiteralPath (Join-Path $InstallRoot 'current-release.json') -Raw | ConvertFrom-Json
+    # manage-llama-server falls back to the last verified installation when the update fails; that is no Unsloth build.
+    if ($null -eq $installed.PSObject.Properties['variant']) {
+        throw "The Unsloth update did not complete; the installed runtime is still $($installed.repository) $($installed.releaseTag). See the warning above."
     }
+    $installName = "$($installed.releaseTag)-$($installed.variant)"
+    $versionRoot = [IO.Path]::GetFullPath((Join-Path $InstallRoot "versions\$installName")).TrimEnd('\') + '\'
+    if (-not $binary.StartsWith($versionRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        [IO.Path]::GetFileName($binary) -ne 'llama-server.exe' -or
+        ($ReleaseTag -and [string]$installed.releaseTag -ne $ReleaseTag)) {
+        throw "The installer did not resolve the requested build $(if ($ReleaseTag) { $ReleaseTag } else { $installName })."
+    }
+    Write-Host "Installed build: $installName (upstream $($installed.upstreamTag), $($installed.runtimeLine) $($installed.toolkitVersion))."
 
     $savedErrorAction = $ErrorActionPreference
     try {
@@ -85,12 +64,12 @@ try {
         $version = ((& $binary --version 2>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine).Trim()
         if ($LASTEXITCODE -ne 0) { throw "llama-server --version failed: $version" }
         $devices = ((& $binary --list-devices 2>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine).Trim()
-        if ($LASTEXITCODE -ne 0 -or $devices -notmatch '(?m)^\s*CUDA[0-9]+:') {
+        if ($LASTEXITCODE -ne 0 -or ([string]$installed.variant -like 'cuda*' -and $devices -notmatch '(?m)^\s*CUDA[0-9]+:')) {
             throw "The downloaded build did not detect any CUDA devices. $devices"
         }
     } finally { $ErrorActionPreference = $savedErrorAction }
     Write-Host $version
-    Write-Host (($devices -split '\r?\n' | Where-Object { $_ -match '^\s*CUDA[0-9]+:' }) -join [Environment]::NewLine)
+    Write-Host (($devices -split '\r?\n' | Where-Object { $_ -match '^\s*(CUDA|Vulkan)[0-9]+:' }) -join [Environment]::NewLine)
 
     $ports = @($ProbePort, ($ProbePort + 1))
     if (Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue) {
@@ -109,33 +88,11 @@ try {
         }
     }
 
-    # The desktop reads the path file. The stack launcher prefers its environment
-    # file, so update both while preserving every unrelated environment setting.
-    $pointerPath = Join-Path $paths.DataRoot 'native-llama-server.path'
-    $hadPointer = [IO.File]::Exists($pointerPath)
-    $oldPointer = if ($hadPointer) { [IO.File]::ReadAllText($pointerPath) } else { '' }
-    $oldEnv = if ([IO.File]::Exists($paths.EnvironmentFile)) { [IO.File]::ReadAllText($paths.EnvironmentFile) } else { '' }
-    $newEntry = 'MISSUM_AI_NATIVE_BINARY_PATH=' + $binary.Replace('\', '/')
-    $envEntry = '(?im)^[ \t]*MISSUM_AI_NATIVE_BINARY_PATH=[^\r\n]*'
-    $newEnv = if ($oldEnv -match $envEntry) {
-        [regex]::Replace($oldEnv, $envEntry, [System.Text.RegularExpressions.MatchEvaluator]{ param($match) $newEntry })
-    } else {
-        $separator = if ($oldEnv.Length -gt 0 -and -not $oldEnv.EndsWith("`n")) { [Environment]::NewLine } else { '' }
-        $oldEnv + $separator + $newEntry + [Environment]::NewLine
-    }
-    $pointerChanged = -not [string]::Equals($oldPointer.Trim(), $binary, [StringComparison]::OrdinalIgnoreCase)
-    if ($pointerChanged) { Write-AtomicText -Path $pointerPath -Text ($binary + [Environment]::NewLine) }
-    try {
-        if ($newEnv -cne $oldEnv) { Write-AtomicText -Path $paths.EnvironmentFile -Text $newEnv }
-    } catch {
-        if ($pointerChanged) {
-            if ($hadPointer) { Write-AtomicText -Path $pointerPath -Text $oldPointer }
-            else { [IO.File]::Delete($pointerPath) }
-        }
-        throw
-    }
+    # The desktop reads the path file; the stack launcher prefers its environment file. Both are updated
+    # together, every unrelated environment setting is kept.
+    $previous = & (Join-Path $PSScriptRoot 'manage-llama-server.ps1') -Action Pin -ServerPath $binary -PinDataRoot $paths.DataRoot
     Write-Host "Missum will use $binary the next time its native runtime starts." -ForegroundColor Green
-    if ($pointerChanged -and $oldPointer.Trim()) { Write-Host "Previous executable: $($oldPointer.Trim())" }
+    if ($previous -and -not [string]::Equals($previous, $binary, [StringComparison]::OrdinalIgnoreCase)) { Write-Host "Previous executable: $previous" }
     Write-Host "Verification logs: $probeRoot"
 } finally {
     $updateLock.Dispose()

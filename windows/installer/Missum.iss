@@ -7,7 +7,8 @@
 ;
 ; Per-user installation without administrator rights. The installer sets up everything Missum needs
 ; except the local chat model (Modell Hub): it checks the requirements, offers Docker Desktop, copies the
-; app and the AI stack sources and then runs install-ai-stack.ps1, which downloads the worker models,
+; app and the AI stack sources, downloads the Unsloth llama.cpp build that fits this PC's NVIDIA GPU and
+; CUDA driver from GitHub (the installer itself carries none) and then runs install-ai-stack.ps1, which downloads the worker models,
 ; builds the Docker images on this PC and starts the services. Its progress, newest log lines and an
 ; abort button are shown on the "Lokaler KI-Stack" page. Running the installer again repairs or updates
 ; the stack; every step is idempotent.
@@ -17,6 +18,8 @@
 #endif
 
 #define StackTarget "{localappdata}\Missum\AiStack\" + ImageVersion
+; Missum's managed llama.cpp folder (default of ASSISTANT_LLAMA_INSTALL_ROOT); the downloaded build is installed there.
+#define LlamaTarget "{localappdata}\Missum\NativeRuntime\llama.cpp"
 ; Tests of the installer UI may pass /DSetupScript=<stand-in script>; releases use the real one.
 #ifndef SetupScript
   #define SetupScript SourcePath + "\install-ai-stack.ps1"
@@ -79,6 +82,7 @@ de.StackNotStarted=Die Einrichtung des KI-Stacks konnte nicht gestartet werden.
 de.DockerRestart=Docker Desktop wurde gerade installiert und braucht vermutlich einen Neustart von Windows.%n%nNach dem Neustart öffnet sich der Missum-Installer erneut und setzt die Einrichtung fort. Jetzt so vormerken?
 de.StackIncomplete=Missum ist installiert, der lokale KI-Stack ist aber noch nicht eingerichtet. Führe diesen Installer erneut aus, sobald Docker Desktop bereit ist; er setzt die Einrichtung fort.
 de.LaunchApp=Missum starten
+de.SetupLlama=Unsloth llama.cpp für diese Grafikkarte wird geladen und eingerichtet …
 de.RemoveStack=Sollen auch die Docker-Dienste und -Images von Missum entfernt werden? (Docker Desktop muss dafür laufen.)
 de.RemoveData=Sollen auch die Missum-KI-Daten (Modelle unter %1) entfernt werden?
 en.TypeFull=Full: chat, web search, media, speech and image generation
@@ -105,6 +109,7 @@ en.StackNotStarted=The AI stack setup could not be started.
 en.DockerRestart=Docker Desktop was just installed and probably needs a Windows restart.%n%nAfter the restart the Missum installer opens again and continues the setup. Schedule that now?
 en.StackIncomplete=Missum is installed, but the local AI stack is not set up yet. Run this installer again once Docker Desktop is ready; it continues the setup.
 en.LaunchApp=Start Missum
+en.SetupLlama=Downloading and setting up Unsloth llama.cpp for this graphics card …
 en.RemoveStack=Also remove the Missum Docker services and images? (Docker Desktop must be running.)
 en.RemoveData=Also remove the Missum AI data (models in %1)?
 
@@ -134,6 +139,10 @@ Name: "{autoprograms}\Missum Labs"; Filename: "{app}\Missum Labs.exe"
 Name: "{autodesktop}\Missum Labs"; Filename: "{app}\Missum Labs.exe"; Tasks: desktopicon
 
 [Run]
+; The Unsloth llama.cpp build for this PC: chosen from the release manifest for the NVIDIA GPU and CUDA driver,
+; downloaded from GitHub (SHA-256 checked), checked against the GPUs and pinned (a newer pinned build stays).
+; If this fails (offline, no CUDA device), Missum loads a matching build when its runtime first starts.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Assets\NativeRuntime\windows\manage-llama-server.ps1"" -Action Setup -InstallRoot ""{#LlamaTarget}"" -SkipFirewall"; StatusMsg: "{cm:SetupLlama}"; Flags: runhidden waituntilterminated
 Filename: "{app}\Missum Labs.exe"; Description: "{cm:LaunchApp}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]

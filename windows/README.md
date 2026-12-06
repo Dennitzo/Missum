@@ -61,16 +61,21 @@ writes `summary.json`. Use `-EvidenceDirectory` to choose a directory under
 
 ## Native models and Docker gateway
 
-General, Coding, Vision, and Embedding run on Windows using an official
-`llama-server.exe` from `ggml-org/llama.cpp` that Missum manages. The runtime
+General, Coding, Vision, and Embedding run on Windows using Unsloth's
+`llama-server.exe` from `unslothai/llama.cpp` (upstream llama.cpp plus Unsloth's
+model support, published as prebuilt releases) that Missum manages. The runtime
 reads GGUF files directly from the local Hugging Face cache. Docker runs the
 Missum gateway and the speech, image, and research workers. The gateway connects
 to the native model runtime at `http://host.docker.internal:8081`. The Missum
 client connects to the gateway on port 8080.
 
-When starting a native runtime that is not already running, the portable
-`Missum Labs.exe` checks the current GitHub release, downloads the official
-Windows CUDA archives, and verifies the SHA-256 digests published by GitHub.
+The installer carries no llama.cpp build. During installation it downloads the
+newest Unsloth build that fits the PC (`manage-llama-server.ps1 -Action Setup`),
+checks the GPUs and pins it, so Missum starts without a further download. Without a
+pinned build, the portable `Missum Labs.exe` checks the latest Unsloth release
+when it starts a native runtime that is not already running. It reads the release's `llama-prebuilt-manifest.json`, picks the Windows
+build for this PC's GPUs and driver (for example `cuda13-older` for sm_75 to
+sm_89 with a CUDA 13 driver), and verifies the SHA-256 digests published by GitHub.
 Completed installations remain in separate version directories. If GitHub is
 temporarily unavailable, Missum uses the last fully verified version. A running
 model instance stays active during an update, and the new version takes effect
@@ -91,7 +96,7 @@ provides the model catalog's Python interpreter and manages llama.cpp.
 | Setting | Default |
 |---|---|
 | Native model directory | `%USERPROFILE%\.cache\huggingface\hub` |
-| Native server executable | `<assistant-data-directory>\NativeRuntime\llama.cpp\versions\<GitHub-tag>\llama-server.exe` |
+| Native server executable | `<assistant-data-directory>\NativeRuntime\llama.cpp\versions\<tag>-<variant>\llama-server.exe` (e.g. `b13019-mix-d3b4684-cuda13-older`) |
 | Python for the model catalog | `%LOCALAPPDATA%\Missum\NativeRuntime\Python\versions\3.14.10\python.exe` |
 | Native process data and logs | `%USERPROFILE%\.missum\native-runtime` |
 | Stack data (`DataRoot`) | `%PROGRAMDATA%\Missum-AI-Stack` |
@@ -102,22 +107,27 @@ Use `ASSISTANT_LLAMA_INSTALL_ROOT` to choose a different managed installation
 directory. `ASSISTANT_NATIVE_BINARY_PATH` is an explicit administrator override
 that bypasses the automatic GitHub update.
 
-To update the server used by Missum manually, run the following command.
+To update the server used by Missum, open Settings: the card **Unsloth llama.cpp**
+(below Memory) shows whether the pinned build is the newest Unsloth release. **Update now**
+installs the newest build, checks the GPUs, pins it, restarts the runtime and checks it; if
+the new build fails, the previous one is pinned and started again. It waits while an AI job
+is running. To update from a terminal instead, run the following command.
 
 ```powershell
 .\windows\update-llama-server.ps1
 ```
 
-The script installs the latest official Windows x64 build with verified
-CUDA 12.4 archives. It checks CUDA devices and briefly starts the Missum model
-router on a separate local port. After a successful check, the desktop app and
+The script installs the latest Unsloth Windows x64 build for this PC (`-Variant`
+selects another build such as `cuda13-portable`, `cuda12-older` or `vulkan`;
+`-ReleaseTag` an older release). It checks CUDA devices and briefly starts the
+Missum model router on a separate local port. After a successful check, the desktop app and
 the stack startup script use the new version the next time the runtime starts.
 The running runtime and previous installations remain available.
 Use `-ProbeModelRoot` to choose the model directory for the check and
 `-ProbePort` to select a different free port pair.
 
-Missum uses only official llama.cpp releases; patched or self-built llama.cpp
-binaries are not supported.
+Missum uses Unsloth's prebuilt llama.cpp releases (`unslothai/llama.cpp`);
+self-built llama.cpp binaries are not supported.
 
 The production stack uses `%USERPROFILE%\.cache\huggingface` or its `hub`
 subdirectory. It rejects legacy `-NativeModelRoot` overrides and ignores old

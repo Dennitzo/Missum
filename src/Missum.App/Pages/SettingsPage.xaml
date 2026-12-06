@@ -112,7 +112,7 @@
             </Grid.ColumnDefinitions>
             <TextBox AutomationProperties.Name="{StaticResource UiLocalAIModelFolder}"
                      Text="{x:Bind ViewModel.NativeModelRoot, Mode=OneWay}" IsReadOnly="True" />
-            <Button Grid.Column="1" Click="OnSelectModelRoot" Content="{StaticResource UiChooseFolder}" />
+            <Button Grid.Column="1" Click="OnSelectModelRoot" Content="{StaticResource UiChooseFolder}" Style="{StaticResource MissumPrimaryButtonStyle}" />
           </Grid>
         </StackPanel>
       </Border>
@@ -129,7 +129,21 @@
             Toggled="OnMemoryToggled"
             AutomationProperties.Name="{StaticResource UiUseMemory}" />
           <TextBlock Margin="0,-6,0,0" Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiMemorySwitchExplanation}" TextWrapping="Wrap" />
-          <Button Click="OnOpenMemory" Content="{StaticResource UiViewMemory}" HorizontalAlignment="Left" AutomationProperties.Name="{StaticResource UiViewMemory}" />
+          <Button Click="OnOpenMemory" Content="{StaticResource UiViewMemory}" HorizontalAlignment="Left" AutomationProperties.Name="{StaticResource UiViewMemory}" Style="{StaticResource MissumPrimaryButtonStyle}" />
+        </StackPanel>
+      </Border>
+
+      <Border x:Name="LlamaRuntimeCard" Style="{StaticResource MissumCardStyle}">
+        <StackPanel Spacing="12">
+          <StackPanel>
+            <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="Unsloth llama.cpp" />
+            <TextBlock x:Name="LlamaRuntimeDetail" Margin="0,3,0,0" Foreground="{ThemeResource MissumMutedTextBrush}" TextWrapping="Wrap" />
+          </StackPanel>
+          <!-- The button is the status: „Jetzt aktualisieren“ with an update, „llama.cpp ist aktuell“ (disabled) without. -->
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <Button x:Name="LlamaRuntimeUpdateButton" Click="OnUpdateLlamaRuntime" Style="{StaticResource MissumPrimaryButtonStyle}" />
+            <ProgressRing x:Name="LlamaRuntimeRing" Width="18" Height="18" VerticalAlignment="Center" Foreground="{ThemeResource MissumIconNavigationBrush}" IsActive="False" Visibility="Collapsed" />
+          </StackPanel>
         </StackPanel>
       </Border>
 
@@ -184,7 +198,7 @@
           <TextBlock Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiSaveChatsProjectsFilesAnd}" TextWrapping="Wrap" />
           <StackPanel Orientation="Horizontal" Spacing="8">
             <Button Click="OnCreateBackup" Content="{StaticResource UiCreateBackup}" Style="{StaticResource MissumPrimaryButtonStyle}" />
-            <Button Click="OnRestoreBackup" Content="{StaticResource UiRestoreBackup}" />
+            <Button Click="OnRestoreBackup" Content="{StaticResource UiRestoreBackup}" Style="{StaticResource MissumPrimaryButtonStyle}" />
           </StackPanel>
         </StackPanel>
       </Border>

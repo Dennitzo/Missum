@@ -80,6 +80,7 @@ public sealed partial class SettingsPage : Page
                 _sharedSettings.Changed += OnSharedSettingsChanged;
                 _sharedSettingsSubscribed = true;
             }
+            _ = RefreshLlamaRuntimeAsync();
             await ViewModel.RefreshModelsAsync();
         });
     }

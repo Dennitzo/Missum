@@ -1,7 +1,9 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Start', 'Stop', 'Status', 'Update', 'ConfigureFirewall')]
+    # Update: install the latest (or -ReleaseTag) Unsloth build. Setup (installer): install the build for this PC,
+    # check the GPUs and pin it. Pin: make -ServerPath the executable Missum and the stack launcher use.
+    [ValidateSet('Start', 'Stop', 'Status', 'Update', 'Setup', 'Pin', 'ConfigureFirewall')]
     [string] $Action = 'Start',
 
     # Required for -Action Start (one GGUF file); the Missum app uses the router via manage-coding-llama.ps1.
@@ -15,14 +17,27 @@ param(
     [ValidateRange(512, 1048576)]
     [int] $ContextSize = 65536,
 
-    [string] $CudaVersion = '12.4',
+    # Build variant of the Unsloth release: 'auto' picks the CUDA bundle for the installed NVIDIA GPUs and driver
+    # (from the release's llama-prebuilt-manifest.json); otherwise the asset suffix, e.g. cuda13-older, cuda12-portable, vulkan, cpu.
+    [ValidatePattern('^(auto|[a-z0-9]+(-[A-Za-z0-9]+)*)$')]
+    [string] $Variant = 'auto',
 
-    [ValidatePattern('^b[0-9]+$')]
+    # Release of unslothai/llama.cpp, e.g. b13019-mix-d3b4684; empty = the latest release.
+    [ValidatePattern('^b[0-9]+(-[A-Za-z0-9]+)*$')]
     [string] $ReleaseTag,
+
+    [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')]
+    [string] $Repository = 'unslothai/llama.cpp',
 
     [string] $TensorSplit = '1,1',
 
     [string] $ResolvedPathFile,
+
+    # For -Action Pin: the llama-server.exe to use.
+    [string] $ServerPath,
+
+    # Data root of the AI stack that holds native-llama-server.path and stack.env (default: ASSISTANT_STACK_DATA_ROOT or %ProgramData%\Missum-AI-Stack).
+    [string] $PinDataRoot,
 
     [string] $GitHubApiBase = 'https://api.github.com',
 
@@ -35,7 +50,8 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$repository = 'ggml-org/llama.cpp'
+# Missum uses Unsloth's llama.cpp builds (-Repository, default unslothai/llama.cpp): upstream llama.cpp plus
+# Unsloth's model support, published as digest-verified prebuilds with a manifest of their CUDA lines and GPU architectures.
 $firewallRuleName = "Missum llama.cpp Server $Port (Private LAN)"
 $pidPath = Join-Path $InstallRoot 'llama-server.pid'
 $statePath = Join-Path $InstallRoot 'server-state.json'
@@ -65,11 +81,16 @@ function Test-IsAdministrator {
 function Invoke-GitHubRequest {
     param([Parameter(Mandatory = $true)] [string] $Uri)
 
-    return Invoke-RestMethod -Uri $Uri -Headers @{
+    $headers = @{
         Accept = 'application/vnd.github+json'
         'User-Agent' = 'Missum-llama-server-installer'
         'X-GitHub-Api-Version' = '2022-11-28'
-    } -TimeoutSec 60
+    }
+    # Shared CI runners hit the anonymous API rate limit; GitHub Actions provides a token for its own API.
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN) -and $Uri.StartsWith('https://api.github.com/', [StringComparison]::OrdinalIgnoreCase)) {
+        $headers['Authorization'] = 'Bearer ' + $env:GITHUB_TOKEN
+    }
+    return Invoke-RestMethod -Uri $Uri -Headers $headers -TimeoutSec 60
 }
 
 function Get-Utf8ResponseText {
@@ -192,6 +213,76 @@ function Receive-ReleaseAsset {
     Move-Item -LiteralPath $partial -Destination $Destination
 }
 
+function Get-NvidiaEnvironment {
+    # Compute capabilities of all NVIDIA GPUs and the highest CUDA version the driver supports.
+    $smi = Get-Command 'nvidia-smi.exe' -ErrorAction SilentlyContinue
+    if ($null -eq $smi) { return $null }
+    $savedErrorAction = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $capabilities = @(& $smi.Source '--query-gpu=compute_cap' '--format=csv,noheader' 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -match '^[0-9]+\.[0-9]+$' })
+        $header = ((& $smi.Source 2>$null) | Out-String)
+    } finally { $ErrorActionPreference = $savedErrorAction }
+    if ($capabilities.Count -eq 0) { return $null }
+    $driverCuda = if ($header -match 'CUDA Version:\s*(?<major>[0-9]+)\.(?<minor>[0-9]+)') { [int]$Matches.major } else { 0 }
+    return [pscustomobject]@{
+        Sms = @($capabilities | ForEach-Object { $_.Replace('.', '') } | Select-Object -Unique)
+        DriverCudaMajor = $driverCuda
+    }
+}
+
+function Get-Field {
+    # Manifest entries differ by kind (ROCm builds have no CUDA line); strict mode must not trip over that.
+    param($Object, [string] $Name)
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property) { return $null }
+    return $property.Value
+}
+
+function Select-ReleaseArtifact {
+    param(
+        [Parameter(Mandatory = $true)] $Manifest,
+        [Parameter(Mandatory = $true)] [string] $Tag
+    )
+    $artifacts = @($Manifest.artifacts | Where-Object { ([string](Get-Field $_ 'asset_name')) -like "app-$Tag-windows-x64-*.zip" } | ForEach-Object {
+            [pscustomobject]@{
+                asset_name = [string](Get-Field $_ 'asset_name')
+                install_kind = [string](Get-Field $_ 'install_kind')
+                runtime_line = [string](Get-Field $_ 'runtime_line')
+                coverage_class = [string](Get-Field $_ 'coverage_class')
+                supported_sms = @(Get-Field $_ 'supported_sms' | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
+                rank = [int](Get-Field $_ 'rank')
+                toolkit_version = [string](Get-Field $_ 'toolkit_version')
+            }
+        })
+    if ($Variant -ne 'auto') {
+        $chosen = @($artifacts | Where-Object { [string]$_.asset_name -eq "app-$Tag-windows-x64-$Variant.zip" } | Select-Object -First 1)
+        if ($chosen.Count -ne 1) { throw "The release '$Tag' has no Windows x64 build '$Variant'." }
+        return [pscustomobject]@{ Artifact = $chosen[0]; Variant = $Variant }
+    }
+    $nvidia = Get-NvidiaEnvironment
+    if ($null -eq $nvidia) {
+        throw 'No NVIDIA GPU was found. Choose a build explicitly with -Variant (e.g. vulkan or cpu).'
+    }
+    $candidates = @($artifacts | Where-Object {
+            $artifact = $_
+            $runtime = [string]$artifact.runtime_line
+            $artifact.install_kind -eq 'windows-cuda' -and $runtime -match '^cuda(?<major>[0-9]+)$' -and
+                [int]$Matches.major -le $nvidia.DriverCudaMajor -and
+                @($nvidia.Sms | Where-Object { @($artifact.supported_sms) -notcontains $_ }).Count -eq 0
+        })
+    if ($candidates.Count -eq 0) {
+        throw "No CUDA build of '$Tag' supports these GPUs (sm $($nvidia.Sms -join ', '), driver CUDA $($nvidia.DriverCudaMajor)). Choose one with -Variant."
+    }
+    # Newest CUDA line the driver runs, then the bundle built for exactly these architectures (smaller than portable), then Unsloth's rank.
+    $chosen = $candidates | Sort-Object `
+        @{ Expression = { [int]([string]$_.runtime_line).Substring(4) }; Descending = $true }, `
+        @{ Expression = { [string]$_.coverage_class -eq 'portable' }; Descending = $false }, `
+        @{ Expression = { [int]$_.rank }; Descending = $true } | Select-Object -First 1
+    $suffix = ([string]$chosen.asset_name).Substring("app-$Tag-windows-x64-".Length)
+    return [pscustomobject]@{ Artifact = $chosen; Variant = $suffix.Substring(0, $suffix.Length - '.zip'.Length) }
+}
+
 function Install-LatestLlamaServer {
     New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
     $release = Get-LatestBinaryRelease
@@ -200,15 +291,24 @@ function Install-LatestLlamaServer {
         throw "The release contains an invalid tag: '$tag'."
     }
 
-    $binaryName = "llama-$tag-bin-win-cuda-$CudaVersion-x64.zip"
-    $cudaName = "cudart-llama-bin-win-cuda-$CudaVersion-x64.zip"
-    $binaryAsset = Get-RequiredAsset -Release $release -Name $binaryName
-    $cudaAsset = Get-RequiredAsset -Release $release -Name $cudaName
     $downloadDirectory = Join-Path $InstallRoot 'downloads'
-    $versionDirectory = Join-Path (Join-Path $InstallRoot 'versions') $tag
-    $binaryZip = Join-Path $downloadDirectory $binaryName
-    $cudaZip = Join-Path $downloadDirectory $cudaName
     New-Item -ItemType Directory -Path $downloadDirectory -Force | Out-Null
+    # The release manifest names every build with its CUDA line and GPU architectures; it is digest-verified like every asset.
+    $manifestAsset = Get-RequiredAsset -Release $release -Name 'llama-prebuilt-manifest.json'
+    $manifestFile = Join-Path $downloadDirectory "$tag-llama-prebuilt-manifest.json"
+    Receive-ReleaseAsset -Asset $manifestAsset -Destination $manifestFile
+    $manifest = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ([string]$manifest.resolved_source_ref -ne $tag) {
+        throw "The release manifest describes '$($manifest.resolved_source_ref)', not '$tag'."
+    }
+    $selection = Select-ReleaseArtifact -Manifest $manifest -Tag $tag
+    $variantName = [string] $selection.Variant
+    $binaryName = [string] $selection.Artifact.asset_name
+    $binaryAsset = Get-RequiredAsset -Release $release -Name $binaryName
+    $installName = "$tag-$variantName"
+    $versionDirectory = Join-Path (Join-Path $InstallRoot 'versions') $installName
+    $binaryZip = Join-Path $downloadDirectory $binaryName
+    Write-Host "Unsloth llama.cpp $tag (upstream $($manifest.upstream_tag)), build $variantName." -ForegroundColor Cyan
 
     $installedServer = Get-ChildItem -LiteralPath $versionDirectory -Filter 'llama-server.exe' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $installedServer) {
@@ -217,29 +317,21 @@ function Install-LatestLlamaServer {
         }
 
         Receive-ReleaseAsset -Asset $binaryAsset -Destination $binaryZip
-        Receive-ReleaseAsset -Asset $cudaAsset -Destination $cudaZip
-
-        $staging = Join-Path (Join-Path $InstallRoot 'staging') ("$tag-" + [Guid]::NewGuid().ToString('N'))
-        $binaryStaging = Join-Path $staging 'binary'
-        $cudaStaging = Join-Path $staging 'cuda'
-        New-Item -ItemType Directory -Path $binaryStaging -Force | Out-Null
-        New-Item -ItemType Directory -Path $cudaStaging -Force | Out-Null
-        Expand-Archive -LiteralPath $binaryZip -DestinationPath $binaryStaging -Force
-        Expand-Archive -LiteralPath $cudaZip -DestinationPath $cudaStaging -Force
-
-        $stagedServer = Get-ChildItem -LiteralPath $binaryStaging -Filter 'llama-server.exe' -File -Recurse | Select-Object -First 1
+        $staging = Join-Path (Join-Path $InstallRoot 'staging') ("$installName-" + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $staging -Force | Out-Null
+        Expand-Archive -LiteralPath $binaryZip -DestinationPath $staging -Force
+        $stagedServer = Get-ChildItem -LiteralPath $staging -Filter 'llama-server.exe' -File -Recurse | Select-Object -First 1
         if ($null -eq $stagedServer) {
-            throw "The official binary archive did not contain llama-server.exe."
+            throw "The Unsloth build archive did not contain llama-server.exe."
         }
-        $serverDirectory = $stagedServer.Directory.FullName
-        foreach ($cudaFile in (Get-ChildItem -LiteralPath $cudaStaging -File -Recurse)) {
-            Copy-Item -LiteralPath $cudaFile.FullName -Destination (Join-Path $serverDirectory $cudaFile.Name) -Force
+        if ($variantName -like 'cuda*' -and
+            @(Get-ChildItem -LiteralPath $stagedServer.Directory.FullName -Filter 'ggml-cuda*.dll' -File).Count -eq 0) {
+            throw "The CUDA build archive '$binaryName' has no ggml-cuda library next to llama-server.exe."
         }
 
         New-Item -ItemType Directory -Path (Split-Path $versionDirectory -Parent) -Force | Out-Null
-        Move-Item -LiteralPath $binaryStaging -Destination $versionDirectory
+        Move-Item -LiteralPath $staging -Destination $versionDirectory
         $installedServer = Get-ChildItem -LiteralPath $versionDirectory -Filter 'llama-server.exe' -File -Recurse | Select-Object -First 1
-        Remove-Item -LiteralPath $staging -Recurse -Force
     }
 
     $serverSha256 = (Get-FileHash -LiteralPath $installedServer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -249,33 +341,40 @@ function Install-LatestLlamaServer {
     } else { $null }
     $previousServerHash = if ($null -ne $previousManifest -and
         $null -ne $previousManifest.PSObject.Properties['serverSha256']) { [string]$previousManifest.serverSha256 } else { '' }
-    if ($null -ne $previousManifest -and [string]$previousManifest.releaseTag -eq $tag -and
+    $previousVariant = if ($null -ne $previousManifest -and
+        $null -ne $previousManifest.PSObject.Properties['variant']) { [string]$previousManifest.variant } else { '' }
+    if ($null -ne $previousManifest -and [string]$previousManifest.releaseTag -eq $tag -and $previousVariant -eq $variantName -and
         -not [string]::IsNullOrWhiteSpace($previousServerHash)) {
-        if (-not [string]::Equals($serverSha256, [string]$previousManifest.serverSha256, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "The installed llama-server.exe differs from the verified manifest for '$tag'."
+        if (-not [string]::Equals($serverSha256, $previousServerHash, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "The installed llama-server.exe differs from the verified manifest for '$installName'."
         }
     } else {
-        if (-not (Test-Path -LiteralPath $binaryZip -PathType Leaf) -or -not (Test-Path -LiteralPath $cudaZip -PathType Leaf)) {
-            throw "The installed llama.cpp version '$tag' has no verifiable manifest or release archives."
+        if (-not (Test-Path -LiteralPath $binaryZip -PathType Leaf)) {
+            throw "The installed llama.cpp version '$installName' has no verifiable manifest or release archive."
         }
         Assert-AssetDigest -Asset $binaryAsset -Path $binaryZip
-        Assert-AssetDigest -Asset $cudaAsset -Path $cudaZip
     }
 
     $metadata = [ordered]@{
         repository = $repository
         releaseTag = $tag
+        variant = $variantName
+        upstreamTag = [string] $manifest.upstream_tag
+        sourceCommit = [string] $manifest.source_commit
         releaseUrl = [string] $release.html_url
         publishedAt = [string] $release.published_at
-        cudaVersion = $CudaVersion
+        runtimeLine = [string] $selection.Artifact.runtime_line
+        toolkitVersion = [string] $selection.Artifact.toolkit_version
+        supportedSms = @($selection.Artifact.supported_sms)
         serverPath = $installedServer.FullName
         serverSha256 = $serverSha256
+        binaryAsset = $binaryName
         binaryAssetDigest = [string] $binaryAsset.digest
-        cudaAssetDigest = [string] $cudaAsset.digest
+        manifestAssetDigest = [string] $manifestAsset.digest
         installedAt = [DateTimeOffset]::Now.ToString('O')
     }
     $metadata | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $InstallRoot 'current-release.json') -Encoding UTF8
-    Write-Host "llama.cpp $tag is ready: $($installedServer.FullName)" -ForegroundColor Green
+    Write-Host "Unsloth llama.cpp $installName is ready: $($installedServer.FullName)" -ForegroundColor Green
     return $installedServer.FullName
 }
 
@@ -300,6 +399,102 @@ function Get-InstalledLlamaServer {
         if (-not [string]::Equals($actualHash, $expectedHash, [StringComparison]::OrdinalIgnoreCase)) { return $null }
         return $resolved
     } catch { return $null }
+}
+
+function Write-AtomicText {
+    param([string] $Path, [string] $Text)
+    $temporary = $Path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        [IO.File]::WriteAllText($temporary, $Text, [Text.UTF8Encoding]::new($false))
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($temporary, $Path) }
+    } finally {
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
+}
+
+function Get-PinDataRoot {
+    if (-not [string]::IsNullOrWhiteSpace($PinDataRoot)) { return [IO.Path]::GetFullPath($PinDataRoot) }
+    if (-not [string]::IsNullOrWhiteSpace($env:ASSISTANT_STACK_DATA_ROOT)) { return [IO.Path]::GetFullPath($env:ASSISTANT_STACK_DATA_ROOT) }
+    return Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) 'Missum-AI-Stack'
+}
+
+function Get-PinnedServer {
+    $pointerPath = Join-Path (Get-PinDataRoot) 'native-llama-server.path'
+    if (-not [IO.File]::Exists($pointerPath)) { return '' }
+    return [IO.File]::ReadAllText($pointerPath).Trim()
+}
+
+function Set-NativeBinaryPin {
+    # The desktop reads native-llama-server.path; the stack launcher prefers MISSUM_AI_NATIVE_BINARY_PATH in stack.env.
+    # Both change together (the pointer is restored if stack.env cannot be written); other settings stay untouched.
+    param([Parameter(Mandatory = $true)] [string] $Binary)
+    $binary = [IO.Path]::GetFullPath($Binary)
+    if ([IO.Path]::GetFileName($binary) -ne 'llama-server.exe' -or -not [IO.File]::Exists($binary)) {
+        throw "Not a llama-server.exe: $binary"
+    }
+    $dataRoot = Get-PinDataRoot
+    New-Item -ItemType Directory -Path $dataRoot -Force | Out-Null
+    $pointerPath = Join-Path $dataRoot 'native-llama-server.path'
+    $environmentFile = Join-Path $dataRoot 'stack.env'
+    $hadPointer = [IO.File]::Exists($pointerPath)
+    $oldPointer = if ($hadPointer) { [IO.File]::ReadAllText($pointerPath) } else { '' }
+    $oldEnv = if ([IO.File]::Exists($environmentFile)) { [IO.File]::ReadAllText($environmentFile) } else { '' }
+    $newEntry = 'MISSUM_AI_NATIVE_BINARY_PATH=' + $binary.Replace('\', '/')
+    $envEntry = '(?im)^[ \t]*MISSUM_AI_NATIVE_BINARY_PATH=[^\r\n]*'
+    $newEnv = if ($oldEnv -match $envEntry) {
+        [regex]::Replace($oldEnv, $envEntry, [System.Text.RegularExpressions.MatchEvaluator]{ param($match) $newEntry })
+    } else {
+        $separator = if ($oldEnv.Length -gt 0 -and -not $oldEnv.EndsWith("`n")) { [Environment]::NewLine } else { '' }
+        $oldEnv + $separator + $newEntry + [Environment]::NewLine
+    }
+    $pointerChanged = -not [string]::Equals($oldPointer.Trim(), $binary, [StringComparison]::OrdinalIgnoreCase)
+    if ($pointerChanged) { Write-AtomicText -Path $pointerPath -Text ($binary + [Environment]::NewLine) }
+    try {
+        if ($newEnv -cne $oldEnv) { Write-AtomicText -Path $environmentFile -Text $newEnv }
+    } catch {
+        if ($pointerChanged) {
+            if ($hadPointer) { Write-AtomicText -Path $pointerPath -Text $oldPointer }
+            else { [IO.File]::Delete($pointerPath) }
+        }
+        throw
+    }
+    return $oldPointer.Trim()
+}
+
+function Get-BuildNumber {
+    param([string] $Text)
+    if ($Text -match '(?:^|[\\/])b(?<number>[0-9]+)(?:-[^\\/]*)?[\\/]') { return [int]$Matches.number }
+    if ($Text -match '^b(?<number>[0-9]+)(?:-|$)') { return [int]$Matches.number }
+    return $null
+}
+
+function Install-LlamaServerForThisPc {
+    # Used by the installer: the newest Unsloth build for this PC's GPUs and CUDA driver is downloaded (digest
+    # verified), checked against the GPUs and pinned for Missum and the stack launcher. A newer build pinned earlier
+    # stays. Without a CUDA device nothing is pinned; Missum then loads a build when its runtime first starts.
+    $server = Install-LatestLlamaServer
+    $release = Get-Content -LiteralPath (Join-Path $InstallRoot 'current-release.json') -Raw | ConvertFrom-Json
+    if ([string]$release.variant -like 'cuda*') {
+        $savedErrorAction = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $devices = ((& $server --list-devices 2>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine)
+        } finally { $ErrorActionPreference = $savedErrorAction }
+        if ($devices -notmatch '(?m)^\s*CUDA[0-9]+:') {
+            throw "The build $($release.releaseTag)-$($release.variant) found no CUDA device. Update the NVIDIA driver and run the installer again."
+        }
+    }
+    $pinned = Get-PinnedServer
+    $pinnedBuild = Get-BuildNumber -Text $pinned
+    $installedBuild = Get-BuildNumber -Text ([string]$release.releaseTag)
+    if ($pinned -and (Test-Path -LiteralPath $pinned -PathType Leaf) -and $null -ne $pinnedBuild -and $null -ne $installedBuild -and $pinnedBuild -gt $installedBuild) {
+        Write-Host "Missum keeps its newer llama.cpp build b$pinnedBuild ($pinned)." -ForegroundColor DarkGray
+        return
+    }
+    $previous = Set-NativeBinaryPin -Binary $server
+    Write-Host "Missum uses Unsloth llama.cpp $($release.releaseTag)-$($release.variant): $server" -ForegroundColor Green
+    if ($previous -and -not [string]::Equals($previous, $server, [StringComparison]::OrdinalIgnoreCase)) { Write-Host "Previous executable: $previous" }
 }
 
 function Write-ResolvedServerPath {
@@ -522,6 +717,15 @@ switch ($Action) {
         } finally {
             if ($null -ne $updateLock) { $updateLock.Dispose() }
         }
+    }
+    'Setup' {
+        $updateLock = Enter-UpdateLock
+        try { Install-LlamaServerForThisPc }
+        finally { if ($null -ne $updateLock) { $updateLock.Dispose() } }
+    }
+    'Pin' {
+        if ([string]::IsNullOrWhiteSpace($ServerPath)) { throw '-ServerPath is required for -Action Pin.' }
+        Set-NativeBinaryPin -Binary $ServerPath
     }
     'Start' {
         Start-LlamaServer

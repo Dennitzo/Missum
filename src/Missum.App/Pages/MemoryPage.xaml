@@ -58,24 +58,11 @@
             <TextBlock
               Margin="0,3,0,0"
               Foreground="{ThemeResource MissumMutedTextBrush}"
-              Text="{StaticResource UiProjectRulesApplyToThis}"
+              Text="{StaticResource UiProjectMemoryExplanation}"
               TextWrapping="Wrap" />
           </StackPanel>
+          <!-- One memory per project: the owner's rules, the AI's knowledge and the project's suggestions together. -->
           <StackPanel x:Name="ProjectsPanel" Spacing="14" />
-        </StackPanel>
-      </Border>
-
-      <Border Style="{StaticResource MissumCardStyle}">
-        <StackPanel Spacing="14">
-          <StackPanel>
-            <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="{StaticResource UiProjectKnowledge}" />
-            <TextBlock
-              Margin="0,3,0,0"
-              Foreground="{ThemeResource MissumMutedTextBrush}"
-              Text="{StaticResource UiProjectKnowledgeExplanation}"
-              TextWrapping="Wrap" />
-          </StackPanel>
-          <StackPanel x:Name="KnowledgePanel" Spacing="14" />
         </StackPanel>
       </Border>
 

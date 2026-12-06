@@ -81,6 +81,11 @@ public sealed partial class NativeAssistantPage
             await VerifyMeetingsLiveAsync(Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MEETINGS") == "live-host");
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_LLAMACARD") == "1")
+        {
+            await VerifyLlamaRuntimeCardSmokeAsync();
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MANAGEMENT") == "deleted-sessions")
         {
             await VerifyManagementDeletedSessionsSmokeAsync();

@@ -11,6 +11,8 @@
    The first setup takes 20 to 90 minutes depending on your internet connection; if it is interrupted,
    running the installer again continues where it stopped.
 5. Missum is then ready to use. Only the chat model is chosen and downloaded in Missum's **Model Hub**.
+   The installer downloads the native model runtime (Unsloth llama.cpp) that fits your NVIDIA graphics card
+   and CUDA driver; Settings → **Unsloth llama.cpp** updates it to the newest Unsloth build.
 
 ### Requirements
 - Windows 10 (2004) or Windows 11, x64
