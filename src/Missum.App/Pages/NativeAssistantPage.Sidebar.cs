@@ -131,7 +131,6 @@ public sealed partial class NativeAssistantPage
         if (ProjectsPanel.Children.Count == 0 && Items(_snapshot, "sessionGroups").Length == 0)
             ProjectsPanel.Children.Add(new TextBlock { Text = NativeText.Get("Projekt hinzufügen"), Foreground = ThemeBrush("MissumMutedTextBrush", 110), FontSize = 13, Margin = new Thickness(10, 4, 0, 8) });
 
-        RenderManagementSidebar();
         UpdateSidebarActivity(_snapshot);
     }
 
@@ -228,14 +227,13 @@ public sealed partial class NativeAssistantPage
         }
         foreach (var (id, rings) in _sidebarActivityRings)
         {
-            var busy = id == _session ? _running : (_sidebarReportedBusy.Contains(id) && !_finishedSessions.Contains(id)) || _liveRunSession == id;
+            var busy = id == _session ? _running : _sidebarReportedBusy.Contains(id) && !_finishedSessions.Contains(id);
             foreach (var ring in rings)
             {
                 ring.IsActive = busy;
                 ring.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
             }
         }
-        UpdateManagementAreaRings();
     }
 
     // Also used by the native attachments panel; keep its two-argument contract.

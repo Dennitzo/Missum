@@ -28,9 +28,7 @@ public sealed partial class AssistantCoordinator(
     NativeSessionCacheCleanupService? cacheCleanup = null,
     ScientificPublicationService? publicationService = null,
     ScientificPresentationCoordinator? presentation = null,
-    ModelCapabilityRegistry? modelCapabilities = null,
-    Company.CompanyOperationsService? companyOperations = null,
-    Company.CompanyService? companies = null)
+    ModelCapabilityRegistry? modelCapabilities = null)
 {
     private AppSettings CurrentSettings => AssistantClientExecutionScope.Resolve(settings.Current);
     private Task UpdateViewSettingsAsync(Func<AppSettings, AppSettings> update, CancellationToken cancellationToken = default) =>
@@ -62,11 +60,6 @@ public sealed partial class AssistantCoordinator(
     {
         var title = DerivePromptSessionTitle(prompt);
         if (title is null || string.Equals(session.Title, title, StringComparison.Ordinal)) return session;
-        // Company sessions keep their names („Geschäftsführung · Betrieb“, „Firma · Projekt“, older „Firma · Aufgabe“):
-        // the owner's Weisung or work order must not rename them.
-        if (companies is not null && await companies.ResolveSessionAsync(session.Id, cancellationToken: cancellationToken).ConfigureAwait(false) is { } company
-            && (!company.IsManagement || await company.Ledger.ReadMetaAsync("sitzung:planung", cancellationToken).ConfigureAwait(false) == session.Id.ToString("D")))
-            return session;
         await chats.RenameSessionAsync(session.Id, title, cancellationToken).ConfigureAwait(false);
         // Refresh only shared sidebar/tab metadata. A title change must not
         // reload a long conversation or disturb a concurrent client's draft.
@@ -232,28 +225,6 @@ public sealed partial class AssistantCoordinator(
         await cancelActive.ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Cancels every run and every queued prompt of the given sessions: the active one explicitly on the gateway
-    /// (so it can neither keep the model busy nor be reattached), the queued ones in the scheduler.
-    /// Used by the Unternehmensführung when the owner stops the company („Anhalten“).
-    /// </summary>
-    public async Task CancelSessionsAsync(IReadOnlyCollection<Guid> sessions)
-    {
-        ArgumentNullException.ThrowIfNull(sessions);
-        if (sessions.Count == 0) return;
-        var snapshot = _runScheduler?.Snapshot;
-        var cancelActive = missumAi?.ActiveSessionId is { } active && sessions.Contains(active)
-            ? missumAi.CancelCurrentAndWaitAsync(active, CancellationToken.None)
-            : Task.CompletedTask;
-        if (_runScheduler is not null && snapshot is not null)
-        {
-            if (snapshot.Active is { } running && sessions.Contains(running.SessionId)) _runScheduler.TryCancel(running.TicketId);
-            foreach (var queued in snapshot.Pending.Where(item => sessions.Contains(item.SessionId)).ToList())
-                _runScheduler.TryCancel(queued.TicketId);
-        }
-        await cancelActive.ConfigureAwait(false);
-    }
-
     public Task<object> BuildSnapshotAsync(CancellationToken cancellationToken = default) =>
         Task.Run(() => BuildSnapshotCoreAsync(cancellationToken), cancellationToken);
 
@@ -397,7 +368,6 @@ public sealed partial class AssistantCoordinator(
             ChatMode.ClaudeScience => ExtensionChatMode.ClaudeScience,
             ChatMode.ClaudeMeetings => ExtensionChatMode.ClaudeMeetings,
             ChatMode.ModelHub => ExtensionChatMode.ModelHub,
-            ChatMode.Management => ExtensionChatMode.Management,
             _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
         };
         return _extensionActions.GetActions(extensionMode)
@@ -443,7 +413,6 @@ public sealed partial class AssistantCoordinator(
                     ExtensionChatMode.ClaudeScience => "claudescience",
                     ExtensionChatMode.ClaudeMeetings => "claudemeetings",
                     ExtensionChatMode.ModelHub => "modelhub",
-                    ExtensionChatMode.Management => "management",
                     _ => throw new InvalidOperationException("Der Extension-Chatmodus ist ungültig."),
                 }),
                 actionKind = action.ActionKind switch
@@ -481,7 +450,6 @@ public sealed partial class AssistantCoordinator(
             ChatMode.ClaudeScience => ExtensionChatMode.ClaudeScience,
             ChatMode.ClaudeMeetings => ExtensionChatMode.ClaudeMeetings,
             ChatMode.ModelHub => ExtensionChatMode.ModelHub,
-            ChatMode.Management => ExtensionChatMode.Management,
             _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
         };
         var usedGroupIds = _extensionActions.GetActions(extensionMode)
@@ -728,8 +696,6 @@ public sealed partial class AssistantCoordinator(
                 break;
             case "chat.resume":
                 if (missumAi is null) throw new InvalidOperationException("Der AI-Clientdienst ist nicht verfügbar.");
-                // „Fortsetzen“ is the owner's action: the company's own run makes room, like for a new prompt.
-                if (companyOperations is not null) await companyOperations.YieldForOwnerAsync().ConfigureAwait(false);
                 if (_runScheduler?.Snapshot.IsIdle == false)
                     throw new InvalidOperationException("Es läuft bereits ein geplanter Auftrag. Der gestoppte Lauf wurde nicht nochmals gestartet.");
                 try
@@ -761,9 +727,6 @@ public sealed partial class AssistantCoordinator(
                     sessionId = steeringSessionId, runId = steeringAccepted.RunId, sequence = steeringAccepted.Sequence }, envelope.RequestId).ConfigureAwait(false);
                 break;
             case "chat.cancel":
-                // The owner's own stop discards his work order; „Anhalten“ and closing Missum only interrupt it.
-                if ((GetOptionalGuid(envelope.Payload, "sessionId") ?? missumAi?.ActiveSessionId) is { } cancelledSession)
-                    companies?.NoteOwnerCancel(cancelledSession);
                 await CancelCurrentAsync(GetOptionalGuid(envelope.Payload, "sessionId")).ConfigureAwait(false);
                 if (_runScheduler is not null)
                 {
@@ -952,12 +915,6 @@ public sealed partial class AssistantCoordinator(
                 ActiveModelHubSessionId = session.Id,
                 ActiveSessionId = session.Id,
             },
-            ChatMode.Management => current with
-            {
-                SelectedChatMode = ChatMode.Management,
-                ActiveManagementSessionId = session.Id,
-                ActiveSessionId = session.Id,
-            },
             _ => throw new InvalidOperationException("Die Sitzung enthält einen unbekannten Chatmodus."),
         }, cancellationToken);
 
@@ -968,7 +925,6 @@ public sealed partial class AssistantCoordinator(
         ChatMode.ClaudeScience => settingsValue.ActiveClaudeScienceSessionId,
         ChatMode.ClaudeMeetings => settingsValue.ActiveClaudeMeetingsSessionId,
         ChatMode.ModelHub => settingsValue.ActiveModelHubSessionId,
-        ChatMode.Management => settingsValue.ActiveManagementSessionId,
         _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
     };
 
@@ -1298,11 +1254,6 @@ public sealed partial class AssistantCoordinator(
                     ActiveModelHubSessionId = null,
                     ActiveSessionId = current.SelectedChatMode == ChatMode.ModelHub ? null : current.ActiveSessionId,
                 },
-                ChatMode.Management => current with
-                {
-                    ActiveManagementSessionId = null,
-                    ActiveSessionId = current.SelectedChatMode == ChatMode.Management ? null : current.ActiveSessionId,
-                },
                 _ => throw new InvalidOperationException("Die Sitzung enthält einen unbekannten Chatmodus."),
             }, cancellationToken).ConfigureAwait(false);
         }
@@ -1395,11 +1346,6 @@ public sealed partial class AssistantCoordinator(
                 ActiveModelHubSessionId = null,
                 ActiveSessionId = current.SelectedChatMode == ChatMode.ModelHub ? null : current.ActiveSessionId,
             },
-            ChatMode.Management => current with
-            {
-                ActiveManagementSessionId = null,
-                ActiveSessionId = current.SelectedChatMode == ChatMode.Management ? null : current.ActiveSessionId,
-            },
             _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
         }, cancellationToken).ConfigureAwait(false);
         if (deletedCount > 0)
@@ -1463,9 +1409,6 @@ public sealed partial class AssistantCoordinator(
         var sessionId = GetOptionalGuid(envelope.Payload, "sessionId")
             ?? (await EnsureActiveSessionAsync(cancellationToken).ConfigureAwait(false)).Id;
         var prompt = GetRequiredString(envelope.Payload, "prompt", 100_000);
-        // Unternehmensführung: the owner always has priority over the company's own runs.
-        if (companyOperations is not null) await companyOperations.YieldForOwnerAsync().ConfigureAwait(false);
-        await RecordOwnerInputInCompanySessionAsync(sessionId, prompt, cancellationToken).ConfigureAwait(false);
         var session = await chats.GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Die AI-Sitzung wurde nicht gefunden.");
         if (IsCodingAgentSession(session.ChatMode)
@@ -1501,15 +1444,7 @@ public sealed partial class AssistantCoordinator(
                     "queue.changed",
                     new { runQueue = ToRunQueueDto(_runScheduler.Snapshot) },
                     envelope.RequestId).ConfigureAwait(false);
-                try
-                {
-                    await SendMissumAiChatAsync(envelope, emit, queuedInput, scheduledCancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    // The company waits two quiet minutes counted from the end of the owner's run.
-                    companyOperations?.NoteOwnerActivity();
-                }
+                await SendMissumAiChatAsync(envelope, emit, queuedInput, scheduledCancellationToken).ConfigureAwait(false);
                 return null;
             },
             CancellationToken.None);
@@ -1829,33 +1764,7 @@ public sealed partial class AssistantCoordinator(
         _ => null,
     };
 
-    /// <summary>
-    /// Owner input in a company's task session is booked as a directive, so manual and autonomous work stay
-    /// apart. The owner's run in that session carries it out directly, so it is closed at once instead of
-    /// triggering another planning run.
-    /// </summary>
-    private async Task RecordOwnerInputInCompanySessionAsync(Guid sessionId, string prompt, CancellationToken cancellationToken)
-    {
-        if (companies is null) return;
-        var context = await companies.ResolveSessionAsync(sessionId, cancellationToken: cancellationToken).ConfigureAwait(false);
-        if (context is null) return;
-        if (context.IsManagement)
-        {
-            // In the management's session window every prompt of the owner is a binding directive („Weisung“),
-            // independent of the autonomy level. This run is the management working on it, so the company's
-            // own worker does not plan it a second time; the briefing keeps it binding until it is done.
-            await companies.IssueManagementDirectiveAsync(context, sessionId, prompt, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-        // In a company session of a project (ChatGPT, Codex, Claude Science) the prompt is a work order with
-        // priority 1, carried out right here; the run's end settles it (see SettleOwnerOrderAsync).
-        await companies.IssueOwnerOrderAsync(context, sessionId, prompt, cancellationToken).ConfigureAwait(false);
-    }
-
-    internal static bool IsCodingAgentSession(ChatMode? mode) => mode is ChatMode.Coding or ChatMode.ClaudeScience or ChatMode.Management;
-
-    /// <summary>The mode „Unternehmensführung“: planning runs of the company's management, bound to its headquarters folder.</summary>
-    internal static bool IsManagementSession(ChatMode? mode) => mode is ChatMode.Management;
+    internal static bool IsCodingAgentSession(ChatMode? mode) => mode is ChatMode.Coding or ChatMode.ClaudeScience;
 
     internal const string ChatGptExtensionToolsUnavailable =
         "Im ChatGPT-Modus nicht verfügbar. Programmintegrationen und Erweiterungswerkzeuge laufen in Codex.";
@@ -1878,7 +1787,6 @@ public sealed partial class AssistantCoordinator(
         ChatMode.ClaudeScience => ExtensionChatMode.ClaudeScience,
         ChatMode.ClaudeMeetings => ExtensionChatMode.ClaudeMeetings,
         ChatMode.ModelHub => ExtensionChatMode.ModelHub,
-        ChatMode.Management => ExtensionChatMode.Management,
         _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
     };
 
@@ -1889,7 +1797,6 @@ public sealed partial class AssistantCoordinator(
         ChatMode.ClaudeScience => "claudescience",
         ChatMode.ClaudeMeetings => "claudemeetings",
         ChatMode.ModelHub => "modelhub",
-        ChatMode.Management => "management",
         _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
     };
 
@@ -1900,7 +1807,6 @@ public sealed partial class AssistantCoordinator(
         "claudescience" or "claude-science" or "science" => ChatMode.ClaudeScience,
         "claudemeetings" or "claude-meetings" or "meetings" => ChatMode.ClaudeMeetings,
         "modelhub" or "model-hub" or "models" or "hub" => ChatMode.ModelHub,
-        "management" or "unternehmensfuehrung" or "unternehmensführung" or "company" or "firma" => ChatMode.Management,
         _ => throw new ArgumentException("Die angeforderte Chatansicht ist unbekannt."),
     };
 

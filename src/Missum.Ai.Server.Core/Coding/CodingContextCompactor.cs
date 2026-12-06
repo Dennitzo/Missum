@@ -157,8 +157,6 @@ internal static partial class CodingContextCompactor
         if (ContextPlanner.IsNativeRuntimeInstruction(message)) content = content![nativePrefix.Length..];
         else if (message.Role != "system") return null;
         if (content?.StartsWith(ScienceSkill.Marker, StringComparison.Ordinal) == true) return ScienceSkill.Marker;
-        if (content?.StartsWith(Company.ManagementSkill.Marker, StringComparison.Ordinal) == true) return Company.ManagementSkill.Marker;
-        if (content?.StartsWith(Company.ManagementSkill.TaskMarker, StringComparison.Ordinal) == true) return Company.ManagementSkill.TaskMarker;
         if (content?.StartsWith(ScienceSkill.PublicationPhaseMarker, StringComparison.Ordinal) == true) return ScienceSkill.PublicationPhaseMarker;
         if (content?.StartsWith("MISSUM_SCIENCE_FOCUS_V1\n", StringComparison.Ordinal) == true) return "MISSUM_SCIENCE_FOCUS_V1";
         if (content?.StartsWith("MISSUM_SCIENCE_SKILL_MODULE_V1:", StringComparison.Ordinal) == true) return content.Split('\n', 2)[0];

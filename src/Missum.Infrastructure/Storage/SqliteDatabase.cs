@@ -8,7 +8,7 @@ namespace Missum.Infrastructure.Storage;
 
 public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
 {
-    public const int CurrentSchemaVersion = 65;
+    public const int CurrentSchemaVersion = 66;
     private static readonly Action<ILogger, string, Exception?> DatabaseInitialized = LoggerMessage.Define<string>(
         LogLevel.Information, new EventId(1000, nameof(DatabaseInitialized)), "SQLite-Datenbank {DatabasePath} wurde initialisiert.");
     private static readonly Action<ILogger, string?, Exception?> IntegrityCheckFailed = LoggerMessage.Define<string?>(
@@ -124,8 +124,10 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
             await ApplyMigrationSixtyThreeAsync(connection, cancellationToken).ConfigureAwait(false);
             await BackupBeforeMigrationAsync(connection, 64, cancellationToken).ConfigureAwait(false);
             await ApplyMigrationSixtyFourAsync(connection, cancellationToken).ConfigureAwait(false);
-            await BackupBeforeMigrationAsync(connection, 65, cancellationToken).ConfigureAwait(false);
-            await ApplyMigrationSixtyFiveAsync(connection, cancellationToken).ConfigureAwait(false);
+            // 65 added the mode „Unternehmen“ (management); it was removed again, so 65 is only a marker now.
+            await ApplyMarkerMigrationAsync(connection, 65, cancellationToken).ConfigureAwait(false);
+            await BackupBeforeMigrationAsync(connection, 66, cancellationToken).ConfigureAwait(false);
+            await ApplyMigrationSixtySixAsync(connection, cancellationToken).ConfigureAwait(false);
             // A full scan belongs to migrations/recovery and explicit diagnostics, not every ordinary launch.
             if (previousVersion != CurrentSchemaVersion
                 || previousSchema != await ReadSchemaCookieAsync(connection, cancellationToken).ConfigureAwait(false))
@@ -3132,32 +3134,73 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task ApplyMigrationSixtyFiveAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    /// <summary>
+    /// The mode „Unternehmen“ (stored as 'management' by the former migration 65) was removed: its sessions and project
+    /// groups are deleted together with their documents, and the mode leaves the constraint again. The deletion runs
+    /// with foreign keys on (cascading messages, runs and receipts); the rebuild runs afterwards with them off.
+    /// </summary>
+    private static async Task ApplyMigrationSixtySixAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
-        // „Unternehmensführung“ (management) is the seventh stored mode. Its company record lives in its own
-        // database per company; the app only needs the mode for sessions and project groups.
-        const string oldCheck = "CHECK(chat_mode IN ('general','coding','claudescience','claudemeetings','webdesign','modelhub'))";
-        const string newCheck = "CHECK(chat_mode IN ('general','coding','claudescience','claudemeetings','webdesign','modelhub','management'))";
+        const string managementCheck = "CHECK(chat_mode IN ('general','coding','claudescience','claudemeetings','webdesign','modelhub','management'))";
+        const string check = "CHECK(chat_mode IN ('general','coding','claudescience','claudemeetings','webdesign','modelhub'))";
+        await using (var probe = connection.CreateCommand())
+        {
+            probe.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version=66;";
+            if (Convert.ToInt32(await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) != 0) return;
+        }
+
+        await using (var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            var blobIds = new List<string>();
+            command.CommandText = "SELECT d.blob_id FROM documents d JOIN chat_sessions s ON s.id=d.session_id WHERE s.chat_mode='management';";
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) blobIds.Add(reader.GetString(0));
+            }
+            command.CommandText = """
+                DELETE FROM chat_sessions WHERE chat_mode='management';
+                DELETE FROM chat_session_groups WHERE chat_mode='management';
+                """;
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var blobId in blobIds.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                command.Parameters.Clear();
+                command.CommandText = """
+                    DELETE FROM binary_objects WHERE id=$id
+                      AND NOT EXISTS(SELECT 1 FROM documents WHERE blob_id=$id)
+                      AND NOT EXISTS(SELECT 1 FROM project_assets WHERE blob_id=$id)
+                      AND NOT EXISTS(SELECT 1 FROM project_asset_thumbnails WHERE blob_id=$id);
+                    """;
+                command.Parameters.AddWithValue("$id", blobId);
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         await using (var pragma = connection.CreateCommand())
         {
             pragma.CommandText = "PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;";
             await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
-
         try
         {
             await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            command.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version=65;";
-            if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) == 0)
+            foreach (var table in new[] { "chat_session_groups", "chat_sessions" })
             {
-                await RebuildModeTableAsync(connection, transaction, "chat_session_groups", oldCheck, newCheck, cancellationToken, "_management_v65").ConfigureAwait(false);
-                await RebuildModeTableAsync(connection, transaction, "chat_sessions", oldCheck, newCheck, cancellationToken, "_management_v65").ConfigureAwait(false);
-                command.CommandText = "INSERT INTO schema_migrations(version,applied_at) VALUES(65,$now);";
-                command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                command.CommandText = "SELECT sql FROM sqlite_schema WHERE type='table' AND tbl_name=$table;";
+                command.Parameters.Clear();
+                command.Parameters.AddWithValue("$table", table);
+                if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is string sql && sql.Contains(managementCheck, StringComparison.Ordinal))
+                    await RebuildModeTableAsync(connection, transaction, table, managementCheck, check, cancellationToken, "_management_v66").ConfigureAwait(false);
             }
+            command.Parameters.Clear();
+            command.CommandText = "INSERT INTO schema_migrations(version,applied_at) VALUES(66,$now);";
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
         finally

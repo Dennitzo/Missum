@@ -202,14 +202,14 @@ public sealed class ExtensionActionCatalog : IExtensionActionCatalog
 public static class BuiltInExtensionCatalog
 {
     private static readonly ExtensionChatMode[] AllModes =
-        [ExtensionChatMode.General, ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.ClaudeMeetings, ExtensionChatMode.Management];
+        [ExtensionChatMode.General, ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.ClaudeMeetings];
 
     /// <summary>
     /// Every mode except ChatGPT (General). ChatGPT stays limited to text answers, research and
     /// memory, so tools that create files or media, control the computer or build code are absent there.
     /// </summary>
     public static IReadOnlyList<ExtensionChatMode> ModesWithoutChatGpt { get; } =
-        [ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.ClaudeMeetings, ExtensionChatMode.Management];
+        [ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.ClaudeMeetings];
 
     // Purpose groups for the composer tool menu. Every tool sits in the group that matches what it
     // does, so an empty group simply disappears from the menu in the current chat mode.
@@ -243,7 +243,7 @@ public static class BuiltInExtensionCatalog
             [.. ModesWithoutChatGpt]),
         Immediate(BuiltInActionIds.ExportChatPdf, "Chat als PDF exportieren", "Den vollständigen Chat über den Speicherdialog als PDF exportieren", "pdf", GroupFiles, 10, 30),
         Selectable(BuiltInActionIds.PlanMode, "Planmodus", "Projekt schreibgeschützt analysieren und vor Änderungen einen umsetzbaren Plan abstimmen", "plan", GroupPlanning, 20, 10,
-            [ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.Management]),
+            [ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience]),
         Selectable(BuiltInActionIds.ComputerUse, "Computer-Use", "Windows und beliebige Programme sehen, verstehen und direkt mit Maus und Tastatur bedienen", "computer", GroupIntegrations, 60, 30,
             [.. ModesWithoutChatGpt]),
         // Self-improvement builds Missum's own source code: a Codex task only, not offered in the other modes.

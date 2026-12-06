@@ -95,4 +95,69 @@ public sealed class RemovedToolsMigrationTests
         }
         finally { Directory.Delete(directory, recursive: true); }
     }
+
+    [Fact]
+    public async Task CompanyModeChatsAreRemovedWhileOtherChatsStay()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var keep = await chats.CreateSessionAsync("Codex bleibt", ChatMode.Coding);
+        var group = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = environment.DatabasePath,
+            Pooling = false,
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            // A database of the former mode „Unternehmen“ (migration 65 allowed 'management').
+            command.CommandText = """
+                PRAGMA ignore_check_constraints=ON;
+                DELETE FROM schema_migrations WHERE version=66;
+                INSERT INTO chat_session_groups(id,name,is_collapsed,created_at,workspace_path,chat_mode)
+                VALUES($group,'Firma',0,$now,NULL,'management');
+                INSERT INTO chat_sessions(id,title,created_at,updated_at,chat_mode,session_group_id)
+                VALUES($session,'Geschäftsführung · Betrieb',$now,$now,'management',$group);
+                INSERT INTO chat_messages(id,session_id,role,content,status,created_at,updated_at)
+                VALUES($message,$session,'user','Weisung','completed',$now,$now);
+                PRAGMA ignore_check_constraints=OFF;
+                """;
+            command.Parameters.AddWithValue("$group", group.ToString("D"));
+            command.Parameters.AddWithValue("$session", session.ToString("D"));
+            command.Parameters.AddWithValue("$message", Guid.NewGuid().ToString("D"));
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using var reopened = new SqliteDatabase(new MissumInfrastructureOptions { DataDirectory = environment.Directory }, NullLogger<SqliteDatabase>.Instance);
+        await reopened.InitializeAsync();
+        var restored = new SqliteChatRepository(reopened);
+        var sessions = await restored.ListSessionsAsync();
+        Assert.DoesNotContain(sessions, item => item.Id == session);
+        Assert.Contains(sessions, item => item.Id == keep.Id);
+        Assert.DoesNotContain(await restored.ListSessionGroupsAsync(), item => item.Id == group);
+        Assert.True(await reopened.CheckIntegrityAsync());
+    }
+
+    [Fact]
+    public async Task SettingsThatOpenedTheCompanyModeOpenCodex()
+    {
+        var directory = Directory.CreateTempSubdirectory("missum-settings-").FullName;
+        try
+        {
+            var options = new MissumInfrastructureOptions { DataDirectory = directory };
+            var path = Path.Combine(directory, options.SettingsFileName);
+            await File.WriteAllTextAsync(path,
+                """{"selectedChatMode":"management","activeManagementSessionId":"c1d96913-b922-417b-ab03-bd4b64c41af2","language":"en"}""",
+                Encoding.UTF8);
+            using var store = new JsonSettingsStore(options);
+            var settings = await store.LoadAsync();
+            Assert.Equal(ChatMode.Coding, settings.SelectedChatMode);
+            Assert.Equal("en", settings.Language);
+            Assert.DoesNotContain("management", await File.ReadAllTextAsync(path), StringComparison.OrdinalIgnoreCase);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
 }

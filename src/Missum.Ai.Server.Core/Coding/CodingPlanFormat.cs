@@ -123,12 +123,6 @@ internal static class CodingPlanFormat
                     changed = true;
                     continue;
                 }
-                // Stored management blocks are refreshed in place like the science skill.
-                if (Company.ManagementSkill.CurrentInstruction(canonical) is { } managementRule && canonical != managementRule)
-                {
-                    content = message.Role == "system" ? managementRule : NativeInstructionPrefix + managementRule;
-                    changed = true;
-                }
                 // Stored Science rule blocks (publication build after each phase, modules) are refreshed in place.
                 if (ScienceSkill.CurrentInstruction(canonical) is { } currentRule && canonical != currentRule.ReplaceLineEndings("\n"))
                 {

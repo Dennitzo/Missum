@@ -151,9 +151,7 @@ public partial class App : Application
                         provider.GetRequiredService<IProjectMemoryStore>(),
                         provider.GetRequiredService<IAssistantRunScheduler>(),
                         publicationService: provider.GetRequiredService<ScientificPublicationService>(),
-                        presentation: provider.GetRequiredService<ScientificPresentationCoordinator>(),
-                        companyOperations: provider.GetRequiredService<Missum.App.Services.Company.CompanyOperationsService>(),
-                        companies: provider.GetRequiredService<Missum.App.Services.Company.CompanyService>());
+                        presentation: provider.GetRequiredService<ScientificPresentationCoordinator>());
                 });
                 services.AddSingleton<LogsViewModel>();
                 services.AddSingleton<SettingsViewModel>();
@@ -171,12 +169,6 @@ public partial class App : Application
                 services.AddSingleton<PublicationSectionPreviewService>();
                 services.AddSingleton<SciencePublicationBuildService>();
                 services.AddSingleton<LocalDocumentToolService>();
-                services.AddSingleton<Missum.App.Services.Company.CompanyService>();
-                services.AddSingleton<Missum.App.Services.Company.CompanyModelClient>();
-                services.AddSingleton<Missum.App.Services.Company.CompanySitePipeline>();
-                services.AddSingleton<Missum.App.Services.Company.CompanyToolExecutor>();
-                services.AddSingleton<Missum.App.Services.Company.CompanyBookkeeping>();
-                services.AddSingleton<Missum.App.Services.Company.CompanyOperationsService>();
                 services.AddSingleton<LocalToolBroker>();
                 services.AddSingleton<MissumAiAssistantService>();
                 services.AddSingleton<MeetingHostService>();
@@ -359,7 +351,6 @@ public partial class App : Application
             settings.Changed += OnSharedSettingsChanged;
             await GetService<AssistantHost>().StartAsync();
             await StartMeetingHostAsync();
-            StartCompanyOperations();
             Volatile.Write(ref _activationReady, 1);
             if (GetMeetingLink(activationArguments) is { } launchMeeting)
                 GetService<MeetingSessionService>().RequestJoin(launchMeeting);
@@ -490,24 +481,6 @@ public partial class App : Application
     /// Starts the resident Claude Meetings host together with its agent and
     /// transcription observers. Smoke instances skip it unless a meetings smoke asks for it.
     /// </summary>
-    /// <summary>
-    /// Unternehmensführung: companies that were running when Missum closed continue on their own. Smoke
-    /// instances never resume company operation.
-    /// </summary>
-    private void StartCompanyOperations()
-    {
-        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MISSUM_SMOKE_INSTANCE_KEY"))) return;
-        var operations = GetService<Missum.App.Services.Company.CompanyOperationsService>();
-        _ = Task.Run(async () =>
-        {
-            try { await operations.ResumeAllAsync(CancellationToken.None); }
-            catch (Exception exception) when (exception is not OutOfMemoryException)
-            {
-                AppLog.ShutdownCleanupFailed(GetService<ILogger<App>>(), new InvalidOperationException("Unternehmensführung konnte nicht fortsetzen", exception));
-            }
-        });
-    }
-
     private async Task StartMeetingHostAsync()
     {
         var smoke = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MISSUM_SMOKE_INSTANCE_KEY"));
@@ -906,9 +879,6 @@ public partial class App : Application
                 await RunShutdownStepAsync("user-memory", token => memoryBackfill.WaitAsync(token), TimeSpan.FromSeconds(5));
             }
             memoryCancellation?.Dispose();
-            // Company workers stop (and cancel their run on the gateway) before the remaining runs are cancelled,
-            // so a closing app pauses the company instead of failing its task or leaving a run to be reattached.
-            await RunShutdownStepAsync("company", async _ => await GetService<Missum.App.Services.Company.CompanyOperationsService>().DisposeAsync(), TimeSpan.FromSeconds(45));
             var assistant = GetService<MissumAiAssistantService>();
             // Capture the active server run before cancellation drains the queue
             // and detaches its stream. No queued prompt may start during shutdown.

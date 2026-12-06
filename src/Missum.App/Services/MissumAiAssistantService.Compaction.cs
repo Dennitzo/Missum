@@ -42,7 +42,6 @@ public sealed partial class MissumAiAssistantService
             var result = await client.CompactSessionContextAsync(new(sessionId.ToString("D"), model, contextLimit),
                 _activeCancellation.Token).ConfigureAwait(false);
             _activeCancellation.Token.ThrowIfCancellationRequested();
-            if (result.Changed) _sessionContextTokens[sessionId] = result.AfterTokenEstimate;
             await SaveAsync("completed", result.Changed ? result.Detail : NoCompactionDetailPrefix + " " + result.Detail,
                 MessageStatus.Completed, MissumAiAssistantUpdateKind.Completed,
                 result.SourceRunId is null ? null : result.AfterTokenEstimate, result.Changed).ConfigureAwait(false);

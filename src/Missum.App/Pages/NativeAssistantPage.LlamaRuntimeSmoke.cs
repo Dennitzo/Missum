@@ -14,6 +14,8 @@ namespace Missum.App.Pages;
 /// </summary>
 public sealed partial class NativeAssistantPage
 {
+    private static readonly JsonSerializerOptions LlamaCardSmokeJson = new() { WriteIndented = true };
+
     private async Task VerifyLlamaRuntimeCardSmokeAsync()
     {
         var checks = new Dictionary<string, object?>();
@@ -78,7 +80,7 @@ public sealed partial class NativeAssistantPage
         }
         finally
         {
-            await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-llama-card-validation.json"), JsonSerializer.Serialize(report, ManagementSmokeJson));
+            await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-llama-card-validation.json"), JsonSerializer.Serialize(report, LlamaCardSmokeJson));
         }
         if (checks.Any(pair => pair.Value is false))
             throw new InvalidOperationException("llama.cpp-Karte: check failed: " + JsonSerializer.Serialize(checks));

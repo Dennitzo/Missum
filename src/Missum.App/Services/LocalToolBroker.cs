@@ -28,9 +28,7 @@ public sealed partial class LocalToolBroker(
     ComputerActionApprovalService? computerApproval = null,
     SciencePublicationBuildService? publicationBuilds = null,
     Missum.Core.Memory.IProjectMemoryStore? projectMemory = null,
-    UserMemoryService? userMemory = null,
-    Company.CompanyService? companies = null,
-    Company.CompanyToolExecutor? companyTools = null)
+    UserMemoryService? userMemory = null)
 {
     private const int MaximumResultCharacters = 4 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = MissumAiProtocol.CreateJsonOptions();
@@ -95,8 +93,6 @@ public sealed partial class LocalToolBroker(
                 return await ExecuteBrowserUseAsync(proposal, sessionId, codingWorkspacePath, researchActorAgentId, cancellationToken).ConfigureAwait(false);
             if (proposal.Name == SessionMemoryToolContract.Name)
                 return await ExecuteSessionMemorySearchAsync(proposal, sessionId, cancellationToken).ConfigureAwait(false);
-            if (CompanyToolNames.IsCompanyTool(proposal.Name))
-                return await ExecuteCompanyToolAsync(proposal, sessionId, codingWorkspacePath, cancellationToken).ConfigureAwait(false);
             if (proposal.Name == MemoryNoteToolContract.Name)
                 return await ExecuteMemoryNoteAsync(proposal, sessionId, cancellationToken).ConfigureAwait(false);
             ExtensionToolDescriptor? extensionTool = null;
@@ -436,7 +432,6 @@ public sealed partial class LocalToolBroker(
             ClientToolNames.DocumentRead or ClientToolNames.DocumentsList
                 or ClientToolNames.DocumentsSearch or ClientToolNames.DocumentsReadPages => ToolRiskClass.ReadOnly,
             ClientToolNames.DocumentCreate => ToolRiskClass.LocalMutation,
-            _ when CompanyToolNames.IsCompanyTool(proposal.Name) => CompanyToolNames.RiskOf(proposal.Name),
             _ when extensionTool is not null => extensionTool.RiskClass switch
             {
                 ExtensionToolRiskClass.ReadOnly => ToolRiskClass.ReadOnly,
@@ -835,19 +830,6 @@ public sealed partial class LocalToolBroker(
             throw new InvalidOperationException("Das lokale Toolergebnis überschreitet das Größenlimit.");
         }
         return value;
-    }
-
-    /// <summary>Unternehmensführung: company.* and site.* run against the company the session works for.</summary>
-    private async Task<ClientToolResult> ExecuteCompanyToolAsync(ToolProposal proposal, Guid sessionId, string? workspace, CancellationToken cancellationToken)
-    {
-        ValidateProposal(proposal);
-        if (companies is null || companyTools is null)
-            throw new InvalidOperationException("Der Modus Unternehmen ist in dieser Umgebung nicht verfügbar.");
-        var context = await companies.ResolveSessionAsync(sessionId, cancellationToken: cancellationToken).ConfigureAwait(false);
-        if (context is null)
-            return Result(proposal, "rejected", new { failed = true }, "company.no_company",
-                "Diese Sitzung gehört zu keiner Firma. Firmenwerkzeuge gibt es nur im Modus Unternehmen und in den Aufgabensitzungen der Firma.");
-        return await companyTools.ExecuteAsync(context, proposal, null, workspace, cancellationToken, sessionId).ConfigureAwait(false);
     }
 
     private static ClientToolResult Result(

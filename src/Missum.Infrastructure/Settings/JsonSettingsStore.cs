@@ -110,13 +110,15 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
             && (globalModel is not JsonValue global || !global.TryGetValue<string>(out var chosen) || string.IsNullOrWhiteSpace(chosen)))
         { root["selectedModel"] = oldModel; migrated = true; }
         RemoveDeprecated("selectedCodingModel");
-        // Claude Design ("webdesign") was removed; its chats are gone, so Missum opens in Codex instead.
+        // Claude Design ("webdesign") and the mode „Unternehmen“ ("management") were removed; their chats are gone,
+        // so Missum opens in Codex instead.
         RemoveDeprecated("activeWebdesignSessionId");
+        RemoveDeprecated("activeManagementSessionId");
         foreach (var key in root.Select(pair => pair.Key)
                      .Where(key => key.Equals("selectedChatMode", StringComparison.OrdinalIgnoreCase)).ToArray())
         {
             if (root[key] is JsonValue mode && mode.TryGetValue<string>(out var name)
-                && string.Equals(name, "webdesign", StringComparison.OrdinalIgnoreCase))
+                && (string.Equals(name, "webdesign", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "management", StringComparison.OrdinalIgnoreCase)))
             {
                 root[key] = "coding";
                 migrated = true;

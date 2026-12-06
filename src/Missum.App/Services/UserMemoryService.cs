@@ -101,8 +101,7 @@ public sealed class UserMemoryService(IUserMemoryStore memories, IChatRepository
     {
         ArgumentNullException.ThrowIfNull(session);
         if (session.ChatMode == ChatMode.General) return (ChatGptRoom, "ChatGPT");
-        // The company keeps its knowledge in the company record, never in the project memory.
-        if (session.ChatMode is ChatMode.ModelHub or ChatMode.Management) return null;
+        if (session.ChatMode == ChatMode.ModelHub) return null;
         var resolved = await ResolveScopeAsync(session, cancellationToken).ConfigureAwait(false);
         return resolved.ProjectKey is { Length: > 0 } key
             ? (ProjectMemoryScope.Parse(key, resolved.ProjectId), resolved.Label ?? "Projekt")

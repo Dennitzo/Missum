@@ -3,7 +3,6 @@ using Missum.Ai.Contracts;
 using Missum.Core.Contracts;
 using Missum.Core.Chat;
 using Missum.Core.Coding;
-using Missum.Core.Company;
 using Missum.Core.Extensions;
 using Missum.Core.Memory;
 using Missum.Core.Models;
@@ -116,9 +115,7 @@ public sealed partial class MissumAiAssistantService(
     UserMemoryRecognitionService? userMemoryRecognition = null,
     PublicationSectionPreviewService? sectionPreviews = null,
     UserMemoryDeferredReview? deferredMemoryReview = null,
-    IProjectMemoryStore? projectMemory = null,
-    Company.CompanyService? companies = null,
-    Company.CompanyBookkeeping? companyBookkeeping = null) : IDisposable
+    IProjectMemoryStore? projectMemory = null) : IDisposable
 {
     private const int MaximumPromptRetries = 3;
     private static readonly JsonSerializerOptions JsonOptions = MissumAiProtocol.CreateJsonOptions();
@@ -194,7 +191,6 @@ public sealed partial class MissumAiAssistantService(
         ChatSession? submittedSession, IReadOnlySet<Guid>? submittedAttachmentIds, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        update = MirrorLive(update);
         if (SelfImprovementApply.HoldReason() is { } held)
         {
             throw new InvalidOperationException(held);
@@ -301,28 +297,10 @@ public sealed partial class MissumAiAssistantService(
         }
     }
 
-    /// <summary>
-    /// Every update of every run, whoever started it (the owner's window, the company's worker, a resumed run).
-    /// Observers such as the live card of the management cockpit follow a run without switching modes.
-    /// </summary>
-    public event Action<MissumAiAssistantUpdate>? LiveUpdate;
-
-    private Func<MissumAiAssistantUpdate, Task> MirrorLive(Func<MissumAiAssistantUpdate, Task> update) => async item =>
-    {
-        try { LiveUpdate?.Invoke(item); }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            // An observer never disturbs the run.
-            System.Diagnostics.Debug.WriteLine(exception);
-        }
-        await update(item).ConfigureAwait(false);
-    };
-
     public async Task ResumePendingAsync(
         Func<MissumAiAssistantUpdate, Task> update,
         CancellationToken cancellationToken = default)
     {
-        update = MirrorLive(update);
         await RetryPendingRunCancellationsAsync(cancellationToken).ConfigureAwait(false);
         foreach (var run in await runs.ListResumableAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -429,22 +407,12 @@ public sealed partial class MissumAiAssistantService(
             // Capture the startup set before the window accepts a new prompt.
             // Keep those identities even when later local cleanup is interrupted.
             var staleRuns = await runs.ListResumableAsync(cancellationToken).ConfigureAwait(false);
-            // Company runs are never reattached: the company's worker reopens their task and starts it again
-            // under its own control, so „Anhalten“ always finds every company run.
-            var companySessions = new HashSet<Guid>();
-            if (companies is not null)
-            {
-                foreach (var run in staleRuns.Where(static run => UsesCodingAgent(run.Action)))
-                    if (await companies.ResolveSessionAsync(run.SessionId, cancellationToken: cancellationToken).ConfigureAwait(false) is not null)
-                        companySessions.Add(run.SessionId);
-            }
             _startupServerRunIds.UnionWith(staleRuns
-                .Where(run => (!UsesCodingAgent(run.Action) || companySessions.Contains(run.SessionId)) && !string.IsNullOrWhiteSpace(run.ServerRunId))
+                .Where(static run => !UsesCodingAgent(run.Action) && !string.IsNullOrWhiteSpace(run.ServerRunId))
                 .Select(static run => run.ServerRunId!));
             var serverRunIds = await StopPersistedRunsLocallyAsync(
                 runs,
                 chats,
-                notResumable: companySessions,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             _startupServerRunIds.UnionWith(serverRunIds);
             foreach (var serverRunId in serverRunIds)
@@ -485,7 +453,6 @@ public sealed partial class MissumAiAssistantService(
         IMissumAiRunRepository runRepository,
         IChatRepository chatRepository,
         bool applicationShutdown = false,
-        IReadOnlySet<Guid>? notResumable = null,
         CancellationToken cancellationToken = default)
     {
         var staleRuns = await runRepository.ListResumableAsync(cancellationToken).ConfigureAwait(false);
@@ -494,8 +461,7 @@ public sealed partial class MissumAiAssistantService(
         {
             // Coding is a durable job. Reconnect to this exact run and its tool
             // receipts after a client restart instead of cancelling or replaying it.
-            if (!applicationShutdown && UsesCodingAgent(run.Action) && !string.IsNullOrWhiteSpace(run.ServerRunId)
-                && notResumable?.Contains(run.SessionId) != true) continue;
+            if (!applicationShutdown && UsesCodingAgent(run.Action) && !string.IsNullOrWhiteSpace(run.ServerRunId)) continue;
             await runRepository.UpdateAsync(
                 run.Id,
                 run.ServerRunId,
@@ -1352,22 +1318,24 @@ public sealed partial class MissumAiAssistantService(
             var ownerSession = await GetExecutionSessionAsync(assistant.SessionId, cancellationToken).ConfigureAwait(false);
             // Refuse before any project preparation (Git baseline, change tracking) can touch files.
             EnsureChatGptRunStaysReadOnly(ownerSession?.ChatMode, action, trigger);
-            // A prompt that names an installed program integration (Unreal, Blender) uses its
-            // dedicated tools. Otherwise the classifier would pick desktop control for "open Unreal".
+            // Automatic tool recognition only recommends, it never takes tools away. A prompt that names an installed
+            // program integration (Unreal, Blender) gets its tools in addition to the Codex tools, offered as a
+            // recommendation.
             if (ShouldAutoRouteComputer(action, trigger, ownerSession?.ChatMode)
                 && MatchIntegrationAction(originalPrompt, extensionActions) is { } integrationActionId)
             {
                 var integration = AssistantCoordinator.CreateExtensionMatch(integrationActionId, originalPrompt);
-                trigger = integration with { Trigger = integration.Trigger with { Action = PromptTriggerAction.Coding } };
+                trigger = integration with { Trigger = integration.Trigger with { Action = PromptTriggerAction.Coding, Description = RecommendedToolsDescription } };
                 await update(new(MissumAiAssistantUpdateKind.Status, assistant,
-                    Status: "Werkzeug wird ausgewählt", Model: CurrentSettings.SelectedModel)).ConfigureAwait(false);
+                    Status: "Werkzeug wird empfohlen", Model: CurrentSettings.SelectedModel)).ConfigureAwait(false);
             }
             if (ShouldClassifyComputerRoute(action, trigger, ownerSession)
                 && ComputerLocalEndpoint.IsLocal(client.BaseAddress)
                 && !string.IsNullOrWhiteSpace(CurrentSettings.SelectedModel))
             {
-                // Classification only chooses the run's tool set. The broker owns the
-                // session and still checks state and requests review for unclear actions.
+                // The desktop classifier only recommends. Desktop control is an exclusive tool set (no files,
+                // commands or processes next to it), so it is never switched on automatically: the run keeps all
+                // its tools and the model learns that the owner may want to choose Computer-Use for this order.
                 try
                 {
                     var modelId = CurrentSettings.SelectedModel.Trim();
@@ -1377,14 +1345,10 @@ public sealed partial class MissumAiAssistantService(
                         && string.Equals(model.Id, modelId, StringComparison.OrdinalIgnoreCase)))
                     {
                         await update(new(MissumAiAssistantUpdateKind.Status, assistant,
-                            Status: "Werkzeug wird ausgewählt", Model: modelId)).ConfigureAwait(false);
+                            Status: "Werkzeuge werden geprüft", Model: modelId)).ConfigureAwait(false);
                         var route = await client.ClassifyComputerRouteAsync(
                             new ComputerRoutingRequest(modelId, originalPrompt), cancellationToken).ConfigureAwait(false);
-                        if (route.UseComputer)
-                        {
-                            var computer = AssistantCoordinator.CreateExtensionMatch(BuiltInActionIds.ComputerUse, originalPrompt);
-                            trigger = computer with { Trigger = computer.Trigger with { Action = PromptTriggerAction.Coding } };
-                        }
+                        if (route.UseComputer) originalPrompt = ComputerUseRecommendation + "\n\n" + originalPrompt;
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -1596,10 +1560,20 @@ public sealed partial class MissumAiAssistantService(
         return null;
     }
 
-    /// <summary>Whether the desktop classifier may turn a plain Codex prompt into Computersteuerung.</summary>
+    /// <summary>Marks extension tools that automatic recognition added: offered as a recommendation, not as the owner's choice.</summary>
+    internal const string RecommendedToolsDescription = "Automatisch erkannt und empfohlen; zusätzlich zu den Codex-Werkzeugen.";
+
+    /// <summary>What the model learns when the desktop classifier thinks Computer-Use fits: a recommendation, no restriction.</summary>
+    internal const string ComputerUseRecommendation =
+        "Empfehlung der Werkzeugerkennung (keine Einschränkung): Dieser Auftrag betrifft vermutlich Programme oder Fenster auf dem Desktop. "
+        + "Desktop-Steuerung (Computer-Use) ist für diesen Lauf nicht ausgewählt; alle übrigen Werkzeuge stehen dir zur Verfügung. "
+        + "Erledige, was damit möglich ist, und sag am Ende, wenn der Nutzer für den Rest Computer-Use im Werkzeugmenü wählen sollte.";
+
+    /// <summary>Whether the desktop classifier may look at a plain Codex prompt (it only ever recommends).</summary>
     internal static bool ShouldClassifyComputerRoute(PromptTriggerAction? action, PromptTriggerMatch? trigger, ChatSession? session) =>
         ShouldAutoRouteComputer(action, trigger, session?.ChatMode);
 
+    /// <summary>Only the owner's ordinary Codex prompt gets automatic recommendations (desktop control, a program integration).</summary>
     internal static bool ShouldAutoRouteComputer(PromptTriggerAction? action, PromptTriggerMatch? trigger, ChatMode? mode) =>
         mode is ChatMode.Coding && action == PromptTriggerAction.Coding
         && trigger is { DeepResearch: false, Trigger.Id: var id }
@@ -2488,7 +2462,6 @@ public sealed partial class MissumAiAssistantService(
                             modelTokenProgress.HasMeasuredContext = false;
                             modelTokenProgress.SessionContextTokens = context.EstimatedInputTokens;
                             modelTokenProgress.VisibleContextTokens = context.EstimatedInputTokens;
-                            _sessionContextTokens[localRun.SessionId] = context.EstimatedInputTokens;
                             var contextDetail = string.IsNullOrWhiteSpace(context.Detail)
                                 ? context.DocumentPages > 0
                                     ? $"{context.DocumentPages:N0} Dokumentseiten im Kontext"
@@ -2560,7 +2533,6 @@ public sealed partial class MissumAiAssistantService(
                                 StringProperty(item.Data, "errorCode"), StringProperty(item.Data, "errorMessage"))),
                             eventAt: item.CreatedAt, agentId: StringProperty(item.Data, "agentId")).ConfigureAwait(false);
                         await ObserveDeepResearchActivityAsync(item, assistant).ConfigureAwait(false);
-                        await RecordCompanyServerStepAsync(localRun, item, serverToolName, serverStepId).ConfigureAwait(false);
                         if (serverToolName == "web.deepResearch" && serverResult.ValueKind == JsonValueKind.Object)
                         {
                             try
@@ -2726,7 +2698,6 @@ public sealed partial class MissumAiAssistantService(
                     case RunEventTypes.RunCompleted:
                         pump.Stop();
                         await HarvestRejectedApproachesAsync(localRun.SessionId, localRun.ServerRunId, rejectedApproaches).ConfigureAwait(false);
-                        await FinishCompanyRunAsync(localRun, item.RunId, "beendet").ConfigureAwait(false);
                         var completed = item.Data.Deserialize<RunCompletedEvent>(JsonOptions);
                         return await CompleteAsync(
                             item.RunId,
@@ -2735,7 +2706,6 @@ public sealed partial class MissumAiAssistantService(
                             completed?.SessionTitle).ConfigureAwait(false);
                     case RunEventTypes.RunFailed:
                         pump.Stop();
-                        await FinishCompanyRunAsync(localRun, item.RunId, "fehlgeschlagen").ConfigureAwait(false);
                         // A dead end stays a dead end when the run failed later for another reason.
                         await HarvestRejectedApproachesAsync(localRun.SessionId, localRun.ServerRunId, rejectedApproaches).ConfigureAwait(false);
                         await FinishOpenToolStepsAsync("failed").ConfigureAwait(false);
@@ -2755,7 +2725,6 @@ public sealed partial class MissumAiAssistantService(
                             failed?.Retryable ?? false);
                     case RunEventTypes.RunCancelled:
                         pump.Stop();
-                        await FinishCompanyRunAsync(localRun, item.RunId, "abgebrochen").ConfigureAwait(false);
                         await HarvestRejectedApproachesAsync(localRun.SessionId, localRun.ServerRunId, rejectedApproaches).ConfigureAwait(false);
                         await FinishOpenToolStepsAsync("cancelled").ConfigureAwait(false);
                         await stream.AcknowledgeAsync(item.RunId, item.Id, "cancelled", model, force: true).ConfigureAwait(false);
@@ -3154,79 +3123,6 @@ public sealed partial class MissumAiAssistantService(
         return fence + language + "\n" + content + "\n" + fence;
     }
 
-    /// <summary>Unternehmensführung: books gateway tools (web.search, web.fetch …) of company sessions.</summary>
-    private async Task RecordCompanyServerStepAsync(MissumAiRunRecord localRun, RunEvent item, string toolName, string stepId)
-    {
-        if (companies is null || companyBookkeeping is null || StringProperty(item.Data, "agentId") is not null) return;
-        try
-        {
-            var context = await companies.ResolveSessionAsync(localRun.SessionId, cancellationToken: CancellationToken.None).ConfigureAwait(false);
-            if (context is null) return;
-            await companyBookkeeping.EnsureRunAsync(context, item.RunId, localRun.SessionId, settings.Current.SelectedModel, CancellationToken.None).ConfigureAwait(false);
-            JsonElement arguments;
-            if (item.Data.TryGetProperty("arguments", out var given) && given.ValueKind == JsonValueKind.Object) arguments = given;
-            else
-            {
-                var target = StringProperty(item.Data, "target") ?? string.Empty;
-                arguments = JsonSerializer.SerializeToElement(toolName == "web.fetch" ? new Dictionary<string, string> { ["url"] = target } : new Dictionary<string, string> { ["query"] = target });
-            }
-            var result = item.Data.TryGetProperty("result", out var value) ? value : item.Data;
-            var succeeded = !(item.Data.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.False);
-            await companyBookkeeping.RecordServerStepAsync(context, item.RunId, item.RunId + ":" + stepId, toolName, arguments, result, succeeded, CancellationToken.None).ConfigureAwait(false);
-            companies.NotifyChanged(context.Ledger.CompanyId);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException or JsonException)
-        {
-            RunDiagnostic(logger, item.RunId, "company bookkeeping unavailable", exception);
-        }
-    }
-
-    /// <summary>
-    /// The owner writes in a company session of a project: the prompt is a work order with priority 1 that the run
-    /// carries out here as the owner wants it – within the project's rights and the company's rules.
-    /// </summary>
-    internal static string OwnerOrderPrompt(Company.CompanySessionContext context)
-    {
-        var area = context.Area;
-        var rights = area?.Rights == "lesen" ? "Das Projekt ist für die Firma nur lesbar: analysieren und berichten, nichts ändern." : "Du darfst die Dateien des Projekts ändern.";
-        var task = context.TaskId is null
-            ? "Diese Projektsitzung hat keine eigene Aufgabe: kein Abschluss mit company.task."
-            : $"Die Aufgabe {context.TaskId} dieser Sitzung schließt du mit company.task nur ab, wenn sie damit wirklich erledigt ist.";
-        return $"Arbeitsauftrag des Inhabers (Weisung, Priorität 1, Vorrang vor allen Firmenaufgaben) im Projekt {area?.Name} ({area?.Path}). "
-            + $"Führe ihn hier nach seinen Vorstellungen aus. {rights} {task} Halte wichtige Erkenntnisse mit company.learn fest. Auftrag:";
-    }
-
-    private async Task FinishCompanyRunAsync(MissumAiRunRecord localRun, string runId, string status)
-    {
-        if (companies is null || companyBookkeeping is null) return;
-        try
-        {
-            var context = await companies.ResolveSessionAsync(localRun.SessionId, cancellationToken: CancellationToken.None).ConfigureAwait(false);
-            if (context is null) return;
-            await companyBookkeeping.FinishRunAsync(context, runId, status, null, CancellationToken.None).ConfigureAwait(false);
-            // A Weisung or work order the owner gave in this company session ends with the owner's run.
-            if (!companies.IsUnattended(localRun.SessionId))
-                await companies.SettleOwnerOrderAsync(context, localRun.SessionId, status, CancellationToken.None).ConfigureAwait(false);
-            companies.NotifyChanged(context.Ledger.CompanyId);
-            CompanyRunFinished?.Invoke(localRun.SessionId, runId, status);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException or Missum.Core.Company.CompanyValidationException)
-        {
-            RunDiagnostic(logger, runId, "company run end not booked", exception);
-        }
-    }
-
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> _sessionContextTokens = new();
-
-    /// <summary>Estimated input tokens of the session's stored context at the start of its last run (null if unknown).</summary>
-    public int? LastContextTokens(Guid sessionId) => _sessionContextTokens.TryGetValue(sessionId, out var tokens) ? tokens : null;
-
-    /// <summary>Raised when a run of a company session ends (session, gateway run, status).</summary>
-    public event Action<Guid, string, string>? CompanyRunFinished;
-
-    /// <summary>Task runs the company's operation service started on its own run without the owner watching.</summary>
-    private bool IsUnattendedCompanyRun(MissumAiRunRecord localRun) => companies?.IsUnattended(localRun.SessionId) == true;
-
     private async Task<ClientToolResult> ExecuteClientToolOnceAsync(
         MissumAiClient client,
         MissumAiRunRecord localRun,
@@ -3270,32 +3166,7 @@ public sealed partial class MissumAiAssistantService(
                 return rejected;
             }
             ClientToolResult result;
-            var companyContext = companies is null ? null
-                : await companies.ResolveSessionAsync(localRun.SessionId, unattended: IsUnattendedCompanyRun(localRun), cancellationToken).ConfigureAwait(false);
-            var companyRefusal = companyContext is null ? null
-                : CompanyPolicy.Evaluate(companyContext.PolicyContext, proposal.Name, proposal.Arguments, _codingWorkspaces.GetValueOrDefault(item.RunId) ?? localRun.WorkspacePath);
-            if (companyRefusal is not null)
-            {
-                // A rule the owner can lift is no blockade: Missum asks him in the inbox, and the step works after his yes.
-                var permission = companyRefusal.Permission is not null && companyContext is not null;
-                var message = companyRefusal.Reason;
-                if (permission)
-                {
-                    try
-                    {
-                        message = await Missum.App.Services.Company.CompanyService.RequestPermissionAsync(companyContext!, companyRefusal, proposal.Name, proposal.Arguments.GetRawText(), CancellationToken.None).ConfigureAwait(false);
-                        companies?.NotifyChanged(companyContext!.Company.Id);
-                    }
-                    catch (Exception exception) when (exception is CompanyValidationException or Microsoft.Data.Sqlite.SqliteException or IOException)
-                    {
-                        message = companyRefusal.Reason + " Die Anfrage an den Inhaber ließ sich nicht anlegen: " + exception.Message;
-                    }
-                }
-                result = new ClientToolResult(proposal.ProposalId, "rejected",
-                    JsonSerializer.SerializeToElement(new { failed = true, company = true, permission = companyRefusal.Permission }, JsonOptions),
-                    permission ? "company.permission" : "company.policy", message);
-            }
-            else if (proposal.Name is "computer.observe" or "computer.act"
+            if (proposal.Name is "computer.observe" or "computer.act"
                 && (localRun.Action != PromptTriggerAction.Coding || !AllowsComputerTools(localRun.ExtensionActionId)
                     || researchActorAgentId is not null || !string.Equals(proposal.RunId, item.RunId, StringComparison.Ordinal)))
             {
@@ -3385,11 +3256,6 @@ public sealed partial class MissumAiAssistantService(
                     result = result with { Message = string.Join(" ", result.Message,
                         "Der vollständige Werkzeugbeleg konnte nicht gespeichert werden; das Ausführungsergebnis bleibt erhalten.").Trim() };
                 }
-            }
-            if (companyContext is not null && companyBookkeeping is not null)
-            {
-                await companyBookkeeping.EnsureRunAsync(companyContext, item.RunId, localRun.SessionId, settings.Current.SelectedModel, CancellationToken.None).ConfigureAwait(false);
-                await companyBookkeeping.RecordClientStepAsync(companyContext, item.RunId, proposal, result, CancellationToken.None).ConfigureAwait(false);
             }
             // Persist real execution evidence before publishing its durable client receipt.
             // A reconnect may submit that receipt without replaying the UI event handler.
@@ -3776,8 +3642,6 @@ public sealed partial class MissumAiAssistantService(
         CancellationToken cancellationToken)
     {
         if (userMemory is null || UserMemoryService.Disabled) return null;
-        // The owner's personal profile is drawn from his chats; company sessions do not receive it.
-        if (companies is not null && await companies.ResolveSessionAsync(session.Id, cancellationToken: cancellationToken).ConfigureAwait(false) is not null) return null;
         try
         {
             var profile = await userMemory.ProfileForSessionAsync(session, cancellationToken).ConfigureAwait(false);
@@ -3835,7 +3699,11 @@ public sealed partial class MissumAiAssistantService(
             // A selected integration can unlock several tools for the same run (Blender: status,
             // scene read, scene edit, view capture). Name all of them so the model uses them.
             var toolNames = string.Join(", ", extensionClientTools.Select(static tool => $"'{tool.Name}'"));
-            originalPrompt = extensionClientTools.Count == 1
+            // Added by automatic recognition: a recommendation next to all Codex tools, not the owner's explicit choice.
+            if (trigger?.Trigger.Description == RecommendedToolsDescription)
+                originalPrompt = $"Empfehlung der Werkzeugerkennung: Zusätzlich zu allen übrigen Werkzeugen stehen dir {toolNames} zur Verfügung. "
+                    + "Nutze sie, wenn sie zum Auftrag passen.\n\n" + originalPrompt;
+            else originalPrompt = extensionClientTools.Count == 1
                 ? $"Nutze für diesen Auftrag das ausdrücklich ausgewählte Erweiterungswerkzeug {toolNames}."
                     + " Führe es aus, statt seine Wirkung nur zu beschreiben.\n\n" + originalPrompt
                 : $"Nutze für diesen Auftrag die ausdrücklich ausgewählten Erweiterungswerkzeuge {toolNames}."
@@ -3852,20 +3720,6 @@ public sealed partial class MissumAiAssistantService(
             originalPrompt = BrowserUseTool.InstructionPrompt + "\n\n" + originalPrompt;
         if (action == PromptTriggerAction.DocumentCreate) originalPrompt = "Lies, bearbeite oder erstelle die angeforderten Dokumente direkt mit document.read/document.create und geeigneten Workspace-Werkzeugen. Prüfe das Ergebnis. Dokumentauftrag: " + originalPrompt;
         var isScienceSession = codingSession.ChatMode == ChatMode.ClaudeScience;
-        var isManagementSession = codingSession.ChatMode == ChatMode.Management;
-        var companyContext = companies is null ? null
-            : await companies.ResolveSessionAsync(sessionId, cancellationToken: cancellationToken).ConfigureAwait(false);
-        var companyWebsite = companyContext is null ? null
-            : await Company.CompanySitePipeline.WebsiteAsync(companyContext.Ledger, cancellationToken).ConfigureAwait(false);
-        if (isManagementSession && companyContext is null)
-            throw new InvalidOperationException("Gründe zuerst die Firma: Im Modus Unternehmen braucht der Projektordner eine Firmenakte.");
-        // Research projects are named after the owner's own words, not after the company's preamble.
-        var researchPrompt = originalPrompt;
-        if (isManagementSession && companyContext is not null)
-            originalPrompt = await Company.CompanyBriefing.BuildAsync(companyContext.Ledger, cancellationToken).ConfigureAwait(false)
-                + Environment.NewLine + Environment.NewLine + originalPrompt;
-        else if (companyContext is not null && companies is not null && !companies.IsUnattended(sessionId))
-            originalPrompt = OwnerOrderPrompt(companyContext) + Environment.NewLine + Environment.NewLine + originalPrompt;
         var isPlanMode = action == PromptTriggerAction.PlanMode;
         var deepResearch = trigger?.DeepResearch == true;
         if (!isChatGpt && !isPlanMode && !deepResearch && (extensionClientTools?.Count ?? 0) <= 13
@@ -3923,28 +3777,19 @@ public sealed partial class MissumAiAssistantService(
             codingMessages.Add(new RunMessage("user", codingParts));
             var codingConfiguration = NegotiateCodingOptions(serverCapabilities);
             var researchOptions = CreateDeepResearchOptions(trigger, coding: true, sessionId);
-            await EnsureResearchProjectAsync(researchOptions, codingSession, researchPrompt, _activeCodingWorkspace,
+            await EnsureResearchProjectAsync(researchOptions, codingSession, originalPrompt, _activeCodingWorkspace,
                 cancellationToken).ConfigureAwait(false);
             // Knowledge of earlier runs in this project, at the end of the context; memory.note adds to it.
-            // Project memory holds what the owner's own sessions learned: company runs read the project files instead.
-            var projectRecall = companyContext is null ? await BuildProjectRecallAsync(codingSession, originalPrompt, cancellationToken).ConfigureAwait(false) : null;
-            // The company record is the company's only memory: company sessions get no memory.notes.
-            var codingClientTools = WithMemoryNote(extensionClientTools, companyContext is null && !isManagementSession
-                && await OffersMemoryNoteAsync(codingSession, action, cancellationToken).ConfigureAwait(false));
+            var projectRecall = await BuildProjectRecallAsync(codingSession, originalPrompt, cancellationToken).ConfigureAwait(false);
+            var codingClientTools = WithMemoryNote(extensionClientTools, await OffersMemoryNoteAsync(codingSession, action, cancellationToken).ConfigureAwait(false));
             return new RunRequest(
                 MissumAiProtocol.Version,
                 RunMode.Coding,
                 codingMessages,
                 UploadIds: uploaded.Select(item => item.Upload.UploadId).ToArray(),
-                // Company sessions get the same tools as Codex; CompanyPolicy decides per call (owner present: Codex rules;
-                // autonomous runs: own area, no desktop or browser control).
-                ClientCapabilities: codingConfiguration.Capabilities.Concat(WorkspaceClientCapabilities)
-                    .Concat(researchSandbox is not null ? LeanClientCapabilities : Array.Empty<string>())
+                ClientCapabilities: codingConfiguration.Capabilities.Concat(WorkspaceClientCapabilities).Concat(researchSandbox is not null ? LeanClientCapabilities : Array.Empty<string>())
                     .Concat(!computerUse && serverCapabilities.ServerTools.Contains("subagent.spawn", StringComparer.Ordinal) ? ["subagents"] : Array.Empty<string>())
-                    .Concat(computerUse ? ["computer.use"] : Array.Empty<string>())
-                    .Concat(companyContext is not null ? [CompanyToolNames.Capability] : Array.Empty<string>())
-                    .Concat(companyContext is { IsManagement: false, Area: { } companyArea } && Missum.Core.Company.CompanyPolicy.IsUnder(companyArea.Path, companyWebsite)
-                        ? [CompanyToolNames.SiteCapability] : Array.Empty<string>()).Distinct().ToArray(),
+                    .Concat(computerUse ? ["computer.use"] : Array.Empty<string>()).Distinct().ToArray(),
                 Limits: CreateChatRunLimits(availableCodingModel.ContextTokens),
                 SessionId: sessionId.ToString("D"),
                 AllowedServerTools: GetAllowedServerTools(isScienceSession && !isPlanMode ? PromptTriggerAction.Coding : action),
@@ -3959,7 +3804,7 @@ public sealed partial class MissumAiAssistantService(
                 ConversationProfile: isPlanMode ? ConversationProfile.PlanMode : null,
                 ReasoningEffort: await ResolveRequestedReasoningAsync(client, codingModel, "coding", cancellationToken).ConfigureAwait(false),
                 DeepResearch: deepResearch,
-                WorkflowProfile: isPlanMode ? null : isScienceSession ? "claude-science-v1" : isManagementSession && companyContext is not null ? CompanyToolNames.ManagementProfile : null,
+                WorkflowProfile: isPlanMode ? null : isScienceSession ? "claude-science-v1" : null,
                 ClientTools: codingClientTools,
                 ResearchOptions: researchOptions,
                 ContextProfileVersion: compactContext ? "compact-v1" : null,
@@ -3976,7 +3821,7 @@ public sealed partial class MissumAiAssistantService(
             || !Directory.Exists(codingSession.CodingWorkspacePath)))
             throw new InvalidOperationException("Wähle für Lean einen vorhandenen Projektordner in der Sidebar.");
         var generalResearchOptions = CreateDeepResearchOptions(trigger, coding: false, sessionId);
-        await EnsureResearchProjectAsync(generalResearchOptions, codingSession, researchPrompt, null,
+        await EnsureResearchProjectAsync(generalResearchOptions, codingSession, originalPrompt, null,
             cancellationToken).ConfigureAwait(false);
         var contextBudgetPrompt = originalPrompt;
         var minimumHistoryReserveTokens = CalculateDocumentHistoryReserveTokens(
@@ -4043,14 +3888,12 @@ public sealed partial class MissumAiAssistantService(
             ? Path.GetFullPath(codingSession.CodingWorkspacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             : null;
         // Extended memory: ChatGPT searches earlier chats of every mode and project while memory is on.
-        // Company sessions never see the owner's chats or memory: the company record is their only memory.
-        var generalClientTools = isChatGpt && !UserMemoryService.Disabled && companyContext is null
+        var generalClientTools = isChatGpt && !UserMemoryService.Disabled
             ? [.. extensionClientTools ?? [], ToClientToolDescriptor(SessionMemorySearchTool.Descriptor)]
             : extensionClientTools;
         // ChatGPT notes into its own room, Meetings into the project; both recall from there.
-        generalClientTools = WithMemoryNote(generalClientTools, companyContext is null
-            && await OffersMemoryNoteAsync(codingSession, action, cancellationToken).ConfigureAwait(false));
-        var generalRecall = companyContext is null ? await BuildProjectRecallAsync(codingSession, originalPrompt, cancellationToken).ConfigureAwait(false) : null;
+        generalClientTools = WithMemoryNote(generalClientTools, await OffersMemoryNoteAsync(codingSession, action, cancellationToken).ConfigureAwait(false));
+        var generalRecall = await BuildProjectRecallAsync(codingSession, originalPrompt, cancellationToken).ConfigureAwait(false);
 
         var mode = action is PromptTriggerAction.WebSearch ? RunMode.General : RunMode.Auto;
         return new RunRequest(

@@ -311,7 +311,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 _mode = newMode;
                 _running = _changeReceiptState.IsPromptPending(_session)
                     || (S(data, "isRunning") == "True" && !_finishedSessions.Contains(_session));
-                ModeLabel.Text = _mode switch { "coding" => "Codex", "claudescience" => "Claude Science", "claudemeetings" => "Claude Meetings", "modelhub" => NativeText.Get(ModelHubTitle), "management" => NativeText.Get(ManagementTitle), _ => "ChatGPT" };
+                ModeLabel.Text = _mode switch { "coding" => "Codex", "claudescience" => "Claude Science", "claudemeetings" => "Claude Meetings", "modelhub" => NativeText.Get(ModelHubTitle), _ => "ChatGPT" };
                 ChatStatus = _running && !S(data, "runStatus").StartsWith("Modell generiert", StringComparison.Ordinal) ? S(data, "runStatus") + "  " + S(data, "runDetail") : "";
                 _persistentAction = S(data, "selectedExtensionActionId");
                 if (_persistentAction == BuiltInActionIds.DeepResearch) _persistentAction = null;
@@ -327,7 +327,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                     "coding" => "Leg einfach los",
                     "claudescience" => "Stelle eine Forschungsfrage",
                     "claudemeetings" => "Nachricht an alle oder @Missum",
-                    "management" => "Nachricht an die Geschäftsführung",
                     _ => "Frag etwas",
                 });
                 _rendering = true;
@@ -353,7 +352,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 SyncResearchSession();
                 SyncMeetingsSession();
                 SyncModelHubSession();
-                SyncManagementSession();
                 // Closed tool details and older pages intentionally omit URLs.
                 // Load only the compact source index, independently of the tab.
                 if (!_selectionInputSmokeActive && (changed || type == "state.snapshot"))
@@ -877,8 +875,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     private void UpdateResponsiveLayout()
     {
         if (Inspector is null || InspectorColumn is null || AssistantFrame is null || InspectorToggle is null) return;
-        // Unternehmen: the right sidebar is hidden in every cockpit tab and only shown in the company session.
-        var available = NativeInspectorLayout.HasRoom(AssistantFrame.ActualWidth) && !ManagementCockpitVisible;
+        var available = NativeInspectorLayout.HasRoom(AssistantFrame.ActualWidth);
         var meetings = IsMeetingsMode;
         var modelHub = IsModelHubMode;
         var visible = available && (meetings ? _meetingChatRequested : modelHub ? _hubPanelRequested : _inspectorRequested)

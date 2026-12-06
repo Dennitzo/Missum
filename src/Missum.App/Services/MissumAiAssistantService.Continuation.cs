@@ -26,8 +26,6 @@ public sealed partial class MissumAiAssistantService
         // Automatic reconnect and uncertain create recovery retain their run.
         using var submittedPreferences = AssistantClientExecutionScope.EnterFrozen(CurrentSettings);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        // „Fortsetzen“ runs are observed like every other run (live card and spinner of the company cockpit).
-        update = MirrorLive(update);
         if (!await _gate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
             throw new InvalidOperationException("Es läuft bereits ein AI-Auftrag; dieser Lauf wurde nicht nochmals gestartet.");
         ChatMessage? assistant = null;

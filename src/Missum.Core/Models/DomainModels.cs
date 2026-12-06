@@ -6,7 +6,7 @@ public enum MessageStatus { Pending, Streaming, Completed, Cancelled, Failed, In
 /// Chat modes. The numbers are stored (settings, client state); 4 belonged to the removed Claude Design mode and
 /// stays unused so ModelHub keeps its value.
 /// </summary>
-public enum ChatMode { General = 0, Coding = 1, ClaudeScience = 2, ClaudeMeetings = 3, ModelHub = 5, Management = 6 }
+public enum ChatMode { General = 0, Coding = 1, ClaudeScience = 2, ClaudeMeetings = 3, ModelHub = 5 }
 // Stored profiles; 'audiobook' belonged to the removed audiobook tool (migration 64 converts it to 'general').
 public enum MessageContentProfile { General }
 public enum SessionContextProfile { General }
@@ -343,8 +343,6 @@ public sealed record AppSettings
     public Guid? ActiveClaudeScienceSessionId { get; init; }
     public Guid? ActiveClaudeMeetingsSessionId { get; init; }
     public Guid? ActiveModelHubSessionId { get; init; }
-    /// <summary>Active session of the mode „Unternehmensführung“ (internally management).</summary>
-    public Guid? ActiveManagementSessionId { get; init; }
     /// <summary>Model Hub download folder; null means %USERPROFILE%\.cache\huggingface.</summary>
     public string? ModelHubDownloadDirectory { get; init; }
     public string? MeetingDisplayName { get; init; }
