@@ -48,8 +48,8 @@ public sealed partial class NativeAssistantPage
                     throw new InvalidOperationException($"Vorlesen im {kind}: Die Unterstreichung fehlt oder hat nicht die Akzentfarbe.");
                 var highlighters = underlined[0].Element switch
                 {
-                    TextBlock text => text.TextHighlighters.Count,
-                    RichTextBlock rich => rich.TextHighlighters.Count,
+                    TextBlock text => NativeTextFade.CountOthers(text.TextHighlighters),
+                    RichTextBlock rich => NativeTextFade.CountOthers(rich.TextHighlighters),
                     _ => 0,
                 };
                 if (highlighters > 0) throw new InvalidOperationException($"Vorlesen im {kind} färbt den Text noch ein.");

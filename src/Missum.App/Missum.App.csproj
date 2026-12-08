@@ -38,6 +38,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\Missum.Ai.Client\Missum.Ai.Client.csproj" />
     <ProjectReference Include="..\Missum.Ai.Contracts\Missum.Ai.Contracts.csproj" />
+    <ProjectReference Include="..\Missum.Skills\Missum.Skills.csproj" />
     <ProjectReference Include="..\ExtensionHost\ExtensionHost.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\tools\Missum.Publication.Cli\Missum.Publication.Cli.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\Missum.Core\Missum.Core.csproj" />

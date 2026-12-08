@@ -62,6 +62,9 @@ public sealed partial class NativeAssistantPage
             UpdatePlanInteraction(messageId, message, panel, messageActions);
             return;
         }
+        // Text that exists when a message first renders (session opened mid-answer) was written before the
+        // reader arrived: show it at once. Only text that appears while the reader watches is paced.
+        var firstRender = !_messageBlocks.ContainsKey(messageId);
         if (!_messageBlocks.TryGetValue(messageId, out var blocks)) _messageBlocks[messageId] = blocks = new(StringComparer.Ordinal);
         var desired = new List<FrameworkElement>();
         var content = PlanDisplayContent(message);
@@ -90,13 +93,26 @@ public sealed partial class NativeAssistantPage
         var offset = 0;
         var sequence = 0;
         var toolNumber = 0;
+        var live = IsLiveAnswer(message);
         void Text(string key, string value, int sourceStart = -1, bool activitySlot = false, string? replacesKey = null, string? speechStepId = null)
         {
             if (string.IsNullOrWhiteSpace(value)) return;
             if (!blocks.TryGetValue(key, out var element) || element is not NativeStreamingMarkdown)
-                blocks[key] = element = new NativeStreamingMarkdown(NativeStreamingMarkdown.PrepareSource(value));
-            else if (((NativeStreamingMarkdown)element).Source != value)
-                ((NativeStreamingMarkdown)element).UpdatePreparedSource(NativeStreamingMarkdown.PrepareSource(value));
+                // A live block reveals at reading pace and parses its own prefixes: no full parse per delta here.
+                // A finished block that was just being revealed under the same key drains the rest instead of popping in.
+                blocks[key] = element = new NativeStreamingMarkdown(value, RevealKey(messageId, key), live,
+                    live ? null : NativeStreamingMarkdown.PrepareSource(value), showInitial: live && firstRender);
+            else
+            {
+                var markdown = (NativeStreamingMarkdown)element;
+                if (markdown.Source != value)
+                {
+                    if (live || markdown.IsLive) markdown.UpdateText(value);
+                    else markdown.UpdatePreparedSource(NativeStreamingMarkdown.PrepareSource(value));
+                }
+                // After the text: a completed answer then drains its remaining backlog quickly, still fading in.
+                markdown.IsLive = live;
+            }
             UpdateMessageSpeechSource((NativeStreamingMarkdown)element, messageId, sourceStart, value, speechStepId);
             desired.Add(activitySlot ? ActivityContainer(messageId, key, element, replacesKey) : element);
         }

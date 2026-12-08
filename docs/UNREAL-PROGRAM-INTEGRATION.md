@@ -47,11 +47,16 @@ Verknüpfungspunkten und verwirft unlesbare Zweige. Jede Kandidatur wird über d
 vorhandene `Engine/Binaries/Win64/UnrealEditor.exe` und `Engine/Build/Build.version`
 verifiziert; akzeptiert werden nur Versionen aus der Reihe 5.
 
-Der Epic Games Launcher wird in vier Stufen gesucht: laufender Prozess samt
-Modulpfad, die Uninstall-Zweige von `HKLM` und `HKCU`, die Manifeste unter
-`%PROGRAMDATA%\Epic\EpicGamesLauncher\Data\Manifests` und zuletzt die bekannten
-Installationsordner. Das Werkzeug `unreal.launcher.start` öffnet ihn, falls er nicht
-läuft, und meldet Ausführungspfad, Erkennungsquelle und ob ein Fenster aktiv ist.
+Der Epic Games Launcher wird ohne festen Pfad gesucht. Kandidaten liefern der laufende
+Prozess, der Protokoll-Handler `com.epicgames.launcher` (HKCU, dann HKLM), die
+Uninstall-Zweige (`DisplayIcon` und `InstallLocation`), App Paths, die Manifeste und die
+bekannten Ordner aus den Systemordnern (`LocalAppData\Epic Games`, Programme,
+ProgramData). Seit dem Launcher-Update vom Dezember 2026 liegt er je Benutzer unter
+`%LOCALAPPDATA%\Epic Games\Launcher`; registrierte Pfade ohne Datei fallen weg. Ein
+laufender Prozess gewinnt, sonst die neueste Datei (die Versionsnummer des neuen
+Launchers beginnt wieder bei 0.x und taugt nicht als erstes Kriterium). Das Werkzeug
+`unreal.launcher.start` öffnet ihn, falls er nicht läuft, und meldet Ausführungspfad,
+Erkennungsquelle (z. B. „Protokoll-Handler (HKCU)“) und ob ein Fenster aktiv ist.
 Der Launcher wird bewusst in einem Missum-Lauf geöffnet: ein Lauf mit
 Computersteuerung darf nur die beiden Steuerwerkzeuge enthalten und kann ihn deshalb
 nicht selbst starten.
@@ -97,36 +102,122 @@ Blueprints und Klassen: `unreal.class` mit search sowie `unreal.blueprint` mit
 create, read, edit, compile, save und template. Die Baupläne decken Spielmodus,
 Spielfigur, NPC, Aufgabendaten und Aufgabenbauteil ab; beim Spielmodus setzt das
 Werkzeug den Standardeintrag in `Config/DefaultEngine.ini` und liest ihn zurück.
+`create` mit `replace` verwendet einen vorhandenen Blueprint weiter und setzt nur die
+Elternklasse; Anlegen über einen belegten Pfad öffnete den modalen Dialog „Bestehendes
+Objekt überschreiben“, der den Kanal anhielt.
+
+`operation=edit` trägt die Teiloperation im Feld `edit`:
+
+| edit | Wirkung |
+| --- | --- |
+| `variable.add`, `variable.remove`, `variable.default` | Mitglieds- oder lokale Variablen (`graph`) mit `type` (bool, int, int64, float, byte, string, name, text, vector, rotator, transform, vector2d, linearcolor, `object:<Klasse>`, `class:<Klasse>`), `container` (array, set, map) und `defaultValue` |
+| `node.add` | Knoten nach `kind`: `event` (eventName BeginPlay, Tick, ActorBeginOverlap …), `customEvent`, `call` (function, z. B. PrintString oder `/Script/Engine.Klasse:Funktion`), `get`/`set` (variable), `branch`, `return`, `macro` (ForLoop, DoOnce …), `type` (nodeType aus `node.types`), `comment` |
+| `node.types`, `node.remove` | Knotenarten suchen (exakte Treffer zuerst), Knoten entfernen |
+| `pin.connect`, `pin.disconnect`, `pin.set` | Pins verbinden (`fromNode`/`fromPin` → `toNode`/`toPin`, `exec` für Ausführungspins), lösen, Eingangswerte setzen (Text, Zahl, Vektor, Farbe `#RRGGBB`) |
+| `component.add`, `component.set`, `component.remove` | Bauteile über das `SubobjectDataSubsystem`, mit `properties` |
+| `dsl.read`, `dsl.write`, `dsl.docs` | Epics Graph-DSL (S-Ausdrücke) über das Plugin EditorToolset |
+| `graph.create`, `graph.remove`, `event.override` | Funktionsgraphen und Ereignisse |
+
+Knoten werden über ihre Kennung (`id`, z. B. `K2Node_CallFunction_0`) oder einen
+eindeutigen Titel (`Event BeginPlay`, `PrintString`) angesprochen; jede Antwort nennt Kennung,
+Lage und alle Pins mit Richtung, Typ, Wert und Verbindungen. `blueprint.read` liefert die
+Graphen in derselben Form, mit `dsl=true` zusätzlich als DSL.
 
 ## Aufnahmen und Sichtprüfung
 
-`unreal.view.capture` arbeitet über den Editorweg `HighResShot` auf den aktiven
+`unreal.view.capture` nutzt ab UE 5.8 zuerst Epics `EditorAppToolset.CaptureViewport`:
+das PNG entsteht synchron (unter einer Sekunde), für eine Kamera wird deren Pose übergeben,
+der Viewport bleibt unverändert. Mit `annotate` zeichnet die Engine ein Bodenraster in Metern
+und Actor-Beschriftungen ein, was Bildmodellen die räumliche Zuordnung erleichtert. Fehlt das
+Toolset, arbeitet die Aufnahme wie bisher über den Editorweg `HighResShot` auf den aktiven
 Viewport; für eine Kameraaufnahme wird der Viewport zuvor auf die Kamera gelegt und
-danach wiederhergestellt. Das fertige PNG wird in die Missum-Aufnahmewurzel
-übertragen und auf gültige PNG-Form, Größe und Identität von Projekt, Welt und
-Editorinstanz geprüft. Jede Antwort nennt ihren Aufnahmezweig. Steht der Editorweg
+danach wiederhergestellt. Das fertige PNG liegt im Projektordner der Sitzung unter
+`Captures\Unreal\unreal-<Datum>-<Zeit>-<Kennung>.png` (Bilder aus Epics Toolsets ebenso als
+`toolset-*.png`), nie in einem temporären Ordner; Starter, Adapter und Editorlaufzeit nutzen
+dieselbe Regel, und die Laufzeit nimmt kein Ziel außerhalb dieses Ordners an. Ein Editor, den
+eine ältere Missum-Version mit dem früheren temporären Ordner startete, meldet das mit dem
+Hinweis, ihn neu zu öffnen. Das Bild wird auf gültige PNG-Form, Größe und Identität von Projekt,
+Welt und Editorinstanz geprüft. Jede Antwort nennt ihren Aufnahmezweig. Steht der Editorweg
 nicht zur Verfügung oder läuft die Aufnahme nicht fristgerecht zu Ende, meldet das
 Werkzeug das ausdrücklich; dann ist die Fensteraufnahme über `image.input` mit der
 Fensterkennung des Editors der vorgesehene Rückfall. Eine Fensteraufnahme wird nie
 als Editoraufnahme ausgegeben.
 
 Das geladene PNG prüft `media.analyze`; der Befund geht mit `unreal.status` und
-`visionReview` unter Angabe von Operation und Bildhash zurück. Eine Aufnahme, die
-nicht zur offenen Änderung gehört, wird abgelehnt.
+`visionReview` unter Angabe von Operation und Bildhash zurück. Fehlt der Bildhash, ergänzt
+Missum ihn aus der Aufnahme mit dieser Operation; `media.analyze` muss genau dieses Bild nach der
+letzten Änderung ausgewertet haben. Lesen, Prüfen, Speichern und Kompilieren gelten nicht als
+Änderung. Eine Aufnahme, die nicht zur offenen Änderung gehört, wird mit dem konkreten Grund
+abgelehnt.
 
-## Grenzen über Epics Python
+## Knoten, Pins und Typen über Epics Python (UE 5.8)
 
-Diese Engineversion stellt über Python keine Knotenerzeugung und keine
-Pin-Verbindung in Blueprints zur Verfügung; es gibt keine SchemaAction- oder
-Knotenfabrik-Klassen. Erlaubt bleiben Graphen anlegen und entfernen, Variablen,
-Ereignisüberschreibungen und Kompilieren. `node.add`, `node.remove`, `pin.connect`
-und `pin.disconnect` antworten mit dieser Fähigkeitsmeldung und dem Hinweis auf den
-optionalen C++-Weg im Projekt. Ebenso ist das Speichern einer Karte unter neuer
-Kennung über Python nicht vorgesehen; die Antwort weist darauf hin.
+Die frühere Grenze „keine Knoten und Pins über Python“ beruhte auf der Suche nach
+SchemaAction- und Knotenfabrik-Klassen. UE 5.8 bringt im Kernmodul `BlueprintEditorLibrary`
+(geladen über `Kismet`, ohne Plugin) die Klasse `BlueprintGraphEditor` mit: Knoten aus
+Funktionspfaden, Ereignissen, Variablen, Makros und Verzweigungen, `create_node_from_name`,
+`remove_nodes`, lokale und Mitgliedsvariablen. `BlueprintGraphPin` verbindet und setzt Pins
+(`try_create_connection`, `set_pin_value`). Pin-Typen für Variablen entstehen über
+`get_basic_type_by_name`, `get_struct_type` und `get_object_reference_type`; die für Python
+gesperrte Eigenschaft `pin_category` wird nicht mehr gebraucht.
 
+Die Kennungen aus `list_available_nodes` tragen lokalisierte Kategorien
+(`Entwicklung|PrintString` im deutschen Editor). Die Laufzeit (`unreal_graph.py`) legt Knoten
+deshalb bevorzugt sprachunabhängig an und löst freie Kennungen über den letzten Abschnitt auf.
+Epics Graph-DSL (`dsl.read`, `dsl.write`) und die knotenbezogenen Werkzeuge von
+`BlueprintTools` erwarten englische Kategorien; sie laufen für die Dauer des Aufrufs mit
+englischer Editorsprache (`InternationalizationLibrary.set_current_language`, ohne Speichern,
+etwa 0,7 s je Richtung).
+
+Ältere Engines ohne diese Klassen antworten weiter mit `unreal.capability_unavailable`.
 Was eine konkrete Engineversion tatsächlich freigibt, meldet der Status getrennt:
-`launchChannel` für den Start, `editorCapabilities` für das, was der Editor
-anbietet, und `capabilityLimits` für bekannte Grenzen.
+`launchChannel` für den Start (samt `enabledPlugins`), `editorCapabilities` für die
+Kommandos, `editorFeatures` für Knoten/Pins, DSL und Toolsets und `capabilityLimits` für
+bekannte Grenzen. Das Speichern einer Karte unter neuer Kennung ist über Python weiterhin
+nicht vorgesehen; die Antwort weist darauf hin.
+
+## Epics Editor-Toolsets (`unreal.toolset`)
+
+UE 5.8 liefert experimentell `ToolsetRegistry` mit rund 30 Toolset-Plugins (Blueprints,
+Materialien, Static/Skeletal Meshes, Texturen, Daten-, Kurven- und String-Tabellen, Szene,
+Logs, Automationstests, Spielvorschau, Niagara, Sequencer, UMG …). Epic bindet sie für
+Claude Code über einen eigenen MCP-Server auf `localhost:8000` an
+(`EpicGames/unreal-engine-skills-for-claude-code-plugin`). Dieser Server kennt keine Anmeldung;
+jeder Prozess des Benutzers kann ihn erreichen. Missum schaltet ihn deshalb nicht ein.
+
+Stattdessen startet der Launcher den Editor ab 5.8 mit
+`-EnablePlugins=ToolsetRegistry,EditorToolset,AutomationTestToolset` (nur Plugins, die die
+Engine mitbringt; weitere über `MISSUM_UNREAL_TOOLSET_PLUGINS`, abschalten mit
+`MISSUM_UNREAL_TOOLSETS=0`). Die `.uproject` bleibt unverändert. Die Laufzeit
+(`unreal_toolsets.py`) ruft die Registry aus Python auf
+(`get_all_toolset_json_schemas`, `execute_tool`) – über denselben tokengesicherten Kanal,
+mit Vorgangskennung und Editor-Transaktion:
+
+- `list` nennt die geladenen Toolsets mit Kurzbeschreibung,
+- `describe` die Werkzeuge eines Toolsets als kompakte Signaturen, mit `tool` das volle Schema
+  (die Registry liefert verschachtelte Schemateile als Python-Literal; Missum wandelt sie in JSON),
+- `call` führt ein Werkzeug aus; fehlende optionale Parameter werden `null`, asynchrone Ergebnisse
+  laufen über `operation.status`, Base64-Bilder landen als Datei im Aufnahmeordner
+  (Adapter prüft Ort und SHA-256).
+
+Gesperrt sind `ProgrammaticToolset` (beliebiges Python ohne die Sperrliste von
+`unreal.python`), `MCPClientToolset` und `PluginToolset`. `AgentSkillToolset` macht in Projekt
+und Engine registrierte Agent Skills lesbar (`ListSkills`, `GetSkills`); EditorToolset bringt
+etwa BlueprintBasics, MaterialBasics und DefaultOutdoorLighting mit.
+
+## Unreal-Skill und Werkzeugerkennung
+
+Jeder Lauf mit einem `unreal.*`-Werkzeug erhält einmal den Skill
+`src/Missum.Ai.Server.Core/Skills/unreal/SKILL.md` als eigene Systemnachricht (wie der Skill von
+„Bild erstellen“). Er übernimmt die Sicherheitsregeln aus Epics `unreal-mcp`-Skill (vor und nach
+Sammeländerungen speichern, abhängige Änderungen nacheinander, jedes Ergebnis prüfen, PIE
+beachten) und beschreibt Knoten, Pins, DSL, Toolsets und die Sichtprüfung.
+
+Die Werkzeugerkennung empfiehlt die Unreal-Integration zusätzlich, wenn ein Prompt
+Unreal-Assetnamen (`BP_`, `WBP_`, `ABP_`, `BPC_`, `NS_`, `MI_` mit CamelCase-Namen), den
+`PlayerStart` oder den Content Browser nennt oder der Projektordner selbst eine `.uproject`
+enthält – das Gegenstück zum SessionStart-Hook in Epics Plugin. Sie empfiehlt nur und nimmt keine
+Werkzeuge weg.
 
 ## Paket bauen
 
@@ -135,8 +226,9 @@ anbietet, und `capabilityLimits` für bekannte Grenzen.
 ```
 
 Der Befehl veröffentlicht den Adapter, kopiert die Python-Laufzeit
-(`unreal_bootstrap.py`, `unreal_ops.py`, `unreal_materials.py`, `unreal_capture.py`,
-`unreal_light.py`, `unreal_blueprint.py`) in das Paket, prüft deren Vorhandensein und
+(`unreal_bootstrap.py`, `unreal_ops.py`, `unreal_materials.py`, `unreal_graph.py`,
+`unreal_toolsets.py`, `unreal_capture.py`, `unreal_light.py`, `unreal_blueprint.py`,
+`unreal_python.py`) in das Paket, prüft deren Vorhandensein und
 signiert das `.aext` unter `artifacts\unreal-integration\package`. Ein Plugin-Binary
 ist nicht mehr Teil des Pakets.
 
@@ -145,7 +237,10 @@ ist nicht mehr Teil des Pakets.
 Die tatsächlichen Prüfergebnisse dieser Umstellung, inklusive offener Punkte, stehen
 in `docs/UNREAL-TOOL-VALIDATION.md`. Die Laufzeitlogik ohne Engine deckt
 `tools/unreal-ops-selftest.py` ab; Kanallauf und Szenarien über den echten Adapter
-lassen sich mit `tools/check-unreal-channel.ps1` wiederholen.
+lassen sich mit `tools/check-unreal-channel.ps1` wiederholen (`-Toolsets` wie der
+Produktionsstarter, `-Headless` ohne Fenster und modale Dialoge). Die maßgeblichen Szenarien
+dieser Ausbaustufe sind `phaseAA-blueprint-graph.json`, `phaseAB-toolsets.json` und
+`phaseAC-scene-capture.json`.
 
 ## Missum als Harness ohne eigenes Engine-Plugin (Stand 0.3.0)
 

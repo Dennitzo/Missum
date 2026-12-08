@@ -103,7 +103,8 @@ public sealed partial class NativeAssistantPage
             var underlines = blocks.Select(Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementChildVisual)
                 .OfType<Microsoft.UI.Composition.ContainerVisual>().Where(static visual => visual.Children.Count > 0).ToArray();
             // The spoken text keeps its colors: no highlighter may repaint background or foreground.
-            if (blocks.Any(static block => block.TextHighlighters.Count > 0))
+            // (A transient reveal fade of freshly streamed words is not a read-aloud mark.)
+            if (blocks.Any(static block => NativeTextFade.CountOthers(block.TextHighlighters) > 0))
                 throw new InvalidOperationException($"Vorlesen ({phase}) färbt den Text noch ein.");
             if (expected != (underlines.Length > 0))
                 throw new InvalidOperationException($"Vorlesen ({phase}): Akzent-Unterstreichung {(expected ? "fehlt" : "bleibt stehen")}.");

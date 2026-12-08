@@ -18,6 +18,8 @@ internal static class BlenderTools
     private static readonly TimeSpan EditTimeout = TimeSpan.FromSeconds(240);
     private static readonly TimeSpan CaptureTimeout = TimeSpan.FromSeconds(240);
     private static readonly TimeSpan CustomTimeout = TimeSpan.FromSeconds(180);
+    // Manifest: 600 s. Hintergrundaufträge werden bis kurz davor abgefragt, danach meldet das Werkzeug "running".
+    private static readonly TimeSpan SkillTimeout = TimeSpan.FromSeconds(570);
 
     public static async Task<JsonObject> DispatchAsync(string modelToolName, string actionId, JsonObject arguments)
     {
@@ -31,6 +33,7 @@ internal static class BlenderTools
             "scene.edit" => await SceneEditAsync(arguments, deadline.Token).ConfigureAwait(false),
             "view.capture" => await ViewCaptureAsync(arguments, deadline.Token).ConfigureAwait(false),
             "custom.run" => await CustomRunAsync(arguments, deadline.Token).ConfigureAwait(false),
+            "skill" => await SkillAsync(arguments, deadline.Token).ConfigureAwait(false),
             _ => throw new BlenderToolException("adapter.tool_unknown", $"Werkzeug '{tool}' wird nicht unterstützt."),
         };
     }
@@ -47,9 +50,10 @@ internal static class BlenderTools
             "blender.scene.edit" or "scene.edit" => "scene.edit",
             "blender.view.capture" or "view.capture" => "view.capture",
             "blender.custom.run" or "custom.run" => "custom.run",
+            "blender.skill" or "skill" => "skill",
             _ => throw new BlenderToolException("adapter.tool_unknown",
                 "Dieser Aufruf nennt kein Blender-Werkzeug. Erlaubt sind blender.status, blender.scene.read, "
-                + "blender.scene.edit und blender.view.capture."),
+                + "blender.scene.edit, blender.view.capture, blender.skill und blender.custom.run."),
         };
     }
 
@@ -59,6 +63,7 @@ internal static class BlenderTools
         "scene.read" => ReadTimeout,
         "scene.edit" => EditTimeout,
         "custom.run" => CustomTimeout,
+        "skill" => SkillTimeout,
         _ => CaptureTimeout,
     };
 
@@ -206,6 +211,7 @@ internal static class BlenderTools
         if (selected is not null) result["selected"] = selected.ToJson();
         if (reason is not null) result["reason"] = reason;
         if (visionEcho is not null) result["visionReview"] = visionEcho;
+        if (IntegrationStateStore.LastQa(state) is { } lastQa) result["lastQa"] = lastQa.DeepClone();
         if (IntegrationStateStore.VisionPending(state) is { } openCapture) result["visionPending"] = openCapture.DeepClone();
         result["nextStep"] = waitingForBridge
             ? BridgeUnavailableMessage
@@ -416,20 +422,143 @@ internal static class BlenderTools
         return result;
     }
 
+    private static readonly string[] SkillOperations = ["list", "guide", "describe", "run", "job"];
+
+    /// <summary>
+    /// Die Fach-Skills aus blender-skills (MIT) im gebundenen Blender: Katalog, Anleitung, Parameter, Lauf.
+    /// Ein Lauf, der die Szene ändert, verlangt wie scene.edit eine neue Aufnahme; ein qa_check wird gemerkt.
+    /// </summary>
+    private static async Task<JsonObject> SkillAsync(JsonObject arguments, CancellationToken cancellationToken)
+    {
+        var operation = Choice(arguments, "operation", SkillOperations, "");
+        if (operation.Length == 0)
+            throw new BlenderToolException("blender.skill_operation_missing",
+                "blender.skill braucht operation: list, guide, describe, run oder job.");
+        var state = IntegrationStateStore.Load();
+        var instance = await ResolveBoundAsync(state, cancellationToken).ConfigureAwait(false);
+        var request = new JsonObject();
+        foreach (var key in new[] { "skill", "script", "reference", "jobId", "mode" })
+            if (Wire.ReadString(arguments, key) is { Length: > 0 } value) request[key] = value;
+
+        if (operation != "run")
+        {
+            var answer = await CommandForBindingAsync(state, instance, "skill." + operation, request,
+                ReadTimeout, null, cancellationToken).ConfigureAwait(false);
+            if (operation == "job") FinishSkillRun(state, answer, Wire.ReadString(answer, "operationId"));
+            IntegrationStateStore.Save(state);
+            answer["tool"] = "blender.skill";
+            answer["operation"] = operation;
+            return answer;
+        }
+
+        var operationId = Wire.ReadString(arguments, "operationId").Trim();
+        if (operationId.Length == 0) operationId = Guid.NewGuid().ToString("N");
+        if (IntegrationStateStore.OperationEntry(state, operationId) is { } previous
+            && string.Equals(Wire.ReadString(previous, "outcome"), "applied", StringComparison.Ordinal))
+            return new JsonObject
+            {
+                ["tool"] = "blender.skill",
+                ["operation"] = "run",
+                ["operationId"] = operationId,
+                ["outcome"] = "already_applied",
+                ["deduplicated"] = true,
+                ["summary"] = Wire.ReadString(previous, "summary", "Skript lief bereits."),
+                ["nextStep"] = "Ergebnis mit blender.scene.read oder einer Aufnahme prüfen; dieselbe operationId nicht erneut senden.",
+            };
+        request["args"] = arguments["args"] is JsonObject scriptArguments ? scriptArguments.DeepClone() : new JsonObject();
+        request["save"] = Wire.ReadBool(arguments, "save", false);
+        var deadline = DateTimeOffset.UtcNow + SkillTimeout - TimeSpan.FromSeconds(25);
+
+        JsonObject result;
+        try
+        {
+            result = await CommandForBindingAsync(state, instance, "skill.run", request,
+                SkillTimeout - TimeSpan.FromSeconds(20), operationId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (BlenderToolException exception) when (exception.Code is "blender.no_answer" or "blender.connection_lost")
+        {
+            IntegrationStateStore.RememberOperation(state, operationId, "unknown", exception.Message);
+            IntegrationStateStore.MarkVisionPending(state, operationId, "", "");
+            IntegrationStateStore.Save(state);
+            throw new BlenderToolException("blender.outcome_unknown",
+                $"{exception.Message} Ob das Skript die Szene verändert hat, ist offen. Zustand mit blender.scene.read "
+                + "prüfen; in Blender liegt davor ein Rückgängig-Schritt. Dieselbe operationId nicht erneut senden.");
+        }
+
+        // Hintergrundaufträge abfragen, solange das Zeitbudget dieses Aufrufs reicht.
+        var jobId = Wire.ReadString(result, "jobId");
+        while (jobId.Length > 0 && Wire.ReadString(result, "state") == "running" && DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+            var job = await CommandForBindingAsync(state, instance, "skill.job", new JsonObject { ["jobId"] = jobId },
+                ReadTimeout, null, cancellationToken).ConfigureAwait(false);
+            foreach (var (key, value) in job) result[key] = value?.DeepClone();
+        }
+
+        FinishSkillRun(state, result, operationId);
+        IntegrationStateStore.RememberOperation(state, operationId,
+            Wire.ReadString(result, "state") == "running" ? "unknown" : "applied",
+            $"{Wire.ReadString(result, "skill")}/{Wire.ReadString(result, "script")} ausgeführt.");
+        IntegrationStateStore.Save(state);
+        Describe(result, instance);
+        result["tool"] = "blender.skill";
+        result["operation"] = "run";
+        result["operationId"] = operationId;
+        switch (Wire.ReadString(result, "state"))
+        {
+            case "running":
+                result["nextStep"] = "Der Hintergrundauftrag läuft noch. Später blender.skill operation=job mit dieser jobId aufrufen.";
+                break;
+            case "completed":
+                // Innerhalb dieses Aufrufs fertig: kein zusätzliches job nötig.
+                result["nextStep"] = "Hintergrundauftrag abgeschlossen; das Ergebnis steht in result, die Dateien liegen im Projektordner.";
+                break;
+            case "failed":
+                result["nextStep"] = "Hintergrundauftrag gescheitert (error, log). Argumente mit describe prüfen oder live ausführen.";
+                break;
+        }
+        return result;
+    }
+
+    /// <summary>Szenenändernde Läufe öffnen eine Sichtprüfung; qa_check-Ergebnisse werden als letzter QA-Stand gemerkt.</summary>
+    private static void FinishSkillRun(JsonObject state, JsonObject result, string operationId)
+    {
+        if (Wire.ReadBool(result, "changedScene", false))
+        {
+            var id = operationId.Length > 0 ? operationId : Guid.NewGuid().ToString("N");
+            IntegrationStateStore.MarkVisionPending(state, id, "", "");
+            result["visualCheck"] = VisualCheck();
+        }
+        if (Wire.ReadString(result, "script") != "qa_check" || result["result"] is not JsonObject qa) return;
+        var errors = qa["errors"] as JsonArray;
+        var warnings = qa["warnings"] as JsonArray;
+        IntegrationStateStore.RememberQa(state, new JsonObject
+        {
+            ["pass"] = Wire.ReadBool(qa, "pass", false),
+            ["errorCount"] = errors?.Count ?? 0,
+            ["warningCount"] = warnings?.Count ?? 0,
+            ["errors"] = errors is null ? new JsonArray() : new JsonArray([.. errors.Take(8).Select(static item => item?.DeepClone())]),
+            ["objects"] = result["arguments"] is JsonObject used && used["objects"] is JsonArray names ? names.DeepClone() : null,
+            ["afterOperation"] = Wire.ReadString(IntegrationStateStore.VisionPending(state), "operationId"),
+            ["at"] = DateTimeOffset.Now.ToString("O"),
+        });
+    }
+
     private static async Task<JsonObject> ViewCaptureAsync(JsonObject arguments, CancellationToken cancellationToken)
     {
-        var view = Choice(arguments, "view", ["window", "viewport", "render"], "window");
+        var view = Choice(arguments, "view", ["window", "viewport", "render", "review"], "window");
         var engine = Choice(arguments, "engine", ["workbench", "eevee", "cycles"], "workbench");
         var target = IntegrationStateStore.NewCapturePath(view);
         var state = IntegrationStateStore.Load();
         var pendingOperation = Wire.ReadString(IntegrationStateStore.VisionPending(state), "operationId");
-        var operationId = Wire.ReadString(arguments, "operationId").Trim();
-        if (pendingOperation.Length > 0 && operationId.Length > 0
-            && !string.Equals(operationId, pendingOperation, StringComparison.Ordinal))
-            throw new BlenderToolException("blender.vision_operation_mismatch",
-                $"Die aktuelle Änderung hat operationId '{pendingOperation}'. Diese ID für die Aufnahme verwenden.");
-        if (operationId.Length == 0)
-            operationId = pendingOperation.Length > 0 ? pendingOperation : Guid.NewGuid().ToString("N");
+        var requestedOperation = Wire.ReadString(arguments, "operationId").Trim();
+        // Eine offene Änderung übernimmt die Aufnahme, egal welche Kennung das Modell nennt: das Bild zeigt
+        // ohnehin den aktuellen Stand (wie bei Unreal). Früher lehnte Blender ab und das Modell blieb hängen
+        // (E2E-Lauf B1b: dreimal vision_operation_mismatch nach einem lesenden custom.run).
+        var operationId = pendingOperation.Length > 0 ? pendingOperation
+            : requestedOperation.Length > 0 ? requestedOperation : Guid.NewGuid().ToString("N");
+        var adoptedOperation = pendingOperation.Length > 0 && requestedOperation.Length > 0
+            && !string.Equals(requestedOperation, pendingOperation, StringComparison.Ordinal);
 
         if (view == "window" && Wire.ReadString(arguments, "instanceId").StartsWith("fenster-", StringComparison.Ordinal))
         {
@@ -463,6 +592,20 @@ internal static class BlenderTools
             ["cameraView"] = Wire.ReadBool(arguments, "cameraView", false),
             ["targetImage"] = target,
         };
+        if (view == "viewport")
+        {
+            // Vorher auf die Szene oder objects zoomen; Blender stellt die Ansicht danach wieder her.
+            request["frame"] = Wire.ReadBool(arguments, "frame", true);
+            if (arguments["objects"] is JsonArray frameObjects) request["objects"] = frameObjects.DeepClone();
+        }
+        if (view == "review")
+        {
+            // Kontaktbogen über blender-asset-qa/review_shots; Breite gilt je Ansicht.
+            request["reviewMode"] = Choice(arguments, "reviewMode", ["solid", "random", "wire", "material"], "solid");
+            request["width"] = Math.Clamp(Wire.ReadInt(arguments, "width", 512), 160, 1024);
+            if (arguments["objects"] is JsonArray reviewObjects) request["objects"] = reviewObjects.DeepClone();
+            if (arguments["views"] is JsonArray reviewViews) request["views"] = reviewViews.DeepClone();
+        }
 
         var result = await CommandForBindingAsync(state, instance, "view.capture", request,
             CaptureTimeout, null, cancellationToken).ConfigureAwait(false);
@@ -478,6 +621,8 @@ internal static class BlenderTools
         result["mediaType"] = "image/png";
         result["bytes"] = bytes;
         result["operationId"] = operationId;
+        if (adoptedOperation)
+            result["operationIdNote"] = $"Die Aufnahme gehört zur zuletzt offenen Änderung '{operationId}'; diese Kennung im visionReview melden.";
         var captureSha256 = IntegrationStateStore.Sha256Of(target);
         result["sha256"] = captureSha256;
         // From now on the composer shows "Visuelle Prüfung ausstehend" until a verdict for exactly this

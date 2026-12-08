@@ -10,6 +10,12 @@
     ANSI liest.
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-unreal-channel.ps1 -Commands status,channel.probe
+.EXAMPLE
+    # Wie der Produktionsstarter mit Epics Toolsets (UE 5.8+), Szenario ueber den echten Adapter:
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-unreal-channel.ps1 -Toolsets -Adapter <Missum.UnrealAdapter.exe> -CommandFile tools\scenarios\phaseAA-blueprint-graph.json
+.EXAMPLE
+    # Ohne Fenster und ohne modale Dialoge (-Unattended), z. B. fuer automatische Laeufe; Aufnahmen gibt es dann nicht:
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-unreal-channel.ps1 -Headless -Toolsets -CommandFile tools\scenarios\phaseAA-blueprint-graph.json
 #>
 [CmdletBinding()]
 param(
@@ -22,6 +28,9 @@ param(
     [string] $Client,
     [string] $Workspace,
     [int] $ReadyTimeoutSeconds = 600,
+    [string[]] $ExtraArguments = @(),
+    [switch] $Toolsets,
+    [switch] $Headless,
     [switch] $LeaveEditorRunning
 )
 
@@ -45,8 +54,8 @@ if (-not (Test-Path -LiteralPath $python)) { throw "Engine-Python fehlt: $python
 $checkDirectory = Join-Path $env:TEMP ('missum-unreal-check-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $checkDirectory | Out-Null
 $readyPath = Join-Path $checkDirectory 'ready.json'
-# Der Produktionsstarter nutzt dieses Verzeichnis; der Adapter schreibt dorthin die Aufnahme.
-$captureRoot = Join-Path $env:TEMP 'missum-program-integrations\captures'
+# Wie der Produktionsstarter (UnrealApplicationLauncher.CaptureDirectory): Aufnahmen im Projektordner.
+$captureRoot = Join-Path ([IO.Path]::GetFullPath($Workspace).TrimEnd('\')) 'Captures\Unreal'
 New-Item -ItemType Directory -Force -Path $captureRoot | Out-Null
 
 $token = -join (1..64 | ForEach-Object { '0123456789abcdef'[[int](Get-Random -Maximum 16)] })
@@ -65,10 +74,27 @@ Write-Host ("Quittung             : {0}" -f $readyPath)
 # Kein -NoShaderCompile: die Engine bricht sonst mit der Assertion AllowShaderCompiling().
 # Kein -unattended: der Produktionsstarter uebergibt ebenfalls nur Projekt und Skript.
 $arguments = @($Project, "-ExecutePythonScript=$Bootstrap")
+if ($Toolsets) {
+    # Dieselbe Auswahl wie UnrealApplicationLauncher.EditorToolsetPlugins: nur, was die Engine mitbringt.
+    $experimental = Join-Path $EngineRoot 'Engine\Plugins\Experimental'
+    $plugins = @()
+    foreach ($name in @('ToolsetRegistry', 'EditorToolset', 'AutomationTestToolset')) {
+        if ((Test-Path -LiteralPath (Join-Path $experimental "$name\$name.uplugin")) -or
+            (Test-Path -LiteralPath (Join-Path $experimental "Toolsets\$name\$name.uplugin"))) { $plugins += $name }
+    }
+    if ($plugins -contains 'ToolsetRegistry') { $arguments += ('-EnablePlugins=' + ($plugins -join ',')) }
+    else { Write-Host 'Diese Engine bringt Epics ToolsetRegistry nicht mit; Start ohne Toolsets.' }
+}
+if ($Headless) {
+    # -Unattended unterdrueckt modale Dialoge, -NullRHI rendert nicht (Aufnahmen schlagen dann ausdruecklich fehl).
+    $arguments += @('-Unattended', '-NoSplash', '-NullRHI')
+}
+$arguments += $ExtraArguments
 $process = Start-Process -FilePath $editor -ArgumentList $arguments -PassThru
 Write-Host ("Editor gestartet als PID {0}" -f $process.Id)
 
 $exitCode = 0
+$receipt = $null
 try {
     $deadline = (Get-Date).AddSeconds($ReadyTimeoutSeconds)
     $receipt = $null
@@ -131,6 +157,22 @@ finally {
         Write-Host 'Schliesse den Editor.'
         try {
             $current = Get-Process -Id $process.Id -ErrorAction SilentlyContinue
+            if ($current -and -not $current.HasExited -and $null -ne $receipt) {
+                # Regulaer beenden: ein hart beendeter Editor meldet sich beim naechsten Start als
+                # "unerwartet beendet". Testinhalte werden nicht gespeichert, sondern als unveraendert
+                # markiert; geht das nicht, wird gespeichert, damit kein modaler Speicherdialog bleibt.
+                $quitCode = "import unreal`n" +
+                    "dirty = list(unreal.EditorLoadingAndSavingUtils.get_dirty_map_packages()) + list(unreal.EditorLoadingAndSavingUtils.get_dirty_content_packages())`n" +
+                    "try:`n    [package.set_dirty_flag(False) for package in dirty]`n" +
+                    "except Exception:`n    unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True)`n" +
+                    "unreal.SystemLibrary.quit_editor()`nresult = len(dirty)"
+                $quitFile = Join-Path $checkDirectory 'quit.json'
+                $quitJson = @{ code = $quitCode; operationId = ('quit-' + [Guid]::NewGuid().ToString('N')); description = 'Missum Pruefung beenden' } | ConvertTo-Json -Compress
+                [IO.File]::WriteAllText($quitFile, $quitJson, (New-Object System.Text.UTF8Encoding($false)))
+                $env:MISSUM_UNREAL_CLIENT_TIMEOUT = '30'
+                & $python $Client $readyPath python.run ('@' + $quitFile) | Out-Null
+                $current.WaitForExit(90000) | Out-Null
+            }
             if ($current -and -not $current.HasExited) {
                 # PowerShell 5.1 kennt kein Process.Kill(entireProcessTree).
                 # Test maps are never saved: an unsaved level makes Unreal show a modal

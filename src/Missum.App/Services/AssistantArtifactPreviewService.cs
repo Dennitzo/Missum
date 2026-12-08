@@ -119,7 +119,8 @@ public sealed class AssistantArtifactPreviewService : IDisposable
             var directory = Path.Combine(CacheRoot, artifact.Id.ToString("N"));
             Directory.CreateDirectory(directory);
             var extension = SafeExtension(artifact.FileName, artifact.ContentType);
-            var path = Path.Combine(directory, "original" + extension);
+            // The opened file carries the image's own name (the viewer shows it), not the cache's "original".
+            var path = Path.Combine(directory, SafeStem(artifact.FileName) + extension);
             var valid = false;
             if (File.Exists(path) && new FileInfo(path).Length == artifact.Length)
             {
@@ -228,6 +229,14 @@ public sealed class AssistantArtifactPreviewService : IDisposable
             && extension.AsSpan(1).IndexOfAnyExceptInRange('a', 'z') < 0
                 ? extension
                 : fallback;
+    }
+
+    private static string SafeStem(string fileName)
+    {
+        var stem = Path.GetFileNameWithoutExtension(Path.GetFileName(fileName));
+        stem = new string([.. stem.Select(static character => Path.GetInvalidFileNameChars().Contains(character) || char.IsControl(character) ? '_' : character)]).Trim(' ', '.');
+        if (stem.Length > 96) stem = stem[..96].TrimEnd(' ', '.');
+        return stem.Length == 0 ? "original" : stem;
     }
 
     private static string SafeExtension(string fileName, string contentType)

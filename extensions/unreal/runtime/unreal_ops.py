@@ -21,7 +21,7 @@ import unreal
 
 
 PROTOCOL = 1
-RUNTIME_VERSION = "0.2.0"
+RUNTIME_VERSION = "0.3.2"
 CHANNEL = "python"
 
 # Obergrenzen, damit eine einzelne Antwort nie unbegrenzt groß wird.
@@ -32,10 +32,10 @@ MAX_ITEMS_REPORTED = 400
 # Aufruf derselben Kennung nicht noch einmal schreibt.
 MUTATING_COMMANDS = (
     "blueprint.", "camera.", "view.capture", "level.", "asset.", "material.", "actor.",
-    "light.", "sky.", "class.", "python.",
+    "light.", "sky.", "class.", "python.", "toolset.",
 )
 # camera.frame moves the camera and therefore counts as a change.
-READONLY_COMMANDS = ("read", "status", "list", "probe", "search", "verify")
+READONLY_COMMANDS = ("read", "status", "list", "probe", "search", "verify", "describe", "types", "docs")
 
 OPERATIONS = {}
 CAPABILITY_LIMITS = {}
@@ -100,10 +100,19 @@ def handle(command, arguments, context):
 
 
 def tick(context):
-    """Rückt laufende Mehrbild-Aufträge weiter; wird in jeder Pump-Runde gerufen."""
-    handler = TICK_HANDLERS.get("advance")
-    if handler is not None:
-        handler(context)
+    """Rückt laufende Mehrbild-Aufträge weiter; wird in jeder Pump-Runde gerufen.
+
+    Jeder Handler läuft für sich: ein Fehler in einem (etwa einer Aufnahme) hält die anderen
+    (etwa ein asynchrones Toolset-Ergebnis) nicht auf.
+    """
+    failure = None
+    for handler in list(TICK_HANDLERS.values()):
+        try:
+            handler(context)
+        except BaseException as error:  # noqa: BLE001 - der Pump meldet den ersten Fehler
+            failure = failure or error
+    if failure is not None:
+        raise failure
 
 
 TICK_HANDLERS = {}
@@ -179,6 +188,24 @@ def attribute(obj, snake_name, *fallback_names):
         except BaseException:
             pass
     return None
+
+
+def capture_root(context):
+    """Ablage der Aufnahmen: <Projektordner der Sitzung>/Captures/Unreal, nie ein temporärer Ordner.
+
+    Dieselbe Regel nutzen UnrealApplicationLauncher.CaptureDirectory und der Unreal-Adapter. Nur ohne
+    Projektordner (Kanalprüfung von Hand) gilt MISSUM_UNREAL_CAPTURE_ROOT.
+    """
+    workspace = (context or {}).get("workspace") or ""
+    if workspace:
+        return os.path.join(os.path.normpath(workspace), "Captures", "Unreal")
+    return (context or {}).get("captureRoot") or ""
+
+
+def enum_name(value):
+    """Epics Python-Enums als Namen ("BS_UP_TO_DATE"), nicht als "<BlueprintStatus.BS_UP_TO_DATE: 3>"."""
+    name = getattr(value, "name", None)
+    return name if isinstance(name, str) and name else str(value)
 
 
 def call(obj, name, *arguments, **keyword):
@@ -277,8 +304,15 @@ def valid_asset_path(path):
         and "\\" not in path and "//" not in path
 
 
+# Andere Werkzeugteile nennen dasselbe Asset materialPath oder blueprintPath (material assign); im
+# E2E-Lauf 5 schickte das Modell materialPath an material edit und wurde abgewiesen.
+ASSET_PATH_ALIASES = ("materialPath", "blueprintPath", "meshPath")
+
+
 def require_asset_path(arguments, name="assetPath"):
     path = text(arguments, name)
+    if not path and name == "assetPath":
+        path = next((text(arguments, alias) for alias in ASSET_PATH_ALIASES if text(arguments, alias)), "")
     if not valid_asset_path(path):
         raise OpsError("unreal.invalid_asset",
                        "assetPath muss ein gültiger /Game/-Assetpfad ohne .. und ohne Rückstrich sein.")
@@ -372,8 +406,27 @@ def op_status(arguments, context):
             "transport": "loopback-tcp",
         },
         "capabilityLimits": dict(CAPABILITY_LIMITS),
+        "editorFeatures": editor_features(),
         "python": context.get("python", ""),
     }
+
+
+def editor_features():
+    """Was diese Engine über Python zusätzlich freigibt: Knoten und Pins, Epics Toolsets, DSL."""
+    features = {}
+    try:
+        import unreal_graph
+        features["blueprintGraph"] = unreal_graph.available()
+        features["graphDsl"] = unreal_graph.dsl_available()
+    except BaseException as error:
+        features["blueprintGraph"] = False
+        features["graphNote"] = f"{type(error).__name__}: {error}"[:200]
+    try:
+        import unreal_toolsets
+        features["toolsets"] = unreal_toolsets.availability()
+    except BaseException as error:
+        features["toolsets"] = {"available": False, "reason": f"{type(error).__name__}: {error}"[:200]}
+    return features
 
 
 @operation("channel.probe", "Meldet die über Python tatsächlich erreichbaren Editorzugänge.")
@@ -385,7 +438,8 @@ def op_probe(arguments, context):
         "MaterialEditingLibrary", "MaterialInstanceConstant", "MaterialFactoryNew",
         "CameraActor", "DirectionalLight", "SkyLight", "ExponentialHeightFog",
         "PostProcessVolume", "StaticMesh", "Texture2D", "DataAsset", "UserDefinedStruct",
-        "SceneCaptureComponent2D", "WorldPartitionSubsystem",
+        "SceneCaptureComponent2D", "WorldPartitionSubsystem", "BlueprintGraphEditor", "SubobjectDataSubsystem",
+        "ToolsetRegistry", "InternationalizationLibrary",
     ):
         found[class_name] = hasattr(unreal, class_name)
     return {
@@ -394,6 +448,7 @@ def op_probe(arguments, context):
                     "pump": context.get("pump", "")},
         "operations": sorted(OPERATIONS),
         "capabilityLimits": dict(CAPABILITY_LIMITS),
+        "editorFeatures": editor_features(),
     }
 
 
@@ -438,9 +493,14 @@ def call_any(obj, name, variants, error_code="unreal.signature_unknown"):
 
 def map_folder_for(asset_folder):
     """Begrenzt Kartenerzeugung auf /Game/ und normalisiert den Ordner."""
-    folder = (asset_folder or DEFAULT_MAP_FOLDER).strip()
-    if not folder.startswith("/Game/"):
-        folder = "/Game/" + folder.lstrip("/")
+    folder = (asset_folder or DEFAULT_MAP_FOLDER).strip().rstrip("/")
+    # "/Game", "Game" und "Game/Maps" nennen schon den Inhaltsstamm; früher wurde daraus "/Game/Game…"
+    # und asset.list des Stamms blieb im E2E-Lauf leer.
+    bare = folder.lstrip("/")
+    if bare == "Game" or bare.startswith("Game/"):
+        folder = "/" + bare
+    elif not folder.startswith("/Game/"):
+        folder = "/Game/" + bare
     if ".." in folder or "\\" in folder:
         raise OpsError("unreal.invalid_asset_path", "Kartenordner müssen unter /Game/ liegen.")
     return folder.rstrip("/") or "/Game"
@@ -528,7 +588,17 @@ def op_level_list(arguments, context):
 
 @operation("level.create", "Erzeugt eine neue Karte unter /Game/ mit optionaler Vorlage.")
 def op_level_create(arguments, context):
-    name = text(arguments, "levelName") or text(arguments, "name")
+    # Ein vollständiger assetPath ("/Game/Maps/Funktionstest") nennt Ordner und Namen zugleich und geht vor;
+    # früher wurde er übergangen und levelName legte im E2E-Lauf 5 eine zweite, falsch benannte Karte an.
+    explicit = text(arguments, "assetPath").split(".", 1)[0].rstrip("/")
+    explicit_folder = ""
+    if explicit:
+        if not valid_asset_path(explicit) or explicit.count("/") < 3:
+            raise OpsError("unreal.invalid_asset_path",
+                           "assetPath einer Karte lautet /Game/<Ordner>/<Name>, z. B. /Game/Maps/Funktionstest.")
+        explicit_folder, name = split_asset_path(explicit)
+    else:
+        name = text(arguments, "levelName") or text(arguments, "name")
     if not name:
         raise OpsError("unreal.level_name_required", "Ein Kartenname fehlt.")
     if not (name[0].isalpha() or name[0] == "_"):
@@ -536,7 +606,7 @@ def op_level_create(arguments, context):
     if any(character not in "._-" and not character.isalnum() for character in name):
         raise OpsError("unreal.level_name_invalid",
                        "Der Kartenname darf nur Buchstaben, Ziffern, Unterstriche, Punkte und Bindestriche enthalten.")
-    folder = map_folder_for(text(arguments, "folder", DEFAULT_MAP_FOLDER))
+    folder = explicit_folder or map_folder_for(text(arguments, "folder", DEFAULT_MAP_FOLDER))
     asset_path = f"{folder}/{name}"
     handler = level_subsystem()
     if handler is None:
@@ -561,7 +631,7 @@ def op_level_create(arguments, context):
     if flag(arguments, "save", True):
         saved, save_form = _save_current(handler)
     file_path = package_file(asset_path)
-    return {
+    report = {
         "unsavedChanges": settled,
         "assetPath": asset_path,
         "file": os.path.normpath(file_path),
@@ -575,6 +645,11 @@ def op_level_create(arguments, context):
         "world": (current_world().get_path_name() if current_world() is not None else ""),
         "operationId": text(arguments, "operationId"),
     }
+    if not template:
+        # Ohne Vorlage fehlen Himmel und Sonne; Aufnahmen zeigen dann nur, was eigene Lichter beleuchten.
+        report["lightingNote"] = ("Die Karte ist leer und unbeleuchtet. Für sichtbare Aufnahmen unreal.sky create "
+                                  "setzen oder template /Engine/Maps/Templates/Template_Default verwenden.")
+    return report
 
 
 def _save_current(handler):
@@ -622,9 +697,15 @@ def op_level_save(arguments, context):
     asset_path = text(arguments, "assetPath")
     dirty = _world_dirty(world)
     saved, used = _save_current(handler)
-    save_as_note = "" if not asset_path else (
-        "Diese Engineversion stellt über Python kein Speichern unter einer neuen "
-        "Kartenkennung zur Verfügung; gespeichert wurde unter der bestehenden.")
+    current_package = before.rpartition(".")[0] or before
+    requested_package = asset_path.split(".")[0].rstrip("/")
+    # Ein assetPath, der die offene Karte selbst nennt, ist kein Umbenennen; nur ein anderer
+    # Name bekommt den Hinweis, und berichtet wird immer die tatsächlich gespeicherte Datei.
+    renamed = bool(requested_package) and requested_package.lower() != current_package.lower()
+    save_as_note = "" if not renamed else (
+        f"Diese Engineversion stellt über Python kein Speichern unter einer neuen Kartenkennung "
+        f"zur Verfügung; gespeichert wurde unter der bestehenden ({current_package}), nicht unter "
+        f"{requested_package}. Für eine neue Karte unreal.level create mit diesem Namen verwenden.")
     if not saved:
         return {
             "saved": False,
@@ -635,7 +716,7 @@ def op_level_save(arguments, context):
             "error": {"code": "unreal.level_save_failed",
                       "message": "Der Editor hat das Speichern abgelehnt."},
         }
-    target = asset_path or before.rpartition(".")[0]
+    target = current_package
     file_path = ""
     try:
         file_path = package_file(target)
@@ -651,6 +732,7 @@ def op_level_save(arguments, context):
         "saveForm": str(used),
         "dirtyBefore": dirty,
         "saveAsNote": save_as_note,
+        "requestedAssetPath": requested_package if renamed else "",
         "allDirtyLevelsSaved": _save_all_dirty(handler),
         "operationId": text(arguments, "operationId"),
     }
@@ -789,13 +871,64 @@ def set_if_present(obj, name, value):
             return False
 
 
+def set_actor_visible(actor, visible):
+    """Sichtbarkeit eines Actors; set_is_hidden_ed gibt es in UE 5.8 nicht (E2E-Lauf: light.set visible).
+
+    Zuerst die Wurzelkomponente samt Kindern (gespeichert, wirkt auf Bild und Licht), sonst das
+    vorübergehende Ausblenden im Editor. Liefert den genutzten Weg oder None.
+    """
+    root = None
+    try:
+        root = actor.get_editor_property("root_component")
+    except BaseException:
+        root = attribute(actor, "root_component")
+    if root is not None:
+        try:
+            root.set_visibility(bool(visible), True)
+            return "root_component.set_visibility"
+        except BaseException:
+            pass
+    for name in ("set_is_temporarily_hidden_in_editor", "set_is_hidden_ed"):
+        method = getattr(actor, name, None)
+        if method is None:
+            continue
+        try:
+            method(not visible)
+            return name
+        except BaseException:
+            continue
+    return None
+
+
+def top_level_path(value):
+    """TopLevelAssetPath als "/Script/Engine.World" statt "<Struct 'TopLevelAssetPath' (0x…)…>"."""
+    package = getattr(value, "package_name", None)
+    asset = getattr(value, "asset_name", None)
+    if package is not None and asset is not None:
+        return f"{package}.{asset}" if str(asset) else str(package)
+    return str(value)
+
+
+def asset_disk_file(path):
+    """Datei eines Assets (.uasset oder .umap), auch für "/Game/Maps/Main.Main"; None, wenn sie fehlt."""
+    package = path.split(".", 1)[0]
+    for extension in (".uasset", ".umap"):
+        try:
+            candidate = package_file(package, extension)
+        except OpsError:
+            return None
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
 def asset_data_fields(path):
     try:
         data = unreal.EditorAssetLibrary.find_asset_data(path)
         if data is None or not data.is_valid():
             return {}
         return {
-            "assetClassPath": str(data.asset_class_path),
+            "assetClassPath": top_level_path(data.asset_class_path),
             "assetName": str(data.asset_name),
             "packagePath": str(data.package_path),
         }
@@ -900,7 +1033,7 @@ def op_asset_list(arguments, context):
         if not isinstance(path, str):
             path = str(path)
         try:
-            info = os.stat(package_file(path, ".uasset"))
+            info = os.stat(asset_disk_file(path) or "")
             size = int(info.st_size)
             modified = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(info.st_mtime))
         except (OSError, OpsError):
@@ -1060,12 +1193,11 @@ def op_asset_read(arguments, context):
         "classPath": class_path(asset),
         "assetClassName": asset.get_class().get_name(),
     }
-    try:
-        file_path = package_file(asset_path, ".uasset")
-        report["file"] = os.path.normpath(file_path)
-        report["bytes"] = os.path.getsize(file_path) if os.path.isfile(file_path) else 0
-    except OpsError:
-        pass
+    # "/Game/Import/Kiste.Kiste" liegt in Kiste.uasset, Karten in .umap.
+    file_path = asset_disk_file(asset_path)
+    report["file"] = os.path.normpath(file_path) if file_path else ""
+    report["bytes"] = os.path.getsize(file_path) if file_path else 0
+    report["existsOnDisk"] = bool(file_path)
     if isinstance(asset, unreal.StaticMesh):
         report["staticMesh"] = static_mesh_report(asset)
     if isinstance(asset, unreal.Texture2D):
@@ -1177,12 +1309,10 @@ def op_asset_import(arguments, context):
     for path in imported:
         asset = load_asset(path)
         entry = {"assetPath": path, "classPath": class_path(asset) if asset is not None else ""}
-        try:
-            file_path = package_file(path, ".uasset")
-            entry["bytes"] = os.path.getsize(file_path) if os.path.isfile(file_path) else 0
-            entry["existsOnDisk"] = os.path.isfile(file_path)
-        except OpsError:
-            pass
+        # Importpfade tragen den Objektnamen ("/Game/Import/Kiste.Kiste"); die Datei heißt Kiste.uasset.
+        file_path = asset_disk_file(path)
+        entry["bytes"] = os.path.getsize(file_path) if file_path else 0
+        entry["existsOnDisk"] = bool(file_path)
         created.append(entry)
     if not imported:
         raise OpsError("unreal.import_failed",
@@ -1212,6 +1342,29 @@ def _names(function, *call_arguments):
         return []
 
 
+MATERIAL_INPUTS = (("baseColor", "MP_BASE_COLOR"), ("metallic", "MP_METALLIC"), ("specular", "MP_SPECULAR"),
+                   ("roughness", "MP_ROUGHNESS"), ("emissive", "MP_EMISSIVE_COLOR"), ("opacity", "MP_OPACITY"),
+                   ("normal", "MP_NORMAL"))
+
+
+def material_connections(material):
+    """Welcher Ausdruck an den Haupteingängen eines Materials hängt (Parametername, Knotenname oder None)."""
+    if not isinstance(material, getattr(unreal, "Material", ())):
+        return {}
+    library = unreal.MaterialEditingLibrary
+    connections = {}
+    for key, property_name in MATERIAL_INPUTS:
+        prop = getattr(unreal.MaterialProperty, property_name, None)
+        if prop is None:
+            continue
+        try:
+            node = library.get_material_property_input_node(material, prop)
+        except BaseException:
+            continue
+        connections[key] = (str(attribute(node, "parameter_name") or "") or node.get_name()) if node else None
+    return connections
+
+
 def material_summary(material):
     """Parameter, Ausdrucksknoten und Flags eines Materials, so weit die Engine sie freigibt."""
     summary = {}
@@ -1219,7 +1372,8 @@ def material_summary(material):
                  "used_in_editor", "nansite_enabled", "used_with_translucency"):
         value = attribute(material, name)
         if value is not None and not callable(value):
-            summary[name] = str(value)
+            # Wahrheitswerte bleiben Wahrheitswerte, Enums als Name (BLEND_OPAQUE statt "<BlendMode…: 0>").
+            summary[name] = value if isinstance(value, bool) else enum_name(value)
     library = unreal.MaterialEditingLibrary
     summary["scalarParameters"] = _names(library.get_scalar_parameter_names, material)
     summary["vectorParameters"] = _names(library.get_vector_parameter_names, material)
@@ -1233,11 +1387,24 @@ def material_summary(material):
             pass
     for parameter in summary["vectorParameters"]:
         try:
-            values[parameter] = vector_dict(library.get_material_default_vector_parameter_value(material, parameter))
+            color = library.get_material_default_vector_parameter_value(material, parameter)
+            # LinearColor hat r, g, b, a; vector_dict (x, y, z) scheiterte still, BaseColor fehlte.
+            values[parameter] = {key: round(float(getattr(color, key)), 4) for key in "rgba"}
         except BaseException:
             pass
     if values:
         summary["defaultValues"] = values
+    connections = material_connections(material)
+    if connections:
+        summary["connections"] = connections
+        unwired = [key for key, node in connections.items() if node is None]
+        wired_parameters = {node for node in connections.values() if node}
+        loose = [name for name in summary["scalarParameters"] + summary["vectorParameters"]
+                 if name not in wired_parameters]
+        if loose and len(unwired) == len(connections):
+            summary["wiringNote"] = ("Keine Materialeigenschaft ist verdrahtet; die Parameter "
+                                     + ", ".join(loose) + " wirken nicht. material edit mit den Werten "
+                                     "(z. B. baseColor) verdrahtet sie neu.")
     count = safe_number(lambda: library.get_num_material_expressions(material))
     if count is not None:
         summary["expressionCount"] = count
@@ -1263,13 +1430,12 @@ def blueprint_summary(blueprint):
     library = unreal.BlueprintEditorLibrary
     # Die Engine listet auch die geerbten Eigenschaften der Elternklasse. Die Antwort würde
     # sonst von hunderten Einträgen gefüllt; gehalten werden nur die eigenen Variablen.
-    declared = _names(library.list_member_variable_names, blueprint, False)
-    if not declared:
-        declared = [item for item in _names(library.list_member_variable_names, blueprint)
-                    if not item.startswith("/Script/")]
-    own = declared
+    everything = _names(library.list_member_variable_names, blueprint)
+    own = _names(library.list_member_variable_names, blueprint, False)
+    if not own:
+        own = [item for item in everything if not item.startswith("/Script/")]
     report["variableNames"] = own[:MAX_ITEMS_REPORTED]
-    report["inheritedVariableCount"] = max(0, len(declared) - len(own))
+    report["inheritedVariableCount"] = max(0, len(everything) - len(own))
     report["graphNames"] = _names(library.list_graph_names, blueprint)
     parent = None
     try:
@@ -1279,7 +1445,7 @@ def blueprint_summary(blueprint):
     report["parentClassPath"] = parent.get_path_name() if parent is not None else ""
     status = attribute(blueprint, "status")
     if status is not None and not callable(status):
-        report["compileStatus"] = str(status)
+        report["compileStatus"] = enum_name(status)
     components, note = _blueprint_components(blueprint)
     if note:
         report["componentNote"] = note
@@ -1301,12 +1467,18 @@ def _blueprint_components(blueprint):
             subsystem = unreal.get_engine_subsystem(subsystem_class)
             handles = subsystem.k2_gather_subobject_data_for_blueprint(blueprint) or []
             components = []
+            seen = set()
             for handle in handles:
                 data = library.get_data(handle)
                 target = library.get_object(data)
                 if target is None or not isinstance(target, unreal.ActorComponent):
                     continue
                 entry = {"name": str(library.get_variable_name(data)), "classPath": class_path(target)}
+                # The subsystem lists a component once per template and instance; report it once.
+                key = (entry["name"], entry["classPath"])
+                if key in seen:
+                    continue
+                seen.add(key)
                 try:
                     entry["inherited"] = bool(library.is_inherited_component(data))
                 except BaseException:
@@ -1434,6 +1606,36 @@ def actor_report(actor):
     return report
 
 
+def placeable_class(path):
+    """Klasse aus /Script/...-Pfad oder aus einem Blueprint (/Game/X/BP_Y, /Game/X/BP_Y.BP_Y_C).
+
+    find_object kennt eine Blueprint-Klasse nur, solange sie geladen ist; sonst über das Asset laden.
+    """
+    found = None
+    if hasattr(unreal, "find_object"):
+        try:
+            found = unreal.find_object(None, path)
+        except BaseException:
+            found = None
+    if found is not None or path.startswith("/Script/"):
+        return found
+    package = path.split(".", 1)[0]
+    if not package.startswith("/") or ".." in package or "\\" in package:
+        return None
+    asset = load_asset(package)
+    if asset is None:
+        return None
+    for getter in (lambda: unreal.BlueprintEditorLibrary.generated_class(asset),
+                   lambda: asset.generated_class()):
+        try:
+            generated = getter()
+            if generated is not None:
+                return generated
+        except BaseException:
+            pass
+    return None
+
+
 @operation("actor.place", "Setzt ein Asset, eine Grundform oder eine Klasse an Ort, Drehung und Maßstab.")
 def op_actor_place(arguments, context):
     handler = actor_subsystem()
@@ -1491,9 +1693,11 @@ def op_actor_place(arguments, context):
                     raise OpsError("unreal.primitive_mesh_unassigned",
                                    f"Das Netz der Grundform {primitive} konnte nicht zugewiesen werden: {last_error}")
     elif class_path_value:
-        wanted_class = unreal.find_object(None, class_path_value) if hasattr(unreal, "find_object") else None
+        wanted_class = placeable_class(class_path_value)
         if wanted_class is None:
-            raise OpsError("unreal.class_missing", f"Die Klasse {class_path_value} wurde nicht gefunden.")
+            raise OpsError("unreal.class_missing",
+                           f"Die Klasse {class_path_value} wurde nicht gefunden. Blueprints lassen sich auch "
+                           "mit assetPath (/Game/.../BP_Name) setzen.")
         created, form = call_any(handler, "spawn_actor_from_class", [(wanted_class, location, rotation)])
     else:
         raise OpsError("unreal.place_target_required",
@@ -1513,10 +1717,7 @@ def op_actor_place(arguments, context):
         except BaseException:
             pass
     if "visible" in (arguments or {}):
-        try:
-            created.set_is_hidden_ed(not flag(arguments, "visible", True))
-        except BaseException:
-            pass
+        set_actor_visible(created, flag(arguments, "visible", True))
     try:
         handler.set_actor_transform(created, make_vector(position), make_rotator(angles), False)
     except BaseException:

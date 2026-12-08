@@ -73,6 +73,8 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             },
             CopyFailed = message => ShowError(message),
         };
+        // A run that changes under a selection shifts its character range: hold live reveals meanwhile.
+        NativeStreamingMarkdown.RevealPaused = () => _conversationSelection?.IsSelecting == true;
         ResetChangesSummary();
         ComposerFooter.SizeChanged += (_, args) =>
             RunUiCallback("ComposerFooter.SizeChanged", () => LayoutComposerChips(args.NewSize.Width));

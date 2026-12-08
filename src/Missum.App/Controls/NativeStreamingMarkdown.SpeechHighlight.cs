@@ -23,6 +23,12 @@ public sealed partial class NativeStreamingMarkdown
         var range = (start, start + length);
         if (_spokenRange == range) return;
         _spokenRange = range;
+        // The sentence being read aloud is shown even if the live reveal has not reached it yet.
+        if (_pacer is { } pacer && range.Item2 > pacer.Revealed)
+        {
+            pacer.ShowThrough(range.Item2);
+            ShowRevealed();
+        }
         ApplySpeechHighlight();
     }
 
@@ -99,6 +105,9 @@ public sealed partial class NativeStreamingMarkdown
         {
             if (!_speechUnderlines.TryGetValue(owner, out var underline))
                 _speechUnderlines[owner] = underline = new SpeechUnderline(owner);
+            // Streamed text is appended after the mark and never moves it; a reflow redraws on SizeChanged.
+            // Redrawing on every reveal step would measure not yet laid-out text and blink.
+            else if (underline.Shows(ranges)) continue;
             underline.Show(ranges);
         }
     }

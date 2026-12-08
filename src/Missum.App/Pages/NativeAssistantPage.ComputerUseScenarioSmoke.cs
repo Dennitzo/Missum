@@ -19,6 +19,9 @@ public sealed partial class NativeAssistantPage
     /// MISSUM_SMOKE_UI_COMPUTERUSE_PROMPT): selects Computersteuerung in ChatGPT mode through the
     /// real "+" menu, sends the task and records every computer.* step and the final answer.
     /// Screens are announced like the Browser-Use smoke (browser-N.json, answered with .done).
+    /// MISSUM_SMOKE_UI_COMPUTERUSE_TOOL may also name a program integration of the menu (for example
+    /// "Unreal Engine"); its tool steps, image.input and media.analyze are recorded as well.
+    /// MISSUM_SMOKE_UI_COMPUTERUSE_MINUTES raises the run limit (a cold large model plus an editor start).
     /// </summary>
     private async Task VerifyComputerUseScenarioSmokeAsync(string directory)
     {
@@ -41,6 +44,14 @@ public sealed partial class NativeAssistantPage
             var toolName = Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE_TOOL") is { Length: > 0 } named ? named : "Computer-Use";
             var withTool = toolName != "none";
             var mode = withTool && toolName != "Browser-Use" ? "coding" : "general";
+            var expectedAction = toolName switch
+            {
+                "Browser-Use" => BuiltInActionIds.BrowserUse,
+                "Computer-Use" => BuiltInActionIds.ComputerUse,
+                _ => Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE_ACTION") is { Length: > 0 } actionId ? actionId
+                    : S(Items(_snapshot, "actionDescriptors").FirstOrDefault(descriptor => S(descriptor, "displayName") == toolName), "actionId"),
+            };
+            report["expectedAction"] = expectedAction;
             if (mode == "coding")
             {
                 var project = Path.Combine(directory, "project");
@@ -61,6 +72,8 @@ public sealed partial class NativeAssistantPage
                     foreach (var row in rows.Children)
                         if (row is Button button && AutomationProperties.GetName(button) == name) entry = button;
                     report["menuEnabled:" + name] = entry?.IsEnabled;
+                    report["disabledReason:" + name] = S(Items(_snapshot, "actionDescriptors")
+                        .FirstOrDefault(descriptor => S(descriptor, "displayName") == name), "disabledReason");
                     if (entry is not { IsEnabled: true })
                         throw new InvalidOperationException(name + " fehlt im Werkzeugmenü oder ist gesperrt.");
                     await CaptureBrowserUseSmokeAsync(directory, ++step, "tools-menu");
@@ -72,7 +85,7 @@ public sealed partial class NativeAssistantPage
             if (withTool)
             {
                 await SelectToolAsync(toolName, () => SelectedToolChip.Visibility == Visibility.Visible
-                    && _selectedAction == (toolName == "Browser-Use" ? BuiltInActionIds.BrowserUse : BuiltInActionIds.ComputerUse));
+                    && _selectedAction == expectedAction);
                 report["chip"] = AutomationProperties.GetName(SelectedToolChip);
             }
 
@@ -85,16 +98,43 @@ public sealed partial class NativeAssistantPage
             await WaitForBrowserUseSmokeAsync(() => _running, TimeSpan.FromSeconds(60), "Der AI-Lauf startete nicht.");
             var watch = Stopwatch.StartNew();
             var lastCount = 0;
-            while (_running && watch.Elapsed < TimeSpan.FromMinutes(30))
+            var lastStepState = "";
+            var limit = TimeSpan.FromMinutes(int.TryParse(Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE_MINUTES"),
+                out var minutes) && minutes is > 0 and <= 600 ? minutes : 30);
+            while (_running && watch.Elapsed < limit)
             {
-                var count = ComputerScenarioSteps().Count();
-                if (count != lastCount) { Progress($"{count} Computer-Schritte."); lastCount = count; }
+                var current = ComputerScenarioSteps().ToArray();
+                var count = current.Length;
+                var lastState = count == 0 ? "" : S(current[^1], "tool") + " " + S(current[^1], "status");
+                if (count != lastCount || lastState != lastStepState)
+                {
+                    Progress($"{count} Werkzeugschritte, zuletzt {lastState}.");
+                    lastCount = count;
+                    lastStepState = lastState;
+                }
                 await Task.Delay(1000, _lifetime.Token);
             }
             report["runFinished"] = !_running;
             report["elapsedSeconds"] = (int)watch.Elapsed.TotalSeconds;
             var steps = ComputerScenarioSteps().ToArray();
-            report["computerSteps"] = steps.Select(item => new { tool = S(item, "tool"), status = S(item, "status"), summary = S(item, "summary") }).ToArray();
+            report["computerSteps"] = steps.Select(item => new
+            {
+                tool = S(item, "tool"),
+                status = S(item, "status"),
+                detail = Cut(S(item, "detail")),
+                input = Cut(S(item, "inputJson")),
+                output = Cut(S(item, "outputJson")),
+                started = S(item, "startedAt"),
+                completed = S(item, "completedAt"),
+            }).ToArray();
+            await File.WriteAllTextAsync(Path.Combine(directory, "tool-steps.json"), JsonSerializer.Serialize(steps.Select(item => new
+            {
+                tool = S(item, "tool"),
+                status = S(item, "status"),
+                detail = S(item, "detail"),
+                input = S(item, "inputJson"),
+                output = S(item, "outputJson"),
+            }), ComputerScenarioReportOptions));
             report["answer"] = _messages.Values.Where(message => S(message, "role") == "assistant").Select(message => S(message, "content")).LastOrDefault();
             report["errorBar"] = ErrorBar.IsOpen ? $"{ErrorBar.Title} {ErrorBar.Message}".Trim() : null;
             await CaptureBrowserUseSmokeAsync(directory, ++step, "desktop-result");
@@ -112,5 +152,9 @@ public sealed partial class NativeAssistantPage
 
     private IEnumerable<JsonElement> ComputerScenarioSteps() => _messages.Values
         .SelectMany(MessageSteps)
-        .Where(item => S(item, "tool") is "computer.observe" or "computer.act" or "browser.use" or "memory.sessions.search");
+        .Where(item => S(item, "tool") is var tool && (tool is "computer.observe" or "computer.act" or "browser.use"
+            or "memory.sessions.search" or "image.input" or "media.analyze"
+            || tool.StartsWith("unreal.", StringComparison.Ordinal) || tool.StartsWith("blender.", StringComparison.Ordinal)));
+
+    private static string Cut(string value) => value.Length <= 4000 ? value : value[..4000] + "…";
 }

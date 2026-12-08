@@ -37,9 +37,16 @@ public sealed class NativeMathParagraph : UserControl
         UpdateTokenizedText(tokenized.Text, tokenized.Prefix);
     }
 
-    internal void UpdateTokenizedText(string text, string mathTokenPrefix)
+    /// <summary>The text that TextHighlighter indices count: run text only, formulas excluded.</summary>
+    internal string VisibleText => string.Concat(_runs.Where(static run => run.Run is not null).Select(static run => run.Run!.Text));
+
+    /// <param name="fade">Receives the newly visible characters and formulas of a streaming reveal.</param>
+    /// <param name="previousVisible">Text that was already visible in the element this paragraph replaces.</param>
+    internal void UpdateTokenizedText(string text, string mathTokenPrefix, INativeRevealFade? fade = null, string? previousVisible = null)
     {
         var fontChanged = _renderedFontSize != FontSize;
+        var oldVisible = _runs.Count == 0 && previousVisible is not null ? previousVisible : VisibleText;
+        List<NativeFormulaView>? createdFormulas = null;
         _text.FontSize = FontSize;
         _text.FontWeight = FontWeight;
         _text.Foreground = Foreground;
@@ -61,9 +68,11 @@ public sealed class NativeMathParagraph : UserControl
             Inline content;
             if (piece.IsMath)
             {
-                var formula = new NativeFormulaView(piece.Text, piece.Display, FontSize, piece.Uri, piece.RenderLatex);
+                var formula = new NativeFormulaView(piece.Text, piece.Display, FontSize, piece.Uri, piece.RenderLatex,
+                    IsLoaded ? ActualTheme != ElementTheme.Light : null);
                 formula.SizeChanged += (_, _) => UpdateFormulaLineHeight();
                 content = new InlineUIContainer { Child = formula };
+                (createdFormulas ??= []).Add(formula);
             }
             else
             {
@@ -84,6 +93,35 @@ public sealed class NativeMathParagraph : UserControl
         // A fraction may need more depth than a text glyph. Reserve its natural height
         // after baseline alignment rather than shrinking or clipping the formula image.
         UpdateFormulaLineHeight();
+        FadeNewContent(pieces, oldVisible, createdFormulas, fade);
+    }
+
+    private void FadeNewContent(IReadOnlyList<NativeStreamingMarkdown.MathInlineSpec> pieces, string oldVisible,
+        List<NativeFormulaView>? createdFormulas, INativeRevealFade? fade)
+    {
+        var newVisible = VisibleText;
+        var common = NativeStreamingMarkdown.CommonPrefix(oldVisible, newVisible);
+        // Earlier fade ranges index the old text: a rewrite cancels them instead of tinting wrong characters.
+        if (common < oldVisible.Length)
+        {
+            NativeTextFade.Cancel(_text.TextHighlighters);
+            return;
+        }
+        if (fade is null) return;
+        var textColor = (Foreground as SolidColorBrush ?? NativeThemeBrushes.Text).Color;
+        var offset = 0;
+        for (var index = 0; index < pieces.Count; index++)
+        {
+            var piece = pieces[index];
+            if (piece.IsMath) continue;
+            var start = Math.Max(common, offset);
+            var end = offset + piece.Text.Length;
+            var link = index < _runs.Count ? _runs[index].Inline as Hyperlink : null;
+            if (end > start) fade.Text(_text.TextHighlighters, start, end - start,
+                piece.Kind == NativeStreamingMarkdown.InlineKind.Link ? NativeThemeBrushes.ReadableAccent.Color : textColor, link);
+            offset = end;
+        }
+        if (createdFormulas is not null) foreach (var formula in createdFormulas) fade.Element(formula);
     }
 
     private void UpdateFormulaLineHeight()

@@ -160,7 +160,11 @@ public sealed partial class NativeAssistantPage
             return;
         }
         EnsureModelHubViews();
-        if (BodyGrid.Visibility == Visibility.Visible || _hubHost!.Visibility != Visibility.Visible) ShowModelHubView();
+        if (BodyGrid.Visibility == Visibility.Visible || _hubHost!.Visibility != Visibility.Visible)
+        {
+            ShowModelHubView();
+            RefreshHubDownloadViews();
+        }
         if (_hubModels.Count == 0 && !_hubListLoading && _hubListError is null) _ = LoadHubModelsAsync(reset: true);
         if (_hubSystem is null) _ = LoadHubSystemAsync();
         if (_hubLocalFolder != HubFolder) _ = ScanHubFolderAsync();
@@ -236,6 +240,19 @@ public sealed partial class NativeAssistantPage
         MeetingsHost.Visibility = Visibility.Collapsed;
         _hubHost!.Visibility = Visibility.Visible;
         UpdateHubFolderHeader();
+    }
+
+    /// <summary>
+    /// Downloads run on in the background service while another mode is open, but the hub's views only
+    /// follow them while it is shown: on return they show the current state, and the folder is read again
+    /// when a download finished (and replaced an older version) in the meantime.
+    /// </summary>
+    private void RefreshHubDownloadViews()
+    {
+        var completed = Downloads.Jobs.Count(j => j.State == ModelDownloadState.Completed);
+        if (completed != _hubCompletedSeen) { _hubCompletedSeen = completed; _ = ScanHubFolderAsync(); }
+        RenderModelHubPanel();
+        RenderHubQuantizations();
     }
 
     private void HideModelHubView()
@@ -963,8 +980,8 @@ public sealed partial class NativeAssistantPage
                 string.Equals(Path.GetFileName(status.Folder), details.Commit, StringComparison.OrdinalIgnoreCase)
                     ? "Die Kopie im Download-Ordner ist unvollständig; fehlende Dateien werden geladen."
                     : status.Reusable.Count > 0
-                        ? "Auf Hugging Face gibt es eine neuere Version. Unveränderte Dateien werden übernommen, nur geänderte geladen."
-                        : "Auf Hugging Face gibt es eine neuere Version dieser Quantisierung."),
+                        ? "Auf Hugging Face gibt es eine neuere Version. Unveränderte Dateien werden übernommen, nur geänderte geladen. Danach ersetzt sie die alte Version, die gelöscht wird."
+                        : "Auf Hugging Face gibt es eine neuere Version dieser Quantisierung. Sie ersetzt nach dem Download die alte Version, die gelöscht wird."),
             _ => ("", "Herunterladen", "In den Download-Ordner laden"),
         };
         var download = new Button
@@ -1051,7 +1068,7 @@ public sealed partial class NativeAssistantPage
 
     /// <summary>What the panel's layout depends on: which jobs are shown, in which state, and the notice.</summary>
     private string HubPanelSignature() =>
-        string.Join("|", Downloads.Jobs.Select(j => j.Id + ":" + (int)j.State + ":" + j.GatewayReady)) + "|" + _hubNotice;
+        string.Join("|", Downloads.Jobs.Select(j => j.Id + ":" + (int)j.State + ":" + j.GatewayReady + ":" + j.ReplacedOlder + ":" + j.PendingRemoval.Count)) + "|" + _hubNotice;
 
     private bool UpdateModelHubPanelInPlace()
     {
@@ -1084,6 +1101,7 @@ public sealed partial class NativeAssistantPage
         ModelDownloadState.Queued => "Wartet",
         ModelDownloadState.Verifying => "Prüft …",
         ModelDownloadState.Paused => $"Pausiert · {job.Progress:P0}",
+        ModelDownloadState.Running when job.Notice is not null => $"Neuer Versuch · {job.Progress:P0}",
         _ => $"Lädt · {job.Progress:P0}",
     };
 
@@ -1131,8 +1149,15 @@ public sealed partial class NativeAssistantPage
         var progress = new ProgressBar { Minimum = 0, Maximum = 1, Value = job.Progress, IsIndeterminate = job.State == ModelDownloadState.Verifying };
         if (job.State != ModelDownloadState.Completed) stack.Children.Add(progress);
         // One fixed line: wrapping text of changing width made the card's height jump on every tick.
-        var line = new TextBlock { Text = HubJobLine(job), FontSize = 12, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = ThemeBrush("MissumMutedTextBrush", 175) };        stack.Children.Add(line);
+        var line = new TextBlock { Text = HubJobLine(job), FontSize = 12, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = ThemeBrush("MissumMutedTextBrush", 175) };
+        stack.Children.Add(line);
         _hubJobViews[job.Id] = (progress, line);
+        if (job.State == ModelDownloadState.Completed && HubReplacedLine(job) is { } replaced)
+        {
+            var note = new TextBlock { Text = replaced, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = ThemeBrush("MissumMutedTextBrush", 175) };
+            AutomationProperties.SetName(note, replaced);
+            stack.Children.Add(note);
+        }
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         switch (job.State)
@@ -1166,6 +1191,8 @@ public sealed partial class NativeAssistantPage
         var amount = $"{job.Progress:P0} · {ModelHubFormat.Gigabytes(job.DoneBytes)} / {ModelHubFormat.Gigabytes(job.TotalBytes)}";
         return job.State switch
         {
+            // The background service rides out a dropped connection; say so instead of a frozen rate.
+            ModelDownloadState.Running when job.Notice is { } notice => amount + " · " + notice,
             ModelDownloadState.Running when job.BytesPerSecond > 0 =>
                 amount + $" · {job.BytesPerSecond / 1e6:0} MB/s · noch {Remaining(job)}",
             ModelDownloadState.Running => amount,
@@ -1187,6 +1214,16 @@ public sealed partial class NativeAssistantPage
             return seconds < 90 ? $"{Math.Ceiling(seconds)} s" : seconds < 5400 ? $"{Math.Ceiling(seconds / 60)} Min." : $"{seconds / 3600:0.#} Std.";
         }
     }
+
+    /// <summary>"Alte Version ersetzt · 12,4 GB frei" for an update; null for a first download.</summary>
+    internal static string? HubReplacedLine(ModelDownloadJob job) => job switch
+    {
+        { ReplacedOlder: false } => null,
+        { PendingRemoval.Count: > 0 } => "Alte Version ersetzt – wird gelöscht, sobald sie nicht mehr geladen ist"
+            + (job.ReplacedBytes > 0 ? $" (bisher {ModelHubFormat.Gigabytes(job.ReplacedBytes)} frei)" : ""),
+        { ReplacedBytes: > 0 } => "Alte Version ersetzt · " + ModelHubFormat.Gigabytes(job.ReplacedBytes) + " frei",
+        _ => "Alte Version ersetzt",
+    };
 
     private static Border HubErrorCard(ModelDownloadJob job)
     {

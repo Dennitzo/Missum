@@ -50,10 +50,40 @@ public sealed class ComputerRoutingSelectionTests
             "Erstelle ein neues Unreal Engine Projekt namens \"Missum Divided\".", catalog));
         Assert.Equal("com.missum.unreal/edit", MissumAiAssistantService.MatchIntegrationAction("Öffne MissumDivided.uproject in UE5.8", catalog));
         Assert.Equal("com.missum.blender/edit", MissumAiAssistantService.MatchIntegrationAction("Modelliere in Blender eine Kiste", catalog));
+        // Nennt der Auftrag beide Programme, beginnt die Arbeit im zuerst genannten.
+        Assert.Equal("com.missum.blender/edit", MissumAiAssistantService.MatchIntegrationAction(
+            "Modelliere in Blender eine Kiste und importiere sie danach in Unreal", catalog));
+        Assert.Equal("com.missum.unreal/edit", MissumAiAssistantService.MatchIntegrationAction(
+            "Setze in Unreal die Kiste aus Blender in die Karte", catalog));
         Assert.Null(MissumAiAssistantService.MatchIntegrationAction("Klicke im Explorer auf Dokumente", catalog));
         Assert.Null(MissumAiAssistantService.MatchIntegrationAction("Ein unrealistischer Plan", catalog));
         // Without the installed integration the classifier decides as before.
         Assert.Null(MissumAiAssistantService.MatchIntegrationAction("Öffne Unreal", InstalledIntegrations()));
+    }
+
+    [Fact]
+    public void UnrealSignalsWithoutTheWordUnrealOnlyRecommendTheIntegration()
+    {
+        var catalog = InstalledIntegrations("unreal", "blender");
+        // Epic's unreal-mcp skill treats asset prefixes, the PlayerStart and the Content Browser as Unreal context.
+        foreach (var prompt in new[] { "Setze bIsLocked auf BP_DoorActor", "Mach WBP_MainMenu übersichtlicher",
+                     "Stelle drei Gegner um den PlayerStart", "Räume den Content Browser auf", "NS_Fire soll weniger Funken sprühen" })
+            Assert.Equal("com.missum.unreal/edit", MissumAiAssistantService.MatchIntegrationAction(prompt, catalog));
+        // All-caps macros and lower-case words stay ordinary code.
+        foreach (var prompt in new[] { "Nutze M_PI statt 3.14", "NS_ENUM in Swift erklären", "Benenne bp_helper um" })
+            Assert.Null(MissumAiAssistantService.MatchIntegrationAction(prompt, catalog));
+
+        // A project folder that is an Unreal project recommends the tools for every Codex prompt.
+        var workspace = Directory.CreateTempSubdirectory("missum-unreal-route").FullName;
+        try
+        {
+            Assert.Null(MissumAiAssistantService.MatchIntegrationAction("Refaktoriere die Klasse Inventory", catalog, workspace));
+            File.WriteAllText(Path.Combine(workspace, "Game.uproject"), "{}");
+            Assert.Equal("com.missum.unreal/edit",
+                MissumAiAssistantService.MatchIntegrationAction("Refaktoriere die Klasse Inventory", catalog, workspace));
+            Assert.Null(MissumAiAssistantService.MatchIntegrationAction("Refaktoriere die Klasse Inventory", InstalledIntegrations("blender"), workspace));
+        }
+        finally { Directory.Delete(workspace, recursive: true); }
     }
 
     [Fact]

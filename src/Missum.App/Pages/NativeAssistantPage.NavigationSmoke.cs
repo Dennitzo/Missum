@@ -158,6 +158,27 @@ public sealed partial class NativeAssistantPage
             await VerifyConversationAutoScrollSmokeAsync(snapshot);
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "streaming-reveal")
+        {
+            // Paced, formula-prepared, fading answer text plus the existing streaming checks it touches.
+            var snapshot = _snapshot.Clone();
+            var priorRevealFixture = _selectionInputSmokeActive;
+            _selectionInputSmokeActive = true;
+            try
+            {
+                await VerifyStreamingRevealSmokeAsync(snapshot);
+                await VerifyAnswerStreamingSmokeAsync(snapshot);
+                await VerifyTextBlockStabilitySmokeAsync(snapshot);
+                await VerifyMarkdownHeadingSmokeAsync(snapshot);
+                await VerifyLooseMathSmokeAsync(snapshot);
+                await VerifyBoxedMathSmokeAsync(snapshot);
+                await VerifyStreamingMessageFooterSmokeAsync(snapshot);
+                if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MISSUM_SMOKE_CHAT_TAIL_FIXTURE")))
+                    await VerifyCurrentChatTailSmokeAsync(snapshot);
+            }
+            finally { _selectionInputSmokeActive = priorRevealFixture; }
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "text-stability")
         {
             var snapshot = _snapshot.Clone();
@@ -1076,12 +1097,13 @@ public sealed partial class NativeAssistantPage
                 "Die Antwort beginnt bereits während des Laufs. Weitere Textteile erscheinen fortlaufend." })
             {
                 ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new { sessionId = session, messageId = id, content, updatedAt = DateTimeOffset.UtcNow }));
-                // Do not force a render: verify the production render timer.
-                await Task.Delay(180);
-                if (!_messageBlocks.TryGetValue(id, out var blocks) || !blocks.TryGetValue("source:0", out var view)
-                    || view is not Missum.App.Controls.NativeStreamingMarkdown markdown || !markdown.Children.OfType<TextBlock>()
-                        .SelectMany(text => text.Inlines).OfType<Microsoft.UI.Xaml.Documents.Run>().Any(run => run.Text == content)
-                    || S(_messages[id], "status") != "streaming")
+                // Do not force a render: verify the production render timer and the live reveal, which
+                // trails the model by about half a second and shows a trailing word once the stream pauses.
+                bool Visible() => _messageBlocks.TryGetValue(id, out var blocks) && blocks.TryGetValue("source:0", out var view)
+                    && view is Missum.App.Controls.NativeStreamingMarkdown markdown && markdown.Children.OfType<TextBlock>()
+                        .SelectMany(text => text.Inlines).OfType<Microsoft.UI.Xaml.Documents.Run>().Any(run => run.Text == content);
+                for (var waited = 0; waited < 2_000 && !Visible(); waited += 20) await Task.Delay(20);
+                if (!Visible() || S(_messages[id], "status") != "streaming")
                     throw new InvalidOperationException("Answer text was not visibly rendered before run completion.");
                 AssertChatCursorAbsent(MessageBody(_messageViews[id].View));
             }

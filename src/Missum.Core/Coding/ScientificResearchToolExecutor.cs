@@ -28,7 +28,7 @@ public sealed class ScientificResearchToolExecutor(
             ClientToolNames.MathSymbolic => new[] { "projectId", "expression", "operation", "symbol", "timeoutSeconds" },
             ClientToolNames.MathNumeric => new[] { "projectId", "expression", "precision", "timeoutSeconds" },
             ClientToolNames.MathSmt => new[] { "projectId", "source", "timeoutSeconds" },
-            ClientToolNames.MathFormalProof => new[] { "projectId", "operation", "source", "path", "useMathlib", "timeoutSeconds" },
+            ClientToolNames.MathFormalProof => new[] { "projectId", "operation", "source", "path", "theorems", "useMathlib", "timeoutSeconds" },
             ClientToolNames.ResearchCodeWrite => new[] { "projectId", "path", "content" },
             ClientToolNames.ResearchCodeExecute => new[] { "projectId", "experimentId", "executable", "arguments", "workingDirectory", "randomSeed", "timeoutSeconds" },
             ClientToolNames.ResearchCodeTest => new[] { "projectId", "experimentId", "executable", "arguments", "workingDirectory", "timeoutSeconds" },
@@ -49,19 +49,30 @@ public sealed class ScientificResearchToolExecutor(
         else if (toolName == ClientToolNames.MathFormalProof)
         {
             var operation = OptionalString(arguments, "operation") ?? "check";
-            if (operation is not ("initialize" or "check")) throw new ArgumentException("operation muss initialize oder check sein.");
+            if (operation is not ("initialize" or "check" or "counterCheck")) throw new ArgumentException("operation muss initialize, check oder counterCheck sein.");
             if (arguments.TryGetProperty("useMathlib", out var mathlib) && mathlib.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw new ArgumentException("useMathlib muss ein Wahrheitswert sein.");
             _ = Integer(arguments, "timeoutSeconds", 300, 1, 7200);
             var hasSource = arguments.TryGetProperty("source", out _);
             var hasPath = arguments.TryGetProperty("path", out _);
+            if (arguments.TryGetProperty("theorems", out var theorems))
+            {
+                if (operation != "counterCheck") throw new ArgumentException("theorems gehört zu operation=counterCheck.");
+                if (theorems.ValueKind != JsonValueKind.Array || theorems.GetArrayLength() is < 1 or > 12
+                    || theorems.EnumerateArray().Any(static item => item.ValueKind != JsonValueKind.String
+                        || item.GetString() is not { Length: > 0 and <= 200 } text
+                        || !text.All(static character => char.IsLetterOrDigit(character) || character is '_' or '.' or '\'')))
+                    throw new ArgumentException("theorems nennt 1 bis 12 Satznamen.");
+            }
+            if (operation == "counterCheck" && (hasSource || !hasPath))
+                throw new ArgumentException("counterCheck benötigt path einer bestehenden .lean-Datei, kein source.");
             if (operation == "initialize")
             {
                 if (hasSource || hasPath) throw new ArgumentException("initialize akzeptiert weder source noch path; zum Beweisen check verwenden.");
             }
             else
             {
-                if (hasSource == hasPath) throw new ArgumentException("check benötigt genau source oder path.");
+                if (hasSource == hasPath && operation == "check") throw new ArgumentException("check benötigt genau source oder path.");
                 if (hasSource) LeanProofSourceContract.Validate(RequiredString(arguments, "source", 64_000));
                 else
                 {

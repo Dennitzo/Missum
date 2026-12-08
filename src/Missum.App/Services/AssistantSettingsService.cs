@@ -64,6 +64,7 @@ public sealed class AssistantSettingsService : IDisposable
                 backgroundColor = current.BackgroundColor,
                 isLiquidGlassEnabled = current.IsLiquidGlassEnabled,
                 isMemoryEnabled = current.IsMemoryEnabled,
+                requireLeanCounterChecks = current.RequireLeanCounterChecks,
             },
             resolvedAppearance = appearance,
             resolvedTheme = appearance?.Theme ?? (current.Theme == AppTheme.System
@@ -338,6 +339,7 @@ public sealed class AssistantSettingsService : IDisposable
         BackgroundColor = patch.BackgroundColor ?? current.BackgroundColor,
         IsLiquidGlassEnabled = patch.IsLiquidGlassEnabled ?? current.IsLiquidGlassEnabled,
         IsMemoryEnabled = patch.IsMemoryEnabled ?? current.IsMemoryEnabled,
+        RequireLeanCounterChecks = patch.RequireLeanCounterChecks ?? current.RequireLeanCounterChecks,
     };
 
     private static string NormalizeColor(string value)
@@ -373,6 +375,7 @@ public sealed class AssistantSettingsService : IDisposable
                 "backgroundColor" => patch with { BackgroundColor = StringValue(field.Value, field.Name) },
                 "isLiquidGlassEnabled" => patch with { IsLiquidGlassEnabled = BooleanValue(field.Value, field.Name) },
                 "isMemoryEnabled" => patch with { IsMemoryEnabled = BooleanValue(field.Value, field.Name) },
+                "requireLeanCounterChecks" => patch with { RequireLeanCounterChecks = BooleanValue(field.Value, field.Name) },
                 // Former switch for the ChatGPT chat search only; "isMemoryEnabled" governs the whole memory.
                 // Older clients may still send it.
                 "isCrossSessionMemoryEnabled" => IgnoredBoolean(patch, field.Value, field.Name),
@@ -427,6 +430,7 @@ public sealed record AssistantSettingsPatch
     public string? BackgroundColor { get; init; }
     public bool? IsLiquidGlassEnabled { get; init; }
     public bool? IsMemoryEnabled { get; init; }
+    public bool? RequireLeanCounterChecks { get; init; }
 }
 
 public sealed record AssistantSettingsResource(string Path, string ContentType, string FileName, DateTimeOffset ExpiresAt);

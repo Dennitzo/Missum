@@ -1,6 +1,7 @@
 <Solution>
   <Project Path="src/Missum.Ai.Client/Missum.Ai.Client.csproj" />
   <Project Path="src/Missum.Ai.Contracts/Missum.Ai.Contracts.csproj" />
+  <Project Path="src/Missum.Skills/Missum.Skills.csproj" />
   <Project Path="src/Missum.Ai.Server.Core/Missum.Ai.Server.Core.csproj" />
   <Project Path="src/Missum.Ai.Gateway/Missum.Ai.Gateway.csproj" />
   <Project Path="src/Missum.Ai.SmokeClient/Missum.Ai.SmokeClient.csproj" />

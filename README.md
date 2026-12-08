@@ -90,6 +90,22 @@ to copy its original LaTeX. No browser or network is needed for typesetting.
 The portable smoke verifies native inline/display rendering, streaming transitions
 and safe fallbacks, and writes a `.math-preview.png` beside the publish manifest.
 
+## Open-source projects used by the integrations
+
+The program integrations use or build on these projects (all MIT):
+
+- Unreal Engine: [EpicGames/unreal-engine-skills-for-claude-code-plugin](https://github.com/EpicGames/unreal-engine-skills-for-claude-code-plugin)
+  provides the safety rules and the toolset approach behind `skills/unreal/SKILL.md`.
+  Missum calls the UE 5.8 toolset plugins through its own authenticated channel, not through Epic's MCP server.
+- Blender: [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills) v1.4.3 is vendored under
+  `extensions/blender/runtime/skills/` (provenance in `UPSTREAM.md`) and runs through the `blender.skill` tool.
+- Browser-Use: [browser-use/browser-use](https://github.com/browser-use/browser-use) 1.0.9 is installed into its own
+  Python environment on first use and drives Chrome or Edge with the local model.
+- Computer-Use: [FlaUI/FlaUI](https://github.com/FlaUI/FlaUI) (`FlaUI.UIA3` 5.0.0) reads the numbered on-screen
+  controls through UI Automation; screen capture and input are Missum's own code.
+
+Further components and their licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## Provenance and validation
 
 Base: the supplied local template snapshot at commit 86d27c8. Projects and

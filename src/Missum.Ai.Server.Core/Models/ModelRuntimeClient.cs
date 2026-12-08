@@ -4,6 +4,7 @@ using Missum.Ai.Server.Core.Coding;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
@@ -946,6 +947,21 @@ public sealed partial class ModelRuntimeClient : IDisposable
     private static readonly Action<ILogger, string, string, Exception?> LogSessionCache = LoggerMessage.Define<string, string>(
         LogLevel.Information, new EventId(4110, "NativeSessionCache"), "Native session cache {Operation}: {Status}.");
 
+    /// <summary>
+    /// Upper bound for the argument JSON of one streamed tool call. The largest string argument any tool declares
+    /// is 65,536 characters; with JSON escaping and the remaining fields a valid call stays well below twice that.
+    /// Without this bound a grammar or sampling glitch lets a single call grow until the remaining context
+    /// (hundreds of thousands of tokens on long-context models) is spent, and the run appears to hang.
+    /// </summary>
+    internal const int MaximumToolArgumentCharacters = 131_072;
+
+    internal static string MaximumToolArgumentCharactersText =>
+        MaximumToolArgumentCharacters.ToString("N0", CultureInfo.InvariantCulture).Replace(',', '.');
+
+    /// <summary>Streaming failures that the guard raises itself; they are retried with a repair hint.</summary>
+    internal static bool IsToolOutputLimitFailure(string? failureKind) =>
+        failureKind is "tool_arguments_limit" or "tool_call_count_limit";
+
     private async Task<LmChatResult> CompleteStreamingChatWithBoundedRetryAsync(
         Dictionary<string, object?> body,
         IReadOnlyDictionary<string, string> transportToolNames,
@@ -962,6 +978,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
     {
         Exception? last = null;
         string? protocolRepairTool = null;
+        string? protocolRepairKind = null;
         var outputFormatRepair = false;
         double tokenCountingMilliseconds = 0;
         const int maximumAttempts = 3;
@@ -970,7 +987,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
             var requestPhase = "token_counting";
             try
             {
-                var unbudgetedBody = protocolRepairTool is not null ? CreateToolProtocolRepairBody(body, protocolRepairTool)
+                var unbudgetedBody = protocolRepairTool is not null
+                    ? CreateToolProtocolRepairBody(body, protocolRepairTool, protocolRepairKind ?? "invalid_tool_json")
                     : outputFormatRepair ? CreateOutputFormatRepairBody(body) : body;
                 var countingClock = Stopwatch.StartNew();
                 Dictionary<string, object?> requestBody;
@@ -1020,7 +1038,9 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 var incomplete = exception as IncompleteStreamingChatException;
                 var snapshot = incomplete?.Snapshot ?? StreamingAttemptSnapshot.Empty;
                 var failureKind = incomplete?.FailureKind ?? "transport";
-                protocolRepairTool = string.Equals(failureKind, "invalid_tool_json", StringComparison.Ordinal)
+                protocolRepairKind = string.Equals(failureKind, "invalid_tool_json", StringComparison.Ordinal)
+                    || IsToolOutputLimitFailure(failureKind) ? failureKind : null;
+                protocolRepairTool = protocolRepairKind is not null
                     ? snapshot.ToolName ?? "das ausgewählte Werkzeug"
                     : null;
                 LogStreamingAttempt(
@@ -1056,7 +1076,10 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 if (attempt >= maximumAttempts)
                 {
                     if (incomplete is null) throw new ModelProviderRequestException(requestPhase, maximumAttempts, exception);
-                    throw new ModelGenerationTerminatedException("transport_retry_exhausted", exception);
+                    // An oversized tool call is a model output problem, not a transport outage: it must not
+                    // become an unlimited durable provider retry.
+                    throw new ModelGenerationTerminatedException(
+                        IsToolOutputLimitFailure(failureKind) ? "tool_output_limit" : "transport_retry_exhausted", exception);
                 }
                 LogInferenceRetry(_logger, exception);
                 await Task.Delay(TimeSpan.FromMilliseconds(350 * attempt), cancellationToken).ConfigureAwait(false);
@@ -1123,7 +1146,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
 
     internal static IReadOnlyDictionary<string, object?> CreateToolProtocolRepairBody(
         IReadOnlyDictionary<string, object?> body,
-        string toolName)
+        string toolName,
+        string failureKind = "invalid_tool_json")
     {
         var repaired = body.ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
         if (!repaired.TryGetValue("messages", out var value)
@@ -1131,6 +1155,22 @@ public sealed partial class ModelRuntimeClient : IDisposable
         {
             return repaired;
         }
+        var allowedCalls = repaired.TryGetValue("parallel_tool_calls", out var parallel) && parallel is true
+            ? CodingRunBudget.MaximumNativeCallsPerTurn : 1;
+        var hint = failureKind switch
+        {
+            "tool_arguments_limit" =>
+                $"Der vorherige Toolaufruf für '{toolName}' wurde abgebrochen, weil seine Argumente mehr als "
+                + $"{MaximumToolArgumentCharactersText} Zeichen erreichten, ohne abzuschließen. Wiederhole genau einen "
+                + "vollständigen und kompakten Toolaufruf: nur die Parameter, die das Werkzeug beschreibt, keine "
+                + "wiederholten Schlüssel oder Einträge, große Textargumente höchstens 12.000 Unicode-Zeichen. Verteile "
+                + "große Inhalte auf mehrere aufeinanderfolgende Aufrufe.",
+            "tool_call_count_limit" =>
+                $"Der vorherige Modellturn lieferte mehr als {allowedCalls} Toolaufrufe und wurde abgebrochen. Liefere "
+                + $"höchstens {allowedCalls} vollständige Toolaufrufe und setze weitere Schritte im nächsten Turn fort.",
+            _ =>
+                $"Der vorherige Toolaufruf für '{toolName}' endete vor einem vollständigen JSON-Objekt. Wiederhole genau einen vollständigen und kompakten Toolaufruf. Begrenze große Textargumente auf höchstens 12.000 Unicode-Zeichen und schließe alle JSON-Felder sowie den Toolaufruf vollständig; eine kleinere lauffähige Arbeitsversion ist besser als abgeschnittene Ausgabe.",
+        };
 
         var messages = new List<object>();
         foreach (var item in source)
@@ -1143,7 +1183,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
         messages.Add(new
         {
             role = "system",
-            content = $"Der vorherige Toolaufruf für '{toolName}' endete vor einem vollständigen JSON-Objekt. Wiederhole genau einen vollständigen und kompakten Toolaufruf. Begrenze große Textargumente auf höchstens 12.000 Unicode-Zeichen und schließe alle JSON-Felder sowie den Toolaufruf vollständig; eine kleinere lauffähige Arbeitsversion ist besser als abgeschnittene Ausgabe.",
+            content = hint,
         });
         repaired["messages"] = messages.ToArray();
         return repaired;
@@ -1296,6 +1336,9 @@ public sealed partial class ModelRuntimeClient : IDisposable
             if (nativeProgress is not null && ReadPromptProgress(chunk.RootElement) is { } measurement)
                 await nativeProgress(measurement, cancellationToken).ConfigureAwait(false);
             var contentDelta = accumulator.Add(chunk.RootElement);
+            // Stop an oversized tool call at once: leaving this method disposes the response, which closes
+            // the connection and makes llama.cpp cancel the generation instead of filling the context.
+            if (accumulator.ToolOutputLimitFailure(transportToolNames) is { } limit) throw limit;
             // The private channel stays internal for context/recovery and guards.
             // Its consumer projects only phase changes to the client journal;
             // token-progress throttling must never discard either text channel.
@@ -1448,6 +1491,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
         private readonly StringBuilder _content = new();
         private readonly StringBuilder _reasoningContent = new();
         private readonly Dictionary<int, StreamingToolCall> _toolCalls = [];
+        private int? _oversizedToolCall;
 
         public int InputTokens { get; private set; }
         public int OutputTokens { get; private set; }
@@ -1460,9 +1504,20 @@ public sealed partial class ModelRuntimeClient : IDisposable
         public string? LastReasoningDelta { get; private set; }
         public string? LastToolDelta { get; private set; }
 
-        public StreamingAttemptSnapshot CreateSnapshot(IReadOnlyDictionary<string, string> transportToolNames)
+        public IncompleteStreamingChatException? ToolOutputLimitFailure(IReadOnlyDictionary<string, string> transportToolNames)
         {
-            var first = _toolCalls.OrderBy(static item => item.Key).Select(static item => item.Value).FirstOrDefault();
+            if (_toolCalls.Count > maximumToolCalls)
+                return new IncompleteStreamingChatException("tool_call_count_limit", CreateSnapshot(transportToolNames));
+            return _oversizedToolCall is { } index
+                ? new IncompleteStreamingChatException("tool_arguments_limit", CreateSnapshot(transportToolNames, index))
+                : null;
+        }
+
+        public StreamingAttemptSnapshot CreateSnapshot(IReadOnlyDictionary<string, string> transportToolNames, int? toolCallIndex = null)
+        {
+            var first = toolCallIndex is { } index && _toolCalls.TryGetValue(index, out var selected)
+                ? selected
+                : _toolCalls.OrderBy(static item => item.Key).Select(static item => item.Value).FirstOrDefault();
             var transportName = first?.Name.ToString();
             var logicalName = string.IsNullOrWhiteSpace(transportName)
                 ? null
@@ -1555,6 +1610,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 }
                 var nameFragment = AppendString(function, "name", target.Name);
                 var argumentsFragment = AppendString(function, "arguments", target.Arguments);
+                if (target.Arguments.Length > MaximumToolArgumentCharacters) _oversizedToolCall ??= index;
                 LastToolDelta += nameFragment + argumentsFragment;
                 if (!string.IsNullOrEmpty(nameFragment) || !string.IsNullOrEmpty(argumentsFragment)) _measurement.ObserveGeneratedFragment();
             }

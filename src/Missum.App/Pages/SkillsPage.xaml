@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+  x:Class="Missum.App.Pages.SkillsPage"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+  xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+  Background="Transparent"
+  Loaded="OnLoaded"
+  mc:Ignorable="d">
+
+  <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Padding="24" HorizontalAlignment="Stretch" Spacing="16">
+      <Grid ColumnSpacing="12">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Button
+          Width="40"
+          Height="40"
+          VerticalAlignment="Top"
+          AutomationProperties.Name="{StaticResource UiBackToSettings}"
+          Click="OnBack"
+          Foreground="{ThemeResource MissumIconNavigationBrush}"
+          Style="{StaticResource NavigationBackButtonNormalStyle}"
+          ToolTipService.ToolTip="{StaticResource UiBackToSettings}" />
+        <StackPanel Grid.Column="1">
+          <TextBlock x:Name="PageTitle" Style="{StaticResource MissumPageTitleStyle}" Text="{StaticResource UiSkills}" />
+          <TextBlock
+            x:Name="PageSubtitle"
+            Margin="0,4,0,0"
+            Foreground="{ThemeResource MissumMutedTextBrush}"
+            Text="{StaticResource UiSkillsPageExplanation}"
+            TextWrapping="Wrap" />
+        </StackPanel>
+      </Grid>
+
+      <InfoBar x:Name="StatusBar" IsClosable="True" IsOpen="False" Severity="Informational" Foreground="{ThemeResource MissumTextBrush}" />
+
+      <!-- Overview: one card per skill; a skill opens its own page with its text and its further files. -->
+      <StackPanel x:Name="ContentPanel" Spacing="10" />
+
+    </StackPanel>
+  </ScrollViewer>
+</Page>

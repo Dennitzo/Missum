@@ -1322,7 +1322,7 @@ public sealed partial class MissumAiAssistantService(
             // program integration (Unreal, Blender) gets its tools in addition to the Codex tools, offered as a
             // recommendation.
             if (ShouldAutoRouteComputer(action, trigger, ownerSession?.ChatMode)
-                && MatchIntegrationAction(originalPrompt, extensionActions) is { } integrationActionId)
+                && MatchIntegrationAction(originalPrompt, extensionActions, ownerSession?.CodingWorkspacePath) is { } integrationActionId)
             {
                 var integration = AssistantCoordinator.CreateExtensionMatch(integrationActionId, originalPrompt);
                 trigger = integration with { Trigger = integration.Trigger with { Action = PromptTriggerAction.Coding, Description = RecommendedToolsDescription } };
@@ -1543,21 +1543,64 @@ public sealed partial class MissumAiAssistantService(
     [
         ("com.missum.unreal/edit", new(@"\b(unreal(\s*engine)?|ue\s?5(\.\d+)?|uproject|epic\s+games(\s+launcher)?)\b",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+        // Unreal signals without the word "Unreal" (as in Epic's unreal-mcp skill): Blueprint, widget, anim
+        // Blueprint, Niagara and material instance asset names, the PlayerStart and the Content Browser.
+        // Case-sensitive prefixes followed by a CamelCase name, so ordinary words and all-caps C/ObjC macros
+        // such as M_PI or NS_ENUM do not match.
+        ("com.missum.unreal/edit", new(@"\b(?:BP|WBP|ABP|BPC|NS|MI)_[A-Z0-9][A-Za-z0-9]*[a-z]\w*|\bPlayerStart\b|\b(?:Content\s+Browser|Inhaltsbrowser)\b",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
         ("com.missum.blender/edit", new(@"\bblender\b",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
     ];
 
     /// <summary>
-    /// The first installed integration whose program the prompt names, or null. Desktop
-    /// control stays reserved for programs without a dedicated tool set.
+    /// The installed integration whose program the prompt names first, or null. A prompt such as
+    /// "in Blender modellieren und nach Unreal exportieren" starts in Blender: one run carries one
+    /// integration, and the earliest named program is where the work begins. Desktop control stays
+    /// reserved for programs without a dedicated tool set.
     /// </summary>
-    internal static string? MatchIntegrationAction(string? prompt, IExtensionActionCatalog? catalog)
+    internal static string? MatchIntegrationAction(string? prompt, IExtensionActionCatalog? catalog, string? workspace = null)
     {
         if (string.IsNullOrWhiteSpace(prompt) || catalog is null) return null;
+        string? earliest = null;
+        var earliestIndex = int.MaxValue;
         foreach (var (actionId, pattern) in IntegrationRoutes)
-            if (pattern.IsMatch(prompt) && catalog.TryGetTools(actionId, out var tools) && tools is { Count: > 0 })
-                return actionId;
+        {
+            var match = pattern.Match(prompt);
+            if (match.Success && match.Index < earliestIndex
+                && catalog.TryGetTools(actionId, out var tools) && tools is { Count: > 0 })
+            {
+                earliest = actionId;
+                earliestIndex = match.Index;
+            }
+        }
+        if (earliest is not null) return earliest;
+        // A project folder that is an Unreal project gets the Unreal tools recommended for every Codex prompt,
+        // like the SessionStart context of Epic's Claude Code plugin. Only a recommendation, never a restriction.
+        if (IsUnrealProjectFolder(workspace) && catalog.TryGetTools("com.missum.unreal/edit", out var unrealTools)
+            && unrealTools is { Count: > 0 })
+            return "com.missum.unreal/edit";
         return null;
+    }
+
+    /// <summary>Whether the folder directly holds a .uproject file (no recursion, no reparse points).</summary>
+    internal static bool IsUnrealProjectFolder(string? workspace)
+    {
+        if (string.IsNullOrWhiteSpace(workspace) || !Directory.Exists(workspace)) return false;
+        try
+        {
+            return Directory.EnumerateFiles(workspace, "*.uproject", new EnumerationOptions
+            {
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                MatchCasing = MatchCasing.CaseInsensitive,
+                RecurseSubdirectories = false,
+                IgnoreInaccessible = true,
+            }).Any();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Marks extension tools that automatic recognition added: offered as a recommendation, not as the owner's choice.</summary>
@@ -2331,7 +2374,9 @@ public sealed partial class MissumAiAssistantService(
                         }
                         else if (childItem.Type == RunEventTypes.ArtifactCreated && childItem.Data.Deserialize<ArtifactDescriptor>(JsonOptions) is { } childArtifact)
                         {
-                            var importedChild = await DownloadArtifactAsync(client, assistant.Id, childArtifact, childState.Model ?? "Subagent", childArtifact.StepId, cancellationToken).ConfigureAwait(false);
+                            // A subagent's generated images belong to the session's project like the parent's.
+                            var importedChild = await DownloadArtifactAsync(client, assistant.Id, childArtifact, childState.Model ?? "Subagent", childArtifact.StepId, cancellationToken,
+                                localRun.WorkspacePath).ConfigureAwait(false);
                             var currentChild = subagentStates[childEvent.AgentId];
                             if (currentChild.RunId != childEvent.RunId) break;
                             await SaveSubagentAsync(currentChild with { Artifacts = (currentChild.Artifacts ?? []).Where(artifact => artifact.Id != importedChild.Id).Append(importedChild).ToArray() }).ConfigureAwait(false);
@@ -3166,6 +3211,11 @@ public sealed partial class MissumAiAssistantService(
                 return rejected;
             }
             ClientToolResult result;
+            // Ein Sichtbefund ohne Bildhash bekommt den Hash der genannten Aufnahme, bevor Missum und der
+            // Adapter ihn prüfen; ohne ihn bliebe die Prüfung im Adapter offen (matchesCapture false).
+            if (proposal.Name is "unreal.status" or "blender.status")
+                proposal = proposal with { Arguments = CompleteReviewHash(proposal.Name, proposal.Arguments,
+                    precedingToolSteps ?? [], localRun.CreatedAt) };
             if (proposal.Name is "computer.observe" or "computer.act"
                 && (localRun.Action != PromptTriggerAction.Coding || !AllowsComputerTools(localRun.ExtensionActionId)
                     || researchActorAgentId is not null || !string.Equals(proposal.RunId, item.RunId, StringComparison.Ordinal)))
@@ -3190,19 +3240,19 @@ public sealed partial class MissumAiAssistantService(
                     JsonSerializer.SerializeToElement(new { failed = true }, JsonOptions),
                     "unreal.action_not_selected", "Wähle Unreal Engine für diesen Codex-Lauf aus.");
             }
-            else if (proposal.Name == "blender.status" && !BlenderReviewHasVisionReceipt(
-                proposal.Arguments, precedingToolSteps ?? [], localRun.CreatedAt))
+            else if (proposal.Name == "blender.status" && BlenderReviewReceiptProblem(
+                proposal.Arguments, precedingToolSteps ?? [], localRun.CreatedAt) is { } blenderProblem)
             {
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
                     JsonSerializer.SerializeToElement(new { failed = true }, JsonOptions),
-                    "blender.vision_receipt_missing", "Die Sichtprüfung ist ausstehend. Werte die aktuelle Aufnahme mit media.analyze aus und übergib deren operationId und Bild-Hash.");
+                    "blender.vision_receipt_missing", "Die Sichtprüfung ist ausstehend. " + blenderProblem);
             }
-            else if (proposal.Name == "unreal.status" && !UnrealReviewHasVisionReceipt(
-                proposal.Arguments, precedingToolSteps ?? [], localRun.CreatedAt))
+            else if (proposal.Name == "unreal.status" && UnrealReviewReceiptProblem(
+                proposal.Arguments, precedingToolSteps ?? [], localRun.CreatedAt) is { } unrealProblem)
             {
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
                     JsonSerializer.SerializeToElement(new { failed = true }, JsonOptions),
-                    "unreal.vision_receipt_missing", "Die Sichtprüfung ist ausstehend. Werte die aktuelle Aufnahme mit media.analyze aus und übergib deren operationId und Bild-Hash.");
+                    "unreal.vision_receipt_missing", "Die Sichtprüfung ist ausstehend. " + unrealProblem);
             }
             else if (!IsClientToolAllowed(localRun.Action, proposal.Name, proposal.RiskClass))
             {
@@ -3800,6 +3850,7 @@ public sealed partial class MissumAiAssistantService(
                     // Plan and implementation share one continuous context: the files read while
                     // planning stay in the native cache for the implementation run.
                     ContinueSessionContext = historyBeforePrompt.Count > 0,
+                    RequireLeanCounterChecks = LeanSkillRunner.RequireCounterChecks ? null : false,
                 } : codingConfiguration.Options,
                 ConversationProfile: isPlanMode ? ConversationProfile.PlanMode : null,
                 ReasoningEffort: await ResolveRequestedReasoningAsync(client, codingModel, "coding", cancellationToken).ConfigureAwait(false),
@@ -4598,7 +4649,11 @@ public sealed partial class MissumAiAssistantService(
         Wenn der Auftrag ein Vorlagenbild enthält, lass media.analyze zuerst dessen tatsächlichen Bild-Upload
         auswerten. Verwende nur die Upload-ID aus dem Kontext und leite sichtbare Form, Proportionen und
         Materialien daraus ab. Kennzeichne aus der Perspektive geschätzte Maße als Annahmen.
-        Modelliere mit blender.custom.run und bpy. Nutze für zusammenhängende Modelle wie Gebäude zuerst
+        Für Fachaufgaben (UV, PBR-Material, Backen, LODs, Geometry Nodes, Rigging, Export, Prüfung) zuerst
+        blender.skill: guide für den passenden Skill, describe für das Skript, dann run mit args. Einzelschritte
+        mit blender.scene.edit, freies bpy über blender.custom.run nur für den Rest. Prüfe Geometrie vor der
+        Abgabe mit blender.skill run skill=asset-qa script=qa_check und behebe jeden Fehler.
+        Nutze für zusammenhängende Modelle wie Gebäude zuerst
         ein Grundmodell mit gemeinsamen Einheiten, Ursprung, Höhen und Bezugsebenen. Leite abhängige
         Bauteile aus diesen Maßen ab. Bei scene.edit können Quader mit dimensions als vollen Kantenlängen
         und location als Mittelpunkt angelegt werden. Richte Geschosse an ihren Auflagern und Fassadenteile an den tatsächlichen
@@ -4609,11 +4664,12 @@ public sealed partial class MissumAiAssistantService(
         Blickwinkel, bevor Materialien und Details folgen. Nutze bei verdeckten Anschlüssen eine zweite Ansicht.
         Speichere über save=true auf dieselbe Projektdatei. Gib Python-Ergebnisse als kurze JSON-Werte aus.
         Prüfe bei einer unklaren Werkzeugantwort zuerst den Szenenzustand, bevor du Änderungen wiederholst.
-        Nimm nach der Bearbeitung das Blender-Fenster mit blender.view.capture (view=window) auf.
+        Nimm nach der Bearbeitung mit blender.view.capture auf: view=review für mehrere Ansichten (reviewMode
+        random zeigt lose Teile), viewport oder render für das Aussehen, window für das ganze Fenster.
         Lade das PNG mit image.input (operation=file), prüfe die zurückgegebene uploadId mit media.analyze
         und übergib bei einer Bildvorlage deren Upload-ID in referenceUploadIds zum direkten Vergleich.
         Melde operationId, Bild-SHA-256 und den tatsächlichen Befund mit blender.status visionReview.
-        Bei verdict=deviation korrigiere die benannten Abweichungen per Blender-Python, speichere und
+        Bei verdict=deviation korrigiere die benannten Abweichungen gezielt (Skill, scene.edit oder Python), speichere und
         prüfe die neue Aufnahme erneut. Melde verbleibende Abweichungen offen. Ist die Sichtprüfung
         technisch nicht möglich, protokolliere unavailable mit dem konkreten Fehler und melde sie als ausstehend.
         """;
@@ -4667,11 +4723,15 @@ public sealed partial class MissumAiAssistantService(
         unreal.Rotator hat in Python die Reihenfolge (roll, pitch, yaw); schreibe immer
         unreal.Rotator(pitch=..., yaw=..., roll=...). Blickrichtung: yaw 0 = +X, yaw 90 = +Y; eine Kamera
         südlich der Mitte (negatives Y) braucht yaw 90, um zur Mitte zu blicken. Die Karte ins Bild rücken:
-        unreal.camera operation=frame (ohne cameraName richtet es den Editor-Viewport aus). Blueprints untersuchst und erstellst du mit unreal.blueprint (operation read, create,
-        compile, save); Knoten- und Pinverbindungen sind über Python nicht zuverlässig möglich – baue
-        Logik dann über Komponenten und Eigenschaften. unreal.launcher.start öffnet den Epic Games Launcher;
-        Klicks im Launcher oder im Blueprint-Editor erledigt das separate Werkzeug Computer-Use – nenne
-        dem Nutzer dann den konkreten Schritt.
+        unreal.camera operation=frame (ohne cameraName richtet es den Editor-Viewport aus).
+        Blueprints baust du mit unreal.blueprint: create, read, compile, save und operation=edit mit edit
+        variable.add, node.add (kind event, call, get, set, branch, macro …), pin.connect, pin.set,
+        component.add oder dsl.write für ganze Graphen. Die Knotenkennungen (id) stehen in jeder Antwort;
+        nach Änderungen kompilieren und compileStatus prüfen. unreal.status nennt in editorFeatures, was der
+        Editor kann. Für Datentabellen, Meshes, Texturen, Materialgraphen, Logs und Tests gibt es
+        unreal.toolset (list, describe, call) mit Epics Editor-Toolsets. unreal.launcher.start öffnet den
+        Epic Games Launcher; Klicks im Launcher erledigt das separate Werkzeug Computer-Use – nenne dem
+        Nutzer dann den konkreten Schritt.
         3D-Geometrie aus Blender liegt als FBX/GLB unter Import/Blender im Projektordner; importiere sie
         mit unreal.asset (operation import) und prüfe das Ergebnis im Viewport.
         Prüfe nach unbekanntem Werkzeugausgang den aktuellen Zustand, bevor du eine Änderung wiederholst.

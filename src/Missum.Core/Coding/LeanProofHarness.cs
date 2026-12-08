@@ -246,6 +246,11 @@ public static class LeanProofHarness
             checked = run([compiler, "-DwarningAsError=true", str(audit_file)], ROOT, env)
             RESULT.update(exitCode=checked["exitCode"], stdout=checked["stdout"], stderr=checked["stderr"])
             marker = "MISSUM_AXIOM_AUDIT:"
+            # Compiler messages without the audit line, also on success (e.g. "Try this:" of exact? in a draft).
+            messages = "\n".join(line for line in (checked["stdout"] + "\n" + checked["stderr"]).splitlines()
+                                  if marker not in line and line.strip())
+            if messages:
+                RESULT["compilerMessages"] = messages
             audits = [json.loads(line.split(marker, 1)[1]) for line in checked["stdout"].splitlines() if marker in line]
             if checked["exitCode"] != 0:
                 RESULT["diagnostics"] = (checked["stdout"] + "\n" + checked["stderr"]).strip().splitlines()
@@ -312,9 +317,15 @@ public static class LeanProofHarness
             wire["proofs"] = [{**proof, "declaration": proof["declaration"][:256], "statement": proof["statement"][:600],
                                "declarationTruncated": len(proof["declaration"]) > 256,
                                "statementTruncated": len(proof["statement"]) > 600} for proof in wire["proofs"]]
+        if len(wire.get("compilerMessages", "")) > 1800:
+            wire["compilerMessages"] = wire["compilerMessages"][:1800]
+            wire["compilerMessagesTruncated"] = True
         if len(json.dumps(wire, ensure_ascii=True)) > 5000:
             wire.pop("stdout", None)
             wire.pop("stderr", None)
+            # Keep the compiler's own messages (Try this, errors with goals) within the small response budget.
+            if "compilerMessages" in wire:
+                wire["compilerMessages"] = wire["compilerMessages"][:1200]
             wire["diagnostics"] = [line[:160] for line in wire.get("diagnostics", [])[:6]]
             if "proofs" in wire:
                 wire["proofCount"] = len(RESULT["proofs"])

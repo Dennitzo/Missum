@@ -144,7 +144,7 @@ public sealed partial class NativeAssistantPage
                     var sentence = ReadFromSmokeText(target).Substring(range.StartIndex, range.Length);
                     if (sentence == previous) return false;
                     if (sentence != expected || _messageSpeechSessionId != session.Id || _messageSpeechMessageId != message.Id
-                        || target.TextHighlighters.Count > 0
+                        || Missum.App.Controls.NativeTextFade.CountOthers(target.TextHighlighters) > 0
                         || Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementChildVisual(target) is not Microsoft.UI.Composition.ContainerVisual { Children.Count: > 0 }
                         || !_microphone.Current.IsSpeaking)
                         throw new InvalidOperationException("Unerwarteter markierter Satz nach dem Rechtsklick: " + sentence);

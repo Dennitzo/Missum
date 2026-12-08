@@ -34,14 +34,8 @@ public static class ScienceSkill
         }
         return null;
     }
-    private static string Read(string name)
-    {
-        var assembly = typeof(ScienceSkill).Assembly;
-        var resource = "Missum.Science." + name + ".md";
-        using var stream = assembly.GetManifestResourceStream(resource)!;
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
-    }
+    /// <summary>A module of the central skill skills/science/ (the Science skill loads with its workflow profile).</summary>
+    private static string Read(string name) => Missum.Skills.SkillCatalog.ReadFile("science", name + ".md");
 
     internal static void AppendModules(List<LmChatMessage> messages, CodingWorkingState? state)
     {

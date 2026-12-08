@@ -12,7 +12,9 @@ internal static class LeanAgentPolicy
         zu wiederholen. Bleibt Lean blockiert, dokumentiere die genaue offene Formalisierung und arbeite mit unabhängigen
         analytischen Herleitungen, Quellenvergleich oder passenden numerischen Prüfungen weiter. Nenne diese niemals
         einen Lean-Beweis und behaupte ohne Kernel-Beleg keine formale Verifikation. Aufwand allein ist keine Blockade.
-        operation=initialize bereitet nur die Umgebung vor; operation=check prüft source oder einen relativen .lean-path.
+        operation=initialize bereitet nur die Umgebung vor; operation=check prüft source (Entwurf, nie Beleg) oder einen
+        relativen .lean-path (endgültiger Satz); operation=counterCheck führt die Gegenproben einer Datei aus. Die
+        Compilerausgabe kommt auch bei Erfolg zurück (compilerMessages, etwa „Try this“ von exact?).
         Annahmen als Parameter/Hypothesen, keine neuen Axiome, sorry/admit-Lücken oder Metaprogramme. Teile schwierige
         Aussagen in Lemmas; lies Compilerdiagnosen und korrigiere gezielt. Wiederhole keinen unveränderten Fehler.
         Nur formalVerification=KernelAccepted mit bestandenem axiomAudit ist ein formaler Beleg. Speichere seine

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "com.missum.unreal",
-  "version": "0.3.5",
+  "version": "0.4.1",
   "displayName": "Unreal Engine",
   "publisher": "Missum",
   "groups": [
@@ -25,7 +25,7 @@
     {
       "actionId": "com.missum.unreal/edit",
       "displayName": "Unreal Engine",
-      "description": "Öffnet ein Unreal-Projekt im Workspace und bearbeitet Blueprint-Graphen im Editor.",
+      "description": "Öffnet ein Unreal-Projekt im Workspace und bearbeitet Szene, Blueprints (Knoten, Pins, Bauteile) und Assets im Editor.",
       "iconKey": "unreal",
       "groupId": "integrations",
       "groupOrder": 60,
@@ -41,7 +41,7 @@
     {
       "actionId": "com.missum.unreal/edit",
       "modelToolName": "unreal.status",
-      "description": "Listet laufende Unreal-Fenster und zeigt die Verbindung. Meldet nach media.analyze mit visionReview den Sichtbefund.",
+      "description": "Zeigt Unreal-Fenster, Verbindung und Editorfähigkeiten (editorFeatures: Knoten/Pins, Graph-DSL, Epics Toolsets). Meldet nach media.analyze mit visionReview den Sichtbefund.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -94,7 +94,7 @@
           },
           "engineVersion": {
             "type": "string",
-            "description": "Installierte UE-5-Version oder zugehörige Build-Kennung."
+            "description": "Installierte UE-5-Version aus availableEngines (\"5.8\" oder \"5.8.4\") oder Build-Kennung. Meist weglassen."
           }
         },
         "required": [],
@@ -472,7 +472,7 @@
     {
       "actionId": "com.missum.unreal/edit",
       "modelToolName": "unreal.actor",
-      "description": "Schauspieler: place, read, set, remove, verify. verify meldet Lage, Ausdehnung, Materialfelder, Abstand und ob der Rahmen im Blickfeld liegt.",
+      "description": "Schauspieler: place (Mesh, Blueprint, Grundform oder Klasse), read, set, remove, verify. verify meldet Lage, Ausdehnung, Materialfelder, Abstand und ob der Rahmen im Blickfeld liegt.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -487,7 +487,8 @@
             ]
           },
           "assetPath": {
-            "type": "string"
+            "type": "string",
+            "description": "Bei place: Mesh- oder Blueprint-Asset, z. B. /Game/Ordner/BP_Name, setzt eine Instanz davon."
           },
           "primitive": {
             "type": "string",
@@ -500,7 +501,8 @@
             ]
           },
           "actorClass": {
-            "type": "string"
+            "type": "string",
+            "description": "Bei place: Klassenpfad, z. B. /Script/Engine.PointLight oder /Game/Ordner/BP_Name.BP_Name_C."
           },
           "label": {
             "type": "string"
@@ -612,6 +614,7 @@
           },
           "expectLocation": {
             "type": "object",
+            "description": "Bei verify: erwartete Actor-Position (Pivot wie bei place/set); die Mitte der Begrenzung meldet boundsCenterDelta.",
             "properties": {
               "x": {
                 "type": "number"
@@ -792,7 +795,32 @@
             ]
           },
           "lightName": {
-            "type": "string"
+            "type": "string",
+            "description": "Bei create der neue Name, bei set und read der Name oder die Beschriftung des Lichts."
+          },
+          "lightColor": {
+            "type": "object",
+            "description": "Lichtfarbe, Kanäle 0 bis 1, z. B. blau {\"r\":0.1,\"g\":0.3,\"b\":1}.",
+            "properties": {
+              "r": {
+                "type": "number"
+              },
+              "g": {
+                "type": "number"
+              },
+              "b": {
+                "type": "number"
+              },
+              "a": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "r",
+              "g",
+              "b"
+            ]
           },
           "position": {
             "type": "object",
@@ -964,7 +992,7 @@
     {
       "actionId": "com.missum.unreal/edit",
       "modelToolName": "unreal.blueprint",
-      "description": "Blueprints: create, read, edit, compile, save, template. Die Teiloperation von edit steht im Feld edit, der Bauplan von template im Feld template.",
+      "description": "Blueprints: create, read, edit, compile, save, template. edit (Feld edit) bearbeitet Variablen, Graphen, Knoten, Pins, Bauteile und Epics Graph-DSL. Knotenkennungen (id) stehen in jeder Antwort und in read. Nach Änderungen kompilieren.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -980,52 +1008,123 @@
             ]
           },
           "assetPath": {
-            "type": "string"
+            "type": "string",
+            "description": "/Game/Ordner/BP_Name"
           },
-          "operationId": {
-            "type": "string"
-          },
-          "requireVisualReview": {
-            "type": "boolean"
+          "edit": {
+            "type": "string",
+            "enum": [
+              "variable.add",
+              "variable.remove",
+              "variable.default",
+              "graph.create",
+              "graph.remove",
+              "event.override",
+              "node.add",
+              "node.remove",
+              "node.types",
+              "pin.connect",
+              "pin.disconnect",
+              "pin.set",
+              "component.add",
+              "component.remove",
+              "component.set",
+              "dsl.read",
+              "dsl.write",
+              "dsl.docs"
+            ],
+            "description": "Teiloperation für operation=edit."
           },
           "graph": {
-            "type": "string"
+            "type": "string",
+            "description": "Graphname; leer = EventGraph. Bei variable.add ein Funktionsgraph für lokale Variablen."
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "Variable, Graph, Bauteil, eigenes Ereignis oder Kommentartext."
           },
           "type": {
             "type": "string",
+            "description": "Variablentyp: bool, int, int64, float, byte, string, name, text, vector, rotator, transform, vector2d, linearcolor, object:<Klasse>, class:<Klasse>."
+          },
+          "container": {
+            "type": "string",
             "enum": [
-              "bool",
-              "int",
-              "float",
-              "string",
-              "name",
-              "vector"
+              "array",
+              "set",
+              "map"
             ]
           },
+          "keyType": {
+            "type": "string",
+            "description": "Schlüsseltyp bei container=map, Standard string."
+          },
           "defaultValue": {
-            "type": "string"
-          },
-          "property": {
-            "type": "string"
-          },
-          "value": {
             "type": "string"
           },
           "kind": {
             "type": "string",
             "enum": [
               "event",
+              "customEvent",
               "call",
               "get",
-              "set"
-            ]
+              "set",
+              "branch",
+              "return",
+              "macro",
+              "type",
+              "comment"
+            ],
+            "description": "Knotenart für node.add: event (eventName, z. B. BeginPlay, Tick, ActorBeginOverlap), customEvent (name), call (function), get/set (variable), branch, return, macro (macro, z. B. ForLoop), type (nodeType aus node.types), comment (value)."
           },
-          "classPath": {
+          "eventName": {
+            "type": "string"
+          },
+          "function": {
             "type": "string",
-            "description": "Für component.add eine native ActorComponent-Klasse wie /Script/Engine.StaticMeshComponent."
+            "description": "PrintString, SetActorLocation, KismetMathLibrary.Add_DoubleDouble oder /Script/Engine.Klasse:Funktion."
+          },
+          "variable": {
+            "type": "string"
+          },
+          "macro": {
+            "type": "string",
+            "description": "ForLoop, ForEachLoop, WhileLoop, DoOnce, Gate, FlipFlop, IsValid …"
+          },
+          "nodeType": {
+            "type": "string",
+            "description": "Kennung aus edit=node.types; der letzte Abschnitt (z. B. Delay) genügt, wenn er eindeutig ist."
+          },
+          "query": {
+            "type": "string",
+            "description": "Suchwort für node.types."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "Knotenkennung (id) für node.remove und pin.set."
+          },
+          "fromNode": {
+            "type": "string"
+          },
+          "fromPin": {
+            "type": "string",
+            "description": "Ausgangspin; exec = Ausführung (then), ReturnValue, Variablenname …"
+          },
+          "toNode": {
+            "type": "string"
+          },
+          "toPin": {
+            "type": "string",
+            "description": "Eingangspin; exec = Ausführung (execute), self/Target, Parametername …"
+          },
+          "pin": {
+            "type": "string",
+            "description": "Eingangspin für pin.set."
+          },
+          "value": {
+            "type": "string",
+            "description": "Pinwert (Text, Zahl, true/false, Vektor x,y,z, Farbe #RRGGBB) oder Wert für component.set."
           },
           "x": {
             "type": "integer"
@@ -1033,36 +1132,40 @@
           "y": {
             "type": "integer"
           },
-          "fromNode": {
-            "type": "string"
-          },
-          "nodeId": {
-            "type": "string"
-          },
-          "fromPin": {
-            "type": "string"
-          },
-          "toNode": {
-            "type": "string"
-          },
-          "toPin": {
-            "type": "string"
-          },
-          "edit": {
+          "classPath": {
             "type": "string",
-            "enum": [
-              "variable.add",
-              "variable.remove",
-              "graph.create",
-              "graph.remove",
-              "node.add",
-              "node.remove",
-              "pin.connect",
-              "pin.disconnect",
-              "component.add",
-              "component.remove",
-              "component.set"
-            ]
+            "description": "Bauteilklasse für component.add, z. B. PointLightComponent oder /Script/Engine.StaticMeshComponent."
+          },
+          "parent": {
+            "type": "string",
+            "description": "Elternbauteil für component.add; leer = Wurzel."
+          },
+          "property": {
+            "type": "string",
+            "description": "Eigenschaft für component.set, z. B. intensity."
+          },
+          "properties": {
+            "type": "object",
+            "description": "Mehrere Eigenschaften auf einmal (component.add/set), z. B. {\"intensity\": 3000, \"light_color\": \"#FF8800\"}."
+          },
+          "code": {
+            "type": "string",
+            "description": "S-Ausdrücke für dsl.write; Syntax mit edit=dsl.docs. Knotennamen englisch, z. B. (Development|PrintString \"Hi\")."
+          },
+          "dsl": {
+            "type": "boolean",
+            "description": "read: Graphen zusätzlich als DSL."
+          },
+          "compile": {
+            "type": "boolean",
+            "description": "edit: danach kompilieren."
+          },
+          "save": {
+            "type": "boolean"
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "create/template: vorhandenen Blueprint weiterverwenden."
           },
           "template": {
             "type": "string",
@@ -1095,6 +1198,12 @@
           },
           "assetName": {
             "type": "string"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "requireVisualReview": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -1138,8 +1247,59 @@
     },
     {
       "actionId": "com.missum.unreal/edit",
+      "modelToolName": "unreal.toolset",
+      "description": "Epics Editor-Toolsets (UE 5.8+): list, describe, call. Für Datentabellen, Kurven, Meshes, Texturen, Materialgraphen, Szene, Logs, Tests und Spielvorschau. Erst describe, dann call; Objekte als Pfad wie /Game/Ordner/Asset.Asset.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "list",
+              "describe",
+              "call"
+            ]
+          },
+          "toolset": {
+            "type": "string",
+            "description": "Kurzname aus list, z. B. DataTableTools, StaticMeshTools, LogsToolset."
+          },
+          "tool": {
+            "type": "string",
+            "description": "describe: volles Schema dieses Werkzeugs; call: das Werkzeug."
+          },
+          "query": {
+            "type": "string",
+            "description": "describe: Werkzeuge nach Suchwort filtern."
+          },
+          "arguments": {
+            "type": "object",
+            "description": "call: Argumente nach dem Schema aus describe."
+          },
+          "refresh": {
+            "type": "boolean",
+            "description": "list: Registry neu einlesen."
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "requireVisualReview": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": false
+      },
+      "timeoutSeconds": 600,
+      "maximumOutputBytes": 262144,
+      "riskClass": "localMutation"
+    },
+    {
+      "actionId": "com.missum.unreal/edit",
       "modelToolName": "unreal.view.capture",
-      "description": "Nimmt den Editor-Viewport oder eine benannte Projektkamera auf. Das PNG mit image.input und media.analyze auswerten.",
+      "description": "Nimmt den Editor-Viewport oder eine benannte Projektkamera als PNG auf. annotate legt Raster (Meter) und Actor-Beschriftungen darüber. Das Bild mit image.input laden und mit media.analyze prüfen.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1155,6 +1315,10 @@
           },
           "operationId": {
             "type": "string"
+          },
+          "annotate": {
+            "type": "boolean",
+            "description": "Bodenraster und Actor-Namen einzeichnen (Orientierung). Verdeckt kleine Objekte: Aussehen ohne annotate prüfen."
           }
         },
         "required": [

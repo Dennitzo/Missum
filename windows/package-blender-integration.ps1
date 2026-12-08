@@ -18,7 +18,9 @@
 param(
     [string] $RepositoryRoot,
     [string] $ArtifactDirectory,
-    [string] $KeyId = 'missum-blender-2026',
+    # Schlüsselwechsel am 07.12.2026: Der private Schlüssel von 'missum-blender-2026' (bis 1.2.4) ging verloren.
+    # Eine neue Kennung tritt neben den alten Vertrauensschlüssel, damit aktive Versionen gültig bleiben.
+    [string] $KeyId = 'missum-blender-2026-12',
     [string] $ExtensionVersion,
     [ValidateSet('win-x64')]
     [string] $RuntimeIdentifier = 'win-x64',
@@ -86,7 +88,9 @@ $AdapterProject = Join-Path $RepositoryRoot 'src\Missum.BlenderAdapter\Missum.Bl
 $PackagerProject = Join-Path $RepositoryRoot 'tools\Missum.ExtensionPackager\Missum.ExtensionPackager.csproj'
 $ManifestFile = Join-Path $RepositoryRoot 'extensions\blender\manifest\extension.json'
 $RuntimeSource = Join-Path $RepositoryRoot 'extensions\blender\runtime'
-$RuntimeFiles = @('bootstrap.py', 'scene_ops.py')
+$RuntimeFiles = @('bootstrap.py', 'scene_ops.py', 'skill_bridge.py', 'skill_job.py')
+# Mitgelieferte Fach-Skills aus EL4CTEO/blender-skills (MIT), Herkunft in skills/UPSTREAM.md.
+$SkillsSource = Join-Path $RuntimeSource 'skills'
 
 foreach ($Required in @($AdapterProject, $PackagerProject, $ManifestFile) +
         @($RuntimeFiles | ForEach-Object { Join-Path $RuntimeSource $_ })) {
@@ -162,6 +166,19 @@ Get-ChildItem -LiteralPath $AdapterOutput -File -Recurse |
 foreach ($RuntimeFile in $RuntimeFiles) {
     Copy-Item -LiteralPath (Join-Path $RuntimeSource $RuntimeFile) -Destination $StagedRuntime -Force
 }
+if (-not (Test-Path -LiteralPath (Join-Path $SkillsSource 'LICENSE') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $SkillsSource 'UPSTREAM.md') -PathType Leaf)) {
+    throw 'Die mitgelieferten Blender-Skills fehlen samt LICENSE und UPSTREAM.md (tools/sync-blender-skills.py).'
+}
+# Ohne __pycache__ und Bytecode: der signierte Laufzeitordner muss beim Start unverändert geprüft werden.
+Get-ChildItem -LiteralPath $SkillsSource -File -Recurse |
+    Where-Object { $_.FullName -notmatch '[\\/]__pycache__[\\/]' -and $_.Extension -notin @('.pyc', '.pyo') } |
+    ForEach-Object {
+        $Relative = $_.FullName.Substring($SkillsSource.TrimEnd('\').Length + 1)
+        $Target = Join-Path (Join-Path $StagedRuntime 'skills') $Relative
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Target) | Out-Null
+        Copy-Item -LiteralPath $_.FullName -Destination $Target -Force
+    }
 
 if (-not (Test-Path -LiteralPath (Join-Path $StagedAdapter 'Missum.BlenderAdapter.exe') -PathType Leaf)) {
     throw 'Das Adapter-Programm fehlt im Paketinhalt.'
@@ -222,4 +239,4 @@ if ($PortableBuild) {
     Write-Host ('  Portable-Build    : {0}' -f $PortableOutput)
 }
 Write-Host ''
-Write-Host 'Paketinhalt umfasst den Adapter und die Startskripte unter runtime.'
+Write-Host 'Paketinhalt umfasst den Adapter, die Startskripte und die Fach-Skills unter runtime.'

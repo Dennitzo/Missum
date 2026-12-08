@@ -456,8 +456,9 @@ public sealed partial class RunProcessor : BackgroundService
             checkpoint = checkpoint with { PreserveSessionPromptPrefix = false };
         RetiredRepositoryInstructions.RemoveFrom(messages, originalUserTexts);
         if (ScienceSkill.Enabled(request)) ScienceSkill.RemoveRetiredStartupInstructions(messages, originalUserTexts);
-        // A continued chat gets the "Bild erstellen" skill once an image tool is offered.
-        ImageSkill.Ensure(messages, availableTools.Select(static tool => tool.Name));
+        // A continued chat gets every skill of the central catalog (Bild erstellen, Unreal Engine, Blender,
+        // Lean-Beweis, ...) once one of its tools is offered.
+        SkillInjection.Ensure(messages, availableTools.Select(static tool => tool.Name));
         if (!ScienceSkill.Enabled(request) && !checkpoint.PreserveSessionPromptPrefix && !compactContext && isCoding && request.Subagent is null)
             CodingAgentPolicy.EnsureCurrentInstructions(messages);
         if (!checkpoint.PreserveSessionPromptPrefix && !compactContext && useStableSubagentToolCatalog && request.Subagent is null)
@@ -952,7 +953,8 @@ public sealed partial class RunProcessor : BackgroundService
                                         .Select(static process => process.Call.Arguments.ValueKind == JsonValueKind.Object
                                             && process.Call.Arguments.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String
                                             ? path.GetString()! : string.Empty)
-                                        .Where(static path => path.Length > 0).ToArray());
+                                        .Where(static path => path.Length > 0).ToArray(),
+                                        requireCounterChecks: request.CodingOptions?.RequireLeanCounterChecks != false);
                                 workingState = candidatePlan;
                                 if (initialSciencePlan && workingState.Plan.Count > 0)
                                 {
@@ -1005,8 +1007,9 @@ public sealed partial class RunProcessor : BackgroundService
                                 selection.ModelId, request.ReasoningEffort, request.UploadIds,
                                 request.Subagent?.RuntimeInstanceId, cancellationToken).ConfigureAwait(false);
                         }
-                        // Generated images belong to the open project: a fixed, readable path in assets/images/.
-                        if (tool.Name == "image.generate" && !string.IsNullOrWhiteSpace(request.CodingOptions?.WorkspacePath))
+                        // Generated images belong to the open project: a fixed, readable path in assets/images/. Runs of
+                        // the other modes with a project (Meetings) carry it as WorkspacePath instead of coding options.
+                        if (tool.Name == "image.generate" && !string.IsNullOrWhiteSpace(request.CodingOptions?.WorkspacePath ?? request.WorkspacePath))
                             result = ProjectImageFiles.Assign(result, call.Arguments, DateTimeOffset.UtcNow);
                         foreach (var artifact in result.Artifacts)
                         {
@@ -2980,7 +2983,7 @@ public sealed partial class RunProcessor : BackgroundService
                     ? "\n\n" + SubagentAgentPolicy.Manager : "")),
         };
         if (ScienceSkill.Enabled(request)) messages.Add(new("system", ScienceSkill.Instructions));
-        ImageSkill.Ensure(messages, effectiveTools);
+        SkillInjection.Ensure(messages, effectiveTools);
         if (effectiveTools.Contains(ClientToolNames.MathFormalProof, StringComparer.Ordinal))
             messages[0] = messages[0] with { Content = messages[0].Content + "\n\n" + LeanAgentPolicy.Instructions };
         // Personal long term context is its own bounded section behind every fixed policy section,
@@ -3251,6 +3254,11 @@ public sealed partial class RunProcessor : BackgroundService
         _runtime.WriteLog("Warning", "run.interrupted", $"Run {runId} durch Gateway-Stopp unterbrochen.");
     }
 
+    internal static string ToolOutputLimitFailureMessage =>
+        "Das Modell hat in mehreren Versuchen einen Werkzeugaufruf erzeugt, der die Ausgabegrenze überschritt "
+        + $"(mehr als {ModelRuntimeClient.MaximumToolArgumentCharactersText} Zeichen Argumente oder mehr Aufrufe als erlaubt). "
+        + "Die Generierung wurde jeweils sofort abgebrochen. Der Arbeitsstand bleibt erhalten; der Lauf kann erneut gestartet werden.";
+
     private async Task MarkFailedAsync(string runId, Exception exception)
     {
         if (exception is ReasoningLoopDetectedException guard)
@@ -3294,6 +3302,10 @@ public sealed partial class RunProcessor : BackgroundService
                 Code: "agent.run_limit",
                 Message: limit.Message,
                 Retryable: false),
+            ModelGenerationTerminatedException { ProviderCode: "tool_output_limit" } => (
+                Code: "provider.tool_output_limit",
+                Message: ToolOutputLimitFailureMessage,
+                Retryable: true),
             ModelGenerationTerminatedException => (
                 Code: "provider.generation_terminated",
                 Message: "native llama hat die Modellgenerierung wiederholt vor einem vollständigen Tool-Call beendet. Der Lauf kann erneut gestartet werden.",

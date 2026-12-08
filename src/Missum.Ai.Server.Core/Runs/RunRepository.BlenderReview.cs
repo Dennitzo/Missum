@@ -5,14 +5,15 @@ public sealed partial class RunRepository
     // Check durable receipts belonging to this run. Context compaction or a restart must not
     // turn an outstanding screenshot into an apparent verification.
     internal Task<string?> GetBlenderCompletionRepairAsync(string runId, CancellationToken cancellationToken) =>
+        // blender.skill zählt nur mit visualCheck.required, also bei Läufen, die die Szene ändern.
         GetIntegrationCompletionRepairAsync(runId, "blender.status",
-            ["blender.scene.edit", "blender.custom.run", "blender.custom.run", "blender.custom.run"],
-            "blender.custom.run", "blender.view.capture (view=window)", cancellationToken);
+            ["blender.scene.edit", "blender.custom.run", "blender.skill"],
+            "blender.skill, blender.scene.edit oder blender.custom.run", "blender.view.capture", cancellationToken);
 
     internal Task<string?> GetUnrealCompletionRepairAsync(string runId, CancellationToken cancellationToken) =>
         GetIntegrationCompletionRepairAsync(runId, "unreal.status",
             ["unreal.actor", "unreal.material", "unreal.level", "unreal.blueprint", "unreal.camera",
-             "unreal.light", "unreal.sky", "unreal.asset", "unreal.python"],
+             "unreal.light", "unreal.sky", "unreal.asset", "unreal.python", "unreal.toolset"],
             "unreal.blueprint", "unreal.view.capture", cancellationToken);
 
     private async Task<string?> GetIntegrationCompletionRepairAsync(string runId, string statusTool,

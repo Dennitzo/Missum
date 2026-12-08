@@ -88,3 +88,170 @@ Adapter-Bau ohne Fehler. Vom Unreal-Auftrag unabhängige Testfehler in der Gesam
 nicht Teil dieser Änderung und bleiben offen; sie wurden hier weder reparabel benannt
 noch als erledigt ausgegeben. Zusätzlich wurde die Abdeckliste der tragbaren
 Werkzeugakzeptanz um den fehlenden Eintrag der Computersteuerung ergänzt.
+
+## Ausbaustufe 0.4.0: Knoten, Pins, Epics Toolsets (Lauf vom 07.12.2026)
+
+Engine Unreal 5.8.4 (`E:\UnrealEngine\UE_5.8`, deutscher Editor), Wegwerfprojekt aus `TP_BlankBP`,
+Editor mit `-EnablePlugins=ToolsetRegistry,EditorToolset,AutomationTestToolset` wie der Produktionsstarter.
+
+**Probe (Phase 0).** `unreal.BlueprintGraphEditor`, `BlueprintGraphPin` und
+`BlueprintEditorLibrary.get_basic_type_by_name` sind ohne Plugin erreichbar (Kernmodul
+`BlueprintEditorLibrary`, geladen über `Kismet`). Mit den Plugins meldet die Registry 20 Toolsets
+(rund 295 000 Zeichen Schema). `list_available_nodes` liefert rund 40 000 Kennungen mit lokalisierten
+Kategorien (`Entwicklung|PrintString`, `Eventhinzufügen|EventBeginPlay`). Epics `create_node` mit
+`Development|PrintString` und `read_graph_dsl` scheitern deshalb im deutschen Editor; mit englischer
+Editorsprache für die Dauer des Aufrufs (je Richtung etwa 0,7 s, nicht gespeichert) laufen beide.
+`CaptureViewport` liefert ein PNG synchron in 60 bis 90 ms.
+
+**Kanal direkt (30 + 14 + 5 Schritte).** Variablen (float mit Standardwert, `array<linearcolor>`,
+`object:Actor`), Knoten (Ereignis, Funktionsaufruf, Variable lesen, Makro, Verzweigung, eigenes
+Ereignis, freie Kennung `Delay`), Verbindungen samt Typfehlermeldung (`Float → Boolean`), Pinwerte
+(Text, Farbe), Bauteile (Punktlicht mit `#FF8800`, Static Mesh mit Kegel), DSL schreiben und lesen,
+Kompilieren (`BS_UP_TO_DATE`), Variablen entfernen. Toolsets: `list`, `describe` (Signaturen und
+volles Schema), `call` synchron und asynchron (`DiscoverTests`), Sperre für
+`ProgrammaticToolset.execute_tool_script`, Pflichtparameter, Bilder als Datei. Die Editorsprache ist
+nach englischen Aufrufen wieder `de`.
+
+**Echter Adapter.** `phaseAA-blueprint-graph.json` (19 Aufträge), `phaseAB-toolsets.json` (9) und
+`phaseAC-scene-capture.json` (10) liefen über `Missum.UnrealAdapter.exe` ohne fehlerhaften Auftrag.
+Die Viewportaufnahme mit `annotate` zeigt Raster und Beschriftungen (`SCHALTER`, `BODEN`,
+`CAMSCHALTER`), die Kameraaufnahme den Blueprint-Würfel mit orangem Punktlicht.
+`AgentSkillToolset.ListSkills` nennt BlueprintBasics, DefaultOutdoorLighting, MaterialBasics und
+UnrealSkillBestPractices.
+
+**Gefundene und behobene Fehler.**
+- `blueprint.create` mit `replace` auf einen vorhandenen Pfad öffnete den modalen Dialog
+  „Bestehendes Objekt überschreiben“ und hielt den Kanal an. `replace` verwendet den Blueprint
+  jetzt weiter und setzt nur die Elternklasse.
+- `KismetSystemLibrary` heißt in Python `SystemLibrary`; die Funktionssuche nutzt feste Klassenpfade.
+- `dsl.read` hinterließ den Blueprint als geändert (Epics Decompiler legt Probeknoten an); war er
+  vorher übersetzt, wird er danach erneut kompiliert.
+- Die Blueprint-Zusammenfassung zählte geerbte Variablen nie (Selbsttest schlug schon vorher fehl)
+  und listete Bauteile doppelt.
+
+**Selbsttests.** `tools/unreal-ops-selftest.py` 71 von 71 (nach den Ende-zu-Ende-Läufen 88 von 88); `dotnet test` gezielt
+(`Unreal*`, `ComputerRoutingSelection*`, `ComputerToolBoundary*`: 44 von 44;
+`UnrealSkill*`, `ImageSkill*`, `UnrealVisionReview*`: 3 von 3).
+
+## Ende-zu-Ende mit Qwen4-35B-A3B UD-Q8_K_XL (Lauf vom 07.12.2026)
+
+Portables Missum in einem isolierten Profil, Liquid Glass an, Werkzeug „Unreal Engine“ über das
+echte Werkzeugmenü, Modell `coding/Qwen4-35B-A3B-UD-Q8_K_XL~d6f11463bda2` (Vision über
+`mmproj-F16`, beide GPUs, ohne Subagent). Auftrag: Blueprint `BP_Lichtschalter` mit bool-Variable,
+Würfel- und Punktlicht-Bauteil und BeginPlay → PrintString, kompilieren, neue Karte mit Boden und
+Lichtschalter, Aufnahme, `media.analyze`, Befund an `unreal.status`.
+
+**Ergebnis.** 36 Werkzeugschritte in 17 Minuten, alle Teile des Auftrags erledigt: Variable,
+Bauteile (`#FFA500`, Intensität 5000), Knoten über `node.add` und `pin.connect`, Text über
+`pin.set`, `BS_UP_TO_DATE`, Karte, Boden, Lichtschalter bündig auf dem Boden, Himmel nach der
+ersten Bildprüfung selbst ergänzt, Nahaufnahme über eine eigene Kamera, Sichtprüfung am Ende mit
+`matchesCapture: true`.
+
+**Gefundene und behobene Fehler.**
+- `unreal.connect` mit `engineVersion: "5.8.4"` (so meldet es `unreal.status`) scheiterte, nur
+  `5.8` wurde erkannt. Beide Formen und `UE_5.8` wählen jetzt dieselbe Engine; die Fehlermeldung
+  nennt die installierten Engines.
+- Die Sichtprüfung wurde dreimal abgelehnt, obwohl `media.analyze` genau die Aufnahme geprüft
+  hatte: zuerst fehlte `analyzedSha256`, danach stand ein `unreal.level save` zwischen Aufnahme
+  und Bericht und galt als Änderung. Jetzt ergänzt Missum den Hash aus der Aufnahme mit dieser
+  `operationId`; Lesen, Prüfen, Speichern und Kompilieren gelten nicht mehr als Änderung (App
+  und Adapter gleich); jede Ablehnung nennt den konkreten Grund.
+- `sky.create` setzte die Sonne tagsüber immer senkrecht (Grad und Bogenmaß vermischt): der
+  Würfel hatte schwarze Seiten. Der Sonnenstand folgt jetzt der Tageszeit (Mittag rund 49°,
+  16:30 rund 22° aus Westen, nachts unter dem Horizont).
+- `unreal.actor place` setzt Blueprints über `assetPath` und lädt Blueprint-Klassen für
+  `actorClass` nach; Beschreibung und Parameter sagen das jetzt (das Modell wich auf Python aus).
+- Aufnahmen lagen in `%TEMP%\missum-program-integrations\captures`; sie liegen jetzt im
+  Projektordner der Sitzung unter `Captures\Unreal`.
+- `compileStatus` kam als `<BlueprintStatus.BS_UP_TO_DATE: 3>`, `generatedClass` als Objekt mit
+  Speicheradresse; jetzt `BS_UP_TO_DATE` und der Klassenpfad.
+- Mit `annotate` verdecken Epics Beschriftungen kleine Objekte; die Antwort sagt das jetzt
+  (`annotationNote`). Eine neue leere Karte meldet `lightingNote` (kein Licht).
+- `CaptureViewport` rendert mit dem Blickwinkel des Viewports, nicht dem der Kamera; Epic bietet
+  dafür keinen Parameter und der Viewport-Blickwinkel ist aus Python nicht setzbar. Die Antwort
+  nennt die Abweichung (`fieldOfViewNote`).
+- Das selbst gestartete Editorfenster stand in `instances` als nicht steuerbar; gesperrte
+  Toolsets standen zugleich unter `toolsets` und `denied`.
+
+**Prüflauf 3 (21 Schritte, 8 Minuten).** Neue Karte, Himmel 16:30 (Sonnenhöhe 21,8°, Azimut 259°,
+langer Schatten im Bild), Blueprint mit `unreal.actor place` über `assetPath` gesetzt (ohne
+Python), `compileStatus` `BS_UP_TO_DATE`, beide Aufnahmen unter `<Projekt>\Captures\Unreal`, im
+temporären Ordner keine neue Datei; Speichern zwischen Bildprüfung und Bericht wurde nicht mehr
+abgelehnt. Dabei gefunden und behoben:
+- `component.set` mit `relative_location: "0,0,120"` scheiterte; Vektoren und Drehungen nehmen jetzt
+  auch `"x,y,z"`, `(X=..,Y=..,Z=..)`, `(Pitch=..,Yaw=..,Roll=..)` und Schlüssel in beliebiger
+  Schreibweise an.
+- Ohne `analyzedSha256` ließ Missum den Befund durch, der Adapter verglich aber den leeren Hash
+  (`matchesCapture: false`). Missum trägt den Hash jetzt vor dem Weiterreichen nach.
+- Das Himmelslicht von `sky.create` war Stationary und ohne gebaute Beleuchtung wirkungslos:
+  sonnenabgewandte Flächen blieben schwarz. Es ist jetzt Movable mit Echtzeiterfassung und wird
+  sofort neu erfasst; live geprüft, die Schattenseiten tragen danach Himmelslicht.
+
+**Funktionstest aller 15 Werkzeuge (Lauf 4).** Jede Funktion einmal knapp: status, connect,
+launcher.start, level, sky, light, class, asset samt OBJ-Import, material, actor, blueprint (Variable,
+Knoten, Verbindung, Pinwert, Kompilieren, Vorlage npc), python, toolset (list, describe, call), camera,
+view.capture, image.input, media.analyze. Alle Werkzeuge wurden erreicht; der Lauf geriet danach in
+eine Schleife um die Materialfarbe und wurde von Hand beendet. Gefundene und behobene Fehler:
+- **Materialien waren nie verdrahtet.** `connect_material_property` und
+  `connect_material_expressions` bekamen den Ausgangsnamen `"output"`; Unreal nennt den ersten Ausgang
+  `""` und lehnt `"output"` mit `false` ab (live geprüft), was der Code als Erfolg wertete. Jedes von
+  Missum erzeugte Material blieb schwarz; das Modell änderte die Farbe immer wieder. Jetzt `""` bzw.
+  `"A"`/`"B"`, `"input"` → erster Eingang, `"uv_coordinates"` → `UVs`, der Rückgabewert zählt, und die
+  Verbindung wird über `get_material_property_input_node` belegt. `material edit` mit Werten verdrahtet
+  vorhandene, lose Parameterknoten nach; `material read` meldet `connections` und bei losen Parametern
+  `wiringNote`. Vektor-Standardwerte (`BaseColor`) fehlten in `defaultValues` (Farbe als Vektor gelesen).
+- `unreal.light` hatte keinen Parameter für die Farbe, obwohl die Laufzeit `lightColor` kennt; das
+  Modell erzeugte einen Aufruf mit siebenfach wiederholtem `lightName`. `lightColor` steht jetzt im
+  Manifest; doppelte Argumente meldet Missum als „mehrfach angegeben“ statt „nicht freigegeben“.
+- `visible` scheiterte überall: `set_is_hidden_ed` gibt es in UE 5.8 nicht. Sichtbarkeit läuft jetzt
+  über die Wurzelkomponente, sonst über das vorübergehende Ausblenden.
+- `asset list` mit `/Game` las `/Game/Game` und blieb leer; `classPath` kam als
+  `<Struct 'TopLevelAssetPath' …>`, Dateigrößen als 0, Importe als `existsOnDisk: false`.
+- `class search "PointLight"` lieferte Interchange-Hilfsklassen ohne Pfad und mit Methoden als
+  „Eigenschaften“; jetzt Klassenpfad über `static_class()`, Art (actor, component, object), genaue
+  Treffer und Engine-Klassen zuerst.
+- Licht- und Materialwerte kamen als Python-Darstellung (`<Struct 'Color' …>`, `<BlendMode…: 0>`);
+  jetzt Kanäle mit `#RRGGBB` und Enum-Namen.
+
+Hinweis: Die beiden Ensure-Berichte dieses Laufs stammen aus den Testeingaben (OBJ ohne
+Texturkoordinaten, Löschen eines Probematerials), nicht aus dem Werkzeug.
+
+**Wiederholung (Lauf 5, 48 Schritte, 13,5 Minuten).** Derselbe Auftrag mit den Korrekturen: alle 15
+Werkzeuge erfolgreich, ohne Schleife und ohne Ensure-Bericht. Die Kiste ist im Bild rot (`connections`
+zeigt `baseColor → BaseColor`), das Punktlicht blau (`#0000FF`), `asset list /Game` meldet beide Karten
+mit Klassenpfad und Größe, `class search` 7 Treffer mit Pfad, der Import `existsOnDisk: true`, der
+Sichtbefund nach dem Speichern sofort `verified`. Danach behoben:
+- `material edit` mit `materialPath` (so heißt der Pfad bei `assign`) wurde abgewiesen; `materialPath`,
+  `blueprintPath` und `meshPath` gelten jetzt als `assetPath`, `assetPath` hat Vorrang.
+- `asset read` mit `/Game/Import/Kiste.Kiste` suchte `Kiste.Kiste.uasset` (`bytes: 0`).
+- `actor verify` verglich `expectLocation` mit der Mitte der Begrenzung statt mit der Actor-Position
+  aus `place`/`set`; jetzt Pivot, die Mitte zusätzlich als `boundsCenterDelta`.
+- `level create` überging `assetPath` und legte mit `levelName` eine zweite Karte an; ein vollständiger
+  `assetPath` nennt jetzt Ordner und Namen.
+
+**Hinweis zum Testbetrieb.** Ein mit `taskkill /F` beendeter Testeditor meldet sich beim Nutzer als
+„unerwartet beendet“. `tools/check-unreal-channel.ps1` beendet den Editor deshalb regulär über den
+Kanal (`quit_editor`, Testinhalte als unverändert markiert) und greift erst nach 90 s hart durch.
+
+## Gegenprobe 0.4.1: Blender-Kiste in Unreal (Lauf vom 07.12.2026)
+
+Lokales Modell `Qwen4-35B-A3B UD-Q8_K_XL`, portables Missum im isolierten Profil mit Liquid Glass,
+Werkzeug „Unreal Engine“ über das echte Werkzeugmenü, Unreal Engine 5.8.4. Eingabe war die FBX, die
+Blender 1.3.0 mit dem Skill `export_asset` (`preset: unreal`) erzeugt hatte.
+
+**Lauf U1 (21 Schritte, 11 Minuten, ohne fehlgeschlagenen Schritt).**
+- `unreal.status` und `unreal.launcher.start` fanden den aktualisierten Epic Games Launcher ohne festen
+  Pfad unter `%LOCALAPPDATA%\Epic Games\Launcher\EpicGamesLauncher.exe`, Quelle „Protokoll-Handler
+  (HKCU)“. Nach dem Start meldete die Quelle „laufender Prozess“.
+- `unreal.connect` legte das Projekt an. Der Import ergab `SM_Kiste` (StaticMesh, 188 Dreiecke) und
+  `M_Kiste` (MaterialInstance) unter `/Game/SourceAssets/Blender`; `read` bestätigte Slot, Maße und
+  Pivot am Boden.
+- Karte, Himmel um 13 Uhr, Boden und Kiste; Kamera; Aufnahme im Projektordner unter `Captures/Unreal`.
+- Die erste Sichtprüfung fand die Kiste auf der Schattenseite fast schwarz. Das Modell stellte die
+  Kamera auf die Sonnenseite und nahm neu auf; der zweite Befund ging als `verified` an `unreal.status`.
+
+Danach behoben: `level save` mit einem `assetPath` meldete immer „gespeichert unter der bestehenden“,
+auch wenn der Pfad die offene Karte selbst nannte. Bei einem anderen Namen meldete es dessen Datei,
+obwohl die bestehende gespeichert wurde. Jetzt kommt der Hinweis nur bei einem anderen Namen, mit
+`requestedAssetPath`, und berichtet wird immer die tatsächlich gespeicherte Datei. Live im Editor
+geprüft: ohne Pfad, mit gleichem Paket- und Objektpfad, mit anderem Namen.

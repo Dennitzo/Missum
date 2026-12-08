@@ -29,7 +29,8 @@ public sealed partial class AgentToolCatalog
         Client(WorkspaceTools.ImageInput,
             "Lade ein lokales Workspace-Bild (operation=file, path), auch einen vorhandenen PNG-Plot, oder erfasse das zur Aufgabe gehörende Anwendungsfenster. "
                 + "windows liefert aktuelle windowIds; capture benötigt eine solche windowId. Die Erfassung wechselt keine Missum-Ansicht. "
-                + "Anschließend media.analyze mit der erhaltenen uploadId aufrufen und nur dessen tatsächlich sichtbaren Bildinhalt als Beleg verwenden.",
+                + "Anschließend media.analyze mit der erhaltenen uploadId aufrufen und nur dessen tatsächlich sichtbaren Bildinhalt als Beleg verwenden. "
+                + "Missum speichert Fensteraufnahmen und Bilder von außerhalb des Projekts im Projekt unter assets/images/ (projectPath im Ergebnis).",
             ToolRiskClass.ReadOnly, Parse("""
             {"type":"object","properties":{"operation":{"type":"string","enum":["file","windows","capture"]},"path":{"type":"string"},"windowId":{"type":"string"}},"required":["operation"],"additionalProperties":false}
             """)),

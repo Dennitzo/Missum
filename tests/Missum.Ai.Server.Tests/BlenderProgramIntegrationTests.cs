@@ -18,6 +18,7 @@ public sealed class BlenderProgramIntegrationTests
         "blender.scene.read",
         "blender.scene.edit",
         "blender.view.capture",
+        "blender.skill",
         "blender.custom.run",
     ];
 

@@ -12,7 +12,6 @@ import os
 import select
 import socket
 import sys
-import tempfile
 import threading
 import time
 from collections import OrderedDict
@@ -41,7 +40,8 @@ TOKEN = os.environ.pop("MISSUM_BLENDER_TOKEN").encode("utf-8")
 if len(TOKEN) < 32:
     raise ValueError("Blender session token is missing or too short")
 ALLOW_PYTHON = os.environ.pop("MISSUM_BLENDER_ALLOW_PYTHON", "1").strip().lower() in ("1", "true", "ja", "on")
-CAPTURES = (Path(tempfile.gettempdir()) / "missum-program-integrations" / "captures").resolve()
+# Aufnahmen gehören in den Projektordner der Sitzung (wie bei Unreal unter Captures/Unreal), nie nach %TEMP%.
+CAPTURES = (WORKSPACE / "Captures" / "Blender").resolve()
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 previous_bytecode_setting = sys.dont_write_bytecode
@@ -134,6 +134,7 @@ def _hello(scene):
         "backgroundMode": bool(bpy.app.background),
         "capabilities": [
             "scene.read", "scene.edit", "view.capture", "operation.status", "save.without-backup-file",
+            "skills", "view.review",
         ] + (["custom.python"] if ALLOW_PYTHON else []),
         "operations": sorted(scene_ops.OPERATIONS),
         "objectCount": len(bpy.data.objects),
@@ -165,7 +166,11 @@ def _execute(request):
         target_image = arguments.get("targetImage")
         path = Path(target_image) if isinstance(target_image, str) else Path()
         if not path.is_absolute() or path.suffix.lower() != ".png" or not path.resolve().is_relative_to(CAPTURES):
-            return _error("blender.capture_path_invalid", "Die Aufnahme benötigt einen PNG-Pfad im Missum-Aufnahmeverzeichnis.")
+            return _error("blender.capture_path_invalid",
+                          f"Die Aufnahme benötigt einen PNG-Pfad im Aufnahmeordner des Projekts ({CAPTURES}). "
+                          "Ein Blender aus einer älteren Missum-Version speichern, schließen und mit blender.status "
+                          "(connect=true) neu öffnen.")
+        CAPTURES.mkdir(parents=True, exist_ok=True)
     return scene_ops.handle(command, arguments, str(request.get("operationId") or ""), {
         "instanceId": INSTANCE_ID,
         "sessionStamp": _session_stamp(),

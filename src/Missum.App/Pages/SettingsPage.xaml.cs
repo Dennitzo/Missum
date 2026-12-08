@@ -121,6 +121,7 @@ public sealed partial class SettingsPage : Page
                 string.Equals(color.Value, ViewModel.BackgroundColor, StringComparison.OrdinalIgnoreCase));
             LiquidGlassToggle.IsOn = ViewModel.IsLiquidGlassEnabled;
             MemoryToggle.IsOn = ViewModel.IsMemoryEnabled;
+            LeanCounterCheckToggle.IsOn = ViewModel.RequireLeanCounterChecks;
         }
         finally
         {
@@ -164,6 +165,8 @@ public sealed partial class SettingsPage : Page
 
     /// <summary>Opens the memory as its own page; its back button returns here.</summary>
     private void OnOpenMemory(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(MemoryPage));
+
+    private void OnOpenSkills(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(SkillsPage));
 
     private async void OnRefreshModels(object sender, RoutedEventArgs e)
     {
@@ -239,6 +242,13 @@ public sealed partial class SettingsPage : Page
     {
         if (_synchronizing) return;
         ViewModel.IsMemoryEnabled = MemoryToggle.IsOn;
+    }
+
+    /// <summary>Skill „Lean-Beweis“: whether Science stages require a counter check of every new Lean file.</summary>
+    private void OnLeanCounterCheckToggled(object sender, RoutedEventArgs e)
+    {
+        if (_synchronizing) return;
+        ViewModel.RequireLeanCounterChecks = LeanCounterCheckToggle.IsOn;
     }
 
     private async void OnCreateBackup(object sender, RoutedEventArgs e)

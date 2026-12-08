@@ -40,6 +40,24 @@ public sealed class NativeCodeHighlighter
         _target.Text = "";
     }
 
+    /// <summary>The source currently shown.</summary>
+    internal string Source => _source ?? string.Empty;
+
+    /// <summary>Each run's range in the source and its color, in order (fades use them to keep syntax colors).</summary>
+    internal IEnumerable<(int Start, int Length, Color Color)> Segments
+    {
+        get
+        {
+            var offset = 0;
+            foreach (var (_, run) in _runs)
+            {
+                var length = run.Text.Length;
+                yield return (offset, length, (run.Foreground as SolidColorBrush ?? _plainForeground).Color);
+                offset += length;
+            }
+        }
+    }
+
     public void UpdateText(string source, string? language = null)
     {
         ArgumentNullException.ThrowIfNull(source);

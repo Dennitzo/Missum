@@ -160,4 +160,67 @@ public sealed class RemovedToolsMigrationTests
         }
         finally { Directory.Delete(directory, recursive: true); }
     }
+
+    [Fact]
+    public async Task AnalysedImagesGetTheirSourceNameInsteadOfOriginalPng()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var session = await chats.CreateSessionAsync("Plots", ChatMode.Coding);
+        var message = await chats.AddMessageAsync(session.Id, ChatRole.Assistant, "Analyse", MessageStatus.Completed);
+        var ids = Enumerable.Range(0, 4).Select(static _ => Guid.NewGuid().ToString("D")).ToArray();
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = environment.DatabasePath,
+            Pooling = false,
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            // A media.analyze step that reports the upload name, one that only knows its upload (image.input has the
+            // path), a stored preview, and an image without any source.
+            command.CommandText = """
+                DELETE FROM schema_migrations WHERE version=67;
+                INSERT INTO chat_tool_steps(message_id,step_id,ordinal,tool_name,header_json,step_json) VALUES
+                  ($message,'input-1',0,'image.input','{}',json_object('inputJson','{"operation":"file","path":"plots/b.png"}','outputJson','{"uploadId":"upload-b","sourcePath":"C:\\P\\plots\\hypothesen.png"}')),
+                  ($message,'media-a',1,'media.analyze','{}',json_object('outputJson','{"kind":"image","primaryUpload":{"fileName":"szene-lichtschalter.png"}}')),
+                  ($message,'media-b',2,'media.analyze','{}',json_object('inputJson','{"uploadId":"upload-b"}','outputJson','{"kind":"image"}')),
+                  ($message,'media-c',3,'media.analyze','{}',json_object('outputJson','{"kind":"image"}'));
+                INSERT INTO binary_objects(id,sha256,length,content_type,chunk_count,created_at) VALUES($blob,$sha,1,'image/png',0,$now);
+                INSERT INTO chat_artifacts(id,message_id,blob_id,server_artifact_id,file_name,content_type,sha256,length,provider,metadata_json,step_id,created_at) VALUES
+                  ($a,$message,$blob,'server-a','original.png','image/png',$sha,1,'t','{"role":"original","sourceUploadId":"upload-a"}','media-a',$now),
+                  ($b,$message,$blob,'server-b','original.png','image/png',$sha,1,'t','{"role":"original","sourceUploadId":"upload-b"}','media-b',$now),
+                  ($c,$message,$blob,'server-c','thumbnail.jpg','image/jpeg',$sha,1,'t','{"role":"thumbnail","sourceUploadId":"upload-b"}','media-b',$now),
+                  ($d,$message,$blob,'server-d','original.png','image/png',$sha,1,'t','{"role":"original","sourceUploadId":"upload-x"}','media-c',$now);
+                """;
+            command.Parameters.AddWithValue("$message", message.Id.ToString("D"));
+            command.Parameters.AddWithValue("$blob", "blob-" + Guid.NewGuid().ToString("N"));
+            command.Parameters.AddWithValue("$sha", new string('a', 64));
+            command.Parameters.AddWithValue("$a", ids[0]);
+            command.Parameters.AddWithValue("$b", ids[1]);
+            command.Parameters.AddWithValue("$c", ids[2]);
+            command.Parameters.AddWithValue("$d", ids[3]);
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using var reopened = new SqliteDatabase(new MissumInfrastructureOptions { DataDirectory = environment.Directory }, NullLogger<SqliteDatabase>.Instance);
+        await reopened.InitializeAsync();
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = environment.DatabasePath, Pooling = false }.ToString()))
+        {
+            await connection.OpenAsync();
+            async Task<string> NameAsync(string id)
+            {
+                await using var read = connection.CreateCommand();
+                read.CommandText = "SELECT file_name FROM chat_artifacts WHERE id=$id;";
+                read.Parameters.AddWithValue("$id", id);
+                return (string)(await read.ExecuteScalarAsync())!;
+            }
+            Assert.Equal("szene-lichtschalter.png", await NameAsync(ids[0]));
+            Assert.Equal("hypothesen.png", await NameAsync(ids[1]));
+            Assert.Equal("hypothesen-vorschau.jpg", await NameAsync(ids[2]));
+            Assert.Equal("original.png", await NameAsync(ids[3]));
+        }
+        Assert.True(await reopened.CheckIntegrityAsync());
+    }
 }

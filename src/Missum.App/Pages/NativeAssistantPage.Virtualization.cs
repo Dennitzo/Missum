@@ -22,6 +22,8 @@ public sealed partial class NativeAssistantPage
         internal long Version { get; set; } = -1;
         internal NativeChatRenderInput? Input { get; set; }
         internal Dictionary<string, NativeStreamingMarkdown.PreparedSource> PreparedSources { get; } = new(StringComparer.Ordinal);
+        /// <summary>When the first blocks were published; blocks realized in that first pass show their text at once.</summary>
+        internal double? FirstPublishedAt { get; set; }
         internal bool Preparing { get; set; }
         internal long Generation { get; set; }
         internal IReadOnlyList<LogicalBlock> Blocks { get; set; } = [];
@@ -142,6 +144,7 @@ public sealed partial class NativeAssistantPage
             state.Input = input;
             state.Blocks = logical;
             state.Panel.SetRows(logical.Select(block => VirtualRow(id, current, block)).ToArray());
+            state.FirstPublishedAt ??= NativeTextFade.Now;
             _conversationSelection?.TrackSelectionWithin(state.Panel);
             QueueConversationLayoutProjection(ShouldFollowConversationTail);
             if (!input.Equivalent(latest)) InvalidateMessagePresentation(id);
@@ -263,6 +266,13 @@ public sealed partial class NativeAssistantPage
         return result;
     }
 
+    /// <summary>An assistant answer that the model is still writing: its text blocks reveal at reading pace.</summary>
+    private static bool IsLiveAnswer(JsonElement message) =>
+        S(message, "role") == "assistant" && S(message, "status") is "streaming" or "pending";
+
+    /// <summary>Identifies one text block across rebuilds and recycling, so shown text never animates twice.</summary>
+    private static string RevealKey(string messageId, string blockKey) => messageId + "/" + blockKey;
+
     private static int? NativeArtifactOffset(JsonElement[] artifacts)
     {
         foreach (var artifact in artifacts)
@@ -281,7 +291,8 @@ public sealed partial class NativeAssistantPage
     {
         object version = block.Kind switch
         {
-            "text" => (block.Text, block.Start, block.SpeechStepId),
+            // The live flag is part of the version: completion must reach a paced block even without new text.
+            "text" => (block.Text, block.Start, block.SpeechStepId, IsLiveAnswer(message)),
             "steering" => block.Text,
             "tool" or "subagent" or "continuationReceipt" or "compactionReceipt" => block.Data,
             _ => MessageVersion(message),
@@ -304,7 +315,11 @@ public sealed partial class NativeAssistantPage
                 break;
             case "text":
                 var anchor = new NativeSourceAnchor(id, block.Start, block.Text, block.SpeechStepId);
-                view = new ContentControl { Content = NativeVirtualizingTextView.CreateSourceBlock(block.Text, anchor, block.Prepared),
+                // Blocks realized with the message's first publication were written before the reader arrived.
+                var showInitial = !_virtualMessages.TryGetValue(id, out var owner) || owner.FirstPublishedAt is not { } published
+                    || NativeTextFade.Now - published < 300;
+                view = new ContentControl { Content = NativeVirtualizingTextView.CreateSourceBlock(block.Text, anchor, block.Prepared,
+                        RevealKey(id, block.Key), IsLiveAnswer(message), showInitial, block.Start),
                     Tag = anchor, HorizontalContentAlignment = HorizontalAlignment.Stretch };
                 break;
             case "steering": view = CreateSteeringPromptView(id, message, block.Data); break;
@@ -369,7 +384,8 @@ public sealed partial class NativeAssistantPage
             case ContentControl text when block.Kind == "text":
                 var anchor = new NativeSourceAnchor(id, block.Start, block.Text, block.SpeechStepId);
                 text.Tag = anchor;
-                NativeVirtualizingTextView.UpdateSourceBlock(text, block.Text, anchor, block.Prepared);
+                NativeVirtualizingTextView.UpdateSourceBlock(text, block.Text, anchor, block.Prepared,
+                    RevealKey(id, block.Key), IsLiveAnswer(message), block.Start);
                 if (text.Content is NativeStreamingMarkdown markdown) ApplyMessageSpeechHighlight(markdown);
                 break;
             case Border prompt when block.Kind == "steering": UpdateSteeringPromptView(prompt, id, message, block.Data); break;

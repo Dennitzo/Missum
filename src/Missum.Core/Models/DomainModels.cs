@@ -331,6 +331,8 @@ public sealed record AppSettings
     public bool IsLiquidGlassEnabled { get; init; }
     /// <summary>Long term memory: profile, recall, recognition and the ChatGPT chat search. Off stores and loads nothing.</summary>
     public bool IsMemoryEnabled { get; init; } = true;
+    /// <summary>Skill „Lean-Beweis“: a Science stage needs a counter check of every Lean file written since its last one.</summary>
+    public bool RequireLeanCounterChecks { get; init; } = true;
     public string Language { get; init; } = DefaultLanguage;
     public WindowPlacement Window { get; init; } = new();
     public double NavigationPaneWidth { get; init; } = 320;

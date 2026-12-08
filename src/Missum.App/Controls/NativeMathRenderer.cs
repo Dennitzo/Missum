@@ -21,12 +21,14 @@ public static class NativeMathRenderer
     private const int MaximumPixelWidth = 8192;
     private const int MaximumPixelHeight = 4096;
     private const long MaximumPixelCount = 8 * 1024 * 1024;
-    private const int MaximumCacheEntries = 64;
-    private const int MaximumCacheBytes = 8 * 1024 * 1024;
+    // Streaming prepares formulas ahead of the reveal: keep a long answer's formulas resident.
+    private const int MaximumCacheEntries = 256;
+    private const int MaximumCacheBytes = 24 * 1024 * 1024;
     private const float PixelScale = 2;
     // A one-DIP transparent guard preserves antialiasing without inflating inline spacing.
     private const float Padding = 1;
     private static readonly object Gate = new();
+    private static readonly object RasterGate = new();
     private static readonly SemaphoreSlim RasterizationWorker = new(1, 1);
     private static readonly Dictionary<CacheKey, LinkedListNode<CacheItem>> Cache = [];
     private static readonly LinkedList<CacheItem> Recency = new();
@@ -53,40 +55,102 @@ public static class NativeMathRenderer
         finally { RasterizationWorker.Release(); }
     }
 
-    public static NativeMathBitmap Render(string latex, bool display, double fontSize = 16, bool dark = true)
+    /// <summary>A finished image (typeset or failed) without rasterizing; false when it still has to be rendered.</summary>
+    public static bool TryGetCached(string latex, bool display, double fontSize, bool dark, out NativeMathBitmap bitmap)
     {
-        if (string.IsNullOrWhiteSpace(latex)) return Failure("Die Formel ist leer.");
-        if (latex.Length > MaximumFormulaLength) return Failure("Die Formel ist zu lang für die Vorschau.");
+        if (!TryCreateKey(latex, display, fontSize, dark, out var key, out var failure))
+        {
+            bitmap = failure!;
+            return true;
+        }
+        return TryTakeCached(key, out bitmap);
+    }
+
+    private static readonly Dictionary<CacheKey, Task> Preparing = [];
+
+    /// <summary>
+    /// Typesets a formula in the background so that the view created later finds its image in the cache.
+    /// Concurrent requests for the same formula share one rasterization.
+    /// </summary>
+    public static Task PrepareAsync(string latex, bool display, double fontSize, bool dark)
+    {
+        if (!TryCreateKey(latex, display, fontSize, dark, out var key, out _)) return Task.CompletedTask;
+        lock (Gate)
+        {
+            if (Cache.ContainsKey(key)) return Task.CompletedTask;
+            if (Preparing.TryGetValue(key, out var running)) return running;
+            var task = PrepareCoreAsync(latex, display, fontSize, dark, key);
+            if (!task.IsCompleted) Preparing[key] = task;
+            return task;
+        }
+    }
+
+    private static async Task PrepareCoreAsync(string latex, bool display, double fontSize, bool dark, CacheKey key)
+    {
+        try { await RenderAsync(latex, display, fontSize, dark).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        finally { lock (Gate) Preparing.Remove(key); }
+    }
+
+    private static bool TryCreateKey(string latex, bool display, double fontSize, bool dark, out CacheKey key, out NativeMathBitmap? failure)
+    {
+        key = default;
+        failure = null;
+        if (string.IsNullOrWhiteSpace(latex)) { failure = Failure("Die Formel ist leer."); return false; }
+        if (latex.Length > MaximumFormulaLength) { failure = Failure("Die Formel ist zu lang für die Vorschau."); return false; }
         latex = NormalizeEscapedLatex(latex);
         latex = NormalizeSizedDelimiters(latex);
-        if (ExceedsNestingLimit(latex)) return Failure("Die Formel ist zu tief verschachtelt für die Vorschau.");
+        if (ExceedsNestingLimit(latex)) { failure = Failure("Die Formel ist zu tief verschachtelt für die Vorschau."); return false; }
         if (!double.IsFinite(fontSize) || fontSize is < 8 or > 64)
-            return Failure("Die Schriftgröße der Formel liegt außerhalb des unterstützten Bereichs.");
+        {
+            failure = Failure("Die Schriftgröße der Formel liegt außerhalb des unterstützten Bereichs.");
+            return false;
+        }
+        key = new CacheKey(latex, display, fontSize, dark);
+        return true;
+    }
 
-        var key = new CacheKey(latex, display, fontSize, dark);
-        // CSharpMath shares font/typeface caches. Serialize rasterization as well as the small LRU.
+    public static NativeMathBitmap Render(string latex, bool display, double fontSize = 16, bool dark = true)
+    {
+        if (!TryCreateKey(latex, display, fontSize, dark, out var key, out var failure)) return failure!;
+        if (TryTakeCached(key, out var cached)) return cached;
+        // CSharpMath shares font/typeface caches: serialize rasterization. The cache has its own short
+        // lock, so a UI-thread lookup never waits for a formula that is being typeset.
+        lock (RasterGate)
+        {
+            if (TryTakeCached(key, out cached)) return cached;
+            var image = RenderCore(key);
+            lock (Gate)
+            {
+                var node = Recency.AddFirst(new CacheItem(key, image));
+                Cache.Add(key, node);
+                _cachedBytes += image.Png.Length;
+                while (Cache.Count > MaximumCacheEntries || _cachedBytes > MaximumCacheBytes)
+                {
+                    var oldest = Recency.Last!;
+                    _cachedBytes -= oldest.Value.Image.Png.Length;
+                    Cache.Remove(oldest.Value.Key);
+                    Recency.RemoveLast();
+                }
+            }
+            return image;
+        }
+    }
+
+    private static bool TryTakeCached(CacheKey key, out NativeMathBitmap image)
+    {
         lock (Gate)
         {
             if (Cache.TryGetValue(key, out var cached))
             {
                 Recency.Remove(cached);
                 Recency.AddFirst(cached);
-                return cached.Value.Image;
+                image = cached.Value.Image;
+                return true;
             }
-
-            var image = RenderCore(key);
-            var node = Recency.AddFirst(new CacheItem(key, image));
-            Cache.Add(key, node);
-            _cachedBytes += image.Png.Length;
-            while (Cache.Count > MaximumCacheEntries || _cachedBytes > MaximumCacheBytes)
-            {
-                var oldest = Recency.Last!;
-                _cachedBytes -= oldest.Value.Image.Png.Length;
-                Cache.Remove(oldest.Value.Key);
-                Recency.RemoveLast();
-            }
-            return image;
         }
+        image = null!;
+        return false;
     }
 
     private static NativeMathBitmap RenderCore(CacheKey key)

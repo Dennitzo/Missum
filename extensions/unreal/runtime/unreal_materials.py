@@ -82,25 +82,54 @@ def material_property(key):
     return value
 
 
-def connect_expression_to_property(expression, property_key, material=None, output_name="output"):
-    """Verdrahtet einen Ausdruck auf eine Materialeigenschaft.
+# Unreal benennt den ersten Ausgang eines Ausdrucks mit "" (nicht "output") und Eingänge mit ihrem
+# Anzeigenamen (TextureSample: "UVs"). Mit "output" lieferte connect_material_property False; das wurde
+# übergangen, und im E2E-Lauf 4 blieb M_Rot unverdrahtet und schwarz.
+_GENERIC_OUTPUTS = ("", "output", "out", "result")
+_INPUT_ALIASES = {"input": "", "in": "", "uv_coordinates": "UVs", "uv": "UVs", "uvs": "UVs",
+                  "coordinates": "Coordinate"}
 
-    Die Engine antwortet hier mit nichts; ein Durchlauf ohne Ausnahme gilt als_success.
-    Nur eine abgelehnte Form wird als Misserfolg gemeldet.
-    """
+
+def _output_names(name):
+    name = (name or "").strip()
+    return [""] if name.lower() in _GENERIC_OUTPUTS else [name, ""]
+
+
+def property_input_node(material, prop):
+    """Der Ausdruck an einer Materialeigenschaft oder None; nicht prüfbar ergibt "unbekannt"."""
+    try:
+        return library().get_material_property_input_node(material, prop)
+    except BaseException:
+        return "unbekannt"
+
+
+def connect_expression_to_property(expression, property_key, material=None, output_name=""):
+    """Verdrahtet einen Ausdruck auf eine Materialeigenschaft und prüft, dass die Verbindung steht."""
     prop = material_property(property_key)
-    variants = [(expression, output_name, prop)]
-    if material is not None:
-        variants.insert(0, (material, expression, output_name, prop))
-    _value, used = ops.call_any(library(), "connect_material_property", variants)
-    return True
+    for name in _output_names(output_name):
+        try:
+            accepted = library().connect_material_property(expression, name, prop)
+        except BaseException:
+            accepted = False
+        if accepted is False:
+            continue
+        if material is None or property_input_node(material, prop) is not None:
+            return True
+    return False
 
 
-def connect_two_expressions(source, target, source_output="output", target_input="input"):
-    _value, used = ops.call_any(library(), "connect_material_expressions",
-                                [(source, source_output, target, target_input),
-                                 (target, target_input, source, source_output)])
-    return True
+def connect_two_expressions(source, target, source_output="", target_input=""):
+    """Verbindet zwei Ausdrücke; gibt nur True zurück, wenn die Engine die Verbindung annimmt."""
+    wanted = (target_input or "").strip()
+    target_name = _INPUT_ALIASES.get(wanted.lower(), wanted)
+    for name in _output_names(source_output):
+        try:
+            accepted = library().connect_material_expressions(source, name, target, target_name)
+        except BaseException:
+            accepted = False
+        if accepted is not False:
+            return True
+    return False
 
 
 def recompile_and_report(material):
@@ -223,6 +252,12 @@ def apply_material_values(material, arguments, applied, refused):
         if expression is not None:
             ops.set_if_present(expression, "default_value", converted)
             applied.append(f"{parameter} aktualisiert")
+            # Ältere Fassungen legten die Knoten an, ohne sie zu verdrahten: hier nachholen.
+            if property_key is not None and property_input_node(material, material_property(property_key)) is None:
+                if connect_expression_to_property(expression, property_key, material):
+                    applied.append(f"{parameter} -> {property_key} neu verdrahtet")
+                else:
+                    refused.append(f"{parameter} -> {property_key}: Verbindung abgelehnt")
             continue
         if property_key is None:
             missing_emissive[parameter] = converted
@@ -257,10 +292,13 @@ def _add_emissive_chain(material, missing, applied, refused):
         intensity = create_expression(material, "scalar", -400, 1710, "EmissiveIntensity")
         ops.set_if_present(intensity, "default_value", float(missing.get("EmissiveIntensity", 1.0)))
         multiplier = create_expression(material, "multiply", -100, 1600, "")
-        connect_two_expressions(color, multiplier, "output", "a")
-        connect_two_expressions(intensity, multiplier, "output", "b")
-        connect_expression_to_property(multiplier, "emissive", material)
-        applied.append("EmissiveColor x EmissiveIntensity -> emissive")
+        wired = (connect_two_expressions(color, multiplier, "", "A")
+                 and connect_two_expressions(intensity, multiplier, "", "B")
+                 and connect_expression_to_property(multiplier, "emissive", material))
+        if wired:
+            applied.append("EmissiveColor x EmissiveIntensity -> emissive")
+        else:
+            refused.append("emissive: Verbindung abgelehnt")
     except BaseException as error:
         refused.append(f"emissive: {error}")
 
@@ -399,6 +437,8 @@ def op_material_create(arguments, context):
             try:
                 if connect_expression_to_property(expression, property_key, created):
                     applied.append(f"{parameter_name} -> {property_key}")
+                else:
+                    refused.append(f"{parameter_name} -> {property_key}: Verbindung von der Engine abgelehnt")
             except (ops.OpsError, BaseException) as error:
                 refused.append(f"{parameter_name} -> {property_key}: {error}")
 
@@ -415,16 +455,17 @@ def op_material_create(arguments, context):
             try:
                 if color_expression is not None and intensity_expression is not None:
                     multiplier = create_expression(created, "multiply", 320, row, "")
-                    connect_two_expressions(color_expression, multiplier, "output", "a")
-                    connect_two_expressions(intensity_expression, multiplier, "output", "b")
-                    connect_expression_to_property(multiplier, "emissive", created)
-                    applied.append("EmissiveColor x EmissiveIntensity -> emissive")
+                    wired = (connect_two_expressions(color_expression, multiplier, "", "A")
+                             and connect_two_expressions(intensity_expression, multiplier, "", "B")
+                             and connect_expression_to_property(multiplier, "emissive", created))
+                    label = "EmissiveColor x EmissiveIntensity -> emissive"
                 elif color_expression is not None:
-                    connect_expression_to_property(color_expression, "emissive", created)
-                    applied.append("EmissiveColor -> emissive")
+                    wired = connect_expression_to_property(color_expression, "emissive", created)
+                    label = "EmissiveColor -> emissive"
                 else:
-                    connect_expression_to_property(intensity_expression, "emissive", created)
-                    applied.append("EmissiveIntensity -> emissive")
+                    wired = connect_expression_to_property(intensity_expression, "emissive", created)
+                    label = "EmissiveIntensity -> emissive"
+                (applied if wired else refused).append(label if wired else label + ": Verbindung abgelehnt")
             except BaseException as error:
                 refused.append(f"emissive: {error}")
         texture_path = ops.text(arguments, "texture")

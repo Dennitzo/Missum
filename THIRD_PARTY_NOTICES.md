@@ -21,9 +21,15 @@ Missum includes or depends on the following third-party components. Exact versio
 | Supertonic Python SDK | 1.3.1 | MIT |
 | Supertone/supertonic-3 | `3cadd1ee6394adea1bd021217a0e650ede09a323` | OpenRAIL-M |
 | xUnit.net and test runner | 2.9.3 / 3.1.5 | Apache-2.0 |
+| FlaUI.UIA3 (Computer-Use) | 5.0.0 | MIT |
+| browser-use (Browser-Use, installed on first use) | 1.0.9 | MIT |
+| EL4CTEO/blender-skills (vendored Blender skills) | v1.4.3 | MIT |
+| EpicGames/unreal-engine-skills-for-claude-code-plugin (adapted Unreal skill rules) | main, December 2026 | MIT |
 
 KaTeX is bundled locally under `src/Missum.App/Assets/DocumentRendering/vendor/katex/0.16.10`; its unmodified MIT license text is retained beside the distribution. The standalone PDF renderer loads these local resources without a CDN. The native WinUI chat uses CSharpMath and SkiaSharp for LaTeX typesetting; their license notices are bundled in `Assets/Notices`.
 
 The pinned Supertonic-3 assets are installed offline before deployment. No model files are fetched while a speech worker is running.
+
+The Blender skills are vendored unmodified under `extensions/blender/runtime/skills/` with their MIT `LICENSE` and an `UPSTREAM.md` recording source, release and content hash; they ship inside the signed Blender extension package. browser-use is not bundled: Missum installs the pinned release into a private Python environment when Browser-Use is first used.
 
 Release and source redistributors must preserve this notice, the bundled KaTeX license, and the license/notices shipped by the corresponding NuGet packages.

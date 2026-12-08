@@ -1,0 +1,10 @@
+{
+  "id": "image",
+  "title": "Bild erstellen",
+  "description": "Bilder mit image.generate erzeugen und mit image.edit bearbeiten: Format, Auflösung, Upscale, Filter, Projektpfade.",
+  "icon": "image",
+  "marker": "MISSUM_IMAGE_SKILL_V1",
+  "entry": "SKILL.md",
+  "activation": { "tools": ["image.generate", "image.edit"] },
+  "readable": []
+}

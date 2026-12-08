@@ -103,7 +103,8 @@ try:
     sys.dont_write_bytecode = True
     import unreal_ops as ops
     # Zusatzmodule tragen sich in dasselbe Register ein; fehlt eines, arbeitet der Kern weiter.
-    for optional_module in ("unreal_materials", "unreal_capture", "unreal_light", "unreal_blueprint", "unreal_python"):
+    for optional_module in ("unreal_materials", "unreal_graph", "unreal_toolsets", "unreal_capture", "unreal_light",
+                            "unreal_blueprint", "unreal_python"):
         try:
             __import__(optional_module)
         except BaseException as module_error:
@@ -182,6 +183,7 @@ def _write_receipt(initialized, initialization_error=""):
             "transport": "loopback-tcp",
         },
         "capabilities": sorted(ops.OPERATIONS),
+        "editorFeatures": ops.editor_features(),
     }
     if initialization_error:
         receipt["initializationError"] = initialization_error

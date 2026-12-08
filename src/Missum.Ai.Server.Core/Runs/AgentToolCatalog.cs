@@ -91,6 +91,8 @@ public sealed partial class AgentToolCatalog
                 throw new ArgumentException($"Dynamic client tool collides with a reserved tool: {descriptor.Name}");
             result.Add(CreateDynamicClientTool(descriptor));
         }
+        // A loaded skill with reference files gets skill.read (its schema lists exactly those files).
+        if (CreateSkillReadTool(result.Select(static tool => tool.Name)) is { } skillRead) result.Add(skillRead);
         // Delegated tools execute in the parent's local session/workspace. The
         // child's private conversation/cache identity must not change either
         // the permitted Lean project or the already evaluated tool prefix.

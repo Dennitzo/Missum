@@ -348,12 +348,161 @@ def main():
                      "blueprint.pin.connect", "blueprint.selftestecho"):
         check(expected in ops.OPERATIONS, f"Kommando {expected} ist registriert")
 
+    # Ordner: "/Game" ist der Inhaltsstamm, nicht "/Game/Game" (asset.list blieb im E2E-Lauf leer)
+    check(ops.map_folder_for("/Game") == "/Game" and ops.map_folder_for("Game") == "/Game"
+          and ops.map_folder_for("/Game/") == "/Game", "Inhaltsstamm /Game bleibt /Game")
+    check(ops.map_folder_for("Game/Maps") == "/Game/Maps" and ops.map_folder_for("Maps") == "/Game/Maps"
+          and ops.map_folder_for("/Game/Test/") == "/Game/Test", "Unterordner unter /Game")
+
+    check(ops.require_asset_path({"materialPath": "/Game/Test/M_Rot"}) == "/Game/Test/M_Rot"
+          and ops.require_asset_path({"assetPath": "/Game/A", "materialPath": "/Game/B"}) == "/Game/A",
+          "materialPath gilt als assetPath, assetPath hat Vorrang")
+
+    class _TopLevel:
+        package_name, asset_name = "/Script/Engine", "World"
+    check(ops.top_level_path(_TopLevel()) == "/Script/Engine.World", "Klassenpfad aus TopLevelAssetPath")
+
+    # Lichtwerte lesbar: Farben als Kanäle mit #RRGGBB, Wahrheitswerte bleiben Wahrheitswerte
+    class _FakeColor:
+        r, g, b, a = 255, 136, 0, 255
+    saved_color = getattr(light.unreal, "Color", None)
+    light.unreal.Color = _FakeColor
+    try:
+        shown = light.photometric_value(_FakeColor())
+    finally:
+        if saved_color is None:
+            del light.unreal.Color
+        else:
+            light.unreal.Color = saved_color
+    check(isinstance(shown, dict) and shown.get("hex") == "#FF8800", f"Lichtfarbe lesbar ({shown})")
+    check(light.photometric_value(True) is True and light.photometric_value(3) == 3.0, "Licht: bool und Zahl")
+
+    # Sonnenstand: Mittag hoch im Süden, Nachmittag tief im Westen, Mitternacht unter dem Horizont
+    noon, noon_azimuth = light.sun_position_from_time(12.0)
+    afternoon, afternoon_azimuth = light.sun_position_from_time(16.5)
+    morning, morning_azimuth = light.sun_position_from_time(8.0)
+    midnight, _ = light.sun_position_from_time(0.0)
+    check(40.0 < noon < 60.0 and abs(noon_azimuth - 180.0) < 1.0, f"Sonne mittags im Süden ({noon:.1f}°, {noon_azimuth:.0f}°)")
+    check(10.0 < afternoon < noon and 200.0 < afternoon_azimuth < 300.0,
+          f"Sonne 16:30 tiefer im Westen ({afternoon:.1f}°, {afternoon_azimuth:.0f}°)")
+    check(0.0 < morning < noon and 60.0 < morning_azimuth < 180.0,
+          f"Sonne 8 Uhr im Osten ({morning:.1f}°, {morning_azimuth:.0f}°)")
+    check(midnight < 0.0, f"Mitternacht unter dem Horizont ({midnight:.1f}°)")
+
+    _check_graph_and_toolsets(ops)
+
     print(f"\nSelbsttest: {_checks} Prüfungen, {len(_failures)} fehlerhaft.")
     if _failures:
         for failure in _failures:
             print(f"  - {failure}")
         return 1
     return 0
+
+
+def _check_graph_and_toolsets(ops):
+    """Knoten/Pins (unreal_graph) und die Brücke zu Epics Toolsets (unreal_toolsets) ohne Engine."""
+    import unreal_graph as graphs
+    import unreal_toolsets as toolsets
+
+    # Pinwerte im Format des Blueprint-Editors
+    check(graphs.pin_value_text(True) == "true", "Pinwert bool")
+    check(graphs.pin_value_text(2.5) == "2.5", "Pinwert Zahl")
+    check(graphs.pin_value_text({"x": 1, "y": 2, "z": 3}) == "1.000000,2.000000,3.000000", "Pinwert Vektor")
+    check(graphs.pin_value_text({"r": 1, "g": 0.5, "b": 0}) == "(R=1.000000,G=0.500000,B=0.000000,A=1.000000)",
+          "Pinwert Farbe aus r/g/b")
+    check(graphs.pin_value_text("#FF0000").startswith("(R=1.000000,G=0.000000,B=0.000000"), "Pinwert Farbe aus #RRGGBB")
+    check(graphs.pin_value_text("Hallo") == "Hallo", "Pinwert Text bleibt Text")
+    xyz = ("x", "y", "z")
+    check(graphs.axis_values("0,0,120", xyz) == [0.0, 0.0, 120.0], "Vektor aus \"0,0,120\"")
+    check(graphs.axis_values("(X=1.5,Y=-2,Z=3e2)", xyz) == [1.5, -2.0, 300.0], "Vektor aus (X=..,Y=..,Z=..)")
+    check(graphs.axis_values({"X": 1, "z": 2}, xyz) == [1.0, 0.0, 2.0], "Vektor aus Wörterbuch, Schlüssel groß oder klein")
+    check(graphs.axis_values("(Pitch=-10,Yaw=90,Roll=0)", ("pitch", "yaw", "roll")) == [-10.0, 90.0, 0.0],
+          "Drehung aus (Pitch=..,Yaw=..,Roll=..)")
+    check(graphs.axis_values("Hallo", xyz) is None and graphs.axis_values("1,2", xyz) is None,
+          "kein Vektor aus Text ohne drei Zahlen")
+    check(graphs.EVENT_ALIASES[graphs._norm("Begin Play")] == "ReceiveBeginPlay", "Ereignisname ohne Receive-Präfix")
+    check(all(path.startswith("/Script/Engine.") for path in graphs.FUNCTION_LIBRARIES),
+          "Funktionsbibliotheken als feste Klassenpfade")
+    try:
+        graphs.pin_type("quaternion")
+        check(False, "unbekannter Variablentyp wird abgelehnt")
+    except ops.OpsError as error:
+        check(error.code == "unreal.variable_type_unsupported", "unbekannter Variablentyp wird abgelehnt")
+
+    # Schemas der Registry: verschachtelte Teile kommen als Python-Literal
+    raw = {"type": "object", "properties": {
+        "graph": {"type": "'object'", "title": "'/Script/Engine.EdGraph'",
+                  "properties": "{'refPath': {'type': 'string'}}", "required": "['refPath']"},
+        "type_id": {"type": "'string'"},
+        "pins": {"type": "'array'", "items": "{'type': 'string'}"},
+        "declaring_class": {"default": "None", "type": "'object'", "properties": "{'refPath': {'type': 'string'}}"},
+        "note": {"type": "'string'"}},
+        "required": ["graph", "type_id", "pins"]}
+    cleaned = toolsets.clean(raw)
+    check(cleaned["properties"]["graph"]["type"] == "object" and cleaned["properties"]["graph"]["required"] == ["refPath"],
+          "Schemateile aus Python-Literalen werden echtes JSON")
+    tool = {"name": "editor_toolset.toolsets.blueprint.BlueprintTools.create_node", "inputSchema": raw}
+    signature = toolsets.signature(tool)
+    check(signature.startswith("create_node(graph: Objektpfad(EdGraph), type_id: string, pins: Liste[string]"),
+          f"kompakte Signatur ({signature})")
+    filled = toolsets._fill_optional(tool, {"graph": "/Game/A.A:EventGraph", "type_id": "X", "pins": []})
+    check(filled.get("note", "fehlt") is None and "declaring_class" not in filled,
+          "optionale Parameter ohne Standardwert werden null, mit Standardwert ausgelassen")
+    try:
+        toolsets._fill_optional(tool, {"graph": "/Game/A.A:EventGraph"})
+        check(False, "fehlende Pflichtparameter werden gemeldet")
+    except ops.OpsError as error:
+        check(error.code == "unreal.toolset_arguments_missing" and "pins: []" in error.message,
+              "fehlende Pflichtparameter werden gemeldet, leere Listen benannt")
+    check(toolsets.denial("editor_toolset.toolsets.programmatic.ProgrammaticToolset") is not None,
+          "ProgrammaticToolset gesperrt")
+    check(toolsets.denial("EditorToolset.EditorAppToolset", "CaptureViewport") is None, "CaptureViewport erlaubt")
+    saved_registry, saved_schemas = toolsets.registry, toolsets.schemas
+    toolsets.registry = lambda: object()
+    toolsets.schemas = lambda refresh=False: [{"name": "EditorToolset.SceneTools"},
+                                              {"name": "editor_toolset.toolsets.programmatic.ProgrammaticToolset"}]
+    try:
+        found = toolsets.availability()
+    finally:
+        toolsets.registry, toolsets.schemas = saved_registry, saved_schemas
+    check(found["toolsets"] == ["SceneTools"] and "ProgrammaticToolset" in found["denied"],
+          "gesperrte Toolsets stehen nur unter denied")
+    class _Status:
+        name = "BS_UP_TO_DATE"
+
+        def __str__(self):
+            return "<BlueprintStatus.BS_UP_TO_DATE: 3>"
+
+    check(ops.enum_name(_Status()) == "BS_UP_TO_DATE" and ops.enum_name("fehlerfrei") == "fehlerfrei",
+          "Kompilierstatus als Enum-Name")
+    workspace = os.path.join(tempfile.gettempdir(), "Projekt")
+    check(ops.capture_root({"workspace": workspace, "captureRoot": os.path.join(tempfile.gettempdir(), "alt")})
+          == os.path.join(workspace, "Captures", "Unreal"), "Aufnahmen im Projektordner, nicht im temporären Ordner")
+    check(toolsets.short_name("EditorToolset.LogsToolset") == "LogsToolset", "Kurzname eines Toolsets")
+    check(toolsets.first_sentence("Erster Satz. Zweiter Satz.") == "Erster Satz.", "erster Satz der Beschreibung")
+    check(not ops.is_mutating("toolset.list") and not ops.is_mutating("toolset.describe")
+          and ops.is_mutating("toolset.call"), "nur toolset.call braucht eine Vorgangskennung")
+    check(all(name in ops.OPERATIONS for name in ("toolset.list", "toolset.describe", "toolset.call", "blueprint.edit")),
+          "Toolset-Kommandos registriert")
+
+    # Ein fehlerhafter Tick-Handler hält die übrigen nicht auf
+    calls = []
+    saved = dict(ops.TICK_HANDLERS)
+    ops.TICK_HANDLERS.clear()
+
+    def broken(context):
+        raise RuntimeError("kaputt")
+
+    ops.TICK_HANDLERS["kaputt"] = broken
+    ops.TICK_HANDLERS["gut"] = lambda context: calls.append(1)
+    try:
+        ops.tick({})
+        check(False, "Tick meldet den Fehler weiter")
+    except RuntimeError:
+        check(calls == [1], "Tick ruft trotz Fehler alle Handler")
+    finally:
+        ops.TICK_HANDLERS.clear()
+        ops.TICK_HANDLERS.update(saved)
 
 
 if __name__ == "__main__":

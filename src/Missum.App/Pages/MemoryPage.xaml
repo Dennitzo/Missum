@@ -26,8 +26,9 @@
           Style="{StaticResource NavigationBackButtonNormalStyle}"
           ToolTipService.ToolTip="{StaticResource UiBackToSettings}" />
         <StackPanel Grid.Column="1">
-          <TextBlock Style="{StaticResource MissumPageTitleStyle}" Text="{StaticResource UiMemory}" />
+          <TextBlock x:Name="PageTitle" Style="{StaticResource MissumPageTitleStyle}" Text="{StaticResource UiMemory}" />
           <TextBlock
+            x:Name="PageSubtitle"
             Margin="0,4,0,0"
             Foreground="{ThemeResource MissumMutedTextBrush}"
             Text="{StaticResource UiWhatMissumHasLearnedAbout}"
@@ -37,48 +38,8 @@
 
       <InfoBar x:Name="StatusBar" IsClosable="True" IsOpen="False" Severity="Informational" Foreground="{ThemeResource MissumTextBrush}" />
 
-      <Border Style="{StaticResource MissumCardStyle}">
-        <StackPanel Spacing="14">
-          <StackPanel>
-            <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="{StaticResource UiProfile}" />
-            <TextBlock
-              Margin="0,3,0,0"
-              Foreground="{ThemeResource MissumMutedTextBrush}"
-              Text="{StaticResource UiTheseEntriesApplyToNew}"
-              TextWrapping="Wrap" />
-          </StackPanel>
-          <StackPanel x:Name="ProfilePanel" Spacing="14" />
-        </StackPanel>
-      </Border>
-
-      <Border Style="{StaticResource MissumCardStyle}">
-        <StackPanel Spacing="14">
-          <StackPanel>
-            <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="{StaticResource UiProjects}" />
-            <TextBlock
-              Margin="0,3,0,0"
-              Foreground="{ThemeResource MissumMutedTextBrush}"
-              Text="{StaticResource UiProjectMemoryExplanation}"
-              TextWrapping="Wrap" />
-          </StackPanel>
-          <!-- One memory per project: the owner's rules, the AI's knowledge and the project's suggestions together. -->
-          <StackPanel x:Name="ProjectsPanel" Spacing="14" />
-        </StackPanel>
-      </Border>
-
-      <Border Style="{StaticResource MissumCardStyle}">
-        <StackPanel Spacing="14">
-          <StackPanel>
-            <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="{StaticResource UiSuggestions}" />
-            <TextBlock
-              Margin="0,3,0,0"
-              Foreground="{ThemeResource MissumMutedTextBrush}"
-              Text="{StaticResource UiMissumAddsASuggestedMemory}"
-              TextWrapping="Wrap" />
-          </StackPanel>
-          <StackPanel x:Name="SuggestionsPanel" Spacing="14" />
-        </StackPanel>
-      </Border>
+      <!-- Overview: one card per memory (profile, every project, open suggestions); a card opens its own page. -->
+      <StackPanel x:Name="ContentPanel" Spacing="10" />
 
     </StackPanel>
   </ScrollViewer>

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Missum.Skills</RootNamespace>
+    <AssemblyName>Missum.Skills</AssemblyName>
+    <Description>Missum's skills as one central extension: every folder under skills/ (Agent-Skills format plus missum-skill.json), shared by the app and the Missum AI Server.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- skills/<id>/... in the repository root; the logical name keeps the relative path (separators are normalized in code). -->
+    <EmbeddedResource Include="..\..\skills\**\*" Exclude="..\..\skills\**\__pycache__\**;..\..\skills\**\*.pyc;..\..\skills\**\INTEGRATION-PROMPT.md"
+                      LogicalName="MissumSkill/%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- The vendored Blender specialist skills belong to the Blender extension; they are embedded for display only. -->
+    <EmbeddedResource Include="..\..\extensions\blender\runtime\skills\**\SKILL.md"
+                      LogicalName="MissumSkill/blender/fach-skills/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>Missum.Ai.Server.Tests</_Parameter1>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>Missum.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>

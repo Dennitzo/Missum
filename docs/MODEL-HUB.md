@@ -46,7 +46,24 @@ Es gibt kein Eingabefeld und keine Sitzungen (der Modus hält intern eine verbor
     Vision-Projector-Variante (z. B. `mmproj-BF16` statt `mmproj-F16`) zählt mit.
   - **Aktualisieren:** Die Kopie ist älter (andere Prüfsumme oder Größe) oder unvollständig. Das Update lädt in den Snapshot
     des aktuellen Commits. Unveränderte Dateien werden per Hardlink übernommen (auf anderen Laufwerken kopiert), nur
-    geänderte werden geladen. Der alte Snapshot bleibt liegen.
+    geänderte werden geladen. Danach **ersetzt** die neue Version die alte (`ModelHubVersionCleanup`, siehe unten).
+- **Alte Version ersetzen:** Erst wenn der neue Snapshot vollständig und geprüft ist, löscht der Download-Dienst die
+  Kopien derselben Quantisierung in den anderen Snapshots desselben Repositorys im selben Download-Ordner:
+  - Als Kopie gilt die Quantisierung mit demselben Label oder denselben Modelldateipfaden. So werden auch umbenannte
+    oder anders geteilte (`-of-00003` statt `-of-00002`) und unvollständige Kopien erkannt.
+  - Vision-Projector und MTP-Entwurf teilen sich alle Quantisierungen eines Snapshots. Sie gehen erst mit dessen letztem
+    Modell. Ein leerer Snapshot wird entfernt. Von huggingface_hub verlinkte Blobs gehen, sobald kein Snapshot mehr auf
+    sie zeigt.
+  - Dateien, die ein noch laufendes Update übernehmen will, bleiben bis zu dessen Ende liegen.
+  - Hat die Runtime die alte Version geladen, lässt Windows sie nicht löschen. Der Dienst merkt sich die Dateien
+    (`PendingRemoval` in `downloads.json`) und versucht es im Leerlauf jede Minute und nach jedem Start erneut.
+  - Die Download-Karte zeigt „Alte Version ersetzt · 12,4 GB frei“. Per Hardlink übernommene Dateien zählen dabei nicht
+    als frei, sie liegen ja weiter im neuen Snapshot.
+  - Einstellungen, die die alte Katalog-Id nennen, wandern zur neuen: ausgewähltes Modell, Kontextlimit und
+    Reasoning-Stufe. Das geschieht nur, wenn der Download-Ordner der AI-Modellordner ist. Sonst könnte die alte Id noch
+    eine andere Kopie meinen.
+  - Ein unfertiger Download einer älteren Version derselben Quantisierung wird beim Start des neuen abgebrochen. Er wäre
+    ohnehin überholt.
 - **Vergleich:** Für ältere lokale Snapshots holt der Client die Dateiliste dieses Commits von Hugging Face (höchstens vier
   Commits, zwischengespeichert). Ist sie nicht abrufbar (offline, Ordner ist kein Commit), gelten gleiche Größen als
   unverändert.
@@ -116,6 +133,19 @@ zählt auch der nutzbare Arbeitsspeicher (85 % abzüglich
 
 ## Downloads (`ModelDownloadService`)
 
+- **Hintergrunddienst:** Missum startet den Download-Dienst beim Programmstart, unabhängig vom geöffneten Modus. Downloads
+  laufen weiter, während ChatGPT, Codex, Claude Science oder Claude Meetings offen sind. Unterbrochene Downloads setzen
+  nach einem Neustart fort, auch wenn der Model Hub nie geöffnet wird. Kehrt man in den Model Hub zurück, zeigen
+  Download-Leiste und Quantisierungsliste sofort den aktuellen Stand. Ist inzwischen ein Download fertig geworden,
+  liest der Hub den Ordner neu ein.
+- **Verbindungsabbrüche:** Ein Netzwerkfehler, ein überlasteter Server (408, 429, 5xx) oder 60 s ohne Daten lassen
+  einen Download nicht scheitern:
+  - Die Datei setzt nach einer kurzen Pause (2, 5, 10, 20, 30 s, dann jede Minute) am letzten Byte fort.
+  - Die Karte zeigt so lange „Verbindung unterbrochen – neuer Versuch in 20 s“.
+  - Jede Antwort mit Daten setzt die Zählung zurück. Erst nach 60 Versuchen ohne ein einziges neues Byte (etwa eine
+    Stunde) gilt der Download als fehlgeschlagen.
+  - Neue Verbindungen nach einem Netzwerkwechsel: `ConnectTimeout` 30 s, gepoolte Verbindungen leben höchstens 5 Minuten.
+  - Schreibfehler auf dem Datenträger (voll, kein Zugriff) sind kein Netzwerkproblem und beenden den Download sofort.
 - **Ablage:** wie der Hugging-Face-Cache, `<Ordner>\hub\models--unsloth--X\snapshots\<commit>\<Pfad>`, zuletzt `refs\main`.
   Der native Katalog (`workers/coding/catalog.py`) durchsucht diesen Ordner alle 10 s und vergibt die Id
   `coding/<Name>~sha256(Pfad relativ zu hub)[:12]`. `ModelHubCatalogId` rechnet genauso.
@@ -151,7 +181,12 @@ zählt auch der nutzbare Arbeitsspeicher (85 % abzüglich
   - Katalog-Id gegen die bekannte Id `coding/Qwen3.8-Flash-Next-UD-Q2_K_XL~8838fac19bdc`;
   - Eignungsstufen;
   - `nvidia-smi`-Parser;
-  - Download mit Pause, Range-Fortsetzung, Abbruch und Prüfsummenfehler gegen einen simulierten Server.
+  - Download mit Pause, Range-Fortsetzung, Abbruch und Prüfsummenfehler gegen einen simulierten Server;
+  - abgebrochene, hängende und mit 503 beantwortete Verbindungen, die ohne Fehler am letzten Byte fortsetzen;
+  - Ersetzen der alten Version: geteilte Begleitdateien bleiben für andere Quantisierungen, Hardlinks zählen nicht als
+    frei, gesperrte Dateien gehen später, umbenannte oder anders geteilte Kopien werden über das Label gefunden;
+  - Übernahme von Modellauswahl, Kontextlimit und Reasoning-Stufe auf die neue Katalog-Id;
+  - Abbruch eines überholten Downloads der älteren Version.
 
   `ModelHubModeTests` prüft Migration 61 und die Modus-Aliasse.
 - **UI-Smoke:** `MISSUM_SMOKE_UI_MODELHUB=1` läuft gegen die echte Hugging-Face-API und prüft:

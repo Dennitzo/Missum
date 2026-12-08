@@ -15,7 +15,11 @@ public sealed record CodingToolEvidence(string Id, string Tool, bool Success, st
     string? SourceRunId = null, bool Historical = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FormalVerified = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? VerificationPath = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CommandTarget = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CommandTarget = null,
+    // Skill „Lean-Beweis“: a valid counter check of the file in Path (not a check of the file).
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CounterCheck = false,
+    // Skill „Lean-Beweis“: FEHLER of the theorem-name comparison (rule P1) after a write of Publikation.md.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int PublicationNameErrors = 0);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Skip)]
 public sealed record CodingActiveFile(string Path, int StartLine, string Snippet,
     bool Truncated, bool NeedsRead, string EvidenceId, long Sequence, string? OutputEvidenceId = null);

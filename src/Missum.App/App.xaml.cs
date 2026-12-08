@@ -183,6 +183,14 @@ public partial class App : Application
                         using var client = await provider.GetRequiredService<MissumAiConnectionService>().CreateClientAsync(cancellationToken).ConfigureAwait(false);
                         var catalog = await client.GetCodingModelsAsync(cancellationToken).ConfigureAwait(false);
                         return catalog.Models.Select(model => model.Id).ToList();
+                    },
+                    versionReplaced: async (folder, oldIds, newId, cancellationToken) =>
+                    {
+                        // An update replaced the version the gateway listed: selection and per-model settings follow it.
+                        // Only for the folder the gateway scans; elsewhere the old id may still name another copy.
+                        var settings = provider.GetRequiredService<SettingsCoordinator>();
+                        if (!Missum.App.Services.ModelHub.ModelHubCatalogId.GatewaySees(folder, settings.Current.LocalAiModelDirectory)) return;
+                        await settings.UpdateAsync(current => Missum.App.Services.ModelHub.ModelHubVersionCleanup.MoveModelSettings(current, oldIds, newId), cancellationToken).ConfigureAwait(false);
                     }));
                 services.AddSingleton<MeetingCameraService>();
                 services.AddSingleton<MeetingAudioService>();
@@ -298,6 +306,8 @@ public partial class App : Application
             // "Gedächtnis verwenden" applies to the very next request after saving.
             UserMemoryService.ApplySettings(settings.Current);
             settings.Changed += static (_, args) => UserMemoryService.ApplySettings(args.Current);
+            LeanSkillRunner.ApplySettings(settings.Current);
+            settings.Changed += static (_, args) => LeanSkillRunner.ApplySettings(args.Current);
             await MaintainUserMemoryAsync();
             await settings.UpdateAsync(current => ApplyRuntimeProfile(current, RuntimeProfile));
             _lifecycleGateway = Uri.TryCreate(settings.Current.MissumAiServerUrl, UriKind.Absolute, out var gateway)
@@ -360,12 +370,30 @@ public partial class App : Application
             }
             StartAiAvailabilityMonitoring();
             StartUserMemoryBackfill();
+            StartModelDownloads();
         }
         catch (Exception exception)
         {
             System.Diagnostics.Debug.WriteLine($"Missum startup failed: {exception}");
             throw;
         }
+    }
+
+    /// <summary>
+    /// Model Hub downloads run in the background download service from launch on, whatever mode is open:
+    /// a download interrupted by closing Missum continues even if the Model Hub is never opened.
+    /// </summary>
+    private void StartModelDownloads()
+    {
+        if (Volatile.Read(ref _shutdownStarted) != 0) return;
+        _ = Task.Run(() =>
+        {
+            try { _ = GetService<Missum.App.Services.ModelHub.ModelDownloadService>(); }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                AppLog.ModelDownloadsStartFailed(GetService<ILogger<App>>(), exception);
+            }
+        });
     }
 
     private void OnSharedSettingsChanged(object? sender, SettingsChangedEventArgs args)

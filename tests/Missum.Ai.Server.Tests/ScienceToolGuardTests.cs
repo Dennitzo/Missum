@@ -131,6 +131,44 @@ public sealed class ScienceToolGuardTests
     {
         var (before, completed) = CompleteAfter(Write("w1", "work/lean/GowdyAlgebra.lean"),
             Check("p1", "work/lean/GowdyAlgebra.lean", kernelAccepted));
+        ScienceStagePolicy.ThrowIfUncheckedLean(before, completed, requireCounterChecks: false);
+    }
+
+    [Fact]
+    public void EveryChangedLeanFileNeedsAValidCounterCheckWhileTheSwitchIsOn()
+    {
+        const string file = "work/lean/GowdyAlgebra.lean";
+        var (before, completed) = CompleteAfter(Write("w1", file), Check("p1", file, true));
+        var missing = Assert.Throws<PlanValidationException>(() => ScienceStagePolicy.ThrowIfUncheckedLean(before, completed));
+        Assert.Equal("lean_counter_check_missing", Assert.Single(missing.Issues).Code);
+        Assert.Contains("operation=counterCheck", missing.Message, StringComparison.Ordinal);
+        // Switched off in the settings, the check alone releases the stage.
+        ScienceStagePolicy.ThrowIfUncheckedLean(before, completed, requireCounterChecks: false);
+
+        // A valid counter check after the last change releases it, also with a surviving variant (a reported finding).
+        (before, completed) = CompleteAfter(Write("w1", file), Check("p1", file, true), CounterCheck("c1", file, valid: true));
+        ScienceStagePolicy.ThrowIfUncheckedLean(before, completed);
+        // An invalid one (ORIGINAL fails or unknown theorem name) counts as none; a later change needs a new one.
+        (before, completed) = CompleteAfter(Write("w1", file), Check("p1", file, true), CounterCheck("c1", file, valid: false));
+        Assert.Throws<PlanValidationException>(() => ScienceStagePolicy.ThrowIfUncheckedLean(before, completed));
+        (before, completed) = CompleteAfter(Write("w1", file), Check("p1", file, true), CounterCheck("c1", file, valid: true),
+            Write("w2", file), Check("p2", file, true));
+        Assert.Throws<PlanValidationException>(() => ScienceStagePolicy.ThrowIfUncheckedLean(before, completed));
+    }
+
+    [Fact]
+    public void ATheoremNameErrorInThePublicationBlocksThePublicationStage()
+    {
+        static (LmToolCall, string) Publication(string id, int errors) =>
+            (new(id, ClientToolNames.CodingWrite, JsonSerializer.SerializeToElement(new { path = "Publikation.md", content = "Text" })),
+                JsonSerializer.Serialize(new { success = true, path = "Publikation.md", publikationsabgleich = new { fehler = errors, warnungen = 0, hinweise = 0 } }));
+        var (before, completed) = CompleteAfter("publication", Publication("w1", 1));
+        var blocked = Assert.Throws<PlanValidationException>(() => ScienceStagePolicy.ThrowIfUncheckedLean(before, completed));
+        Assert.Equal("publication_theorem_names", Assert.Single(blocked.Issues).Code);
+        // Corrected publication: the stage completes; a stage without a publication check is never affected.
+        (before, completed) = CompleteAfter("publication", Publication("w1", 1), Publication("w2", 0));
+        ScienceStagePolicy.ThrowIfUncheckedLean(before, completed);
+        (before, completed) = CompleteAfter("numeric", Publication("w1", 1));
         ScienceStagePolicy.ThrowIfUncheckedLean(before, completed);
     }
 
@@ -144,6 +182,26 @@ public sealed class ScienceToolGuardTests
         ScienceStagePolicy.ThrowIfUncheckedLean(before, before);
     }
 
+    private static readonly string[] Theorems = ["t"];
+
+    [Fact]
+    public void ACounterCheckOrAHonestyFindingIsNotACheckOfTheFile()
+    {
+        // Skill „Lean-Beweis“: counter checks are drafts, and a FEHLER of lean_ehrlichkeit.py withholds the check.
+        var counterCheck = (new LmToolCall("c1", ClientToolNames.MathFormalProof, JsonSerializer.SerializeToElement(new
+            { projectId = "research-x", operation = "counterCheck", path = "work/lean/GowdyAlgebra.lean", theorems = Theorems })),
+            JsonSerializer.Serialize(new { success = true, operation = "counterCheck", counterCheck = true, survivors = 0 }));
+        var blocked = (new LmToolCall("p1", ClientToolNames.MathFormalProof, JsonSerializer.SerializeToElement(new
+            { projectId = "research-x", operation = "check", path = "work/lean/GowdyAlgebra.lean" })),
+            JsonSerializer.Serialize(new { success = false, honestyBlocked = true, formalVerification = "NotEstablished" }));
+        foreach (var step in new[] { counterCheck, blocked })
+        {
+            var (before, completed) = CompleteAfter(Write("w1", "work/lean/GowdyAlgebra.lean"), step);
+            var exception = Assert.Throws<PlanValidationException>(() => ScienceStagePolicy.ThrowIfUncheckedLean(before, completed));
+            Assert.Contains("lean_ehrlichkeit.py", exception.Message, StringComparison.Ordinal);
+        }
+    }
+
     private static (LmToolCall Call, string Result) Write(string id, string path) =>
         (new(id, ClientToolNames.CodingWrite, JsonSerializer.SerializeToElement(new { path, content = "theorem t : True := trivial" })),
             JsonSerializer.Serialize(new { success = true, path }));
@@ -153,11 +211,18 @@ public sealed class ScienceToolGuardTests
             JsonSerializer.Serialize(new { success = accepted, formalVerification = accepted ? "KernelAccepted" : "CompilerRejected",
                 axiomAudit = accepted ? "passed" : "notRun", exitCode = accepted ? 0 : 1 }));
 
-    private static (CodingWorkingState Before, CodingWorkingState Completed) CompleteAfter(params (LmToolCall Call, string Result)[] steps)
+    private static (LmToolCall Call, string Result) CounterCheck(string id, string path, bool valid) =>
+        (new(id, ClientToolNames.MathFormalProof, JsonSerializer.SerializeToElement(new { projectId = "research-x", operation = "counterCheck", path, theorems = Theorems })),
+            JsonSerializer.Serialize(new { success = valid, operation = "counterCheck", counterCheck = true, survivors = valid ? 1 : 0 }));
+
+    private static (CodingWorkingState Before, CodingWorkingState Completed) CompleteAfter(params (LmToolCall Call, string Result)[] steps) =>
+        CompleteAfter("lean", steps);
+
+    private static (CodingWorkingState Before, CodingWorkingState Completed) CompleteAfter(string checkKind, params (LmToolCall Call, string Result)[] steps)
     {
         var state = CodingWorkingStateReducer.ApplyPlanUpdate(
             CodingWorkingState.Create("Gowdy-Reduktion") with { Science = new(ScienceSkill.Profile, []) },
-            J("""{"steps":[{"id":"p2","title":"Phase 2: Gowdy-Reduktion","status":"in_progress"}],"scienceStages":[{"id":"p2","question":"Ist die Algebra erster Klasse?","strategy":"Symbolische Rechnung und Lean-Kern","checks":[{"id":"lean","kind":"lean","required":true}]}]}"""));
+            J("""{"steps":[{"id":"p2","title":"Phase 2: Gowdy-Reduktion","status":"in_progress"}],"scienceStages":[{"id":"p2","question":"Ist die Algebra erster Klasse?","strategy":"Symbolische Rechnung und Lean-Kern","checks":[{"id":"check","kind":"KIND","required":true}]}]}""".Replace("KIND", checkKind, StringComparison.Ordinal)));
         foreach (var (call, result) in steps) state = CodingWorkingStateReducer.ObserveToolResult(state, call, result);
         var completed = CodingWorkingStateReducer.ApplyPlanUpdate(state,
             J("""{"steps":[{"id":"p2","title":"Phase 2: Gowdy-Reduktion","status":"completed"}],"scienceStages":[{"id":"p2","outcome":"clarified"}]}"""));

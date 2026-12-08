@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "com.missum.blender",
-  "version": "1.2.4",
+  "version": "1.3.0",
   "displayName": "Blender",
   "publisher": "Missum",
   "groups": [
@@ -25,7 +25,7 @@
     {
       "actionId": "com.missum.blender/edit",
       "displayName": "Blender",
-      "description": "Findet offene Blender-Fenster. Startet zum Bearbeiten ein Workspace-Fenster mit Python-Unterstützung und prüft das Ergebnis mit einer Aufnahme.",
+      "description": "Findet offene Blender-Fenster. Startet zum Bearbeiten ein Workspace-Fenster mit Python-Unterstützung und 28 geprüften Fach-Skills (Modellieren bis Export) und prüft das Ergebnis mit einer Aufnahme.",
       "iconKey": "blender",
       "groupId": "integrations",
       "groupOrder": 60,
@@ -121,7 +121,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Gewünschte Bereiche, z. B. objects, materials, cameras, lights, collections, render. bounds liefert achsparallele Weltgrenzen und Szeneneinheiten für Geometrie- und Anschlussprüfungen."
+            "description": "Zusatzdaten: objects, materials (Werte aus dem Principled-Knoten, Bildtexturen), cameras, lights, collections, world, render, modifiers, bounds, mesh (Punkte, Flächen, Dreiecke, UV-Karten)."
           },
           "objectNames": {
             "type": "array",
@@ -141,7 +141,7 @@
     {
       "actionId": "com.missum.blender/edit",
       "modelToolName": "blender.scene.edit",
-      "description": "Änderungen in der Szene: Objekte anlegen und transformieren, Materialien, Kamera, Licht. Schritte als Gruppe in operations mit gleicher operationId. save=true speichert die .blend. project.export schreibt FBX/GLB nach Import/Blender für Unreal.",
+      "description": "Einzelschritte in der Szene: Objekte, Transform, Materialwerte, Kamera, Licht, Modifier, Import/Export. Gruppe in operations mit einer operationId, save=true speichert. Fachaufgaben (UV, PBR, Baking, LODs, QA) über blender.skill.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -177,115 +177,16 @@
                     "modifier.add",
                     "project.saveAs",
                     "project.open",
-                    "project.export"
+                    "project.export",
+                    "project.import"
                   ]
-                },
-                "name": {
-                  "type": "string",
-                  "description": "Name des neuen oder bearbeiteten Elements. Bei material.create ist dies der Materialname."
-                },
-                "target": {
-                  "type": "string",
-                  "description": "Exakter Objektname für material.assign oder material.create mit direkter Zuweisung. Ungültige Ziele werden abgelehnt."
-                },
-                "projectFile": {
-                  "type": "string",
-                  "description": "Absoluter .blend-Pfad innerhalb des Workspace für project.open oder zum ersten Speichern mit project.saveAs."
-                },
-                "primitive": {
-                  "type": "string",
-                  "description": "Grundkörper für object.create: cube, plane, grid, sphere (auch uv_sphere), icosphere, cylinder, cone, torus, circle, monkey."
-                },
-                "location": {
-                  "type": "array",
-                  "items": {
-                    "type": "number"
-                  },
-                  "description": "Position des Objektursprungs. Bei cube ist dies die Mitte des Quaders."
-                },
-                "rotation": {
-                  "type": "array",
-                  "items": {
-                    "type": "number"
-                  }
-                },
-                "scale": {
-                  "type": "array",
-                  "items": {
-                    "type": "number"
-                  },
-                  "description": "Skalierungsfaktoren. Der cube-Grundkörper hat vor der Skalierung Kantenlänge 1."
-                },
-                "dimensions": {
-                  "type": "array",
-                  "items": {
-                    "type": "number"
-                  },
-                  "minItems": 3,
-                  "maxItems": 3,
-                  "description": "Für object.create mit primitive=cube: volle lokale Kantenlängen X, Y, Z. Ohne scale angeben."
-                },
-                "radius": {
-                  "type": "number",
-                  "description": "Radius eines geeigneten Grundkörpers."
-                },
-                "material": {
-                  "type": "string"
-                },
-                "baseColor": {
-                  "type": "array",
-                  "items": {
-                    "type": "number"
-                  },
-                  "description": "RGBA-Grundfarbe für material.create und material.update."
-                },
-                "color": {
-                  "type": "array",
-                  "items": {
-                    "type": "number"
-                  }
-                },
-                "visible": {
-                  "type": "boolean"
-                },
-                "engine": {
-                  "type": "string",
-                  "description": "Für render.set: workbench, eevee oder cycles. Missum löst die Kennung passend zur laufenden Blender-Version auf."
-                },
-                "frame": {
-                  "type": "integer"
-                },
-                "format": {
-                  "type": "string",
-                  "enum": [
-                    "fbx",
-                    "glb",
-                    "gltf",
-                    "obj",
-                    "usd"
-                  ],
-                  "description": "Nur project.export: Dateiformat, Standard fbx (passend für Unreal)."
-                },
-                "exportPath": {
-                  "type": "string",
-                  "description": "Nur project.export: Ziel im Projektordner, Standard Import/Blender/<Name>.fbx."
-                },
-                "objects": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "description": "Nur project.export: exakte Objektnamen; ohne Angabe wird die ganze Szene exportiert."
-                },
-                "animation": {
-                  "type": "boolean",
-                  "description": "Nur project.export (fbx): Animation mitbacken."
                 }
               },
               "required": [
                 "op"
               ],
-              "additionalProperties": true
+              "additionalProperties": true,
+              "description": "Ein Schritt: op und seine Parameter in beliebiger Reihenfolge. object.create: primitive (cube, plane, grid, sphere, icosphere, cylinder, cone, torus, circle, monkey), name, location [x,y,z], rotation [x,y,z] in Grad, scale, dimensions (nur cube: volle Kantenlängen statt scale), radius (sphere, icosphere, cylinder, circle, cone, torus), depth (cylinder, cone), collection. object.duplicate: name (Quelle), newName, location. object.delete, object.rename, object.transform, object.parent, object.visible, object.shade: name oder names. rename: newName. transform: location, rotation (absolut, Grad), rotateDegrees (zusätzlich), translate, scale, scaleBy. parent: parent, keepTransform. visible: visible, hideViewport, hideRender, select. shade: smooth. keyframe.insert: name, frame, channels (location, rotation_euler, scale). material.create und material.update: name, baseColor RGBA 0-1, metallic, roughness, emissionColor, emissionStrength, alpha, target (Objekt). material.assign: material, target, replace, createIfMissing. camera.create und camera.set: name, location, rotation, lookAt (Objektname oder [x,y,z]), lens, clipEnd, setAsActive, depthOfField {enabled, focusObject, focusDistance, apertureFStop}. light.create: lightType (point, sun, spot, area), name, location, energy, color RGB, size, angle, lookAt. world.set: color RGBA, strength. render.set: engine (workbench, eevee, cycles), resolutionX, resolutionY, resolutionPercentage, samples, fps, filmTransparent. scene.frame.set: frame, frameStart, frameEnd. collection.create: name, names, parentCollection. modifier.add: name (Objekt), type (subsurf, bevel, solidify, mirror, array, decimate, smooth), settings {Eigenschaft: Wert}. project.saveAs: projectFile. project.open: projectFile (eigener Schritt). project.export: format (fbx, glb, gltf, obj, usd), exportPath, objects, animation. project.import: importPath, location."
             }
           },
           "save": {
@@ -313,7 +214,7 @@
     {
       "actionId": "com.missum.blender/edit",
       "modelToolName": "blender.view.capture",
-      "description": "Blender-Fenster als PNG aufnehmen. Im Arbeitsfenster sind auch Viewport und Render möglich. Mit image.input und media.analyze gegen Auftrag und gegebenenfalls die Bildvorlage prüfen. Bei Abweichung per Python nacharbeiten und erneut aufnehmen.",
+      "description": "Aufnahme als PNG im Projektordner (Captures/Blender): window, viewport, render (ohne Kamera mit vorübergehender) oder review (Kontaktbogen mehrerer Ansichten). Dann image.input, media.analyze und Befund an blender.status.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -322,13 +223,47 @@
             "enum": [
               "window",
               "viewport",
-              "render"
+              "render",
+              "review"
             ],
-            "description": "Standard window für den sichtbaren Fensterinhalt; viewport und render für eine steuerbare Szene."
+            "description": "window: sichtbares Fenster; viewport: 3D-Ansicht; render: Render der aktiven oder einer vorübergehenden Kamera; review: Kontaktbogen aus mehreren Blickrichtungen (asset-qa/review_shots)."
           },
-          "instanceId": {
+          "reviewMode": {
             "type": "string",
-            "description": "Kennung des gewünschten Fensters aus blender.status. Bei mehreren beobachteten Fenstern angeben."
+            "enum": [
+              "solid",
+              "random",
+              "wire",
+              "material"
+            ],
+            "description": "Nur review: solid Form, random eine Farbe je Teil (lose Teile), wire Topologie, material Materialien."
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "review: Objekte im Bild; viewport: Objekte, auf die gezoomt wird. Ohne Angabe Auswahl oder alle Meshes."
+          },
+          "views": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "front",
+                "right",
+                "back",
+                "left",
+                "top",
+                "bottom",
+                "three_quarter"
+              ]
+            },
+            "description": "Nur review: Blickrichtungen, Standard alle sechs."
+          },
+          "frame": {
+            "type": "boolean",
+            "description": "Nur viewport: vorher auf objects oder alle Objekte zoomen (Standard true); die Ansicht des Nutzers wird danach wiederhergestellt."
           },
           "engine": {
             "type": "string",
@@ -338,19 +273,24 @@
               "cycles"
             ]
           },
+          "cameraView": {
+            "type": "boolean",
+            "description": "true durch die aktive Kamera aufnehmen."
+          },
           "width": {
             "type": "integer",
             "minimum": 160,
-            "maximum": 4096
+            "maximum": 4096,
+            "description": "Breite in Pixeln; bei review die Kantenlänge je Ansicht (Standard 512)."
           },
           "height": {
             "type": "integer",
             "minimum": 160,
             "maximum": 4096
           },
-          "cameraView": {
-            "type": "boolean",
-            "description": "true durch die aktive Kamera aufnehmen."
+          "instanceId": {
+            "type": "string",
+            "description": "Kennung des gewünschten Fensters aus blender.status. Bei mehreren beobachteten Fenstern angeben."
           },
           "operationId": {
             "type": "string",
@@ -366,8 +306,72 @@
     },
     {
       "actionId": "com.missum.blender/edit",
+      "modelToolName": "blender.skill",
+      "description": "28 geprüfte Fach-Skills (blender-skills, MIT): list, guide (Anleitung eines Skills), describe (Parameter eines Skripts), run (script.run live oder background für Bake/Render/Export), job (Hintergrundauftrag). Erst guide/describe, dann run mit args.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "list",
+              "guide",
+              "describe",
+              "run",
+              "job"
+            ]
+          },
+          "skill": {
+            "type": "string",
+            "description": "Skill, z. B. blender-asset-qa oder kurz asset-qa."
+          },
+          "script": {
+            "type": "string",
+            "description": "Skript des Skills für describe und run, z. B. qa_check."
+          },
+          "reference": {
+            "type": "string",
+            "description": "Nur guide: Referenzdatei des Skills, z. B. api-changes-5x."
+          },
+          "args": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Nur run: Parameter von run() laut describe, z. B. {\"objects\": [\"SM_Kiste\"], \"profile\": \"game\"}. Pfade im Projektordner."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "live",
+              "background"
+            ],
+            "description": "Nur run: live im offenen Blender (Standard) oder background auf einer Kopie (bake_maps, render_batch, export_asset, review_shots, qa_check, mesh_stats)."
+          },
+          "jobId": {
+            "type": "string",
+            "description": "Nur job: Kennung aus einem background-Lauf."
+          },
+          "save": {
+            "type": "boolean",
+            "description": "Nur run live: danach auf denselben Projektpfad speichern."
+          },
+          "operationId": {
+            "type": "string",
+            "description": "Nur run: bei Wiederholungen gleich lassen; derselbe Lauf wird nicht zweimal ausgeführt."
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": false
+      },
+      "timeoutSeconds": 600,
+      "maximumOutputBytes": 524288,
+      "riskClass": "localMutation"
+    },
+    {
+      "actionId": "com.missum.blender/edit",
       "modelToolName": "blender.custom.run",
-      "description": "Bevorzugtes Werkzeug zum Modellieren und Korrigieren im steuerbaren Blender-Arbeitsfenster. Python-Code über die Blender-API auf die gebundene Szene anwenden und das Ergebnis an result zuweisen. Danach auf derselben .blend-Datei speichern und den sichtbaren Stand erneut prüfen.",
+      "description": "Python mit der Blender-API (bpy) für alles, wofür weder eine scene.edit-Operation noch ein Skill aus blender.skill passt. Ergebnis an result zuweisen. Danach speichern und den Stand mit einer Aufnahme prüfen.",
       "inputSchema": {
         "type": "object",
         "properties": {

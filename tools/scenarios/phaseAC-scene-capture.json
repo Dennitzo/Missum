@@ -1,0 +1,112 @@
+[
+  {
+    "tool": "unreal.level",
+    "arguments": {
+      "operation": "create",
+      "levelName": "MissumToolsetTest",
+      "folder": "/Game/Maps",
+      "overwrite": true,
+      "operationId": "phaseAC-level"
+    },
+    "timeout": 300
+  },
+  {
+    "tool": "unreal.sky",
+    "arguments": {
+      "operation": "create",
+      "timeOfDay": 15,
+      "operationId": "phaseAC-sky"
+    },
+    "timeout": 300
+  },
+  {
+    "tool": "unreal.actor",
+    "arguments": {
+      "operation": "place",
+      "primitive": "plane",
+      "label": "Boden",
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "scale": {
+        "x": 20,
+        "y": 20,
+        "z": 1
+      },
+      "operationId": "phaseAC-floor"
+    }
+  },
+  {
+    "tool": "unreal.actor",
+    "arguments": {
+      "operation": "place",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "label": "Schalter",
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": 60
+      },
+      "operationId": "phaseAC-switch"
+    }
+  },
+  {
+    "tool": "unreal.camera",
+    "arguments": {
+      "operation": "create",
+      "cameraName": "CamSchalter",
+      "position": {
+        "x": -500,
+        "y": -300,
+        "z": 300
+      },
+      "rotation": {
+        "pitch": -25,
+        "yaw": 30,
+        "roll": 0
+      },
+      "operationId": "phaseAC-cam"
+    }
+  },
+  {
+    "tool": "unreal.camera",
+    "arguments": {
+      "operation": "frame",
+      "operationId": "phaseAC-frame"
+    }
+  },
+  {
+    "tool": "unreal.view.capture",
+    "arguments": {
+      "source": "viewport",
+      "annotate": true,
+      "operationId": "phaseAC-shot-1"
+    }
+  },
+  {
+    "tool": "unreal.view.capture",
+    "arguments": {
+      "source": "camera",
+      "cameraName": "CamSchalter",
+      "operationId": "phaseAC-shot-2"
+    }
+  },
+  {
+    "tool": "unreal.actor",
+    "arguments": {
+      "operation": "verify",
+      "actorName": "Schalter",
+      "cameraName": "CamSchalter"
+    }
+  },
+  {
+    "tool": "unreal.level",
+    "arguments": {
+      "operation": "save",
+      "operationId": "phaseAC-save"
+    },
+    "timeout": 300
+  }
+]

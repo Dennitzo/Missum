@@ -1,0 +1,211 @@
+[
+  {
+    "tool": "unreal.status",
+    "arguments": {}
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "create",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "parentClass": "Actor",
+      "replace": true,
+      "operationId": "phaseAA-create"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "variable.add",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "name": "Eingeschaltet",
+      "type": "bool",
+      "operationId": "phaseAA-var-1"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "variable.add",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "name": "Helligkeit",
+      "type": "float",
+      "defaultValue": "3.5",
+      "operationId": "phaseAA-var-2"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "variable.add",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "name": "Farben",
+      "type": "linearcolor",
+      "container": "array",
+      "operationId": "phaseAA-var-3"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "node.add",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "kind": "event",
+      "eventName": "BeginPlay",
+      "operationId": "phaseAA-node-begin"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "node.add",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "kind": "call",
+      "function": "PrintString",
+      "x": 400,
+      "y": 0,
+      "operationId": "phaseAA-node-print"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "pin.connect",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "fromNode": "Event BeginPlay",
+      "fromPin": "exec",
+      "toNode": "PrintString",
+      "toPin": "exec",
+      "operationId": "phaseAA-link"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "pin.set",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "nodeId": "PrintString",
+      "pin": "InString",
+      "value": "Schalter bereit",
+      "operationId": "phaseAA-pin"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "node.types",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "query": "Delay",
+      "operationId": "phaseAA-types"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "node.add",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "kind": "macro",
+      "macro": "DoOnce",
+      "operationId": "phaseAA-macro"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "component.add",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "classPath": "StaticMeshComponent",
+      "name": "Gehaeuse",
+      "properties": {
+        "static_mesh": "/Engine/BasicShapes/Cube.Cube"
+      },
+      "operationId": "phaseAA-comp-1"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "component.add",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "classPath": "PointLightComponent",
+      "name": "Licht",
+      "properties": {
+        "intensity": 5000,
+        "light_color": "#FFAA33"
+      },
+      "operationId": "phaseAA-comp-2"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "component.set",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "name": "Licht",
+      "property": "attenuation_radius",
+      "value": "800",
+      "operationId": "phaseAA-comp-3"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "graph.create",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "graph": "Umschalten",
+      "operationId": "phaseAA-fn"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "dsl.write",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "graph": "Umschalten",
+      "code": "(fn Umschalten ()\n  (Development|PrintString \"umgeschaltet\"))",
+      "operationId": "phaseAA-dsl"
+    },
+    "timeout": 120
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "compile",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "operationId": "phaseAA-compile"
+    }
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "edit",
+      "edit": "dsl.read",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "graph": "EventGraph",
+      "operationId": "phaseAA-dsl-read"
+    },
+    "timeout": 120
+  },
+  {
+    "tool": "unreal.blueprint",
+    "arguments": {
+      "operation": "read",
+      "assetPath": "/Game/MissumTest/BP_Schalter",
+      "graph": "EventGraph"
+    }
+  }
+]

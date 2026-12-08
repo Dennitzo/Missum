@@ -33,6 +33,12 @@ public sealed partial class NativeStreamingMarkdown
 
         internal SpeechUnderline(FrameworkElement owner) => _owner = owner;
 
+        /// <summary>True when exactly these ranges are already visibly marked.</summary>
+        internal bool Shows(TextRange[] ranges) => _attached && _drawnLines > 0 && _ranges.Length == ranges.Length
+            && _ranges.Zip(ranges).All(static pair => pair.First.StartIndex == pair.Second.StartIndex && pair.First.Length == pair.Second.Length);
+
+        private int _drawnLines;
+
         internal void Show(TextRange[] ranges)
         {
             _ranges = ranges;
@@ -52,6 +58,7 @@ public sealed partial class NativeStreamingMarkdown
             if (_retryAfterLayout) _owner.LayoutUpdated -= OnLayoutUpdated;
             _attached = false;
             _retryAfterLayout = false;
+            _drawnLines = 0;
             SpokenMarks.Remove(_owner);
             ElementCompositionPreview.SetElementChildVisual(_owner, null);
         }
@@ -80,6 +87,7 @@ public sealed partial class NativeStreamingMarkdown
                 line.Size = new Vector2((float)(right - left), Thickness);
                 container.Children.InsertAtTop(line);
             }
+            _drawnLines = container.Children.Count;
             ElementCompositionPreview.SetElementChildVisual(_owner, container);
             // A text element that is not laid out yet reports empty character boxes: draw again
             // once the next layout pass has placed the text.

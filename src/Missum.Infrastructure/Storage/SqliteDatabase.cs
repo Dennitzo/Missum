@@ -8,7 +8,7 @@ namespace Missum.Infrastructure.Storage;
 
 public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
 {
-    public const int CurrentSchemaVersion = 66;
+    public const int CurrentSchemaVersion = 67;
     private static readonly Action<ILogger, string, Exception?> DatabaseInitialized = LoggerMessage.Define<string>(
         LogLevel.Information, new EventId(1000, nameof(DatabaseInitialized)), "SQLite-Datenbank {DatabasePath} wurde initialisiert.");
     private static readonly Action<ILogger, string?, Exception?> IntegrityCheckFailed = LoggerMessage.Define<string?>(
@@ -128,6 +128,7 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
             await ApplyMarkerMigrationAsync(connection, 65, cancellationToken).ConfigureAwait(false);
             await BackupBeforeMigrationAsync(connection, 66, cancellationToken).ConfigureAwait(false);
             await ApplyMigrationSixtySixAsync(connection, cancellationToken).ConfigureAwait(false);
+            await ApplyMigrationSixtySevenAsync(connection, cancellationToken).ConfigureAwait(false);
             // A full scan belongs to migrations/recovery and explicit diagnostics, not every ordinary launch.
             if (previousVersion != CurrentSchemaVersion
                 || previousSchema != await ReadSchemaCookieAsync(connection, cancellationToken).ConfigureAwait(false))
@@ -3209,6 +3210,131 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
             pragma.CommandText = "PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;";
             await pragma.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// The media worker named every analysed image "original.png" and its preview "thumbnail.jpg". Stored analysis
+    /// images get the name of the image they came from: media.analyze reports it as primaryUpload.fileName, otherwise
+    /// the image.input step of the same upload knows the file path. The worker's extension stays (the bytes may be
+    /// re-encoded); previews get "-vorschau". Images whose source is unknown keep their name.
+    /// </summary>
+    private static async Task ApplyMigrationSixtySevenAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version=67;";
+        if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) != 0)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var candidates = new List<(string Id, string FileName, string MessageId, string? StepId, string Role, string? UploadId)>();
+        command.CommandText = """
+            SELECT id,file_name,message_id,step_id,json_extract(metadata_json,'$.role'),json_extract(metadata_json,'$.sourceUploadId')
+            FROM chat_artifacts
+            WHERE metadata_json IS NOT NULL AND json_valid(metadata_json)
+              AND json_extract(metadata_json,'$.role') IN ('original','thumbnail');
+            """;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var role = reader.GetString(4);
+                var fileName = reader.GetString(1);
+                if (!Path.GetFileNameWithoutExtension(fileName).StartsWith(role, StringComparison.OrdinalIgnoreCase)) continue;
+                candidates.Add((reader.GetString(0), fileName, reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3),
+                    role, reader.IsDBNull(5) ? null : reader.GetString(5)));
+            }
+        }
+
+        foreach (var group in candidates.GroupBy(static item => item.MessageId, StringComparer.Ordinal))
+        {
+            var steps = new List<(string Id, string Tool, string? Input, string? Output)>();
+            command.Parameters.Clear();
+            command.CommandText = "SELECT step_id,tool_name,step_json FROM chat_tool_steps WHERE message_id=$message ORDER BY ordinal;";
+            command.Parameters.AddWithValue("$message", group.Key);
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var tool = reader.GetString(1);
+                    if (tool is not ("media.analyze" or "media.inspect" or "image.input")) continue;
+                    var (input, output) = StepPayloads(reader.GetString(2));
+                    steps.Add((reader.GetString(0), tool, input, output));
+                }
+            }
+            foreach (var artifact in group)
+            {
+                var media = steps.FirstOrDefault(step => step.Id == artifact.StepId && step.Tool != "image.input");
+                var source = JsonText(media.Output, "primaryUpload", "fileName");
+                if (string.IsNullOrWhiteSpace(source))
+                {
+                    var uploadId = JsonText(media.Output, "resolvedUploadId") ?? artifact.UploadId ?? JsonText(media.Input, "uploadId");
+                    var input = uploadId is null ? default
+                        : steps.LastOrDefault(step => step.Tool == "image.input" && JsonText(step.Output, "uploadId") == uploadId);
+                    source = JsonText(input.Output, "sourcePath") ?? JsonText(input.Input, "path");
+                }
+                if (SourceNamedArtifact(artifact.FileName, artifact.Role, source) is not { } renamed || renamed == artifact.FileName) continue;
+                command.Parameters.Clear();
+                command.CommandText = "UPDATE chat_artifacts SET file_name=$name WHERE id=$id;";
+                command.Parameters.AddWithValue("$name", renamed);
+                command.Parameters.AddWithValue("$id", artifact.Id);
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        command.Parameters.Clear();
+        command.CommandText = "INSERT INTO schema_migrations(version,applied_at) VALUES(67,$now);";
+        command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The stored inputJson/outputJson strings of a tool step (null when absent or unreadable).</summary>
+    private static (string? Input, string? Output) StepPayloads(string stepJson)
+    {
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(stepJson);
+            var root = document.RootElement;
+            string? Read(string name) => root.ValueKind == System.Text.Json.JsonValueKind.Object && root.TryGetProperty(name, out var value)
+                && value.ValueKind == System.Text.Json.JsonValueKind.String ? value.GetString() : null;
+            return (Read("inputJson"), Read("outputJson"));
+        }
+        catch (System.Text.Json.JsonException) { return (null, null); }
+    }
+
+    /// <summary>A string at <paramref name="path"/> in a tool payload; a wrapping "result" object is looked through.</summary>
+    private static string? JsonText(string? json, params string[] path)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(json);
+            var node = document.RootElement;
+            if (node.ValueKind == System.Text.Json.JsonValueKind.Object && node.TryGetProperty("result", out var wrapped)
+                && wrapped.ValueKind == System.Text.Json.JsonValueKind.Object) node = wrapped;
+            foreach (var name in path)
+            {
+                if (node.ValueKind != System.Text.Json.JsonValueKind.Object || !node.TryGetProperty(name, out var next)) return null;
+                node = next;
+            }
+            return node.ValueKind == System.Text.Json.JsonValueKind.String ? node.GetString() : null;
+        }
+        catch (System.Text.Json.JsonException) { return null; }
+    }
+
+    /// <summary>The analysis image's name after its source file (same rule as the gateway's media import).</summary>
+    internal static string? SourceNamedArtifact(string workerFileName, string role, string? source)
+    {
+        if (string.IsNullOrWhiteSpace(source)) return null;
+        var stem = Path.GetFileNameWithoutExtension(Path.GetFileName(source.Replace('\\', '/').TrimEnd('/')).Trim());
+        stem = new string([.. stem.Select(static character => Path.GetInvalidFileNameChars().Contains(character) || char.IsControl(character) ? '_' : character)]).Trim(' ', '.');
+        if (stem.Length == 0) return null;
+        if (stem.Length > 96) stem = stem[..96].TrimEnd(' ', '.');
+        return stem + (role == "thumbnail" ? "-vorschau" : "") + Path.GetExtension(workerFileName);
     }
 
     private static async Task ApplyMarkerMigrationAsync(SqliteConnection connection, int version, CancellationToken cancellationToken)

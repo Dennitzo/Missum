@@ -27,7 +27,20 @@ internal static class Program
             ["unreal.sky"] = ["create", "read"],
             ["unreal.class"] = ["search"],
             ["unreal.blueprint"] = ["create", "read", "edit", "compile", "save", "template"],
+            ["unreal.toolset"] = ["list", "describe", "call"],
         };
+
+    // Teiloperationen von unreal.blueprint mit operation=edit. Sie laufen alle über blueprint.edit;
+    // die Laufzeit liest die Teiloperation aus dem Argument operation.
+    internal static readonly string[] BlueprintEdits =
+    [
+        "variable.add", "variable.remove", "variable.default", "graph.create", "graph.remove", "event.override",
+        "node.add", "node.remove", "node.types", "pin.connect", "pin.disconnect", "pin.set",
+        "component.add", "component.remove", "component.set", "dsl.read", "dsl.write", "dsl.docs",
+    ];
+
+    // Lesende Teiloperationen ändern nichts Sichtbares und brauchen keine Sichtprüfung.
+    private static readonly string[] ReadOnlyBlueprintEdits = ["node.types", "dsl.read", "dsl.docs"];
 
     // Gebündelte Werkzeuge tragen die Teiloperation im Feld operation; für edit steht die
     // eigentliche Teiloperation im Feld edit. Der Adapter übersetzt das in den granularen
@@ -58,24 +71,12 @@ internal static class Program
                 : $"Für {tool} mit operation=edit ist das Feld edit erforderlich.");
         if (prefix == "blueprint")
         {
-            var command = sub switch
-            {
-                "variable.add" => "blueprint.variable.add",
-                "variable.remove" => "blueprint.variable.remove",
-                "graph.create" => "blueprint.graph.create",
-                "graph.remove" => "blueprint.graph.remove",
-                "component.add" => "blueprint.component.add",
-                "component.remove" => "blueprint.component.remove",
-                "component.set" => "blueprint.component.set",
-                "node.add" => "blueprint.node.add",
-                "node.remove" => "blueprint.node.remove",
-                "pin.connect" => "blueprint.pin.connect",
-                "pin.disconnect" => "blueprint.pin.disconnect",
-                _ => throw new ToolException("unreal.operation_unknown", "Die Blueprint-Operation wird nicht unterstützt."),
-            };
-            args.Remove("operation");
+            if (Array.IndexOf(BlueprintEdits, sub) < 0)
+                throw new ToolException("unreal.operation_unknown",
+                    "Die Blueprint-Operation wird nicht unterstützt. edit ist eine von: " + string.Join(", ", BlueprintEdits) + ".");
             args.Remove("edit");
-            return command;
+            args["operation"] = JsonValue.Create(sub);
+            return "blueprint.edit";
         }
         // Material: die Teiloperation wird zum Argument operation des Editorbefehls.
         args["operation"] = JsonValue.Create(sub);
@@ -85,6 +86,13 @@ internal static class Program
         Environment.GetEnvironmentVariable("ASSISTANT_EXTENSION_WORKSPACE_ROOT")
         ?? throw new ToolException("unreal.workspace_missing", "Wähle zuerst einen vorhandenen Projektordner.")));
     private static string Root => Path.Combine(Path.GetTempPath(), "missum-program-integrations");
+    /// <summary>
+    /// Aufnahmen liegen im Projektordner der Sitzung (Captures\Unreal), nie im temporären Ordner;
+    /// dieselbe Regel setzt UnrealApplicationLauncher.CaptureDirectory beim Editorstart.
+    /// </summary>
+    internal static string CaptureDirectoryFor(string workspace) =>
+        Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace)), "Captures", "Unreal");
+    private static string CaptureDirectory => CaptureDirectoryFor(Workspace);
     private static string StatePath => Path.Combine(Root, "unreal-workspaces",
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Workspace.ToUpperInvariant()))), "unreal.json");
 
@@ -144,7 +152,7 @@ internal static class Program
         if (editor is not null) ValidateEditor(editor, endpoint!);
         if (tool == "unreal.status" || tool == "unreal.connect")
         {
-            var windows = ObserveWindows();
+            var windows = ObserveWindows(editor);
             if (args["visionReview"] is JsonObject review) return Review(state, review, editor);
             var result = new JsonObject
             {
@@ -156,11 +164,14 @@ internal static class Program
                 ["editorChannel"] = editor?["channel"]?.DeepClone(),
                 ["editorCapabilities"] = editor?["capabilities"]?.DeepClone(),
                 ["capabilityLimits"] = editor?["capabilityLimits"]?.DeepClone(),
+                // Knoten und Pins (UE 5.8+), Epics Graph-DSL und die geladenen Toolsets dieses Editors.
+                ["editorFeatures"] = editor?["editorFeatures"]?.DeepClone(),
                 ["launcher"] = launcher?.DeepClone(),
                 ["visionPending"] = state["visionPending"]?.DeepClone(),
                 ["nextStep"] = editor is null
                     ? "Mit unreal.connect ein Arbeitsfenster öffnen. Bereits geöffnete Fenster werden nur beobachtet."
-                    : "Fähigkeiten des Editors stehen in editorCapabilities; Aufnahmen mit unreal.view.capture.",
+                    : "Fähigkeiten des Editors stehen in editorCapabilities und editorFeatures; Aufnahmen mit unreal.view.capture, "
+                      + "Epics Editor-Toolsets über unreal.toolset (list, describe, call).",
                 ["channel"] = editor is not null
                     ? $"{String(editor["channel"], "type", "unknown")} über {String(editor["channel"], "pump", "unbekannt")}"
                     : launchChannel is null ? "kein laufender Editor" : $"{String(launchChannel, "channel", "unknown")} über {String(launchChannel, "pump", "unbekannt")}",
@@ -202,13 +213,33 @@ internal static class Program
             // it: the capture shows the current state either way. A capture that already exists does
             // not block the next one; the new picture simply replaces the pending review.
             if (PendingCaptureOperation(state["visionPending"]) is { } pendingId) operationId = pendingId;
-            var directory = Path.Combine(Root, "captures");
+            var directory = CaptureDirectory;
             Directory.CreateDirectory(directory);
-            args["outputPath"] = Path.Combine(directory, "unreal-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + ".png");
+            args["outputPath"] = Path.Combine(directory, "unreal-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)
+                + "-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)[..8] + ".png");
             captureOperationId = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
         }
         args["operationId"] = captureOperationId ?? operationId;
-        var output = await SendAsync(endpoint!, command, args, token).ConfigureAwait(false);
+        JsonObject output;
+        try { output = await SendAsync(endpoint!, command, args, token).ConfigureAwait(false); }
+        catch (ToolException exception) when (command == "view.capture" && exception.Code is "unreal.capture_path" or "unreal.capture_root_missing")
+        {
+            // Kein Rückfall in einen temporären Ordner: die Aufnahme gehört in den Projektordner.
+            throw new ToolException(exception.Code, exception.Message + " " + OlderEditorHint);
+        }
+        if (command == "toolset.call")
+        {
+            // Epic tools may answer asynchronously (tests, captures); the editor reports them through operation.status.
+            while (String(output, "state") == "pending")
+            {
+                await Task.Delay(150, token).ConfigureAwait(false);
+                output = await SendAsync(endpoint!, "operation.status", new JsonObject { ["operationId"] = String(args, "operationId") }, token).ConfigureAwait(false);
+            }
+            if (String(output, "state") == "failed")
+                throw new ToolException(String(output, "errorCode", "unreal.toolset_call_failed"),
+                    String(output, "errorMessage", "Das Toolset-Werkzeug meldete einen Fehler."));
+            VerifyToolsetImages(output);
+        }
         if (command == "view.capture")
         {
             while (String(output, "state") == "pending")
@@ -243,7 +274,7 @@ internal static class Program
                 ["instruction"] = "Dieses Bild laden, mit media.analyze prüfen und den Befund an unreal.status als visionReview melden." };
             SaveState(state);
         }
-        else if (IsVisualMutation(command))
+        else if (IsVisualMutation(command, args))
         {
             output["operationId"] = operationId;
             output["visualCheck"] = new JsonObject { ["required"] = visual };
@@ -265,6 +296,11 @@ internal static class Program
     // In the live run the agent fired HighResShot itself and then guessed the newest file in
     // Saved/Screenshots: the file arrives seconds later, during PIE it shows the game window, and
     // it picked an older picture of a different view. The result says so right away.
+    // Ein Editor, den eine ältere Missum-Version startete, kennt nur den alten temporären Aufnahmeordner.
+    private const string OlderEditorHint =
+        "Der Editor wurde mit einer älteren Missum-Version gestartet; ihn speichern und schließen, dann mit "
+        + "unreal.connect neu öffnen, damit Aufnahmen im Projektordner landen.";
+
     internal const string HighResShotNotice =
         "HighResShot schreibt asynchron, oft erst Sekunden später, und nimmt während einer Spielvorschau "
         + "das Spielfenster statt des Editor-Viewports auf. Die neueste Datei in Saved/Screenshots ist deshalb "
@@ -279,13 +315,15 @@ internal static class Program
     /// Changes that can be seen in the viewport get an operation identity and, when the caller
     /// asks for it, a pending visual review. Pure reads never do.
     /// </summary>
-    private static bool IsVisualMutation(string command) => command switch
+    internal static bool IsVisualMutation(string command, JsonObject? args = null) => command switch
     {
-        "camera.create" or "camera.set" or "camera.frame" or "view.capture" or "python.run" => true,
+        "camera.create" or "camera.set" or "camera.frame" or "view.capture" or "python.run" or "toolset.call" => true,
+        "blueprint.edit" => Array.IndexOf(ReadOnlyBlueprintEdits, String(args, "operation")) < 0,
+        // Speichern schreibt nur den sichtbaren Stand auf die Platte und verändert das Bild nicht.
         _ when command.StartsWith("blueprint.", StringComparison.Ordinal)
-            => command is not ("blueprint.read" or "blueprint.compile"),
+            => command is not ("blueprint.read" or "blueprint.compile" or "blueprint.save"),
         _ when command.StartsWith("level.", StringComparison.Ordinal)
-            => command is not ("level.read" or "level.list"),
+            => command is not ("level.read" or "level.list" or "level.save"),
         _ when command.StartsWith("asset.", StringComparison.Ordinal)
             => command is not ("asset.read" or "asset.list"),
         _ when command.StartsWith("actor.", StringComparison.Ordinal)
@@ -295,6 +333,27 @@ internal static class Program
         _ when command.StartsWith("sky.", StringComparison.Ordinal) => command != "sky.read",
         _ => false,
     };
+
+    /// <summary>
+    /// Images that an Epic tool returned were written by the editor into Missum's capture folder.
+    /// Only a PNG/JPEG inside that folder whose hash matches the report is handed to the model.
+    /// </summary>
+    private static void VerifyToolsetImages(JsonObject output)
+    {
+        if (output["images"] is not JsonArray images) return;
+        var root = CaptureDirectory + Path.DirectorySeparatorChar;
+        foreach (var image in images.OfType<JsonObject>())
+        {
+            var path = Path.GetFullPath(String(image, "imagePath"));
+            if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+                throw new ToolException("unreal.toolset_image_invalid", "Ein Bild des Toolsets liegt nicht im Aufnahmeordner "
+                    + CaptureDirectory + ". " + OlderEditorHint);
+            var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+            if (!string.Equals(hash, String(image, "sha256"), StringComparison.OrdinalIgnoreCase))
+                throw new ToolException("unreal.toolset_image_invalid", "Ein Bild des Toolsets wurde nach der Aufnahme verändert.");
+            image["sha256"] = hash;
+        }
+    }
 
     private static JsonObject Review(JsonObject state, JsonObject review, JsonObject? editor)
     {
@@ -432,18 +491,26 @@ internal static class Program
         return response["result"]?.DeepClone() as JsonObject ?? new();
     }
 
-    private static JsonArray ObserveWindows()
+    private static JsonArray ObserveWindows(JsonObject? editor = null)
     {
         var windows = new JsonArray();
+        // The editor Missum launched is reachable through its channel; every other window is only observed.
+        var channelProcess = editor is null ? 0 : Number(editor, "processId");
         foreach (var process in Process.GetProcessesByName("UnrealEditor"))
         {
             using (process)
             {
                 try
                 {
-                    if (process.MainWindowHandle != IntPtr.Zero)
-                        windows.Add(new JsonObject { ["processId"] = process.Id, ["instanceId"] = "fenster-" + process.Id.ToString(CultureInfo.InvariantCulture),
-                            ["windowTitle"] = process.MainWindowTitle, ["controllable"] = false, ["detection"] = "window" });
+                    if (process.MainWindowHandle == IntPtr.Zero) continue;
+                    var own = channelProcess > 0 && process.Id == channelProcess;
+                    windows.Add(new JsonObject
+                    {
+                        ["processId"] = process.Id,
+                        ["instanceId"] = own ? String(editor!, "instanceId") : "fenster-" + process.Id.ToString(CultureInfo.InvariantCulture),
+                        ["windowTitle"] = process.MainWindowTitle, ["controllable"] = own,
+                        ["detection"] = own ? "missum-channel" : "window",
+                    });
                 }
                 catch (InvalidOperationException) { }
             }

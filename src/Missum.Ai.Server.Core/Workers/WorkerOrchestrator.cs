@@ -478,6 +478,18 @@ public sealed partial class WorkerOrchestrator : IDisposable
     public async Task<ProcessedMediaResult> InspectMediaAsync(
         WorkerMediaRequest request,
         string runId,
+        CancellationToken cancellationToken = default) =>
+        await InspectMediaAsync(request, runId, sourceFileName: null, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
+    /// Like <see cref="InspectMediaAsync(WorkerMediaRequest, string, CancellationToken)"/>; the exported original and its
+    /// thumbnail are named after <paramref name="sourceFileName"/> (the uploaded file) instead of the worker's generic
+    /// "original.png" / "thumbnail.jpg", so the chat, "Öffnen" and saving show the image's real name.
+    /// </summary>
+    public async Task<ProcessedMediaResult> InspectMediaAsync(
+        WorkerMediaRequest request,
+        string runId,
+        string? sourceFileName,
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _scheduler.AcquireAsync("media-analysis", runId, cancellationToken).ConfigureAwait(false);
@@ -520,7 +532,7 @@ public sealed partial class WorkerOrchestrator : IDisposable
 
                 var imported = await ImportAsync(
                     item.RelativePath,
-                    item.FileName,
+                    SourceNamedFile(item.FileName, item.Role, sourceFileName),
                     item.MediaType,
                     metadata,
                     cancellationToken).ConfigureAwait(false);
@@ -534,6 +546,21 @@ public sealed partial class WorkerOrchestrator : IDisposable
         {
             await TryReleaseWorkerAsync("media", CancellationToken.None).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// The original keeps the uploaded file's name (with the worker's extension, the bytes may be re-encoded), the
+    /// thumbnail gets "-vorschau"; frames and other derivatives keep the worker's name.
+    /// </summary>
+    internal static string SourceNamedFile(string workerFileName, string? role, string? sourceFileName)
+    {
+        if (role is not ("original" or "thumbnail") || string.IsNullOrWhiteSpace(sourceFileName)) return workerFileName;
+        var stem = Path.GetFileNameWithoutExtension(Path.GetFileName(sourceFileName.Replace('\\', '/')).Trim());
+        stem = new string([.. stem.Select(static character => Path.GetInvalidFileNameChars().Contains(character) || char.IsControl(character) ? '_' : character)]).Trim(' ', '.');
+        if (stem.Length == 0) return workerFileName;
+        if (stem.Length > 96) stem = stem[..96].TrimEnd(' ', '.');
+        var extension = Path.GetExtension(workerFileName);
+        return stem + (role == "thumbnail" ? "-vorschau" : "") + extension;
     }
 
     public async Task<string> PrepareLmModelAsync(

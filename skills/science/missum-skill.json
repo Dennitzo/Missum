@@ -1,0 +1,10 @@
+{
+  "id": "science",
+  "title": "Science",
+  "description": "Wissenschaftliche Arbeit in Claude Science: Etappen, Prüfungen, Recherche-Standard und Publikation.",
+  "icon": "research",
+  "marker": "MISSUM_SCIENCE_SKILL_V1",
+  "entry": "SKILL.md",
+  "activation": { "workflowProfile": "claude-science-v1" },
+  "readable": []
+}

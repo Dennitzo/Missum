@@ -45,6 +45,45 @@ internal static class ProjectImageStore
         return $"{Folder}/{ImageSettings.FileSlug(null, prompt)}-{stamp}{(string.IsNullOrEmpty(extension) ? ".png" : extension.ToLowerInvariant())}";
     }
 
+    /// <summary>
+    /// The project file for a window capture: assets/images/&lt;window title&gt;-&lt;time&gt;.png, or null without a project folder.
+    /// </summary>
+    public static string? CaptureTarget(string? workspace, string? windowTitle, DateTimeOffset now, string extension = ".png")
+    {
+        if (string.IsNullOrWhiteSpace(workspace) || !Directory.Exists(workspace)) return null;
+        var stamp = now.ToUniversalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var slug = ImageSettings.FileSlug(null, string.IsNullOrWhiteSpace(windowTitle) ? "fensteraufnahme" : windowTitle);
+        return Target(workspace, $"{Folder}/{slug}-{stamp}{extension}");
+    }
+
+    /// <summary>
+    /// Copies an image from outside the project into assets/images/ under its own name and returns the copy's full path;
+    /// null when there is no project folder or the image already lies in it. An identical copy from earlier is reused.
+    /// </summary>
+    public static string? CopyIntoProject(string sourceFile, string? workspace)
+    {
+        if (string.IsNullOrWhiteSpace(workspace) || !Directory.Exists(workspace)) return null;
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace));
+        var source = Path.GetFullPath(sourceFile);
+        if (source.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return null;
+        var name = Path.GetFileName(source);
+        var existing = Path.Combine(root, Folder.Replace('/', Path.DirectorySeparatorChar), name);
+        if (File.Exists(existing) && SameContent(existing, source)) return existing;
+        var target = Target(root, $"{Folder}/{name}") ?? Target(root, $"{Folder}/{ImageSettings.FileSlug(null, Path.GetFileNameWithoutExtension(name))}{Path.GetExtension(name).ToLowerInvariant()}");
+        if (target is null) return null;
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.Copy(source, target, overwrite: false);
+        return target;
+    }
+
+    private static bool SameContent(string first, string second)
+    {
+        if (new FileInfo(first).Length != new FileInfo(second).Length) return false;
+        using var a = File.OpenRead(first);
+        using var b = File.OpenRead(second);
+        return System.Security.Cryptography.SHA256.HashData(a).AsSpan().SequenceEqual(System.Security.Cryptography.SHA256.HashData(b));
+    }
+
     private static string Unique(string path)
     {
         if (!File.Exists(path)) return path;

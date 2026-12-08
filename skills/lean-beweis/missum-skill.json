@@ -1,0 +1,10 @@
+{
+  "id": "lean-beweis",
+  "title": "Lean-Beweis",
+  "description": "Lean-4-Beweise mit Mathlib treu formulieren, schrittweise beweisen und mit Gegenproben absichern.",
+  "icon": "lean",
+  "marker": "MISSUM_LEAN_BEWEIS_SKILL_V2",
+  "entry": "SKILL.md",
+  "activation": { "tools": ["math.formalProof"] },
+  "readable": ["referenzen/", "beispiele/"]
+}

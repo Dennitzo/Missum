@@ -123,7 +123,8 @@ public sealed partial class LocalToolBroker(
                     codingWorkspacePath,
                     commandProgress,
                     gatewayOverride,
-                    cancellationToken).ConfigureAwait(false);
+                    keepProjectUnchanged: runAction == PromptTriggerAction.PlanMode,
+                    token: cancellationToken).ConfigureAwait(false);
                 var workspaceJson = JsonSerializer.SerializeToElement(workspaceResult, JsonOptions);
                 var failed = workspaceJson.TryGetProperty("success", out var ok) && ok.ValueKind == JsonValueKind.False;
                 return Result(proposal, failed ? "failed" : "completed", workspaceResult,
@@ -215,6 +216,7 @@ public sealed partial class LocalToolBroker(
                     return Result(proposal, "failed", codingResult, "client.coding_tool_failed",
                         "Das Coding-Werkzeug meldete einen Fehler. Details stehen im Werkzeugergebnis.");
                 }
+                codingResult = await AddLeanSkillChecksAsync(proposal, sessionId, codingWorkspacePath!, codingResult, cancellationToken).ConfigureAwait(false);
                 return Result(proposal, "completed", codingResult);
             }
             var payload = proposal.Name switch
@@ -269,6 +271,14 @@ public sealed partial class LocalToolBroker(
 
     private static string ScientificFailureMessage(JsonElement result)
     {
+        if (result.TryGetProperty("honestyBlocked", out var blocked) && blocked.ValueKind == JsonValueKind.True
+            && result.TryGetProperty("message", out var honestyMessage) && honestyMessage.ValueKind == JsonValueKind.String)
+            return honestyMessage.GetString()!;
+        // Counter checks: an unknown theorem name (message) or an invalid counter check (verdict) explains itself.
+        if (result.TryGetProperty("counterCheck", out var counterCheck) && counterCheck.ValueKind == JsonValueKind.True)
+            foreach (var name in new[] { "message", "verdict" })
+                if (result.TryGetProperty(name, out var text) && text.ValueKind == JsonValueKind.String && text.GetString() is { Length: > 0 } explanation)
+                    return explanation;
         if (result.TryGetProperty("lean", out var lean) && lean.ValueKind == JsonValueKind.Object)
         {
             var details = lean.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String
@@ -301,6 +311,7 @@ public sealed partial class LocalToolBroker(
         const string workingDirectory = ".";
         const int repetitions = 1;
         var leanArguments = proposal.Arguments;
+        System.Text.Json.Nodes.JsonObject? honesty = null;
         if (proposal.Arguments.TryGetProperty("path", out var requestedPath))
         {
             var workspaceRoot = await ResolveWorkspaceRootAsync(session.Id, session.CodingWorkspacePath, cancellationToken).ConfigureAwait(false)
@@ -310,6 +321,33 @@ public sealed partial class LocalToolBroker(
             if (!File.Exists(sourcePath)) sourcePath = WorkspaceFilePath.Resolve(Path.Combine(workspaceRoot, "work"), requestedPath.GetString()!);
             if (!File.Exists(sourcePath)) throw new FileNotFoundException("Die Lean-Datei wurde nicht gefunden.", sourcePath);
             if (new FileInfo(sourcePath).Length > 262_144) throw new InvalidDataException("Die Lean-Datei ist zu groß.");
+            var skillRunner = new LeanSkillRunner(sandbox);
+            var projectRelative = Path.GetRelativePath(workspaceRoot, sourcePath);
+            if (proposal.Arguments.TryGetProperty("operation", out var requestedOperation) && requestedOperation.GetString() == "counterCheck")
+            {
+                // Skill „Lean-Beweis“: lean_gegenprobe.py for the named theorems; the variants are drafts, never evidence.
+                var theorems = proposal.Arguments.TryGetProperty("theorems", out var names)
+                    ? names.EnumerateArray().Select(static name => name.GetString()!).ToArray() : [];
+                var counterCheck = await skillRunner.CounterCheckAsync(projectId, workspaceRoot, projectRelative, theorems, timeout, cancellationToken)
+                    .ConfigureAwait(false);
+                counterCheck["counterCheck"] = true;
+                return counterCheck;
+            }
+            // Skill „Lean-Beweis“: the static honesty check runs before every check of a final file. A FEHLER withholds
+            // formal acceptance like a compiler error and keeps the file unchecked for the stage.
+            honesty = await skillRunner.CheckFileAsync(projectId, workspaceRoot, projectRelative, cancellationToken).ConfigureAwait(false);
+            if (LeanSkillRunner.HasErrors(honesty))
+                return new System.Text.Json.Nodes.JsonObject
+                {
+                    ["success"] = false,
+                    ["projectId"] = projectId,
+                    ["path"] = requestedPath.GetString(),
+                    ["formalVerification"] = "NotEstablished",
+                    ["honestyBlocked"] = true,
+                    ["message"] = "Die Ehrlichkeitsprüfung des Skills „Lean-Beweis“ meldet FEHLER. Sie zählen wie Compilerfehler: "
+                        + "beheben und die Datei erneut prüfen. Der Lean-Compiler wurde nicht aufgerufen.",
+                    ["leanEhrlichkeit"] = honesty,
+                };
             var source = await File.ReadAllTextAsync(sourcePath, cancellationToken).ConfigureAwait(false);
             LeanProofSourceContract.Validate(source);
             var copiedArguments = JsonNode.Parse(proposal.Arguments.GetRawText())!.AsObject();
@@ -387,7 +425,11 @@ public sealed partial class LocalToolBroker(
                 run.StartedAt, run.CompletedAt, run.Command, run.ExecutedScriptPath, run.ScriptSha256, run.SnapshotId, run.InputHashes, run.OutputHashes }) };
         if (JsonSerializer.SerializeToUtf8Bytes(receipt, JsonOptions).Length >= AssistantToolStep.MaximumStructuredJsonCharacters - 1024)
             throw new InvalidOperationException("Der vollständige Python-Ausführungsbeleg überschreitet das gespeicherte Toolergebnislimit; es wird kein gekürzter Beleg als Erfolg übernommen.");
-        return receipt;
+        if (honesty is null) return receipt;
+        // Warnings and hints of the honesty check travel with the receipt (a WARNUNG asks for a counter check).
+        var withHonesty = JsonSerializer.SerializeToNode(receipt, JsonOptions)!.AsObject();
+        withHonesty["leanEhrlichkeit"] = honesty;
+        return withHonesty;
     }
 
     private static int CodingResultLimit(JsonElement arguments) => arguments.TryGetProperty("maximumResults", out var maximum) ? maximum.GetInt32() : 5;
@@ -707,7 +749,12 @@ public sealed partial class LocalToolBroker(
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in arguments.EnumerateObject())
         {
-            if (!seen.Add(property.Name) || !allowed.Contains(property.Name))
+            if (!seen.Add(property.Name))
+            {
+                // Im E2E-Lauf wiederholte das Modell einen Schlüssel siebenmal; "nicht freigegeben" führte es in die Irre.
+                throw new InvalidDataException($"Das Werkzeugargument '{property.Name}' ist mehrfach angegeben; jeden Schlüssel nur einmal senden.");
+            }
+            if (!allowed.Contains(property.Name))
             {
                 throw new InvalidDataException($"Das Werkzeugargument '{property.Name}' ist nicht freigegeben.");
             }

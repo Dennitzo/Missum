@@ -2,10 +2,13 @@ FROM mcr.microsoft.com/dotnet/sdk@sha256:e1ffd2a92ae84c1291bc1b6887501f8af98e633
 WORKDIR /src
 COPY Directory.Build.props Directory.Packages.props ./
 COPY src/Missum.Ai.Contracts/Missum.Ai.Contracts.csproj src/Missum.Ai.Contracts/
+COPY src/Missum.Skills/Missum.Skills.csproj src/Missum.Skills/
 COPY src/Missum.Ai.Server.Core/Missum.Ai.Server.Core.csproj src/Missum.Ai.Server.Core/
 COPY src/Missum.Ai.Gateway/Missum.Ai.Gateway.csproj src/Missum.Ai.Gateway/
 RUN dotnet restore src/Missum.Ai.Gateway/Missum.Ai.Gateway.csproj --runtime linux-x64
 COPY src/Missum.Ai.Contracts src/Missum.Ai.Contracts
+COPY src/Missum.Skills src/Missum.Skills
+COPY skills skills
 COPY src/Missum.Ai.Server.Core src/Missum.Ai.Server.Core
 COPY src/Missum.Ai.Gateway src/Missum.Ai.Gateway
 RUN dotnet publish src/Missum.Ai.Gateway/Missum.Ai.Gateway.csproj \

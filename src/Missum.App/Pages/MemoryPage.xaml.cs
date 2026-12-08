@@ -12,18 +12,23 @@ using Missum.Core.Memory;
 namespace Missum.App.Pages;
 
 /// <summary>
-/// The memory as a sub page of the settings. It shows what Missum recorded from chats and runs,
-/// grouped for an overview: the profile every mode receives (by kind), one memory per project – the
-/// owner's rules, the AI's knowledge and the project's suggestions together – and the suggestions for
-/// all modes. Every entry can be edited or forgotten here; suggestions can be kept or discarded.
+/// The memory as a sub page of the settings. The overview shows one card per memory: the profile every mode
+/// receives, every project (the owner's rules, the AI's knowledge and the project's suggestions together) and the
+/// open suggestions for all modes. A card opens the memory as its own page (navigation parameter = its key) that
+/// lists the entries; every entry can be edited or forgotten there, suggestions can be kept or discarded.
 /// </summary>
 public sealed partial class MemoryPage : Page
 {
+    internal const string ProfileKey = "profile";
+    internal const string SuggestionsKey = "suggestions";
+    internal const string ProjectPrefix = "project:";
+
     private readonly ILogger<MemoryPage> _logger;
     private readonly IUserMemoryStore _store;
     private readonly IChatRepository _chats;
     private readonly UserMemoryService _memory;
     private readonly IProjectMemoryStore _projectMemory;
+    private string? _key;
     private bool _busy;
 
     /// <summary>Profile groups in display order.</summary>
@@ -47,17 +52,29 @@ public sealed partial class MemoryPage : Page
         _projectMemory = App.Current.GetService<IProjectMemoryStore>();
     }
 
+    protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        _key = e.Parameter as string is { Length: > 0 } key ? key : null;
+    }
+
     private async void OnLoaded(object sender, RoutedEventArgs e) => await ReloadAsync();
+
+    internal static string ProjectKeyOf(ProjectMemorySection section) =>
+        ProjectPrefix + (section.Scope.ProjectKey ?? section.Scope.Label ?? string.Empty);
+
+    private static string ProjectTitle(ProjectMemorySection section) => section.Scope.Label ?? section.Scope.ProjectKey ?? NativeText.Get("Projekt");
 
     private async Task ReloadAsync()
     {
         try
         {
             var overview = await UserMemoryPresentation.LoadAsync(_store, _chats, CancellationToken.None, _projectMemory);
-            BuildProfile(overview.Global);
-            BuildProjects(overview.Projects);
-            // Suggestions for a project are shown with their project; this card keeps those for all modes.
-            BuildSuggestions(overview.Suggestions.Where(static suggestion => suggestion.ProjectLabel is null).ToList());
+            // Suggestions for a project are shown with their project; the suggestions card keeps those for all modes.
+            var suggestions = overview.Suggestions.Where(static suggestion => suggestion.ProjectLabel is null).ToList();
+            ContentPanel.Children.Clear();
+            if (_key is null) BuildOverview(overview, suggestions);
+            else BuildMemory(overview, suggestions);
             if (UserMemoryService.EnvironmentDisabled)
                 ShowStatus($"Das Gedächtnis ist auf diesem PC abgeschaltet ({UserMemoryService.DisabledEnvironmentVariable}); Chats bekommen diese Einträge nicht.",
                     InfoBarSeverity.Warning);
@@ -72,52 +89,93 @@ public sealed partial class MemoryPage : Page
         }
     }
 
-    private void BuildProfile(IReadOnlyList<UserMemoryEntry> entries)
+    /// <summary>The overview: the profile, one card per project and the open suggestions, each as a card that opens its page.</summary>
+    private void BuildOverview(UserMemoryOverview overview, List<UserMemorySuggestion> suggestions)
     {
-        ProfilePanel.Children.Clear();
-        foreach (var (kind, title) in ProfileGroups)
+        ContentPanel.Children.Add(SectionTitle("Profil"));
+        ContentPanel.Children.Add(NativeOpenCard.Create("\uE77B", "controls", NativeText.Get("Für alle Modi"),
+            CountText(overview.Global.Count, 0), () => Open(ProfileKey)));
+        ContentPanel.Children.Add(SectionTitle("Projekte"));
+        foreach (var section in overview.Projects)
         {
-            var group = entries.Where(entry => entry.Kind == kind).OrderByDescending(static entry => entry.UpdatedAt).ToList();
-            if (group.Count > 0) ProfilePanel.Children.Add(Group(title, group.Select(entry => EntryItem(entry, "Von dir"))));
+            var key = ProjectKeyOf(section);
+            ContentPanel.Children.Add(NativeOpenCard.Create("\uE8B7", "project", ProjectTitle(section),
+                CountText(section.Rules.Count + section.Knowledge.Count, section.Suggestions.Count), () => Open(key)));
         }
-        if (ProfilePanel.Children.Count == 0)
-            ProfilePanel.Children.Add(Empty("Missum hat noch nichts für alle Modi festgehalten. Das geschieht, sobald du in einem Chat etwas Dauerhaftes festlegst, etwa „Antworte mir immer auf Deutsch.“"));
+        if (overview.Projects.Count == 0)
+            ContentPanel.Children.Add(Empty("Noch nichts für ein Projekt festgehalten. Sag in einem Projektchat etwa „In diesem Projekt schreiben wir Tests mit xUnit.“ – und die KI notiert Fallstricke, verworfene Ansätze, Entscheidungen und geprüfte Ergebnisse selbst, sobald sie sie lernt."));
+        if (suggestions.Count > 0)
+        {
+            ContentPanel.Children.Add(SectionTitle("Vorschläge"));
+            ContentPanel.Children.Add(NativeOpenCard.Create("\uE82F", "plan", NativeText.Get("Vorschläge für alle Modi"),
+                CountText(0, suggestions.Count), () => Open(SuggestionsKey)));
+        }
     }
 
-    /// <summary>
-    /// One memory per project: the owner's rules and the AI's knowledge in one list (newest first),
-    /// each marked with where it comes from, and the project's open suggestions at the end.
-    /// </summary>
-    private void BuildProjects(IReadOnlyList<ProjectMemorySection> sections)
+    /// <summary>One memory as its own page: its entries, newest first, each with its actions.</summary>
+    private void BuildMemory(UserMemoryOverview overview, List<UserMemorySuggestion> suggestions)
     {
-        ProjectsPanel.Children.Clear();
-        foreach (var section in sections)
+        if (_key == ProfileKey)
         {
-            var items = section.Rules.Select(entry => (entry.UpdatedAt, Row: EntryItem(entry, "Von dir")))
-                .Concat(section.Knowledge.Select(entry => (entry.UpdatedAt, Row: KnowledgeItem(entry))))
-                .OrderByDescending(static item => item.UpdatedAt)
-                .Select(static item => item.Row)
-                .Concat(section.Suggestions.Select(SuggestionItem));
-            ProjectsPanel.Children.Add(Group(section.Scope.Label ?? section.Scope.ProjectKey ?? "Projekt", items));
+            SetHeading("Für alle Modi", "Diese Einträge gelten für neue Chats in jedem Modus.");
+            foreach (var (kind, title) in ProfileGroups)
+            {
+                var group = overview.Global.Where(entry => entry.Kind == kind).OrderByDescending(static entry => entry.UpdatedAt).ToList();
+                if (group.Count > 0) ContentPanel.Children.Add(Group(title, group.Select(entry => EntryItem(entry, "Von dir"))));
+            }
+            if (ContentPanel.Children.Count == 0)
+                ContentPanel.Children.Add(Empty("Missum hat noch nichts für alle Modi festgehalten. Das geschieht, sobald du in einem Chat etwas Dauerhaftes festlegst, etwa „Antworte mir immer auf Deutsch.“"));
+            return;
         }
-        if (ProjectsPanel.Children.Count == 0)
-            ProjectsPanel.Children.Add(Empty("Noch nichts für ein Projekt festgehalten. Sag in einem Projektchat etwa „In diesem Projekt schreiben wir Tests mit xUnit.“ – und die KI notiert Fallstricke, verworfene Ansätze, Entscheidungen und geprüfte Ergebnisse selbst, sobald sie sie lernt."));
+        if (_key == SuggestionsKey)
+        {
+            SetHeading("Vorschläge für alle Modi", "Missum ergänzt einen vorgeschlagenen Eintrag erst, wenn du ihn behältst.");
+            if (suggestions.Count > 0) ContentPanel.Children.Add(Group("Vorschläge", suggestions.Select(suggestion => SuggestionItem(suggestion.Entry))));
+            else ContentPanel.Children.Add(Empty(NativeText.Get("Keine offenen Vorschläge.")));
+            return;
+        }
+        if (overview.Projects.FirstOrDefault(section => ProjectKeyOf(section) == _key) is not { } project)
+        {
+            SetHeading("Projekt", null);
+            ContentPanel.Children.Add(Empty("Für dieses Projekt ist nichts mehr festgehalten."));
+            return;
+        }
+        SetHeading(ProjectTitle(project), "Regeln von dir und Wissen der KI für dieses Projekt. Chats und Läufe des Projekts bekommen beides.");
+        var entries = project.Rules.Select(entry => (entry.UpdatedAt, Row: EntryItem(entry, "Von dir")))
+            .Concat(project.Knowledge.Select(entry => (entry.UpdatedAt, Row: KnowledgeItem(entry))))
+            .OrderByDescending(static item => item.UpdatedAt)
+            .Select(static item => item.Row)
+            .ToList();
+        if (entries.Count > 0) ContentPanel.Children.Add(Group("Einträge", entries));
+        if (project.Suggestions.Count > 0) ContentPanel.Children.Add(Group("Vorschläge", project.Suggestions.Select(SuggestionItem)));
+        if (ContentPanel.Children.Count == 0) ContentPanel.Children.Add(Empty("Für dieses Projekt ist nichts mehr festgehalten."));
     }
 
-    private void BuildSuggestions(IReadOnlyList<UserMemorySuggestion> suggestions)
+    private void Open(string key) => Frame.Navigate(typeof(MemoryPage), key);
+
+    private void SetHeading(string title, string? subtitle)
     {
-        SuggestionsPanel.Children.Clear();
-        foreach (var scope in suggestions.GroupBy(static suggestion => suggestion.ProjectLabel ?? string.Empty)
-                     .OrderBy(static group => group.Key.Length == 0 ? 0 : 1).ThenBy(static group => group.Key, StringComparer.CurrentCultureIgnoreCase))
-        {
-            var title = scope.Key.Length == 0 ? "Für alle Modi" : "Projekt " + scope.Key;
-            SuggestionsPanel.Children.Add(Group(title, scope.Select(suggestion => SuggestionItem(suggestion.Entry))));
-        }
-        if (SuggestionsPanel.Children.Count == 0)
-            SuggestionsPanel.Children.Add(Empty(NativeText.Get("Keine offenen Vorschläge.")));
+        PageTitle.Text = NativeText.Get(title);
+        PageSubtitle.Text = subtitle is null ? string.Empty : NativeText.Get(subtitle);
+        PageSubtitle.Visibility = subtitle is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    /// <summary>One table row: the entry, its kind, where it comes from, when it was recorded, and its actions.</summary>
+    private static string CountText(int entries, int suggestions)
+    {
+        var text = entries == 1 ? NativeText.Get("1 Eintrag") : NativeText.Format("{0} Einträge", "{0} entries", entries);
+        if (suggestions > 0)
+            text += " · " + (suggestions == 1 ? NativeText.Get("1 Vorschlag") : NativeText.Format("{0} Vorschläge", "{0} suggestions", suggestions));
+        return text;
+    }
+
+    private static TextBlock SectionTitle(string title) => new()
+    {
+        Text = NativeText.Get(title),
+        Style = (Style)Application.Current.Resources["MissumSectionTitleStyle"],
+        Margin = new Thickness(0, 6, 0, 0),
+    };
+
+    /// <summary>One list item: the entry, its kind, where it comes from, when it was recorded, and its actions.</summary>
     private sealed record MemoryRow(string Text, string Kind, string Origin, DateTimeOffset Recorded, string? Note, Button[] Actions);
 
     private MemoryRow EntryItem(UserMemoryEntry entry, string origin) => new(entry.Content, KindLabel(entry.Kind),
@@ -274,18 +332,13 @@ public sealed partial class MemoryPage : Page
         StatusBar.IsOpen = true;
     }
 
-    // Table columns: entry (takes the remaining width and wraps), kind, origin, date, actions. Every column has a
-    // fixed width except the entry, so the header (without buttons) and the rows (with hidden buttons) line up.
-    private static readonly GridLength[] TableColumns =
-        [new(1, GridUnitType.Star), new(150), new(150), new(110), new(230)];
-
-    /// <summary>A titled table: heading with count, column headers, then one row per entry.</summary>
+    /// <summary>A titled list: heading with count, then one item per entry in a rounded frame.</summary>
     private static StackPanel Group(string title, IEnumerable<MemoryRow> entries)
     {
         var rows = entries.ToList();
         var group = new StackPanel { Spacing = 8 };
         var heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        heading.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, FontSize = 15 });
+        heading.Children.Add(new TextBlock { Text = NativeText.Get(title), FontWeight = FontWeights.SemiBold, FontSize = 15 });
         heading.Children.Add(new TextBlock
         {
             Text = rows.Count.ToString(CultureInfo.CurrentCulture),
@@ -294,26 +347,11 @@ public sealed partial class MemoryPage : Page
         });
         group.Children.Add(heading);
 
-        var table = new StackPanel();
-        var header = TableGrid();
-        header.Background = ThemeBrush("MissumLayerBrush");
-        header.Padding = new Thickness(14, 8, 14, 8);
-        string[] titles = ["Eintrag", "Art", "Herkunft", "Festgehalten"];
-        for (var column = 0; column < titles.Length; column++)
-        {
-            var cell = new TextBlock
-            {
-                Text = NativeText.Get(titles[column]), FontSize = 12, FontWeight = FontWeights.SemiBold,
-                Foreground = ThemeBrush("MissumMutedTextBrush"),
-            };
-            Grid.SetColumn(cell, column);
-            header.Children.Add(cell);
-        }
-        table.Children.Add(header);
-        foreach (var row in rows) table.Children.Add(TableRow(row));
+        var list = new StackPanel();
+        for (var index = 0; index < rows.Count; index++) list.Children.Add(ListItem(rows[index], first: index == 0));
         group.Children.Add(new Border
         {
-            Child = table,
+            Child = list,
             CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
             BorderBrush = ThemeBrush("MissumStrokeBrush"),
@@ -321,45 +359,32 @@ public sealed partial class MemoryPage : Page
         return group;
     }
 
-    private static Grid TableGrid()
-    {
-        var grid = new Grid { ColumnSpacing = 16 };
-        foreach (var width in TableColumns) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
-        return grid;
-    }
-
     /// <summary>
-    /// One entry: the text wraps in the first column, the small columns stay on one line. The actions keep their
-    /// place but are only visible while the row is hovered or one of its buttons has keyboard focus.
+    /// One entry: its text, below it kind, origin and date in one muted line. The actions keep their place on the
+    /// right but are only visible while the item is hovered or one of its buttons has keyboard focus.
     /// </summary>
-    private static Grid TableRow(MemoryRow entry)
+    private static Grid ListItem(MemoryRow entry, bool first)
     {
-        var row = TableGrid();
-        row.Padding = new Thickness(14, 10, 14, 10);
-        row.BorderThickness = new Thickness(0, 1, 0, 0);
+        var row = new Grid { ColumnSpacing = 16, Padding = new Thickness(14, 10, 14, 10) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.BorderThickness = new Thickness(0, first ? 0 : 1, 0, 0);
         row.BorderBrush = ThemeBrush("MissumStrokeBrush");
         row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
 
         var text = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(new TextBlock { Text = entry.Text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, LineHeight = 20 });
+        text.Children.Add(new TextBlock
+        {
+            Text = string.Join(" · ", NativeText.Get(entry.Kind), entry.Origin, entry.Recorded.ToLocalTime().ToString("d", CultureInfo.CurrentCulture)),
+            FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = ThemeBrush("MissumMutedTextBrush"),
+        });
         if (entry.Note is { Length: > 0 } note)
             text.Children.Add(new TextBlock { Text = note, FontSize = 12, FontStyle = Windows.UI.Text.FontStyle.Italic, TextWrapping = TextWrapping.Wrap, Foreground = ThemeBrush("MissumMutedTextBrush") });
         row.Children.Add(text);
-        var cells = new[] { entry.Kind, entry.Origin, entry.Recorded.ToLocalTime().ToString("d", CultureInfo.CurrentCulture) };
-        for (var column = 0; column < cells.Length; column++)
-        {
-            var cell = new TextBlock
-            {
-                Text = NativeText.Get(cells[column]), FontSize = 13, Foreground = ThemeBrush("MissumMutedTextBrush"),
-                TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
-            };
-            ToolTipService.SetToolTip(cell, cell.Text);
-            Grid.SetColumn(cell, column + 1);
-            row.Children.Add(cell);
-        }
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
         foreach (var action in entry.Actions) actions.Children.Add(action);
-        Grid.SetColumn(actions, TableColumns.Length - 1);
+        Grid.SetColumn(actions, 1);
         row.Children.Add(actions);
 
         var hovered = false;
@@ -368,7 +393,7 @@ public sealed partial class MemoryPage : Page
             var visible = hovered || entry.Actions.Any(static button => button.FocusState == FocusState.Keyboard);
             actions.Opacity = visible ? 1 : 0;
             actions.IsHitTestVisible = visible;
-            row.Background = visible ? ThemeBrush("MissumLayerBrush") : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            row.Background = visible ? NativeOpenCard.HoverTint() : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         }
         Controls.PointerHover.Track(row, value => { hovered = value; Update(); });
         row.GotFocus += (_, _) => Update();
@@ -380,7 +405,7 @@ public sealed partial class MemoryPage : Page
     private static Button Action(string label, Func<Task> action)
     {
         var text = NativeText.Get(label);
-        // The look of every button of the settings („Speichern“), compact for the table row.
+        // The look of every button of the settings („Speichern“), compact for the list item.
         var button = new Button
         {
             Content = text,

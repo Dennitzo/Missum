@@ -14,6 +14,7 @@ public sealed class NativeFormulaView : Button, IDisposable
     private readonly bool _display;
     private readonly double _fontSize;
     private readonly string? _renderLatex;
+    private readonly bool? _darkHint;
     private bool? _renderedDark;
     private long _renderGeneration;
     private CancellationTokenSource? _renderCancellation;
@@ -22,9 +23,12 @@ public sealed class NativeFormulaView : Button, IDisposable
     internal double RenderedHeight { get; private set; }
     internal double RenderedBaselineOffset { get; private set; }
 
-    public NativeFormulaView(string source, bool display, double fontSize = 16, Uri? linkUri = null, string? renderLatex = null)
+    /// <param name="darkHint">The owner's theme while this view is not in the tree yet: a formula prepared ahead
+    /// of a streaming reveal is then taken from the cache in the constructor instead of rendering empty first.</param>
+    public NativeFormulaView(string source, bool display, double fontSize = 16, Uri? linkUri = null, string? renderLatex = null,
+        bool? darkHint = null)
     {
-        _source = source; _display = display; _fontSize = fontSize; _renderLatex = renderLatex;
+        _source = source; _display = display; _fontSize = fontSize; _renderLatex = renderLatex; _darkHint = darkHint;
         Padding = new Thickness(0);
         MinWidth = 0; MinHeight = 0;
         FontSize = fontSize;
@@ -59,21 +63,36 @@ public sealed class NativeFormulaView : Button, IDisposable
         Render();
     }
 
-    private void Render()
+    /// <summary>The TeX that is typeset for a formula's original source text (shared with streaming preparation).</summary>
+    internal static string LatexFor(string source, string? renderLatex)
     {
-        var dark = ActualTheme != ElementTheme.Light;
-        if (_renderedDark == dark) return;
-        _renderedDark = dark;
-        var trim = _source.Trim();
+        if (renderLatex is not null) return renderLatex;
+        var trim = source.Trim();
         var delimiter = (trim.StartsWith("$$", StringComparison.Ordinal) && trim.EndsWith("$$", StringComparison.Ordinal))
             || (trim.StartsWith(@"\(", StringComparison.Ordinal) && trim.EndsWith(@"\)", StringComparison.Ordinal))
             || (trim.StartsWith(@"\[", StringComparison.Ordinal) && trim.EndsWith(@"\]", StringComparison.Ordinal)) ? 2
             : trim.StartsWith('$') && trim.EndsWith('$') ? 1 : 0;
-        var latex = _renderLatex ?? (delimiter > 0 && trim.Length >= delimiter * 2 ? trim[delimiter..^delimiter] : trim);
+        return delimiter > 0 && trim.Length >= delimiter * 2 ? trim[delimiter..^delimiter] : trim;
+    }
+
+    private void Render()
+    {
+        var dark = IsLoaded || _darkHint is null ? ActualTheme != ElementTheme.Light : _darkHint.Value;
+        if (_renderedDark == dark) return;
+        _renderedDark = dark;
+        var latex = LatexFor(_source, _renderLatex);
         _renderCancellation?.Cancel();
         _renderCancellation?.Dispose();
-        _renderCancellation = new CancellationTokenSource();
+        _renderCancellation = null;
         var generation = ++_renderGeneration;
+        // A formula prepared ahead of the streaming reveal is ready now: no empty slot, no second layout pass.
+        if (NativeMathRenderer.TryGetCached(latex, _display, _fontSize, dark, out var cached))
+        {
+            IsRendering = false;
+            try { ApplyBitmap(cached); return; }
+            catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+        }
+        _renderCancellation = new CancellationTokenSource();
         RenderedHeight = Math.Max(RenderedHeight, _fontSize + 4);
         // Preserve a native layout slot while the first bitmap is prepared.
         // RenderedHeight alone informs the paragraph baseline but does not

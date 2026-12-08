@@ -110,6 +110,7 @@ public sealed partial class AgentToolExecutor
                 "image.generate" => await GenerateImagesAsync(arguments, runId, cancellationToken).ConfigureAwait(false),
                 "speech.synthesize" => await SynthesizeSpeechAsync(arguments, runId, cancellationToken).ConfigureAwait(false),
                 "math.evaluate" => EvaluateMath(arguments),
+                AgentToolCatalog.SkillReadToolName => Result(AgentToolCatalog.ReadSkillFile(arguments)),
                 "context.embed" => await EmbedAsync(arguments, runId, cancellationToken).ConfigureAwait(false),
                 "context.retrieve" => await RetrieveAsync(arguments, runId, cancellationToken).ConfigureAwait(false),
                 _ => throw new InvalidOperationException($"No server executor exists for tool {name}.")
@@ -487,6 +488,7 @@ public sealed partial class AgentToolExecutor
         var processed = await _workers.InspectMediaAsync(
             new WorkerMediaRequest(uploadId, upload.MediaType, detailWindows),
             runId,
+            upload.FileName,
             cancellationToken).ConfigureAwait(false);
         var visibleArtifacts = VisibleMediaArtifacts(processed.Artifacts);
         if (!analyze)
@@ -541,7 +543,7 @@ public sealed partial class AgentToolExecutor
                     throw new InvalidDataException("referenceUploadIds must reference image uploads.");
                 context.Stage = "reference_processing";
                 var normalizedReference = await _workers.InspectMediaAsync(
-                    new WorkerMediaRequest(referenceId, reference.MediaType), runId, cancellationToken).ConfigureAwait(false);
+                    new WorkerMediaRequest(referenceId, reference.MediaType), runId, reference.FileName, cancellationToken).ConfigureAwait(false);
                 context.Stage = "artifact_resolution";
                 imagePaths.Add(await ResolveVisionInputAsync(normalizedReference, cancellationToken).ConfigureAwait(false));
                 referenceCount++;

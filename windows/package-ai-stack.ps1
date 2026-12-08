@@ -40,6 +40,8 @@ $sources = @(
     'Directory.Packages.props',
     '.dockerignore',
     'src/Missum.Ai.Contracts',
+    'src/Missum.Skills',
+    'skills',
     'src/Missum.Ai.Server.Core',
     'src/Missum.Ai.Gateway',
     'workers/.dockerignore',

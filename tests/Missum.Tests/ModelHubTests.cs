@@ -410,6 +410,196 @@ public sealed class ModelHubTests
             Assert.Equal([0L], server.Ranges);
             Assert.Equal(unchanged, await File.ReadAllBytesAsync(ModelHubCatalogId.FilePath(models, details.Id, "new", "m-Q4-00002-of-00002.gguf")));
             Assert.True(ModelDownloadService.IsInstalled(models, details.Id, "new", quant));
+            // The new version replaced the old one: the taken-over file lives on only in the new snapshot.
+            Assert.False(File.Exists(old));
+            Assert.False(Directory.Exists(ModelHubCatalogId.SnapshotFolder(models, details.Id, "old")));
+            Assert.True(job.ReplacedOlder);
+        }
+        finally { try { Directory.Delete(root, true); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public async Task AnUpdateReplacesTheOlderVersionAndKeepsSharedFilesForTheOtherQuantizations()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "missum-hub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            const string repo = "unsloth/M-GGUF";
+            var models = Path.Combine(root, "models");
+            var oldQ4 = Bytes(300_000, 11);
+            var oldQ8 = Bytes(100_000, 12);
+            var projector = Bytes(50_000, 13);
+            foreach (var (path, content) in new[] { ("m-Q4_K_M.gguf", oldQ4), ("m-Q8_0.gguf", oldQ8), ("mmproj-F16.gguf", projector) })
+            {
+                var file = ModelHubCatalogId.FilePath(models, repo, "old", path);
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                await File.WriteAllBytesAsync(file, content);
+            }
+            var newQ4 = Bytes(320_000, 21);
+            var newQ8 = Bytes(110_000, 22);
+            var server = new FakeHub(new() { ["m-Q4_K_M.gguf"] = newQ4, ["m-Q8_0.gguf"] = newQ8, ["mmproj-F16.gguf"] = projector });
+            var details = new HubModelDetails(repo, "new", DateTimeOffset.UtcNow, null, null, null, null, []);
+            var projectorFile = new HubFile("mmproj-F16.gguf", projector.Length, Sha(projector));
+            var q4 = new HubQuantization("Q4_K_M", [new HubFile("m-Q4_K_M.gguf", newQ4.Length, Sha(newQ4))], [projectorFile]);
+            var q8 = new HubQuantization("Q8_0", [new HubFile("m-Q8_0.gguf", newQ8.Length, Sha(newQ8))], [projectorFile]);
+            var replaced = new List<(string Folder, IReadOnlyList<string> OldIds, string NewId)>();
+            await using var service = new ModelDownloadService(NullLogger<ModelDownloadService>.Instance, Path.Combine(root, "data"), handler: server,
+                versionReplaced: (folder, oldIds, newId, _) => { lock (replaced) replaced.Add((folder, oldIds, newId)); return Task.CompletedTask; })
+                { ResolveUri = (_, _, path) => new Uri("https://hub.test/" + path) };
+
+            var oldProjector = ModelHubCatalogId.FilePath(models, repo, "old", "mmproj-F16.gguf");
+            var first = service.Enqueue(details, q4, models, new Dictionary<string, string> { ["mmproj-F16.gguf"] = oldProjector });
+            await Until(() => first.State == ModelDownloadState.Completed, 20);
+            // Q4's old file is gone; Q8 still needs the old snapshot's vision projector, so both stay.
+            Assert.False(File.Exists(ModelHubCatalogId.FilePath(models, repo, "old", "m-Q4_K_M.gguf")));
+            Assert.True(File.Exists(ModelHubCatalogId.FilePath(models, repo, "old", "m-Q8_0.gguf")));
+            Assert.True(File.Exists(oldProjector));
+            Assert.Equal(oldQ4.Length, first.ReplacedBytes);
+            Assert.Empty(first.PendingRemoval);
+            await Until(() => { lock (replaced) return replaced.Count == 1; });
+            Assert.Equal([ModelHubCatalogId.For(repo, "old", "m-Q4_K_M.gguf")], replaced[0].OldIds);
+            Assert.Equal(first.CatalogId, replaced[0].NewId);
+
+            var second = service.Enqueue(details, q8, models);
+            await Until(() => second.State == ModelDownloadState.Completed, 20);
+            // The last model of the old snapshot went, and with it the shared projector and the snapshot itself.
+            Assert.False(Directory.Exists(ModelHubCatalogId.SnapshotFolder(models, repo, "old")));
+            // The projector was a hard link of the new snapshot's copy: removing the old name freed nothing.
+            Assert.Equal(oldQ8.Length, second.ReplacedBytes);
+            Assert.Equal(projector, await File.ReadAllBytesAsync(ModelHubCatalogId.FilePath(models, repo, "new", "mmproj-F16.gguf")));
+            Assert.True(ModelDownloadService.IsInstalled(models, repo, "new", q4));
+            Assert.True(ModelDownloadService.IsInstalled(models, repo, "new", q8));
+        }
+        finally { try { Directory.Delete(root, true); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public async Task AnOldVersionInUseIsDeletedOnceItIsReleased()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "missum-hub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            const string repo = "unsloth/M-GGUF";
+            var old = ModelHubCatalogId.FilePath(root, repo, "old", "Q4_K_M/m-Q4_K_M-00001-of-00002.gguf");
+            var oldSecond = ModelHubCatalogId.FilePath(root, repo, "old", "Q4_K_M/m-Q4_K_M-00002-of-00002.gguf");
+            Directory.CreateDirectory(Path.GetDirectoryName(old)!);
+            await File.WriteAllBytesAsync(old, Bytes(4_000, 1));
+            await File.WriteAllBytesAsync(oldSecond, Bytes(3_000, 2));
+            ModelVersionCleanup result;
+            // The runtime has the model loaded: Windows refuses to delete the open file.
+            await using (new FileStream(old, FileMode.Open, FileAccess.Read, FileShare.Read))
+                result = ModelHubVersionCleanup.RemoveOlderCopies(root, repo, "new", "Q4_K_M",
+                    ["Q4_K_M/m-Q4_K_M-00001-of-00002.gguf", "Q4_K_M/m-Q4_K_M-00002-of-00002.gguf"]);
+            Assert.Equal([old], result.InUse);
+            Assert.False(File.Exists(oldSecond));
+            Assert.Equal(3_000, result.FreedBytes);
+            Assert.Equal([ModelHubCatalogId.For(repo, "old", "Q4_K_M/m-Q4_K_M-00001-of-00002.gguf")], result.OldCatalogIds);
+
+            var (freed, inUse) = ModelHubVersionCleanup.RetryRemoval(result.InUse);
+            Assert.Empty(inUse);
+            Assert.Equal(4_000, freed);
+            Assert.False(Directory.Exists(ModelHubCatalogId.SnapshotFolder(root, repo, "old")));
+        }
+        finally { try { Directory.Delete(root, true); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public void ARenamedOrDifferentlySplitOldCopyIsFoundByItsLabel()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "missum-hub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            const string repo = "unsloth/M-GGUF";
+            // Old: Q4_K_M in three parts and another quantization; new: Q4_K_M in two parts.
+            string[] oldParts = ["Q4_K_M/m-Q4_K_M-00001-of-00003.gguf", "Q4_K_M/m-Q4_K_M-00002-of-00003.gguf", "Q4_K_M/m-Q4_K_M-00003-of-00003.gguf"];
+            foreach (var path in oldParts.Append("m-Q2_K.gguf"))
+            {
+                var file = ModelHubCatalogId.FilePath(root, repo, "old", path);
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllBytes(file, Bytes(1_000, 3));
+            }
+            var result = ModelHubVersionCleanup.RemoveOlderCopies(root, repo, "new", "Q4_K_M",
+                ["Q4_K_M/m-Q4_K_M-00001-of-00002.gguf", "Q4_K_M/m-Q4_K_M-00002-of-00002.gguf"]);
+            Assert.Equal(3, result.Removed.Count);
+            Assert.All(oldParts, path => Assert.False(File.Exists(ModelHubCatalogId.FilePath(root, repo, "old", path))));
+            // Another quantization of the old version is no copy of this one.
+            Assert.True(File.Exists(ModelHubCatalogId.FilePath(root, repo, "old", "m-Q2_K.gguf")));
+        }
+        finally { try { Directory.Delete(root, true); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public void SettingsThatNamedTheReplacedVersionFollowTheNewOne()
+    {
+        var settings = new Missum.Core.Models.AppSettings
+        {
+            SelectedModel = "coding/m-Q4_K_M~old",
+            ContextLimitsByModel = new(StringComparer.OrdinalIgnoreCase) { ["coding/m-Q4_K_M~old"] = 65_536, ["coding/other~1"] = 8_192 },
+            ReasoningEffortsByModel = new(StringComparer.OrdinalIgnoreCase) { ["coding/m-Q4_K_M~old"] = "high" },
+        };
+        var moved = ModelHubVersionCleanup.MoveModelSettings(settings, ["coding/m-Q4_K_M~old"], "coding/m-Q4_K_M~new");
+        Assert.Equal("coding/m-Q4_K_M~new", moved.SelectedModel);
+        Assert.Equal(65_536, moved.ContextLimitsByModel["coding/m-Q4_K_M~new"]);
+        Assert.False(moved.ContextLimitsByModel.ContainsKey("coding/m-Q4_K_M~old"));
+        Assert.Equal(8_192, moved.ContextLimitsByModel["coding/other~1"]);
+        Assert.Equal("high", moved.ReasoningEffortsByModel["coding/m-Q4_K_M~new"]);
+        // A different selection stays as it is.
+        Assert.Equal("gpt-oss-120b", ModelHubVersionCleanup.MoveModelSettings(settings with { SelectedModel = "gpt-oss-120b" }, ["coding/m-Q4_K_M~old"], "x").SelectedModel);
+    }
+
+    [Theory]
+    [InlineData("drop")]
+    [InlineData("stall")]
+    [InlineData("503")]
+    public async Task ADroppedStalledOrBusyConnectionResumesWithoutFailingTheJob(string fault)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "missum-hub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var content = Bytes(1_500_000, 5);
+            var server = new FakeHub(new() { ["a-Q4_K_M.gguf"] = content });
+            if (fault == "503") server.FailOnce = HttpStatusCode.ServiceUnavailable;
+            else { server.BreakAfter = 400_000; server.Stall = fault == "stall"; }
+            var details = new HubModelDetails("unsloth/A-GGUF", "beef", DateTimeOffset.UtcNow, null, null, null, null, []);
+            var quant = new HubQuantization("Q4_K_M", [new HubFile("a-Q4_K_M.gguf", content.Length, Sha(content))], []);
+            await using var service = new ModelDownloadService(NullLogger<ModelDownloadService>.Instance, Path.Combine(root, "data"), handler: server)
+            {
+                ResolveUri = (_, _, path) => new Uri("https://hub.test/" + path),
+                StallTimeout = TimeSpan.FromMilliseconds(400),
+                RetryDelay = _ => TimeSpan.FromMilliseconds(50),
+            };
+            var job = service.Enqueue(details, quant, Path.Combine(root, "models"));
+            await Until(() => job.State is ModelDownloadState.Completed or ModelDownloadState.Failed, 20);
+            Assert.Equal(ModelDownloadState.Completed, job.State);
+            Assert.Null(job.Notice);
+            Assert.Equal(content, await File.ReadAllBytesAsync(ModelHubCatalogId.FilePath(Path.Combine(root, "models"), details.Id, details.Commit, quant.Primary.Path)));
+            // After a broken connection the file continued at the byte where it stopped.
+            if (fault != "503") Assert.Contains(400_000L, server.Ranges);
+            else Assert.Equal([0L, 0L], server.Ranges);
+        }
+        finally { try { Directory.Delete(root, true); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public async Task ANewerVersionSupersedesAnUnfinishedDownloadOfTheOlderOne()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "missum-hub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var content = Bytes(2_000_000, 6);
+            var server = new FakeHub(new() { ["a-Q4_K_M.gguf"] = content }) { Throttle = true };
+            var quant = new HubQuantization("Q4_K_M", [new HubFile("a-Q4_K_M.gguf", content.Length, Sha(content))], []);
+            await using var service = new ModelDownloadService(NullLogger<ModelDownloadService>.Instance, Path.Combine(root, "data"), handler: server)
+                { ResolveUri = (_, _, path) => new Uri("https://hub.test/" + path) };
+            var models = Path.Combine(root, "models");
+            var old = service.Enqueue(new HubModelDetails("unsloth/A-GGUF", "old", DateTimeOffset.UtcNow, null, null, null, null, []), quant, models);
+            await Until(() => old.DoneBytes > 100_000);
+            service.Pause(old.Id);
+            await Until(() => old.State == ModelDownloadState.Paused);
+            server.Throttle = false;
+            var current = service.Enqueue(new HubModelDetails("unsloth/A-GGUF", "new", DateTimeOffset.UtcNow, null, null, null, null, []), quant, models);
+            Assert.Equal(ModelDownloadState.Canceled, old.State);
+            await Until(() => current.State == ModelDownloadState.Completed && !File.Exists(ModelDownloadService.PartPath(old, quant.Parts[0])), 20);
         }
         finally { try { Directory.Delete(root, true); } catch (IOException) { } }
     }
@@ -459,11 +649,18 @@ public sealed class ModelHubTests
         }
     }
 
-    /// <summary>Serves files with Range support; throttled, it trickles bytes so a pause lands mid-file.</summary>
+    /// <summary>
+    /// Serves files with Range support; throttled, it trickles bytes so a pause lands mid-file. Faults for one
+    /// response: <see cref="FailOnce"/> answers with that status, <see cref="BreakAfter"/> breaks the body off
+    /// (or with <see cref="Stall"/> goes silent) after that many bytes.
+    /// </summary>
     private sealed class FakeHub(Dictionary<string, byte[]> files) : HttpMessageHandler
     {
         public volatile bool Throttle;
         public List<long> Ranges { get; } = [];
+        public HttpStatusCode? FailOnce;
+        public int BreakAfter = -1;
+        public bool Stall;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -471,18 +668,20 @@ public sealed class ModelHubTests
             if (!files.TryGetValue(path, out var content)) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             var from = request.Headers.Range?.Ranges.First().From ?? 0;
             lock (Ranges) Ranges.Add(from);
+            if (FailOnce is { } status) { FailOnce = null; return Task.FromResult(new HttpResponseMessage(status)); }
             var response = new HttpResponseMessage(from > 0 ? HttpStatusCode.PartialContent : HttpStatusCode.OK)
             {
-                Content = new StreamContent(new SlowStream(content, (int)from, this)),
+                Content = new StreamContent(new SlowStream(content, (int)from, this, Interlocked.Exchange(ref BreakAfter, -1), Stall)),
             };
             if (from > 0) response.Content.Headers.ContentRange = new ContentRangeHeaderValue(from, content.Length - 1, content.Length);
             return Task.FromResult(response);
         }
     }
 
-    private sealed class SlowStream(byte[] data, int offset, FakeHub hub) : Stream
+    private sealed class SlowStream(byte[] data, int offset, FakeHub hub, int breakAfter = -1, bool stall = false) : Stream
     {
         private int _position = offset;
+        private int _served;
         public override bool CanRead => true;
         public override bool CanSeek => false;
         public override bool CanWrite => false;
@@ -493,10 +692,18 @@ public sealed class ModelHubTests
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             if (hub.Throttle) await Task.Delay(15, cancellationToken);
+            if (breakAfter >= 0 && _served >= breakAfter)
+            {
+                // A connection that went silent, or one the network dropped.
+                if (stall) await Task.Delay(Timeout.Infinite, cancellationToken);
+                throw new IOException("The response ended prematurely.");
+            }
             var count = Math.Min(Math.Min(buffer.Length, hub.Throttle ? 64 * 1024 : 1 << 20), data.Length - _position);
+            if (breakAfter >= 0) count = Math.Min(count, breakAfter - _served);
             if (count <= 0) return 0;
             data.AsMemory(_position, count).CopyTo(buffer);
             _position += count;
+            _served += count;
             return count;
         }
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();

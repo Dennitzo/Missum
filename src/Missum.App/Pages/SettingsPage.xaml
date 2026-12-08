@@ -133,6 +133,22 @@
         </StackPanel>
       </Border>
 
+      <Border Style="{StaticResource MissumCardStyle}">
+        <StackPanel Spacing="12">
+          <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="{StaticResource UiSkills}" />
+          <TextBlock Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiSkillsExplanation}" TextWrapping="Wrap" />
+          <ToggleSwitch
+            x:Name="LeanCounterCheckToggle"
+            Header="{StaticResource UiRequireLeanCounterChecks}"
+            OffContent="{StaticResource UiOff}"
+            OnContent="{StaticResource UiOn}"
+            Toggled="OnLeanCounterCheckToggled"
+            AutomationProperties.Name="{StaticResource UiRequireLeanCounterChecks}" />
+          <TextBlock Margin="0,-6,0,0" Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiRequireLeanCounterChecksExplanation}" TextWrapping="Wrap" />
+          <Button Click="OnOpenSkills" Content="{StaticResource UiViewSkills}" HorizontalAlignment="Left" AutomationProperties.Name="{StaticResource UiViewSkills}" Style="{StaticResource MissumPrimaryButtonStyle}" />
+        </StackPanel>
+      </Border>
+
       <Border x:Name="LlamaRuntimeCard" Style="{StaticResource MissumCardStyle}">
         <StackPanel Spacing="12">
           <StackPanel>

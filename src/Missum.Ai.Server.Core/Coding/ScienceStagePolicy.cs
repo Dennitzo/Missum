@@ -134,22 +134,67 @@ internal static class ScienceStagePolicy
     /// the skill then requires the statement to stay explicitly unproven, which is not enforced here.
     /// </summary>
     internal static void ThrowIfUncheckedLean(CodingWorkingState before, CodingWorkingState updated,
-        IReadOnlyCollection<string>? runningChecks = null)
+        IReadOnlyCollection<string>? runningChecks = null, bool requireCounterChecks = true)
     {
         if (updated.Science is null) return;
         var completing = updated.Plan.Where(step => step.Status == "completed"
             && !before.Plan.Any(old => old.Id == step.Id && old.Status == "completed")).Select(static step => step.Id).ToArray();
         if (completing.Length == 0) return;
+        ThrowIfPublicationNameErrors(updated, completing);
         var openFiles = UncheckedLeanFiles(updated);
-        if (openFiles.Count == 0) return;
+        if (openFiles.Count == 0)
+        {
+            if (requireCounterChecks) ThrowIfMissingCounterChecks(updated, completing);
+            return;
+        }
         var issues = completing.Select(id => new PlanValidationIssue("lean_unchecked", "steps.status", id, Kind: "lean", Paths: openFiles)).ToArray();
         if (runningChecks is { Count: > 0 } && openFiles.All(path => runningChecks.Any(running => SamePath(running, path))))
             Reject($"Die Lean-Prüfung von {string.Join(", ", openFiles)} läuft noch im Hintergrund. Warte mit process.wait auf ihr Ergebnis "
                 + "und schließe die Etappe erst danach ab; starte die Prüfung nicht erneut.", issues);
         Reject($"Lean-Datei(en) {string.Join(", ", openFiles)} wurden geschrieben oder geändert, aber seitdem nicht mit math.formalProof geprüft. "
             + "Prüfe jede Datei jetzt mit math.formalProof (operation=check, path=<Datei>) und behebe Compilerdiagnosen. "
+            + "Ein FEHLER der Ehrlichkeitsprüfung (lean_ehrlichkeit.py) und eine Gegenprobe zählen nicht als Prüfung. "
             + "Gelingt der Beweis nicht, nenne die Aussage ausdrücklich unbewiesen und halte die zugehörige Etappe offen.", issues);
     }
+
+    /// <summary>
+    /// Skill „Lean-Beweis“ (switch „Gegenprobe für jede Lean-Datei verlangen“, on by default): every Lean file written
+    /// or changed in this working state needs a valid counter check after its last change before a stage completes.
+    /// </summary>
+    private static void ThrowIfMissingCounterChecks(CodingWorkingState state, string[] completing)
+    {
+        var missing = LeanWrites(state).Where(write => !state.Evidence.Any(check => check.CounterCheck && check.Sequence > write.Sequence
+                && SamePath(check.Path, write.Path))).Select(static write => write.Path).ToArray();
+        if (missing.Length == 0) return;
+        Reject($"Für {string.Join(", ", missing)} fehlt seit der letzten Änderung eine gültige Gegenprobe. Führe math.formalProof mit "
+            + "operation=counterCheck, path=<Datei> und theorems=<Hauptsätze> aus und nenne das Ergebnis; eine überlebende Variante ist ein Befund, "
+            + "den du behebst oder ausdrücklich meldest.",
+            completing.Select(id => new PlanValidationIssue("lean_counter_check_missing", "steps.status", id, Kind: "lean", Paths: missing)).ToArray());
+    }
+
+    /// <summary>
+    /// Skill „Lean-Beweis“: a stage with a publication check cannot complete while the last write of Publikation.md
+    /// reported a FEHLER of the theorem-name comparison (rule P1, e.g. a cited Lean file that does not exist).
+    /// </summary>
+    private static void ThrowIfPublicationNameErrors(CodingWorkingState state, string[] completing)
+    {
+        var publicationStages = completing.Where(id => state.Science!.Stages.FirstOrDefault(stage => stage.Id == id)?.Checks
+            .Any(static check => check.Kind == "publication") == true).ToArray();
+        if (publicationStages.Length == 0) return;
+        var last = state.Evidence.Where(static item => item.Success && item.Tool is "coding.write" or "coding.edit"
+                && item.Path is { } path && path.Replace('\\', '/').Split('/')[^1].Equals("Publikation.md", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(static item => item.Sequence).FirstOrDefault();
+        if (last is not { PublicationNameErrors: > 0 }) return;
+        Reject($"Publikation.md nennt Lean-Belege, die es nicht gibt ({last.PublicationNameErrors} Satznamen-Fehler im Abgleich mit work/lean, Regel P1). "
+            + "Korrigiere die Verweise in Publikation.md; erst danach lässt sich die Publikationsetappe abschließen.",
+            publicationStages.Select(id => new PlanValidationIssue("publication_theorem_names", "steps.status", id, Kind: "publication")).ToArray());
+    }
+
+    private static IEnumerable<(string Path, long Sequence)> LeanWrites(CodingWorkingState state) => state.Evidence
+        .Where(static item => item.Success && item.Tool is "coding.write" or "coding.edit"
+            && item.Path is { } path && path.EndsWith(".lean", StringComparison.OrdinalIgnoreCase))
+        .GroupBy(static item => item.Path!.Replace('\\', '/').TrimStart('.', '/'), StringComparer.OrdinalIgnoreCase)
+        .Select(static group => (Path: group.Key, Sequence: group.Max(static item => item.Sequence)));
 
     internal static IReadOnlyList<string> UncheckedLeanFiles(CodingWorkingState state)
     {
@@ -158,7 +203,7 @@ internal static class ScienceStagePolicy
                 && item.Path is { } path && path.EndsWith(".lean", StringComparison.OrdinalIgnoreCase))
             .GroupBy(static item => item.Path!.Replace('\\', '/').TrimStart('.', '/'), StringComparer.OrdinalIgnoreCase)
             .Select(static group => (Path: group.Key, Sequence: group.Max(static item => item.Sequence)));
-        return writes.Where(write => !state.Evidence.Any(check => check.Tool == "math.formalProof" && check.Sequence > write.Sequence
+        return writes.Where(write => !state.Evidence.Any(check => check.Tool == "math.formalProof" && !check.CounterCheck && check.Sequence > write.Sequence
                 && (SamePath(check.Path, write.Path) || SamePath(check.VerificationPath, write.Path))))
             .Select(static write => write.Path).ToArray();
     }
@@ -194,7 +239,36 @@ internal static class ScienceStagePolicy
         var proofPath = verified ? ResolveProofPath(result, proof) : null;
         return receipt with { Success = receipt.Success && !(receipt.Tool is "math.numeric" or "math.symbolic" or "math.smt" && HasFailedMathProcess(result)),
             FormalVerified = receipt.Tool == "math.formalProof" && verified,
-            VerificationPath = proofPath };
+            VerificationPath = proofPath,
+            // Skill „Lean-Beweis“: a check withheld by a FEHLER of lean_ehrlichkeit.py leaves the file unchecked, so the
+            // stage stays open until the finding is fixed. A counter check is recorded as such, never as a check; an
+            // invalid one (ORIGINAL fails, unknown theorem name) reports success=false and counts as none.
+            Path = receipt.Tool == "math.formalProof" && HasFlag(result, "honestyBlocked") ? null : receipt.Path,
+            CounterCheck = receipt.Tool == "math.formalProof" && HasFlag(result, "counterCheck") && receipt.Success
+                && !(result.ValueKind == JsonValueKind.Object && CodingWorkingStateReducer.IsFailedResult(CodingWorkingStateReducer.Unwrap(result))),
+            PublicationNameErrors = receipt.Tool is "coding.write" or "coding.edit" ? PublicationErrors(result) : 0 };
+    }
+
+    /// <summary>FEHLER of rule P1 that Missum reported after a write of Publikation.md (publikationsabgleich.fehler).</summary>
+    private static int PublicationErrors(JsonElement value, int depth = 0)
+    {
+        if (depth > 4 || value.ValueKind != JsonValueKind.Object) return 0;
+        if (value.TryGetProperty("publikationsabgleich", out var comparison) && comparison.ValueKind == JsonValueKind.Object
+            && comparison.TryGetProperty("fehler", out var errors) && errors.ValueKind == JsonValueKind.Number && errors.TryGetInt32(out var count))
+            return count;
+        foreach (var nested in new[] { "result", "data" })
+            if (value.TryGetProperty(nested, out var inner) && PublicationErrors(inner, depth + 1) is var found and > 0) return found;
+        return 0;
+    }
+
+    private static bool HasFlag(JsonElement value, string name, int depth = 0)
+    {
+        if (depth > 4 || value.ValueKind != JsonValueKind.Object) return false;
+        if (value.TryGetProperty(name, out var flag) && flag.ValueKind == JsonValueKind.True) return true;
+        if (TextOrNull(value, "operation") == name) return true;
+        foreach (var nested in new[] { "result", "data" })
+            if (value.TryGetProperty(nested, out var inner) && HasFlag(inner, name, depth + 1)) return true;
+        return false;
     }
 
     private static bool HasFailedMathProcess(JsonElement value, int depth = 0)

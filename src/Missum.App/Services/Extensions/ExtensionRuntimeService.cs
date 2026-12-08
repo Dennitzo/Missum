@@ -201,6 +201,7 @@ public sealed class ExtensionRuntimeService(
                 ["runtimeVersion"] = launch.RuntimeVersion,
                 ["bridgeNotice"] = launch.BridgeNotice,
                 ["capabilities"] = new JsonArray([.. launch.Capabilities.Select(capability => (JsonNode?)capability)]),
+                ["enabledPlugins"] = new JsonArray([.. (launch.EnabledPlugins ?? []).Select(plugin => (JsonNode?)plugin)]),
             };
         // The launcher is resolved without any fixed path. Starting it belongs to the Missum run,
         // because a computer-control run may only carry the two control tools and cannot start it.

@@ -33,6 +33,7 @@ public sealed partial class SettingsViewModel(
         || BackgroundColor != _preferencesBaseline.BackgroundColor
         || IsLiquidGlassEnabled != _preferencesBaseline.IsLiquidGlassEnabled
         || IsMemoryEnabled != _preferencesBaseline.IsMemoryEnabled
+        || RequireLeanCounterChecks != _preferencesBaseline.RequireLeanCounterChecks
         || Language != _preferencesBaseline.Language;
 
     public ObservableCollection<LocalAiModel> Models { get; } = [];
@@ -84,6 +85,9 @@ public sealed partial class SettingsViewModel(
     public partial bool IsMemoryEnabled { get; set; } = true;
 
     [ObservableProperty]
+    public partial bool RequireLeanCounterChecks { get; set; } = true;
+
+    [ObservableProperty]
     public partial string Language { get; set; } = AppSettings.DefaultLanguage;
 
     [ObservableProperty]
@@ -113,6 +117,7 @@ public sealed partial class SettingsViewModel(
         BackgroundColor = current.BackgroundColor;
         IsLiquidGlassEnabled = current.IsLiquidGlassEnabled;
         IsMemoryEnabled = current.IsMemoryEnabled;
+        RequireLeanCounterChecks = current.RequireLeanCounterChecks;
         Language = current.Language;
         IsServerReady = shell.IsAiServerReady;
         ConnectionStatus = NativeText.Get("Nicht geprüft");
@@ -203,6 +208,7 @@ public sealed partial class SettingsViewModel(
             BackgroundColor = BackgroundColor,
             IsLiquidGlassEnabled = IsLiquidGlassEnabled,
             IsMemoryEnabled = IsMemoryEnabled,
+            RequireLeanCounterChecks = RequireLeanCounterChecks,
             Language = Language,
         };
 

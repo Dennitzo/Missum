@@ -95,6 +95,43 @@ public sealed class MediaOriginalArtifactTests
         Assert.Equal(original, Assert.Single(AgentToolExecutor.VisibleMediaArtifacts(result.Artifacts)));
     }
 
+    [Theory]
+    [InlineData("original.png", "original", "hypothesen_gedankenexperimente.png", "hypothesen_gedankenexperimente.png")]
+    [InlineData("original.png", "original", "C:\\Projekt\\plots\\Szene 1.webp", "Szene 1.png")]
+    [InlineData("thumbnail.jpg", "thumbnail", "unreal-editor-lichtschalter-20261207-194512.png", "unreal-editor-lichtschalter-20261207-194512-vorschau.jpg")]
+    [InlineData("vision-input.jpg", "vision_input", "plot.png", "vision-input.jpg")]
+    [InlineData("frame-001.jpg", "frame", "clip.mp4", "frame-001.jpg")]
+    [InlineData("original.png", "original", null, "original.png")]
+    [InlineData("original.png", "original", "   ", "original.png")]
+    public void AnalysedImagesAreNamedAfterTheUploadedFile(string workerName, string role, string? source, string expected) =>
+        Assert.Equal(expected, WorkerOrchestrator.SourceNamedFile(workerName, role, source));
+
+    [Fact]
+    public async Task WorkerImportNamesOriginalAndThumbnailAfterTheSource()
+    {
+        using var context = new TestServerContext();
+        var sourceRoot = Path.Combine(context.Options.WorkerArtifactDirectory, "media-original-test");
+        Directory.CreateDirectory(sourceRoot);
+        await File.WriteAllBytesAsync(Path.Combine(sourceRoot, "original.png"), Encoding.UTF8.GetBytes("original"));
+        await File.WriteAllBytesAsync(Path.Combine(sourceRoot, "vision-input.jpg"), Encoding.UTF8.GetBytes("vision"));
+        await File.WriteAllBytesAsync(Path.Combine(sourceRoot, "thumbnail.jpg"), Encoding.UTF8.GetBytes("thumbnail"));
+        using var http = new HttpClient(new WorkerTransport());
+        using var model = new ModelRuntimeClient(http, context.WrappedOptions, NullLogger<ModelRuntimeClient>.Instance);
+        var runtime = new ServerRuntimeState(context.WrappedOptions);
+        using var scheduler = new GpuLeaseScheduler(context.Database, runtime);
+        var storage = new ArtifactService(context.Database, context.WrappedOptions);
+        using var worker = new WorkerOrchestrator(new WorkerApiClient(http, context.WrappedOptions), model,
+            scheduler, storage, context.WrappedOptions, runtime);
+
+        var result = await worker.InspectMediaAsync(new("upload-" + new string('b', 32), "image/png"), "named-run", "szene-lichtschalter.png");
+
+        var original = Assert.Single(result.Artifacts, item => item.Metadata!["role"] == "original");
+        Assert.Equal("szene-lichtschalter.png", original.FileName);
+        Assert.Equal("szene-lichtschalter-vorschau.jpg", Assert.Single(result.Artifacts, item => item.Metadata!["role"] == "thumbnail").FileName);
+        Assert.Equal("vision-input.jpg", Assert.Single(result.Artifacts, item => item.Metadata!["role"] == "vision_input").FileName);
+        Assert.All(result.Artifacts.Where(item => item != original), item => Assert.Equal("szene-lichtschalter.png", item.Metadata!["originalFileName"]));
+    }
+
     private static ArtifactDescriptor Artifact(string id, string fileName, string mediaType, string role,
         Dictionary<string, string>? metadata = null)
     {

@@ -49,4 +49,10 @@ internal static partial class ModelHubLog
 
     [Microsoft.Extensions.Logging.LoggerMessage(EventId = 7103, Level = Microsoft.Extensions.Logging.LogLevel.Warning, Message = "Model download state: {Context}")]
     public static partial void StateFailed(Microsoft.Extensions.Logging.ILogger logger, Exception exception, string context);
+
+    [Microsoft.Extensions.Logging.LoggerMessage(EventId = 7104, Level = Microsoft.Extensions.Logging.LogLevel.Information, Message = "Model download {Repo} {Label}: connection lost, attempt {Attempt} in {Seconds} s")]
+    public static partial void DownloadRetrying(Microsoft.Extensions.Logging.ILogger logger, Exception exception, string repo, string label, int attempt, double seconds);
+
+    [Microsoft.Extensions.Logging.LoggerMessage(EventId = 7105, Level = Microsoft.Extensions.Logging.LogLevel.Information, Message = "Model update {Repo} {Label} replaced the older version: {Removed} files removed, {InUse} in use, {Bytes} bytes freed")]
+    public static partial void VersionReplaced(Microsoft.Extensions.Logging.ILogger logger, string repo, string label, int removed, int inUse, long bytes);
 }

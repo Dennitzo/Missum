@@ -90,24 +90,142 @@ public sealed partial class MissumAiAssistantService
         return JsonSerializer.Serialize(merged, JsonOptions);
     }
 
+    private static readonly string[] BlenderReviewMutations = ["blender.scene.edit", "blender.custom.run", "blender.skill"];
+    private static readonly string[] UnrealReviewMutations =
+        ["unreal.actor", "unreal.material", "unreal.level", "unreal.blueprint", "unreal.camera",
+         "unreal.light", "unreal.sky", "unreal.asset", "unreal.python", "unreal.toolset"];
+
     internal static bool BlenderReviewHasVisionReceipt(JsonElement arguments,
         IReadOnlyList<AssistantToolStep> steps, DateTimeOffset runStartedAt) =>
-        IntegrationReviewHasVisionReceipt(arguments, steps, runStartedAt, "blender.view.capture",
-            ["blender.scene.edit", "blender.custom.run"]);
+        BlenderReviewReceiptProblem(arguments, steps, runStartedAt) is null;
 
     internal static bool UnrealReviewHasVisionReceipt(JsonElement arguments,
         IReadOnlyList<AssistantToolStep> steps, DateTimeOffset runStartedAt) =>
-        IntegrationReviewHasVisionReceipt(arguments, steps, runStartedAt, "unreal.view.capture",
-            ["unreal.actor", "unreal.material", "unreal.level", "unreal.blueprint", "unreal.camera",
-             "unreal.light", "unreal.sky", "unreal.asset", "unreal.python"]);
+        UnrealReviewReceiptProblem(arguments, steps, runStartedAt) is null;
 
-    private static bool IntegrationReviewHasVisionReceipt(JsonElement arguments,
+    internal static string? BlenderReviewReceiptProblem(JsonElement arguments,
+        IReadOnlyList<AssistantToolStep> steps, DateTimeOffset runStartedAt) =>
+        IntegrationReviewReceiptProblem(arguments, steps, runStartedAt, "blender.view.capture", BlenderReviewMutations);
+
+    internal static string? UnrealReviewReceiptProblem(JsonElement arguments,
+        IReadOnlyList<AssistantToolStep> steps, DateTimeOffset runStartedAt) =>
+        IntegrationReviewReceiptProblem(arguments, steps, runStartedAt, "unreal.view.capture", UnrealReviewMutations);
+
+    // Lesende, prüfende und speichernde Teiloperationen der Unreal-Werkzeuge ändern das Bild nicht;
+    // dieselbe Einteilung trifft der Unreal-Adapter (IsVisualMutation).
+    private static readonly Dictionary<string, string[]> UnrealViewNeutralOperations = new(StringComparer.Ordinal)
+    {
+        ["unreal.level"] = ["list", "read", "save"],
+        ["unreal.asset"] = ["list", "read"],
+        ["unreal.material"] = ["read"],
+        ["unreal.actor"] = ["read", "verify"],
+        ["unreal.light"] = ["read"],
+        ["unreal.sky"] = ["read"],
+        ["unreal.blueprint"] = ["read", "compile", "save"],
+        ["unreal.toolset"] = ["list", "describe"],
+    };
+
+    private static readonly string[] UnrealViewNeutralBlueprintEdits = ["node.types", "dsl.read", "dsl.docs"];
+
+    // Nur Exportieren oder Speichern in einer scene.edit-Gruppe ändert das Bild nicht.
+    private static readonly string[] BlenderViewNeutralEditSteps = ["project.export", "project.saveAs"];
+
+    internal static bool ChangesTheView(AssistantToolStep step)
+    {
+        if (step.Tool is "blender.skill" or "blender.scene.edit") return BlenderStepChangesTheView(step);
+        if (!UnrealViewNeutralOperations.TryGetValue(step.Tool, out var neutral)) return true;
+        Dictionary<string, JsonElement> input;
+        try { input = ReadToolOutputObject(step.InputJson); }
+        catch (JsonException) { return true; }
+        var operation = input.GetValueOrDefault("operation") is { ValueKind: JsonValueKind.String } op ? op.GetString() : null;
+        if (operation is null) return true;
+        if (step.Tool == "unreal.blueprint" && operation == "edit")
+            return !(input.GetValueOrDefault("edit") is { ValueKind: JsonValueKind.String } edit
+                && UnrealViewNeutralBlueprintEdits.Contains(edit.GetString()));
+        return !neutral.Contains(operation);
+    }
+
+    /// <summary>
+    /// blender.skill ändert das Bild nur bei run mit changedScene (qa_check, mesh_stats, export_asset,
+    /// review_shots melden false); scene.edit nur, wenn mehr als Export oder Speichern darin steht.
+    /// </summary>
+    private static bool BlenderStepChangesTheView(AssistantToolStep step)
+    {
+        Dictionary<string, JsonElement> input, output;
+        try
+        {
+            input = ReadToolOutputObject(step.InputJson);
+            output = ReadToolOutputObject(step.OutputJson);
+        }
+        catch (JsonException) { return true; }
+        if (step.Tool == "blender.skill")
+        {
+            var operation = input.GetValueOrDefault("operation") is { ValueKind: JsonValueKind.String } op ? op.GetString() : null;
+            if (operation is "list" or "guide" or "describe" or "job") return false;
+            return !(output.GetValueOrDefault("changedScene") is { ValueKind: JsonValueKind.False });
+        }
+        if (input.GetValueOrDefault("operations") is not { ValueKind: JsonValueKind.Array } steps) return true;
+        foreach (var item in steps.EnumerateArray())
+        {
+            var name = item.ValueKind == JsonValueKind.Object && item.TryGetProperty("op", out var value)
+                && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            if (!BlenderViewNeutralEditSteps.Contains(name)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Fehlt analyzedSha256 im Sichtbefund, trägt Missum den Hash der Aufnahme mit dieser operationId nach,
+    /// sofern sie die letzte seit der letzten sichtbaren Änderung ist. Danach prüfen Missum und der Adapter
+    /// den vollständigen Befund wie gewohnt (das Bild muss genau so mit media.analyze ausgewertet sein).
+    /// </summary>
+    internal static JsonElement CompleteReviewHash(string tool, JsonElement arguments,
+        IReadOnlyList<AssistantToolStep> steps, DateTimeOffset runStartedAt)
+    {
+        var (captureTool, mutationTools) = tool switch
+        {
+            "unreal.status" => ("unreal.view.capture", UnrealReviewMutations),
+            "blender.status" => ("blender.view.capture", BlenderReviewMutations),
+            _ => (null, Array.Empty<string>()),
+        };
+        if (captureTool is null || arguments.ValueKind != JsonValueKind.Object
+            || !arguments.TryGetProperty("visionReview", out var review) || review.ValueKind != JsonValueKind.Object
+            || StringProperty(review, "verdict") == "unavailable"
+            || !string.IsNullOrWhiteSpace(StringProperty(review, "analyzedSha256"))
+            || StringProperty(review, "operationId") is not { Length: > 0 } operationId)
+            return arguments;
+        for (var i = steps.Count - 1; i >= 0; i--)
+        {
+            var step = steps[i];
+            if (step.AgentId is not null || step.Status != "completed"
+                || (step.StartedAt ?? step.CompletedAt ?? DateTimeOffset.MinValue) < runStartedAt)
+                continue;
+            if (mutationTools.Contains(step.Tool) && ChangesTheView(step)) return arguments;
+            if (step.Tool != captureTool) continue;
+            var capture = ReadToolOutputObject(step.OutputJson);
+            if (capture.GetValueOrDefault("operationId") is not { ValueKind: JsonValueKind.String } op || op.GetString() != operationId
+                || capture.GetValueOrDefault("sha256") is not { ValueKind: JsonValueKind.String } sha
+                || string.IsNullOrWhiteSpace(sha.GetString()))
+                return arguments;
+            var completed = System.Text.Json.Nodes.JsonNode.Parse(arguments.GetRawText())!.AsObject();
+            completed["visionReview"]!["analyzedSha256"] = sha.GetString();
+            return JsonSerializer.SerializeToElement(completed);
+        }
+        return arguments;
+    }
+
+    /// <summary>
+    /// Null when the vision review rests on a media.analyze of exactly the latest capture after the last
+    /// change; otherwise the concrete reason, so the model can repair its report. analyzedSha256 may be
+    /// omitted: the capture named by operationId supplies it, and the analysis must still match that image.
+    /// </summary>
+    private static string? IntegrationReviewReceiptProblem(JsonElement arguments,
         IReadOnlyList<AssistantToolStep> steps, DateTimeOffset runStartedAt, string captureTool,
         string[] mutationTools)
     {
         if (arguments.ValueKind != JsonValueKind.Object || !arguments.TryGetProperty("visionReview", out var review)
             || review.ValueKind != JsonValueKind.Object)
-            return true;
+            return null;
 
         var hash = StringProperty(review, "analyzedSha256");
         var operationId = StringProperty(review, "operationId");
@@ -120,27 +238,36 @@ public sealed partial class MissumAiAssistantService
                     continue;
                 if (mutationTools.Contains(step.Tool)) break;
                 if ((step.Tool == "media.analyze" || step.Tool == captureTool) && step.Status is ("failed" or "denied" or "interrupted"))
-                    return !string.IsNullOrWhiteSpace(operationId);
+                    return string.IsNullOrWhiteSpace(operationId) ? "visionReview.operationId fehlt." : null;
             }
-            return false;
+            return $"verdict unavailable gilt nur, wenn {captureTool} oder media.analyze seit der letzten Änderung scheiterte.";
         }
-        if (string.IsNullOrWhiteSpace(hash) || string.IsNullOrWhiteSpace(operationId)) return false;
+        if (string.IsNullOrWhiteSpace(operationId))
+            return $"visionReview.operationId fehlt: die operationId der letzten {captureTool}-Aufnahme angeben.";
 
-        var analysisSeen = false;
+        var analyzed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = steps.Count - 1; i >= 0; i--)
         {
             var step = steps[i];
             if (step.AgentId is not null || step.Status != "completed"
                 || (step.StartedAt ?? step.CompletedAt ?? DateTimeOffset.MinValue) < runStartedAt)
                 continue;
-            if (mutationTools.Contains(step.Tool)) return false;
+            if (mutationTools.Contains(step.Tool) && ChangesTheView(step))
+                return $"Nach der letzten Aufnahme wurde mit {step.Tool} geändert: erneut mit {captureTool} aufnehmen, "
+                    + "mit image.input laden und mit media.analyze prüfen.";
             if (step.Tool == captureTool)
             {
                 var capture = ReadToolOutputObject(step.OutputJson);
-                return analysisSeen && capture.GetValueOrDefault("operationId").ValueKind == JsonValueKind.String
-                    && capture["operationId"].GetString() == operationId
-                    && capture.GetValueOrDefault("sha256").ValueKind == JsonValueKind.String
-                    && string.Equals(capture["sha256"].GetString(), hash, StringComparison.OrdinalIgnoreCase);
+                var captureOperation = capture.GetValueOrDefault("operationId") is { ValueKind: JsonValueKind.String } op ? op.GetString() : null;
+                var captureHash = capture.GetValueOrDefault("sha256") is { ValueKind: JsonValueKind.String } sha ? sha.GetString() : null;
+                if (captureOperation != operationId)
+                    return $"Die letzte Aufnahme hat operationId {captureOperation ?? "(keine)"}; deren Kennung angeben.";
+                if (string.IsNullOrWhiteSpace(captureHash))
+                    return "Die letzte Aufnahme meldet keinen Bild-Hash; erneut aufnehmen.";
+                if (!string.IsNullOrWhiteSpace(hash) && !string.Equals(hash, captureHash, StringComparison.OrdinalIgnoreCase))
+                    return $"analyzedSha256 gehört nicht zur letzten Aufnahme (sha256 {captureHash}).";
+                return analyzed.Contains(captureHash) ? null
+                    : "Die letzte Aufnahme wurde noch nicht ausgewertet: mit image.input laden und mit media.analyze prüfen.";
             }
             if (step.Tool != "media.analyze") continue;
 
@@ -148,12 +275,12 @@ public sealed partial class MissumAiAssistantService
             var upload = analysis.GetValueOrDefault("primaryUpload");
             if (upload.ValueKind == JsonValueKind.Object
                 && upload.TryGetProperty("exactRequestedUpload", out var exact) && exact.ValueKind == JsonValueKind.True
-                && string.Equals(StringProperty(upload, "sha256"), hash, StringComparison.OrdinalIgnoreCase)
+                && StringProperty(upload, "sha256") is { Length: > 0 } uploadHash
                 && analysis.GetValueOrDefault("analysis") is { ValueKind: JsonValueKind.String } findings
                 && !string.IsNullOrWhiteSpace(findings.GetString()))
-                analysisSeen = true;
+                analyzed.Add(uploadHash);
         }
-        return false;
+        return $"Keine Aufnahme seit Laufbeginn: mit {captureTool} aufnehmen, mit image.input laden und mit media.analyze prüfen.";
     }
 
     private static string? CompleteToolOutput(AssistantToolStep step, string status, CodingCommandProgress? progress)

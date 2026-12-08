@@ -286,6 +286,7 @@ public sealed partial class MainWindow : Window
             nameof(LogsPage) => "Logs",
             nameof(SettingsPage) => "Einstellungen",
             nameof(MemoryPage) => "Gedächtnis",
+            nameof(SkillsPage) => "Skills",
             _ => "Missum Labs",
         });
     }
@@ -529,8 +530,9 @@ public sealed partial class MainWindow : Window
 
     private string GetSelectedRoute()
     {
-        // The memory page is a sub page of the settings and restores as the settings.
-        if (ContentFrame.CurrentSourcePageType == typeof(SettingsPage) || ContentFrame.CurrentSourcePageType == typeof(MemoryPage)) return "settings";
+        // The memory and skills pages are sub pages of the settings and restore as the settings.
+        if (ContentFrame.CurrentSourcePageType == typeof(SettingsPage) || ContentFrame.CurrentSourcePageType == typeof(MemoryPage)
+            || ContentFrame.CurrentSourcePageType == typeof(SkillsPage)) return "settings";
         if (ContentFrame.CurrentSourcePageType == typeof(LogsPage)) return "logs";
         return "assistant";
     }

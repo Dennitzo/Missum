@@ -13,10 +13,14 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
     internal const double BodyFontSize = 16;
     private readonly List<SectionView> _sections = [];
     private readonly PreparationQueue _preparations = new();
-    internal string Source => _preparations.Source;
+    /// <summary>The complete received text. While a live reveal runs, the display shows a prefix of it.</summary>
+    internal string Source => _target;
+    /// <summary>The prefix that is currently requested for display.</summary>
+    internal string DisplayedSource => _preparations.Source;
     internal long RenderRevision { get; private set; }
-    internal bool IsPreparing => _preparations.HasWork;
+    internal bool IsPreparing => _preparations.HasWork || IsRevealing;
     private string _publishedSource = string.Empty;
+    private string _target = string.Empty;
 
     /// <summary>Pure parser output, prepared before publishing a chronological UI block.</summary>
     internal sealed record PreparedSource(string Source, IReadOnlyList<SectionSpec> Sections,
@@ -41,10 +45,15 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
         Spacing = 9;
         // Discard pending publications on unload, including a prefix that would
         // otherwise still match. A retained control restarts only its latest work.
-        Unloaded += (_, _) => _preparations.Suspend();
+        Unloaded += (_, _) =>
+        {
+            _preparations.Suspend();
+            SuspendReveal();
+        };
         Loaded += (_, _) =>
         {
             _preparations.Resume();
+            ResumeReveal();
             PreparePending();
         };
     }
@@ -59,12 +68,44 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
         UpdatePreparedSource(prepared);
     }
 
+    /// <summary>
+    /// A block of an answer that the model is still writing: its text is revealed at reading pace and fades in.
+    /// <paramref name="revealKey"/> identifies the block across rebuilds, so already shown text never animates twice.
+    /// </summary>
+    /// <param name="showInitial">The text was written before this view existed (a conversation opened mid-answer):
+    /// show it completely and pace only later growth.</param>
+    /// <param name="revealOrder">Position of this block in its message (e.g. its source offset); blocks reveal in this order.</param>
+    internal NativeStreamingMarkdown(string text, string? revealKey, bool live, PreparedSource? prepared = null, bool showInitial = false,
+        long? revealOrder = null) : this()
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        _revealKey = revealKey;
+        _revealOrder = revealOrder;
+        _live = live;
+        if (live || ContinuesReveal(revealKey, text)) StartReveal(text, prepared, showInitial);
+        else if (prepared is not null && prepared.Source == text) UpdatePreparedSource(prepared);
+        else UpdateText(text);
+    }
+
+    /// <summary>A block rebuilt just after its answer finished still shows the rest of its reveal, instead of popping it in.</summary>
+    private static bool ContinuesReveal(string? revealKey, string text) => revealKey is not null
+        && NativeRevealRegistry.ShownPrefix(revealKey, text, out var recordedAt) is var shown && shown >= 0 && shown < text.Length
+        && NativeTextFade.Now - recordedAt <= ResumeJoinMs;
+
     /// <summary>Publishes already parsed source without starting a second parser on the UI thread.</summary>
     internal void UpdatePreparedSource(PreparedSource prepared)
     {
         ArgumentNullException.ThrowIfNull(prepared);
-        if (Source == prepared.Source && _publishedSource == prepared.Source && !IsPreparing) return;
-        if (!prepared.Source.StartsWith(Source, StringComparison.Ordinal)) ClearSpeechHighlight();
+        if (_target == prepared.Source && _publishedSource == prepared.Source && !IsPreparing) return;
+        if (!prepared.Source.StartsWith(_target, StringComparison.Ordinal)) ClearSpeechHighlight();
+        if (PacesUpdates)
+        {
+            _targetPrepared = prepared;
+            Retarget(prepared.Source);
+            return;
+        }
+        StopReveal();
+        _target = prepared.Source;
         // An explicitly prepared complete block supersedes any older asynchronous
         // prefix, even when both sources belong to the same append-only stream.
         _preparations.AdoptPrepared(prepared.Source);
@@ -75,7 +116,15 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
     public void UpdateText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        if (!text.StartsWith(Source, StringComparison.Ordinal)) ClearSpeechHighlight();
+        if (!text.StartsWith(_target, StringComparison.Ordinal)) ClearSpeechHighlight();
+        if (PacesUpdates)
+        {
+            if (_targetPrepared?.Source != text) _targetPrepared = null;
+            Retarget(text);
+            return;
+        }
+        StopReveal();
+        _target = text;
         if (!_preparations.Request(text)) return;
         PreparePending();
     }
@@ -83,9 +132,9 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
     private void PreparePending()
     {
         if (_preparations.IsSuspended) return;
-        if (Source.Length <= 1024 && _preparations.TakeSynchronous() is { } synchronous)
+        if (_preparations.Source.Length <= 1024 && _preparations.TakeSynchronous() is { } synchronous)
         {
-            ApplyPrepared(PrepareSource(synchronous.Source));
+            ApplyPrepared(synchronous.Source == _targetPrepared?.Source ? _targetPrepared : PrepareSource(synchronous.Source));
             return;
         }
         if (_preparations.TryStart() is { } request) _ = PrepareSectionsAsync(request);
@@ -98,7 +147,9 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
         {
             // Continuous token arrivals must not starve completed paragraphs.
             // Publish this finished prefix, then prepare one coalesced successor.
-            if (_preparations.CanPublish(request)) ApplyPrepared(prepared);
+            // A synchronous reveal step may already show more of the same text.
+            var superseded = _publishedSource.Length > request.Source.Length && _publishedSource.StartsWith(request.Source, StringComparison.Ordinal);
+            if (_preparations.CanPublish(request) && !superseded) ApplyPrepared(prepared);
             _preparations.Complete(request);
             PreparePending();
         });
@@ -108,7 +159,7 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
     {
         if (_publishedSource == prepared.Source) return;
         _speechFallback = null;
-        try { ApplySections(prepared.Sections); }
+        try { ApplySections(prepared.Sections, RevealFadeFor(prepared.Source)); }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
             Children.Clear(); _sections.Clear();
@@ -118,6 +169,7 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
             RenderRevision++;
         }
         _publishedSource = prepared.Source;
+        NotePublished(prepared.Source);
         _speechSections = prepared.SpeechSections;
         ApplySpeechHighlight();
     }
@@ -181,7 +233,7 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
         internal void Resume() => IsSuspended = false;
     }
 
-    private void ApplySections(IReadOnlyList<SectionSpec> specifications)
+    private void ApplySections(IReadOnlyList<SectionSpec> specifications, INativeRevealFade? fade = null)
     {
         RenderRevision++;
         var next = new SectionView?[specifications.Count];
@@ -214,7 +266,7 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
                 reusable = _sections[index];
             reusable ??= _sections.FirstOrDefault(section => !used.Contains(section) && section.Specification.Kind == specification.Kind);
             var section = reusable ?? CreateSection(specification.Kind);
-            UpdateSection(section, specification);
+            UpdateSection(section, specification, fade, created: reusable is null);
             next[index] = section;
             used.Add(section);
         }
@@ -275,26 +327,34 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
         return section;
     }
 
-    private static void UpdateSection(SectionView section, SectionSpec specification)
+    private bool? DarkHint => IsLoaded ? ActualTheme != ElementTheme.Light : null;
+
+    private void UpdateSection(SectionView section, SectionSpec specification, INativeRevealFade? fade, bool created)
     {
         if (section.Specification == specification) return;
         section.Specification = specification;
         if (specification.Kind == SectionKind.Math)
         {
-            section.Element = new ScrollViewer { Content = new NativeFormulaView(specification.Text, true, BodyFontSize),
+            section.Element = new ScrollViewer { Content = new NativeFormulaView(specification.Text, true, BodyFontSize, darkHint: DarkHint),
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Disabled, Margin = new Thickness(0, 6, 0, 6) };
+            fade?.Element(section.Element);
             return;
         }
         if (specification.Kind == SectionKind.Table)
         {
+            var newTable = section.Table is null;
             section.Table ??= new NativeTableView();
-            section.Table.Update(specification.Text, specification.MathTokenPrefix);
+            // A new table fades in as a whole, frame included; later rows and cells fade on their own.
+            section.Table.Update(specification.Text, specification.MathTokenPrefix, newTable ? null : fade);
             section.Element = section.Table;
+            if (newTable) fade?.Element(section.Table);
             return;
         }
         if (specification.Kind == SectionKind.Code)
         {
+            // A new code card fades in as a whole; later lines fade in their own syntax colors.
+            if (created) fade?.Element(section.Element);
             section.Language!.Text = specification.Language;
             if (NativeCodeHighlighter.NormalizeLanguage(specification.Language) == "diff")
             {
@@ -305,23 +365,31 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
             else
             {
                 section.CodeHighlighter ??= new NativeCodeHighlighter(section.Text);
+                var before = section.CodeHighlighter.Source;
                 section.CodeHighlighter.UpdateText(specification.Text, specification.Language);
                 if (!ReferenceEquals(section.CodeHost!.Content, section.Text)) section.CodeHost.Content = section.Text;
+                FadeNewCode(section, before, created ? null : fade);
             }
             return;
         }
 
+        // What this paragraph showed before (the text element may change when a formula arrives).
+        var previousVisible = ReferenceEquals(section.Element, section.Text) ? TextBlockVisibleText(section)
+            : section.MathText is not null && ReferenceEquals(section.Element, section.MathText) ? section.MathText.VisibleText : string.Empty;
         if (!string.IsNullOrEmpty(specification.MathTokenPrefix))
         {
+            var fresh = section.MathText is null;
             section.MathText ??= new NativeMathParagraph();
             section.MathText.FontSize = SectionFontSize(specification.HeadingLevel);
             section.MathText.FontWeight = specification.HeadingLevel > 0
                 ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
-            section.MathText.UpdateTokenizedText(specification.Text, specification.MathTokenPrefix);
+            section.MathText.UpdateTokenizedText(specification.Text, specification.MathTokenPrefix, fade,
+                fresh ? previousVisible : null);
             section.Element = section.MathText;
             return;
         }
         section.MathText = null;
+        var ownText = TextBlockVisibleText(section);
         section.Element = section.Text;
         section.Text.FontSize = SectionFontSize(specification.HeadingLevel);
         section.Text.LineHeight = section.Text.FontSize * 26 / BodyFontSize;
@@ -364,6 +432,56 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
             section.Inlines.RemoveAt(index);
             section.Text.Inlines.RemoveAt(index);
         }
+        FadeNewText(section, pieces, ownText, previousVisible, fade);
+    }
+
+    /// <summary>Newly streamed code fades in run by run, each in its own syntax color.</summary>
+    private static void FadeNewCode(SectionView section, string before, INativeRevealFade? fade)
+    {
+        var highlighter = section.CodeHighlighter!;
+        var after = highlighter.Source;
+        if (!after.StartsWith(before, StringComparison.Ordinal)) { NativeTextFade.Cancel(section.Text.TextHighlighters); return; }
+        if (fade is null || after.Length == before.Length) return;
+        foreach (var (start, length, color) in highlighter.Segments)
+        {
+            var from = Math.Max(start, before.Length);
+            var to = start + length;
+            if (to > from) fade.Text(section.Text.TextHighlighters, from, to - from, color);
+        }
+    }
+
+    private static string TextBlockVisibleText(SectionView section) =>
+        string.Concat(section.Inlines.Select(static inline => inline.Run.Text));
+
+    /// <summary>Hands the newly visible characters of a paragraph to the reveal fade, split by text color.</summary>
+    private static void FadeNewText(SectionView section, List<InlineSpec> pieces, string ownText, string previousVisible, INativeRevealFade? fade)
+    {
+        var visible = TextBlockVisibleText(section);
+        // Earlier fade ranges index this element's old text: a rewrite cancels them.
+        if (CommonPrefix(ownText, visible) < ownText.Length) NativeTextFade.Cancel(section.Text.TextHighlighters);
+        if (fade is null) return;
+        var common = CommonPrefix(previousVisible, visible);
+        if (common < previousVisible.Length) return;
+        var textColor = (section.Text.Foreground as SolidColorBrush ?? NativeThemeBrushes.Text).Color;
+        var offset = 0;
+        for (var index = 0; index < pieces.Count; index++)
+        {
+            var piece = pieces[index];
+            var start = Math.Max(common, offset);
+            var end = offset + piece.Text.Length;
+            var link = index < section.Inlines.Count ? section.Inlines[index].Element as Hyperlink : null;
+            if (end > start) fade.Text(section.Text.TextHighlighters, start, end - start,
+                piece.Kind == InlineKind.Link ? NativeThemeBrushes.ReadableAccent.Color : textColor, link);
+            offset = end;
+        }
+    }
+
+    internal static int CommonPrefix(string first, string second)
+    {
+        var limit = Math.Min(first.Length, second.Length);
+        var index = 0;
+        while (index < limit && first[index] == second[index]) index++;
+        return index;
     }
 
     internal static List<SectionSpec> ParseSections(string text) => ParseSections(text, []);
@@ -666,6 +784,7 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
             var label = match.Groups["label"];
             if (bold.Success) result.Add(new InlineSpec(InlineKind.Bold, bold.Value, bold.Index));
             else if (code.Success) result.Add(new InlineSpec(InlineKind.Code, code.Value, code.Index));
+            else if (match.Groups["uri"].Value == PendingLinkAddress) result.Add(new InlineSpec(InlineKind.Link, label.Value, label.Index));
             else if (Uri.TryCreate(match.Groups["uri"].Value, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
                 result.Add(new InlineSpec(InlineKind.Link, label.Value, label.Index, uri));
             else result.Add(new InlineSpec(InlineKind.Plain, match.Value, match.Index));
@@ -710,8 +829,12 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
     [GeneratedRegex(@"^:?-{3,}:?$", RegexOptions.CultureInvariant)]
     private static partial Regex TableDelimiterPattern();
 
-    [GeneratedRegex(@"\*\*(?<bold>.+?)\*\*|`(?<code>[^`]+)`|\[(?<label>[^\]]+)\]\((?<uri>https?://[^)]+)\)", RegexOptions.CultureInvariant)]
+    // A streamed link whose address is still being written renders as a link without a target (PendingLinkAddress).
+    [GeneratedRegex(@"\*\*(?<bold>.+?)\*\*|`(?<code>[^`]+)`|\[(?<label>[^\]]+)\]\((?<uri>https?://[^)]+|missum:pending-link)\)", RegexOptions.CultureInvariant)]
     private static partial Regex InlinePattern();
+
+    /// <summary>The provisional address of a link whose label is shown while its real address still streams.</summary>
+    internal const string PendingLinkAddress = "missum:pending-link";
 
     internal enum SectionKind { Paragraph, Code, Math, Table }
     internal enum InlineKind { Plain, Bold, Code, Link }
@@ -756,7 +879,7 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
                 CornerRadius = new CornerRadius(6), Child = _grid };
         }
 
-        public void Update(string markdown, string tokenPrefix)
+        public void Update(string markdown, string tokenPrefix, INativeRevealFade? fade = null)
         {
             if (string.IsNullOrEmpty(tokenPrefix)) tokenPrefix = MathTokenPrefix(markdown);
             var lines = markdown.Split('\n');
@@ -778,7 +901,8 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
             {
                 var row = index / _columns;
                 var column = index % _columns;
-                if (index >= _cells.Count)
+                var createdCell = index >= _cells.Count;
+                if (createdCell)
                 {
                     var text = new NativeMathParagraph { FontSize = BodyFontSize, HorizontalAlignment = HorizontalAlignment.Stretch };
                     var border = new Border { Child = text, Padding = new Thickness(11, 8, 11, 8), BorderBrush = NativeThemeBrushes.Resource("MissumStrokeBrush", 55),
@@ -787,12 +911,15 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
                     _grid.Children.Add(border);
                     Grid.SetRow(border, row);
                     Grid.SetColumn(border, column);
+                    // A new cell fades in as a whole; text that streams into an existing cell fades word by word.
+                    fade?.Element(border);
                 }
                 var cell = _cells[index];
                 cell.Text.FontWeight = row == 0 ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
                 cell.Text.Foreground = NativeThemeBrushes.Text;
                 cell.Text.TextAlignment = specification.Alignments[column];
-                cell.Text.UpdateTokenizedText(row == 0 ? specification.Headers[column] : specification.Rows[row - 1][column], tokenPrefix);
+                cell.Text.UpdateTokenizedText(row == 0 ? specification.Headers[column] : specification.Rows[row - 1][column], tokenPrefix,
+                    createdCell ? null : fade);
             }
             while (_cells.Count > cellCount)
             {

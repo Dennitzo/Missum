@@ -25,7 +25,10 @@ $manifest = Join-Path $repository 'extensions\unreal\manifest\extension.json'
 $runtimeSource = Join-Path $repository 'extensions\unreal\runtime'
 $adapterProject = Join-Path $repository 'src\Missum.UnrealAdapter\Missum.UnrealAdapter.csproj'
 $packager = Join-Path $repository 'tools\Missum.ExtensionPackager\Missum.ExtensionPackager.csproj'
-$keyId = 'missum-unreal-2026'
+# Schlüsselwechsel am 07.12.2026: Der private Schlüssel von 'missum-unreal-2026' (Versionen 0.1.0 bis 0.3.5)
+# ging verloren. Eine neue Kennung tritt neben den alten Vertrauensschlüssel, statt ihn zu überschreiben;
+# bereits aktive Versionen bleiben damit gültig. Den privaten Schlüssel unter artifacts\...\keys sichern.
+$keyId = 'missum-unreal-2026-12'
 $version = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version
 $package = Join-Path $packages ("com.missum.unreal-{0}.aext" -f $version)
 New-Item -ItemType Directory -Force -Path $adapter, $runtime, $keys, $packages | Out-Null
@@ -36,6 +39,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Unreal-Adapter konnte nicht veröffentlicht we
 Copy-Item -Path (Join-Path $runtimeSource '*.py') -Destination $runtime -Force
 if (-not (Test-Path -LiteralPath (Join-Path $runtime 'unreal_bootstrap.py'))) { throw 'Python-Laufzeit fehlt im Paket.' }
 if (-not (Test-Path -LiteralPath (Join-Path $runtime 'unreal_ops.py'))) { throw 'Operationsregister fehlt im Paket.' }
+foreach ($module in @('unreal_graph.py', 'unreal_toolsets.py', 'unreal_blueprint.py', 'unreal_capture.py')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $runtime $module))) { throw "Laufzeitmodul $module fehlt im Paket." }
+}
 dotnet build $packager --configuration Release --nologo
 if ($LASTEXITCODE -ne 0) { throw 'Extension-Packager konnte nicht gebaut werden.' }
 dotnet run --project $packager --configuration Release --no-build -- key --keys $keys --key-id $keyId

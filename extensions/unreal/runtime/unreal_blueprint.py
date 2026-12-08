@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: MIT
 """Blueprint- und Klassenwerkzeuge des Missum-Unreal-Kanals.
 
-Trägt sich in das Register von `unreal_ops` ein. Was diese Engineversion über Epics Python
-nicht erlaubt, antwortet mit einer klaren Fähigkeitsmeldung und nennt den optionalen C++-Weg,
-statt eine nicht ausgeführte Änderung vorzutäuschen.
+Trägt sich in das Register von `unreal_ops` ein. Knoten, Pins, Variablentypen, Bauteile und die
+Graph-DSL liegen in `unreal_graph`. Was eine ältere Engineversion über Epics Python nicht
+erlaubt, antwortet mit einer klaren Fähigkeitsmeldung, statt eine nicht ausgeführte Änderung
+vorzutäuschen.
 """
 
 import os
 
 import unreal
 
+import unreal_graph as graphs
 import unreal_ops as ops
 
 
@@ -24,43 +26,25 @@ BLUEPRINT_KINDS = {
     "animBlueprint": ("AnimBlueprint", "AnimInstance"),
 }
 
-# Knoten- und Pin-Verdrahtung ist über Epics Python nicht vorgesehen.
+# Ältere Engines (vor 5.8) haben keinen BlueprintGraphEditor; dort bleibt die Grenze bestehen.
 GRAPH_EDIT_LIMIT = (
-    "Die knotengenaue Graphverdrahtung stellt diese Engineversion über Epics Python nicht zur "
-    "Verfügung (keine SchemaAction- oder Knotenfabrik-Klassen). Erlaubt bleiben Erzeugen von "
-    "Graphen, Variablen, Funktionsüberschreibungen und Kompilieren. Für echte Graphlogik ist "
-    "ein eigenes C++-Modul im Projekt der vorgesehene Weg."
+    "Diese Engineversion stellt Knoten, Pins und Variablentypen über Epics Python nicht zur "
+    "Verfügung (BlueprintGraphEditor und get_basic_type_by_name fehlen, beides ab UE 5.8). "
+    "Erlaubt bleiben Graphen anlegen und entfernen, Ereignisüberschreibungen und Kompilieren."
 )
 
-VARIABLE_TYPES = {
-    "bool": "boolean",
-    "int": "integer",
-    "float": "float",
-    "string": "string",
-    "name": "name",
-    "vector": "vector",
-}
-
-# add_member_variable erwartet einen echten Pin-Typ, keinen Typnamen als Zeichenkette.
-PIN_CATEGORIES = {
-    "bool": ("boolean", None),
-    "int": ("integer", None),
-    "float": ("float", None),
-    "string": ("string", None),
-    "name": ("name", None),
-    "vector": ("struct", "/Script/Engine.Vector"),
-}
+GRAPH_OPERATIONS = ("node.add", "node.remove", "node.types", "pin.connect", "pin.disconnect", "pin.set",
+                    "component.add", "component.remove", "component.set", "dsl.read", "dsl.write", "dsl.docs")
+READ_ONLY_EDITS = ("node.types", "dsl.read", "dsl.docs")
+EDIT_OPERATIONS = ("variable.add", "variable.remove", "variable.default", "graph.create", "graph.remove",
+                   "event.override") + GRAPH_OPERATIONS
 
 
 def make_pin_type(kind):
-    category, sub_object_path = PIN_CATEGORIES.get(kind, ("float", None))
-    pin_type = unreal.EdGraphPinType()
-    pin_type.set_editor_property("pin_category", category)
-    if sub_object_path:
-        sub_object = unreal.find_object(None, sub_object_path)
-        if sub_object is not None:
-            pin_type.set_editor_property("pin_sub_category_object", sub_object)
-    return pin_type
+    """Pin-Typ über Epics Kern-API; float heißt in UE 5 intern real."""
+    if not graphs.available():
+        raise ops.OpsError("unreal.capability_unavailable", GRAPH_EDIT_LIMIT)
+    return graphs.pin_type(kind)
 
 
 def own_variable_names(blueprint):
@@ -74,9 +58,9 @@ def own_variable_names(blueprint):
 
 def attribute_status(blueprint):
     try:
-        return str(blueprint.get_editor_property("status"))
+        return ops.enum_name(blueprint.get_editor_property("status"))
     except BaseException:
-        return "unkannt"
+        return "unbekannt"
 
 
 def _parent_class(name):
@@ -98,36 +82,50 @@ def _parent_class(name):
 def op_class_search(arguments, context):
     query = ops.text(arguments, "query", "Actor").lower()
     limit = max(1, min(int(ops.number(arguments, "limit", 60)), 300))
-    matches = []
+    candidates = []
     for name in dir(unreal):
-        if query not in name.lower():
-            continue
-        if not name[0].isupper():
+        if query not in name.lower() or not name[0].isupper():
             continue
         value = getattr(unreal, name, None)
         if value is None or not isinstance(value, type):
             continue
-        path = ""
-        try:
-            path = value.get_class().get_path_name() if hasattr(value, "get_class") else ""
-        except BaseException:
-            path = ""
-        if not path:
-            try:
-                path = value.get_path_name()
-            except BaseException:
-                path = ""
-        entry = {"name": name, "classPath": path}
-        try:
-            entry["properties"] = [item for item in dir(value)
-                                   if not item.startswith("_")][:14]
-        except BaseException:
-            pass
-        matches.append(entry)
-        if len(matches) >= limit:
-            break
-    return {"query": query, "classes": matches, "count": len(matches),
+        info = class_info(value)
+        if info is None:
+            continue
+        path, kind = info
+        lowered = name.lower()
+        # Genaue Treffer und Engine-Klassen zuerst: "PointLight" lieferte im E2E-Lauf zuerst
+        # Interchange-Hilfsklassen ohne Pfad.
+        rank = (0 if lowered == query else 1 if lowered.startswith(query) else 2,
+                0 if path.startswith("/Script/Engine.") else 1, len(name), name)
+        candidates.append((rank, {"name": name, "classPath": path, "kind": kind}))
+    candidates.sort(key=lambda item: item[0])
+    matches = [entry for _, entry in candidates[:limit]]
+    return {"query": query, "classes": matches, "count": len(matches), "found": len(candidates),
             "operationId": ops.text(arguments, "operationId")}
+
+
+def class_info(value):
+    """Klassenpfad über static_class() und die Art (actor, component, object); None für Strukturen und Enums."""
+    static = getattr(value, "static_class", None)
+    if static is None:
+        return None
+    try:
+        uclass = static()
+        path = uclass.get_path_name() if uclass is not None else ""
+    except BaseException:
+        return None
+    if not path:
+        return None
+    kind = "object"
+    try:
+        if issubclass(value, unreal.Actor):
+            kind = "actor"
+        elif issubclass(value, unreal.ActorComponent):
+            kind = "component"
+    except BaseException:
+        pass
+    return path, kind
 
 
 def create_blueprint(name, folder, parent_class):
@@ -175,13 +173,32 @@ def create_blueprint(name, folder, parent_class):
 @ops.operation("blueprint.create", "Erzeugt einen Blueprint mit wählbarer Elternklasse und Art.")
 def op_blueprint_create(arguments, context):
     folder, name, target = ops.require_new_asset_path(arguments, "/Game/Blueprints")
-    if ops.asset_exists(target) and not ops.flag(arguments, "replace", False):
+    exists = ops.asset_exists(target)
+    if exists and not ops.flag(arguments, "replace", False):
         raise ops.OpsError("unreal.asset_exists", f"Der Blueprint {target} existiert bereits.")
     asset_type = ops.text(arguments, "assetType", "blueprint")
     _, default_parent = BLUEPRINT_KINDS.get(asset_type, (unreal.Blueprint, "Actor"))
     parent_name = ops.text(arguments, "parentClass") or default_parent
     parent = _parent_class(parent_name)
-    blueprint = create_blueprint(name, folder, parent)
+    reused = None
+    if exists:
+        # Anlegen über einen belegten Pfad öffnet den modalen Dialog "Bestehendes Objekt
+        # überschreiben"; er hält den Spielthread und damit den Kanal an. Löschen und Neuanlegen
+        # hinterlässt ungültige Referenzen (Absturz beim Speichern). replace verwendet den
+        # vorhandenen Blueprint deshalb weiter und setzt nur die Elternklasse.
+        blueprint = ops.load_asset(target)
+        if not isinstance(blueprint, unreal.Blueprint):
+            raise ops.OpsError("unreal.asset_exists",
+                               f"Unter {target} liegt ein Asset, das kein Blueprint ist. Wähle einen anderen Namen.")
+        try:
+            current = unreal.BlueprintEditorLibrary.get_blueprint_parent_class(blueprint)
+            if current is None or current.get_path_name() != _class_object(parent).get_path_name():
+                unreal.BlueprintEditorLibrary.reparent_blueprint(blueprint, _class_object(parent))
+        except BaseException as error:
+            raise ops.OpsError("unreal.blueprint_reparent_failed", f"Die Elternklasse ließ sich nicht setzen: {error}")
+        reused = "Vorhandener Blueprint weiterverwendet; Variablen, Graphen und Bauteile bleiben erhalten."
+    else:
+        blueprint = create_blueprint(name, folder, parent)
     # Speichern vor dem Kompilieren und immer über das Objekt: die Pfadspeicherung nach
     # einer Kompilierung trifft in dieser Engineversion auf ein nicht registriertes Objekt.
     ops.save_asset(target, blueprint)
@@ -190,8 +207,15 @@ def op_blueprint_create(arguments, context):
     result["requestedParent"] = parent_name
     result["assetType"] = asset_type
     result["saved"] = ops.asset_exists(target)
+    if reused:
+        result["reused"] = reused
     result["operationId"] = ops.text(arguments, "operationId")
     return result
+
+
+def _class_object(value):
+    """UClass aus einem Pythontyp (unreal.Actor) oder einem bereits geladenen Klassenobjekt."""
+    return value.static_class() if isinstance(value, type) and hasattr(value, "static_class") else value
 
 
 @ops.operation("blueprint.read", "Liest Blueprint: Variablen, Bauteile, Graphen und Kompilierstatus.")
@@ -203,7 +227,28 @@ def op_blueprint_read(arguments, context):
     result = ops.blueprint_summary(blueprint)
     result["assetPath"] = asset_path
     result["classPath"] = ops.class_path(blueprint)
-    graphs = []
+    if graphs.available():
+        wanted = ops.text(arguments, "graph")
+        names = [wanted] if wanted else result.get("graphNames", [])
+        reports = []
+        for graph_name in names:
+            try:
+                graph = graphs.find_graph(blueprint, graph_name)
+                entry = graphs.graph_report(graph)
+                if ops.flag(arguments, "dsl", False):
+                    try:
+                        entry["dsl"] = graphs.read_dsl(graph)
+                    except ops.OpsError as error:
+                        entry["dslNote"] = error.message
+                reports.append(entry)
+            except ops.OpsError as error:
+                reports.append({"name": graph_name, "note": error.message})
+        result["graphs"] = reports
+        result["graphEditing"] = ("node.add, pin.connect, pin.set und dsl.write über operation=edit; "
+                                  "Knotenkennungen stehen in graphs[].nodes[].id.")
+        result["operationId"] = ops.text(arguments, "operationId")
+        return result
+    graph_reports = []
     for graph_name in result.get("graphNames", []):
         entry = {"name": graph_name, "nodeCount": 0, "nodes": []}
         try:
@@ -227,8 +272,8 @@ def op_blueprint_read(arguments, context):
                                            "title": title, "pins": pins[:24]})
         except BaseException as error:
             entry["note"] = f"Graphinhalt nicht lesbar: {type(error).__name__}"
-        graphs.append(entry)
-    result["graphs"] = graphs
+        graph_reports.append(entry)
+    result["graphs"] = graph_reports
     result["graphEditLimit"] = GRAPH_EDIT_LIMIT
     result["operationId"] = ops.text(arguments, "operationId")
     return result
@@ -246,18 +291,21 @@ def op_blueprint_compile(arguments, context):
         raise ops.OpsError("unreal.blueprint_compile_failed", f"{type(error).__name__}: {error}")
     status = ""
     try:
-        status = str(blueprint.get_editor_property("status"))
+        status = ops.enum_name(blueprint.get_editor_property("status"))
     except BaseException:
         status = "nicht lesbar"
     generated = ""
     try:
-        generated = str(unreal.BlueprintEditorLibrary.generated_class(blueprint))
+        generated_class = unreal.BlueprintEditorLibrary.generated_class(blueprint)
+        generated = generated_class.get_path_name() if generated_class is not None else ""
     except BaseException:
         pass
     return {
         "assetPath": asset_path,
         "compiled": compiled,
+        # Dieselbe Kennung wie in den übrigen Blueprint-Antworten, damit die Prüfung einheitlich bleibt.
         "status": status,
+        "compileStatus": status,
         "generatedClass": generated,
         "saved": ops.save_asset(asset_path, blueprint) if ops.flag(arguments, "save", True) else False,
         "operationId": ops.text(arguments, "operationId"),
@@ -276,122 +324,147 @@ def op_blueprint_save(arguments, context):
             "operationId": ops.text(arguments, "operationId")}
 
 
-@ops.operation("blueprint.edit", "Bearbeitet Graphen, Variablen und Überschreibungen eines Blueprints.")
+@ops.operation("blueprint.edit", "Bearbeitet Variablen, Graphen, Knoten, Pins, Bauteile und die Graph-DSL eines Blueprints.")
 def op_blueprint_edit(arguments, context):
     asset_path = ops.require_asset_path(arguments)
     blueprint = ops.load_asset(asset_path)
     if blueprint is None:
         raise ops.OpsError("unreal.blueprint_missing", f"Der Blueprint {asset_path} wurde nicht gefunden.")
     operation = ops.text(arguments, "operation")
+    if operation not in EDIT_OPERATIONS:
+        raise ops.OpsError("unreal.blueprint_operation_unknown", "Erlaubt sind " + ", ".join(EDIT_OPERATIONS) + ".")
+    if operation in GRAPH_OPERATIONS + ("variable.add", "variable.remove") and not graphs.available():
+        raise ops.OpsError("unreal.capability_unavailable", GRAPH_EDIT_LIMIT)
+    if operation in READ_ONLY_EDITS:
+        return _read_only_edit(blueprint, asset_path, operation, arguments)
+    description = f"Missum {operation} {asset_path}"[:120]
+    with unreal.ScopedEditorTransaction(description):
+        done, details = _apply_edit(blueprint, operation, arguments)
+    notes = []
+    compiled = None
+    if operation == "dsl.write" or ops.flag(arguments, "compile", False):
+        try:
+            compiled = bool(unreal.BlueprintEditorLibrary.compile_blueprint(blueprint))
+        except BaseException as error:
+            notes.append(f"Kompilierung nicht möglich: {type(error).__name__}: {error}")
+    else:
+        notes.append("Kompilieren mit operation=compile oder compile=true")
+    result = ops.blueprint_summary(blueprint)
+    result["assetPath"] = asset_path
+    result["changes"] = done
+    result.update(details)
+    if compiled is not None:
+        result["compiled"] = compiled
+        result["compileStatus"] = attribute_status(blueprint)
+    result["notes"] = notes
+    result["saved"] = ops.save_asset(asset_path, blueprint) if ops.flag(arguments, "save", True) else False
+    result["operationId"] = ops.text(arguments, "operationId")
+    return result
+
+
+def _read_only_edit(blueprint, asset_path, operation, arguments):
+    result = {"assetPath": asset_path, "operationId": ops.text(arguments, "operationId")}
+    if operation == "dsl.docs":
+        result["docs"] = graphs.dsl_docs()
+        return result
+    graph = graphs.find_graph(blueprint, ops.text(arguments, "graph"))
+    result["graph"] = graph.get_name()
+    if operation == "dsl.read":
+        result["dsl"] = graphs.read_dsl(graph)
+        return result
+    query = ops.text(arguments, "query") or ops.text(arguments, "name")
+    types = graphs.available_types(graphs.graph_editor(graph), query)
+    result.update({"query": query, "count": len(types), "nodeTypes": types[:graphs.MAX_TYPES_REPORTED],
+                   "hint": "Für kind=type eine dieser Kennungen als nodeType übergeben. Sprachunabhängig und "
+                           "meist einfacher: kind=call (function), event, customEvent, get, set, branch, macro, return."})
+    if len(types) > graphs.MAX_TYPES_REPORTED:
+        result["truncated"] = True
+    return result
+
+
+def _apply_edit(blueprint, operation, arguments):
     library = unreal.BlueprintEditorLibrary
     name = ops.text(arguments, "name")
-    done, notes = [], []
-
+    details = {}
     if operation == "variable.add":
-        if not name:
-            raise ops.OpsError("unreal.variable_name_required", "Ein Variablenname fehlt.")
-        declared = ops._names(library.list_member_variable_names, blueprint)
-        if name in declared and not ops.flag(arguments, "replace", False):
-            raise ops.OpsError("unreal.variable_exists", f"Die Variable {name} existiert bereits.")
-        kind = ops.text(arguments, "type", "float")
-        if kind not in VARIABLE_TYPES:
-            raise ops.OpsError("unreal.variable_type_unsupported",
-                               "Typen sind: " + ", ".join(sorted(VARIABLE_TYPES)))
-        pin_type = make_pin_type(kind)
-        accepted = False
-        last_error = ""
-        for variant in (
-            lambda: bool(library.add_member_variable(blueprint, name, pin_type)),
-            lambda: bool(library.add_member_variable(blueprint, name, kind)),
-        ):
-            try:
-                if variant():
-                    accepted = True
-                    break
-            except BaseException as error:
-                last_error = f"{type(error).__name__}: {error}"
-        if not accepted:
-            raise ops.OpsError("unreal.variable_add_failed",
-                               f"Die Variable {name} wurde nicht angenommen. Letzter Fehler: {last_error}")
-        done.append(f"Variable {name} ({kind}) angelegt")
-    elif operation == "variable.remove":
-        try:
-            library.remove_unused_variables(blueprint)
-            notes.append("unbenutzte Variablen entfernt")
-        except BaseException as error:
-            notes.append(f"remove_unused_variables abgelehnt: {error}")
-        found = name in ops._names(library.list_member_variable_names, blueprint)
-        if not found:
-            raise ops.OpsError("unreal.variable_missing", f"Die Variable {name} wurde nicht gefunden.")
-        done.append(f"Variable {name} zum Entfernen gemeldet")
-    elif operation in ("graph.create",):
+        done = [graphs.add_variable(blueprint, arguments)]
+        if ops.text(arguments, "defaultValue"):
+            library.compile_blueprint(blueprint)
+            if set_variable_default(blueprint, name, ops.text(arguments, "defaultValue")):
+                done.append(f"Standardwert {ops.text(arguments, 'defaultValue')} gesetzt")
+        return done, details
+    if operation == "variable.remove":
+        return [graphs.remove_variable(blueprint, arguments)], details
+    if operation == "variable.default":
+        library.compile_blueprint(blueprint)
+        value = ops.text(arguments, "value") or ops.text(arguments, "defaultValue")
+        if not set_variable_default(blueprint, name, value):
+            raise ops.OpsError("unreal.variable_default_failed", f"Der Standardwert für {name} wurde nicht angenommen.")
+        return [f"Standardwert für {name} gesetzt"], details
+    if operation == "graph.create":
         graph_name = ops.text(arguments, "graph") or name
         if not graph_name:
             raise ops.OpsError("unreal.graph_name_required", "Ein Graphname fehlt.")
         if graph_name in ops._names(library.list_graph_names, blueprint):
             raise ops.OpsError("unreal.graph_exists", f"Der Graph {graph_name} existiert bereits.")
-        created = False
-        last_error = ""
-        for variant in (
-            lambda: library.add_function_graph(blueprint, graph_name),
-        ):
-            try:
-                variant()
-                created = True
-                break
-            except BaseException as error:
-                last_error = f"{type(error).__name__}: {error}"
-        if not created:
+        try:
+            library.add_function_graph(blueprint, graph_name)
+        except BaseException as error:
             raise ops.OpsError("unreal.graph_create_failed",
-                               f"Der Funktionsgraph {graph_name} wurde nicht angelegt. Letzter Fehler: {last_error}")
-        done.append(f"Funktionsgraph {graph_name} angelegt")
-    elif operation == "variable.default":
-        if not set_variable_default(blueprint, name, str(arguments.get("value", ""))):
-            raise ops.OpsError("unreal.variable_default_failed",
-                               f"Der Standardwert für {name} wurde nicht angenommen.")
-        done.append(f"Standardwert für {name} gesetzt")
-    elif operation in ("graph.remove",):
+                               f"Der Funktionsgraph {graph_name} wurde nicht angelegt: {type(error).__name__}: {error}")
+        return [f"Funktionsgraph {graph_name} angelegt"], details
+    if operation == "graph.remove":
         graph_name = ops.text(arguments, "graph") or name
         try:
-            library.remove_graph(blueprint, graph_name)
-            done.append(f"Graph {graph_name} entfernt")
-        except BaseException as error:
-            raise ops.OpsError("unreal.graph_remove_failed", f"{type(error).__name__}: {error}")
-    elif operation in ("event.override",):
-        event_name = ops.text(arguments, "eventName") or name
-        spot = unreal.Vector(-1500.0, -1500.0, 0.0)
-        accepted = False
-        last_error = ""
-        for variant in (
-            lambda: library.add_event_override(blueprint, event_name, spot),
-            lambda: library.add_event_override(blueprint, event_name),
-        ):
+            library.remove_function_graph(blueprint, graph_name)
+        except BaseException:
             try:
-                if variant() is not None:
-                    accepted = True
-                    break
+                library.remove_graph(blueprint, graphs.find_graph(blueprint, graph_name))
             except BaseException as error:
-                last_error = f"{type(error).__name__}: {error}"
-        if not accepted:
-            raise ops.OpsError("unreal.event_override_failed",
-                               f"Das Ereignis {event_name} wurde nicht angenommen. Letzter Fehler: {last_error}")
-        done.append(f"Ereignis {event_name} überschrieben")
-    elif operation in ("node.add", "node.remove", "pin.connect", "pin.disconnect",
-                       "component.add", "component.remove", "component.set"):
-        raise ops.OpsError("unreal.capability_unavailable", GRAPH_EDIT_LIMIT)
-    else:
-        raise ops.OpsError("unreal.blueprint_operation_unknown",
-                           "Erlaubt sind variable.add, variable.remove, graph.create, graph.remove, "
-                           "event.override; node.*/pin.*/component.* sind über Python nicht vorgesehen.")
-
-    notes.append("Kompilieren mit unreal.blueprint.compile")
-    result = ops.blueprint_summary(blueprint)
-    result["assetPath"] = asset_path
-    result["changes"] = done
-    result["notes"] = notes
-    result["saved"] = ops.save_asset(asset_path, blueprint) if ops.flag(arguments, "save", True) else False
-    result["operationId"] = ops.text(arguments, "operationId")
-    return result
+                raise ops.OpsError("unreal.graph_remove_failed", f"{type(error).__name__}: {error}")
+        return [f"Graph {graph_name} entfernt"], details
+    if operation == "event.override":
+        merged = dict(arguments)
+        merged["kind"] = "event"
+        merged.setdefault("eventName", ops.text(arguments, "eventName") or name)
+        node = graphs.add_node(blueprint, graphs.find_graph(blueprint, ""), merged)
+        details["node"] = node
+        return [f"Ereignis {node['title']} ({node['id']}) bereit"], details
+    if operation.startswith("component."):
+        if operation == "component.add":
+            added = graphs.add_component(blueprint, arguments)
+            details["component"] = added
+            return [f"Bauteil {added['name']} ({added['class']}) angelegt"], details
+        if operation == "component.remove":
+            return [f"Bauteil {graphs.remove_component(blueprint, arguments)} entfernt"], details
+        changed = graphs.set_component(blueprint, arguments)
+        details["component"] = changed
+        return [f"Bauteil {changed['name']} geändert"], details
+    graph = graphs.find_graph(blueprint, ops.text(arguments, "graph"))
+    details["graph"] = graph.get_name()
+    if operation == "node.add":
+        node = graphs.add_node(blueprint, graph, arguments)
+        details["node"] = node
+        verb = "angelegt" if node.get("created", True) else "vorhanden"
+        return [f"Knoten {node['id']} ({node['title']}) {verb}"], details
+    if operation == "node.remove":
+        return [f"Knoten {graphs.remove_node(graph, arguments)} entfernt"], details
+    if operation == "pin.connect":
+        link = graphs.connect(graph, arguments)
+        details["connection"] = link
+        return [f"{link['from']} → {link['to']} verbunden"], details
+    if operation == "pin.disconnect":
+        unlinked = graphs.disconnect(graph, arguments)
+        details["disconnected"] = unlinked
+        return [f"Verbindung an {unlinked['pin']} gelöst"], details
+    if operation == "pin.set":
+        value = graphs.set_pin(graph, arguments)
+        details["pinValue"] = value
+        return [f"{value['pin']} = {value['value']}"], details
+    if operation == "dsl.write":
+        details["dsl"] = graphs.write_dsl(blueprint, graph, ops.text(arguments, "code"))
+        return [f"Graph {graph.get_name()} aus DSL geschrieben und kompiliert"], details
+    raise ops.OpsError("unreal.blueprint_operation_unknown", f"Unbekannte Operation {operation}.")
 
 
 # Der Adapter sending pro Teilauftrag einen eigenen Kommandonamen, so wie es der frühere
@@ -408,6 +481,13 @@ SUB_OPERATIONS = {
     "blueprint.node.remove": "node.remove",
     "blueprint.pin.connect": "pin.connect",
     "blueprint.pin.disconnect": "pin.disconnect",
+    "blueprint.pin.set": "pin.set",
+    "blueprint.node.types": "node.types",
+    "blueprint.variable.default": "variable.default",
+    "blueprint.event.override": "event.override",
+    "blueprint.dsl.read": "dsl.read",
+    "blueprint.dsl.write": "dsl.write",
+    "blueprint.dsl.docs": "dsl.docs",
 }
 
 
@@ -482,7 +562,7 @@ def op_blueprint_template(arguments, context):
     blueprint = existing if existing is not None else create_blueprint(
         name, folder, _parent_class(spec["parentClass"]))
     library = unreal.BlueprintEditorLibrary
-    created_variables, refused_variables = [], []
+    created_variables, refused_variables, defaults = [], [], []
     for variable_name, kind, default in spec["variables"]:
         if variable_name in own_variable_names(blueprint):
             created_variables.append(f"{variable_name} (bereits vorhanden)")
@@ -490,16 +570,15 @@ def op_blueprint_template(arguments, context):
         try:
             if bool(library.add_member_variable(blueprint, variable_name, make_pin_type(kind))):
                 created_variables.append(f"{variable_name} ({kind})")
+                if default:
+                    defaults.append((variable_name, default))
             else:
                 refused_variables.append(f"{variable_name}: von der Engine abgelehnt")
+        except ops.OpsError as error:
+            refused_variables.append(f"{variable_name}: {error.message}")
         except BaseException as error:
             refused_variables.append(f"{variable_name}: {type(error).__name__}: {error}")
-    if not created_variables and refused_variables:
-        template_notes = ["Variablen wurden über add_member_variable nicht angenommen; in UE 5.8 ist die "
-                          "Pin-Kategorie von EdGraphPinType für Python nicht exponiert (Fehler: Failed to find "
-                          "property 'pin_category'), damit lassen sich keine Variablen über Epics Python anlegen"]
-    else:
-        template_notes = []
+    template_notes = []
     created_graphs, refused_graphs = [], []
     for graph_name in spec["graphs"]:
         if graph_name in ops._names(library.list_graph_names, blueprint):
@@ -524,6 +603,11 @@ def op_blueprint_template(arguments, context):
             status = f"Kompilierung nicht möglich: {type(error).__name__}"
     else:
         status = "nicht kompiliert; mit compile=true ausdrücklich anfordern"
+    if defaults and status == "fehlerfrei":
+        applied = [name for name, value in defaults if set_variable_default(blueprint, name, value)]
+        if applied:
+            ops.save_asset(target, blueprint)
+            template_notes.append("Standardwerte gesetzt: " + ", ".join(applied))
     game_mode_note = set_as_default_game_mode(target) if which == "gameMode" else None
     result = ops.blueprint_summary(blueprint)
     result.update({
@@ -551,7 +635,11 @@ def set_variable_default(blueprint, variable_name, value):
         default = unreal.get_default_object(generated) if generated is not None else None
         if default is None:
             return False
-        default.set_editor_property(variable_name, value)
+        try:
+            current = default.get_editor_property(variable_name)
+        except BaseException:
+            current = None
+        default.set_editor_property(variable_name, graphs.coerce(current, value) if current is not None else value)
         return True
     except BaseException:
         return False

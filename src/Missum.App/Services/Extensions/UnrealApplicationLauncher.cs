@@ -15,7 +15,8 @@ internal sealed record UnrealEngineInstallation(string Association, string Root,
 
 /// <summary>What the running editor announced in its ready receipt: channel and capabilities.</summary>
 internal sealed record UnrealLaunchInfo(string Channel, string Pump, string RuntimeVersion,
-    IReadOnlyList<string> Capabilities, int Port, int ProcessId, string? BridgeNotice = null);
+    IReadOnlyList<string> Capabilities, int Port, int ProcessId, string? BridgeNotice = null,
+    IReadOnlyList<string>? EnabledPlugins = null);
 
 /// <summary>Owns the visible editor process independently of the short-lived extension host.</summary>
 internal static class UnrealApplicationLauncher
@@ -67,6 +68,11 @@ internal static class UnrealApplicationLauncher
             // Quoted inside the switch: the engine parses an unquoted value up to the first
             // space, which would break install roots such as "Program Files".
             start.ArgumentList.Add($"-ExecutePythonScript=\"{script.Replace('\\', '/')}\"");
+            // Epic's editor toolsets (UE 5.8+) are switched on for this session only. The project file
+            // stays untouched; Missum reaches them through its own channel, never through Epic's
+            // unauthenticated MCP server on port 8000, which therefore stays off.
+            var toolsetPlugins = EditorToolsetPlugins(engine);
+            if (toolsetPlugins.Count > 0) start.ArgumentList.Add("-EnablePlugins=" + string.Join(",", toolsetPlugins));
             start.Environment["MISSUM_UNREAL_READY_PATH"] = ReadyPath(directory, launchId);
             start.Environment["MISSUM_UNREAL_TOKEN"] = token;
             start.Environment["MISSUM_UNREAL_PROJECT_PATH"] = project;
@@ -74,11 +80,13 @@ internal static class UnrealApplicationLauncher
             var blankPending = File.Exists(BlankProjectMarker(project));
             if (blankPending) start.Environment["MISSUM_UNREAL_INITIALIZE_BLANK_PROJECT"] = "1";
             else start.Environment.Remove("MISSUM_UNREAL_INITIALIZE_BLANK_PROJECT");
-            var captureRoot = Path.Combine(Path.GetTempPath(), ProgramIntegrationStatusReader.DirectoryName, "captures");
+            // Aufnahmen gehören zum Projekt der Sitzung, nicht in einen temporären Ordner.
+            var captureRoot = CaptureDirectory(workspace);
             Directory.CreateDirectory(captureRoot);
             start.Environment["MISSUM_UNREAL_CAPTURE_ROOT"] = captureRoot;
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Unreal Editor konnte nicht gestartet werden.");
-            var current = new LaunchLease(launchId, process.Id, process.StartTime.ToUniversalTime().Ticks, token, project, blankPending, bridgeNotice);
+            var current = new LaunchLease(launchId, process.Id, process.StartTime.ToUniversalTime().Ticks, token, project, blankPending, bridgeNotice,
+                [.. toolsetPlugins]);
             WriteLease(directory, current);
             return await WaitForEndpointAsync(directory, current, deadline.Token).ConfigureAwait(false);
         }
@@ -110,12 +118,42 @@ internal static class UnrealApplicationLauncher
                 ready.Capabilities ?? [],
                 ready.Port,
                 lease.ProcessId,
-                lease.BridgeNotice);
+                lease.BridgeNotice,
+                lease.EnabledPlugins ?? []);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
             return null;
         }
+    }
+
+    /// <summary>Epic's toolset plugins Missum switches on per launch; extra names via MISSUM_UNREAL_TOOLSET_PLUGINS.</summary>
+    internal static readonly string[] DefaultToolsetPlugins = ["ToolsetRegistry", "EditorToolset", "AutomationTestToolset"];
+
+    /// <summary>
+    /// The toolset plugins that this engine actually ships. They exist from UE 5.8 on; an older or
+    /// trimmed installation simply starts without them and the channel reports that in editorFeatures.
+    /// A name the engine does not know is never passed, because -EnablePlugins would refuse to start.
+    /// MISSUM_UNREAL_TOOLSETS=0 switches the toolsets off.
+    /// </summary>
+    internal static IReadOnlyList<string> EditorToolsetPlugins(UnrealEngineInstallation engine)
+    {
+        if (engine.Version < new Version(5, 8)) return [];
+        if (Environment.GetEnvironmentVariable("MISSUM_UNREAL_TOOLSETS") == "0") return [];
+        var requested = DefaultToolsetPlugins.Concat((Environment.GetEnvironmentVariable("MISSUM_UNREAL_TOOLSET_PLUGINS") ?? "")
+            .Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Where(static name => name.Length is > 0 and <= 64 && name.All(static c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        var experimental = Path.Combine(engine.Root, "Engine", "Plugins", "Experimental");
+        var found = new List<string>();
+        foreach (var name in requested)
+        {
+            if (File.Exists(Path.Combine(experimental, name, name + ".uplugin"))
+                || File.Exists(Path.Combine(experimental, "Toolsets", name, name + ".uplugin")))
+                found.Add(name);
+        }
+        // Without the registry no toolset loads; the others would only cost start-up time.
+        return found.Contains("ToolsetRegistry", StringComparer.OrdinalIgnoreCase) ? found : [];
     }
 
     internal static string? FindProject(string workspace, string? requested)
@@ -154,18 +192,47 @@ internal static class UnrealApplicationLauncher
         string? association, string? requested)
     {
         var selected = string.IsNullOrWhiteSpace(requested) ? association : requested;
-        if (!string.IsNullOrWhiteSpace(association) && !string.IsNullOrWhiteSpace(requested)
-            && !string.Equals(association, requested, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Die ausgewählte Engine stimmt nicht mit der EngineAssociation des Projekts überein.");
-        var matches = string.IsNullOrWhiteSpace(selected) ? installations
-            : installations.Where(engine => string.Equals(engine.Association, selected, StringComparison.OrdinalIgnoreCase)).ToArray();
+        IReadOnlyList<UnrealEngineInstallation> matches = string.IsNullOrWhiteSpace(selected) ? installations
+            : installations.Where(engine => EngineMatches(engine, selected)).ToArray();
+        if (!string.IsNullOrWhiteSpace(association) && !string.IsNullOrWhiteSpace(requested))
+        {
+            // unreal.status reports "5.8.4" while projects store "5.8": both name the same engine.
+            if (!string.Equals(association, requested, StringComparison.OrdinalIgnoreCase)
+                && !installations.Any(engine => EngineMatches(engine, association) && EngineMatches(engine, requested)))
+                throw new InvalidOperationException("Die ausgewählte Engine stimmt nicht mit der EngineAssociation des Projekts überein.");
+            matches = matches.Where(engine => EngineMatches(engine, association)).ToArray();
+        }
+        var available = installations.Count == 0 ? "" : " Verfügbar: "
+            + string.Join(", ", installations.Select(engine => $"{engine.Association} ({engine.Version})")) + ".";
         return matches.Count switch
         {
-            0 => throw new InvalidOperationException($"Die benötigte Unreal Engine 5 wurde nicht gefunden{(selected is null ? "." : $": {selected}.")} Installiere die passende Engine oder registriere den Source-Build."),
+            0 => throw new InvalidOperationException($"Die benötigte Unreal Engine 5 wurde nicht gefunden{(selected is null ? "." : $": {selected}.")}{available} Installiere die passende Engine oder registriere den Source-Build."),
             1 => matches[0],
             _ => throw new InvalidOperationException("Mehrere Unreal-Engines sind verfügbar. Wähle engineVersion aus: "
                 + string.Join(", ", matches.Select(engine => engine.Association))),
         };
+    }
+
+    /// <summary>
+    /// Ablage aller Unreal-Aufnahmen (unreal.view.capture, Bilder von Epics Toolsets): im Projektordner der
+    /// Sitzung. Der Unreal-Adapter nutzt dieselbe Regel (Program.CaptureDirectory).
+    /// </summary>
+    internal static string CaptureDirectory(string workspace) =>
+        Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace)), "Captures", "Unreal");
+
+    /// <summary>
+    /// A requested engine matches by its association ("5.8", a source-build GUID, "UE_5.8") or by its
+    /// version ("5.8" or the full "5.8.4" that unreal.status shows).
+    /// </summary>
+    internal static bool EngineMatches(UnrealEngineInstallation engine, string name)
+    {
+        var value = name.Trim();
+        if (string.Equals(engine.Association, value, StringComparison.OrdinalIgnoreCase)) return true;
+        if (value.StartsWith("UE_", StringComparison.OrdinalIgnoreCase)) value = value[3..];
+        if (string.Equals(engine.Association, value, StringComparison.OrdinalIgnoreCase)) return true;
+        if (!Version.TryParse(value, out var wanted)) return false;
+        return wanted.Major == engine.Version.Major && wanted.Minor == engine.Version.Minor
+            && (wanted.Build < 0 || wanted.Build == Math.Max(engine.Version.Build, 0));
     }
 
     internal static IReadOnlyList<UnrealEngineInstallation> DiscoverInstallations()
@@ -530,7 +597,7 @@ internal static class UnrealApplicationLauncher
         }
     }
     private sealed record LaunchLease(Guid LaunchId, int ProcessId, long StartTime, string Token, string ProjectPath,
-        bool BlankPending = false, string? BridgeNotice = null);
+        bool BlankPending = false, string? BridgeNotice = null, string[]? EnabledPlugins = null);
     private sealed record ReadyReceipt(int Port, int ProcessId, string? Token, string? ProjectPath,
         bool Initialized = false, string? InitializationError = null,
         ReadyChannel? Channel = null, string[]? Capabilities = null);

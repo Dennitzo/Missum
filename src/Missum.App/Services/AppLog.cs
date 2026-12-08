@@ -34,6 +34,9 @@ internal static partial class AppLog
     [LoggerMessage(EventId = 1008, Level = LogLevel.Warning, Message = "Session URI protocol registration failed")]
     public static partial void SessionProtocolRegistrationFailed(ILogger logger, Exception exception);
 
+    [LoggerMessage(EventId = 1009, Level = LogLevel.Warning, Message = "Background model download service could not start")]
+    public static partial void ModelDownloadsStartFailed(ILogger logger, Exception exception);
+
     [LoggerMessage(EventId = 1100, Level = LogLevel.Error, Message = "WebView2 initialization failed")]
     public static partial void WebViewInitializationFailed(ILogger logger, Exception exception);
 

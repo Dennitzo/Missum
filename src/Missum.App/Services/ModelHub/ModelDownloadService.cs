@@ -27,10 +27,18 @@ public sealed class ModelDownloadJob
     public DateTimeOffset? FailedAt { get; set; }
     /// <summary>null while unknown, true once the gateway lists the model, false when its folder is not scanned.</summary>
     public bool? GatewayReady { get; set; }
+    /// <summary>True when this download replaced an older version of the quantization in the same folder.</summary>
+    public bool ReplacedOlder { get; set; }
+    /// <summary>Disk space the removed older version gave back.</summary>
+    public long ReplacedBytes { get; set; }
+    /// <summary>Files of the older version that were in use (a loaded model); deleted as soon as they are free.</summary>
+    public List<string> PendingRemoval { get; init; } = [];
 
     public long TotalBytes => Files.Sum(f => f.Size);
     [System.Text.Json.Serialization.JsonIgnore] public long DoneBytes { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public double BytesPerSecond { get; set; }
+    /// <summary>While the connection is being restored: "Verbindung unterbrochen – neuer Versuch in 20 s".</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string? Notice { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public string Name => new HubModel(Repo, default, null, false).Name;
     [System.Text.Json.Serialization.JsonIgnore] public double Progress => TotalBytes == 0 ? 0 : Math.Clamp(DoneBytes / (double)TotalBytes, 0, 1);
     [System.Text.Json.Serialization.JsonIgnore] public bool IsActive => State is ModelDownloadState.Queued or ModelDownloadState.Running or ModelDownloadState.Verifying;
@@ -42,13 +50,20 @@ public sealed class ModelDownloadJob
 /// ".download\&lt;path&gt;.part" (never a *.gguf name, so the catalog ignores it), resumed with HTTP
 /// Range requests, checked against its SHA-256 and moved into place; the -00001- part comes last
 /// and refs/main is written at the very end. One job runs at a time.
+/// The service is the app's background download service: Missum starts it at launch and it runs
+/// independently of the open mode and page. A dropped or stalled connection does not fail a job:
+/// the file resumes at its last byte after a short wait, for as long as the connection keeps
+/// coming back. A finished download replaces the older version of its quantization in the folder.
 /// </summary>
 public sealed class ModelDownloadService : IAsyncDisposable
 {
     public const long FreeSpaceMargin = 5L * 1000 * 1000 * 1000;
+    /// <summary>Attempts in a row without a single new byte before a job counts as failed (about an hour).</summary>
+    public const int MaxAttemptsWithoutProgress = 60;
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     private readonly ILogger<ModelDownloadService> _logger;
     private readonly Func<string, CancellationToken, Task<IReadOnlyList<string>?>>? _gatewayModels;
+    private readonly Func<string, IReadOnlyList<string>, string, CancellationToken, Task>? _versionReplaced;
     private readonly HttpClient _http;
     private readonly string _stateFile;
     private readonly List<ModelDownloadJob> _jobs = [];
@@ -60,12 +75,29 @@ public sealed class ModelDownloadService : IAsyncDisposable
     private string? _currentId;
     private DateTimeOffset _lastNotify;
 
+    /// <param name="versionReplaced">
+    /// Called after an update removed older versions: download folder, their gateway ids and the new id,
+    /// so settings that named an old version (selected model, context limit) can move to the new one.
+    /// </param>
     public ModelDownloadService(ILogger<ModelDownloadService> logger, string dataDirectory,
-        Func<string, CancellationToken, Task<IReadOnlyList<string>?>>? gatewayModels = null, HttpMessageHandler? handler = null)
+        Func<string, CancellationToken, Task<IReadOnlyList<string>?>>? gatewayModels = null, HttpMessageHandler? handler = null,
+        Func<string, IReadOnlyList<string>, string, CancellationToken, Task>? versionReplaced = null)
     {
         _logger = logger;
         _gatewayModels = gatewayModels;
-        _http = handler is null ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 5 }) : new HttpClient(handler);
+        _versionReplaced = versionReplaced;
+        // New connections after a network change: no pooled socket outlives a few minutes, and a dead
+        // address fails within 30 s instead of the system's TCP timeout.
+        _http = handler is null
+            ? new HttpClient(new SocketsHttpHandler
+            {
+                AllowAutoRedirect = true,
+                MaxAutomaticRedirections = 5,
+                ConnectTimeout = TimeSpan.FromSeconds(30),
+                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
+            })
+            : new HttpClient(handler);
         _http.Timeout = Timeout.InfiniteTimeSpan;
         _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("Missum", typeof(ModelDownloadService).Assembly.GetName().Version?.ToString(3) ?? "2.0"));
         _stateFile = Path.Combine(dataDirectory, "ModelHub", "downloads.json");
@@ -83,6 +115,15 @@ public sealed class ModelDownloadService : IAsyncDisposable
 
     /// <summary>Base address for downloads; tests point it at a local server.</summary>
     internal Func<string, string, string, Uri> ResolveUri { get; set; } = HuggingFaceHubClient.ResolveUri;
+
+    /// <summary>No byte for this long (or no answer to a request) counts as a dropped connection.</summary>
+    internal TimeSpan StallTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>Wait before the n-th attempt in a row without progress: 2, 5, 10, 20, 30 s, then every minute.</summary>
+    internal Func<int, TimeSpan> RetryDelay { get; set; } = attempt => TimeSpan.FromSeconds(attempt switch { <= 1 => 2, 2 => 5, 3 => 10, 4 => 20, 5 => 30, _ => 60 });
+
+    /// <summary>How often files of a replaced version that were in use are tried again.</summary>
+    internal TimeSpan RemovalRetryInterval { get; set; } = TimeSpan.FromMinutes(1);
 
     public ModelDownloadJob? Find(string repo, string commit, string label)
     {
@@ -128,13 +169,24 @@ public sealed class ModelDownloadService : IAsyncDisposable
 
     public ModelDownloadJob Enqueue(HubModelDetails details, HubQuantization quantization, string folder, IReadOnlyDictionary<string, string>? reuse = null)
     {
+        var full = Path.GetFullPath(folder);
+        List<ModelDownloadJob> superseded;
+        lock (_gate)
+        {
+            // An unfinished download of an older version of the same quantization is obsolete: the new one
+            // replaces that version anyway, and two versions finishing in either order must not delete each other.
+            superseded = _jobs.Where(j => j.Repo == details.Id && j.Label == quantization.Label && j.Commit != details.Commit
+                && SameFolder(j.Folder, full) && j.State is not (ModelDownloadState.Canceled or ModelDownloadState.Completed)).ToList();
+            foreach (var old in superseded) StopCore(old);
+        }
+        foreach (var old in superseded) DeleteStagingWhenReleased(old);
         lock (_gate)
         {
             var existing = _jobs.LastOrDefault(j => j.Repo == details.Id && j.Commit == details.Commit && j.Label == quantization.Label
                 && j.State is not (ModelDownloadState.Canceled or ModelDownloadState.Completed));
             if (existing is not null)
             {
-                if (existing.State is ModelDownloadState.Paused or ModelDownloadState.Failed) { existing.State = ModelDownloadState.Queued; existing.Error = null; }
+                if (existing.State is ModelDownloadState.Paused or ModelDownloadState.Failed) { existing.State = ModelDownloadState.Queued; existing.Error = null; existing.FailedAt = null; }
                 Save();
                 _signal.Release();
                 Notify(force: true);
@@ -147,7 +199,7 @@ public sealed class ModelDownloadService : IAsyncDisposable
                 Repo = details.Id,
                 Commit = details.Commit,
                 Label = quantization.Label,
-                Folder = Path.GetFullPath(folder),
+                Folder = full,
                 Files = ordered,
                 CatalogId = ModelHubCatalogId.For(details.Id, details.Commit, quantization.Primary.Path),
                 Reuse = reuse is null ? new(StringComparer.Ordinal) : new(reuse, StringComparer.Ordinal),
@@ -195,23 +247,36 @@ public sealed class ModelDownloadService : IAsyncDisposable
         {
             job = Get(id);
             if (job is null || job.State == ModelDownloadState.Completed) return;
-            job.State = ModelDownloadState.Canceled;
-            if (_currentId == id) _current?.Cancel();
-            Save();
+            StopCore(job);
         }
-        // The worker may still hold the part file for a moment; delete once it let go.
+        DeleteStagingWhenReleased(job);
+        Notify(force: true);
+    }
+
+    /// <summary>Marks the job canceled and stops it if it runs; the caller holds the lock.</summary>
+    private void StopCore(ModelDownloadJob job)
+    {
+        job.State = ModelDownloadState.Canceled;
+        job.Notice = null;
+        if (_currentId == job.Id) _current?.Cancel();
+        Save();
+    }
+
+    /// <summary>The worker may still hold the part file for a moment; delete once it let go.</summary>
+    private void DeleteStagingWhenReleased(ModelDownloadJob job) =>
         _ = Task.Run(async () =>
         {
             for (var attempt = 0; attempt < 20; attempt++)
             {
-                lock (_gate) if (_currentId != id) break;
+                lock (_gate) if (_currentId != job.Id) break;
                 await Task.Delay(100).ConfigureAwait(false);
             }
             DeleteStaging(job);
             Notify(force: true);
         });
-        Notify(force: true);
-    }
+
+    private static bool SameFolder(string a, string b) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Removes a finished, failed or canceled job from the list.</summary>
     public void Remove(string id)
@@ -229,13 +294,22 @@ public sealed class ModelDownloadService : IAsyncDisposable
 
     private async Task WorkAsync(CancellationToken lifetime)
     {
+        RetryPendingRemovals();
         while (!lifetime.IsCancellationRequested)
         {
             ModelDownloadJob? job;
-            lock (_gate) job = _jobs.FirstOrDefault(j => j.State == ModelDownloadState.Queued);
+            bool pending;
+            lock (_gate)
+            {
+                job = _jobs.FirstOrDefault(j => j.State == ModelDownloadState.Queued);
+                pending = _jobs.Any(j => j.PendingRemoval.Count > 0);
+            }
             if (job is null)
             {
-                try { await _signal.WaitAsync(lifetime).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+                // Idle: files of a replaced version that were still loaded are tried again now and then.
+                try { await _signal.WaitAsync(pending ? RemovalRetryInterval : Timeout.InfiniteTimeSpan, lifetime).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
+                if (pending) RetryPendingRemovals();
                 continue;
             }
             using var current = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
@@ -251,8 +325,11 @@ public sealed class ModelDownloadService : IAsyncDisposable
             try
             {
                 await RunJobAsync(job, current.Token).ConfigureAwait(false);
-                lock (_gate) { job.State = ModelDownloadState.Completed; job.BytesPerSecond = 0; Save(); }
+                // The new version is complete and verified: only now does the old one go.
+                var replaced = ReplaceOlderVersions(job);
+                lock (_gate) { job.State = ModelDownloadState.Completed; job.BytesPerSecond = 0; job.Notice = null; Save(); }
                 Notify(force: true);
+                if (replaced.OldCatalogIds.Count > 0) _ = ReportReplacedAsync(job, replaced.OldCatalogIds, lifetime);
                 _ = ConfirmGatewayAsync(job, lifetime);
             }
             catch (OperationCanceledException) when (current.IsCancellationRequested)
@@ -263,6 +340,7 @@ public sealed class ModelDownloadService : IAsyncDisposable
                     if (job.State is ModelDownloadState.Running or ModelDownloadState.Verifying)
                         job.State = lifetime.IsCancellationRequested ? ModelDownloadState.Queued : ModelDownloadState.Paused;
                     job.BytesPerSecond = 0;
+                    job.Notice = null;
                     Save();
                 }
             }
@@ -275,6 +353,7 @@ public sealed class ModelDownloadService : IAsyncDisposable
                     job.Error = Friendly(exception);
                     job.FailedAt = DateTimeOffset.UtcNow;
                     job.BytesPerSecond = 0;
+                    job.Notice = null;
                     Save();
                 }
             }
@@ -291,7 +370,11 @@ public sealed class ModelDownloadService : IAsyncDisposable
         var snapshot = ModelHubCatalogId.SnapshotFolder(job.Folder, job.Repo, job.Commit);
         Directory.CreateDirectory(snapshot);
         job.DoneBytes = MeasureDone(job);
-        var remaining = job.TotalBytes - job.DoneBytes;
+        // Files an update takes over from the older version are hard links: they need no space.
+        var remaining = job.TotalBytes - job.DoneBytes - job.Files
+            .Where(f => !File.Exists(ModelHubCatalogId.FilePath(job.Folder, job.Repo, job.Commit, f.Path)) && !File.Exists(PartPath(job, f)))
+            .Where(f => job.Reuse.TryGetValue(f.Path, out var source) && File.Exists(source) && new FileInfo(source).Length == f.Size)
+            .Sum(f => f.Size);
         var drive = new DriveInfo(Path.GetPathRoot(snapshot)!);
         if (drive.IsReady && drive.AvailableFreeSpace < remaining + FreeSpaceMargin)
             throw new IOException($"Nicht genug Speicherplatz auf {drive.Name}: frei {ModelHubFormat.Gigabytes(drive.AvailableFreeSpace)}, benötigt {ModelHubFormat.Gigabytes(remaining + FreeSpaceMargin)} (inkl. 5 GB Reserve).");
@@ -305,7 +388,7 @@ public sealed class ModelDownloadService : IAsyncDisposable
             Directory.CreateDirectory(Path.GetDirectoryName(part)!);
             for (var attempt = 0; ; attempt++)
             {
-                await DownloadFileAsync(job, file, part, cancellationToken).ConfigureAwait(false);
+                await DownloadWithRetriesAsync(job, file, part, cancellationToken).ConfigureAwait(false);
                 SetWorking(job, ModelDownloadState.Verifying);
                 Notify(force: true);
                 if (file.Sha256 is null || await HashMatchesAsync(part, file.Sha256, cancellationToken).ConfigureAwait(false)) break;
@@ -359,16 +442,70 @@ public sealed class ModelDownloadService : IAsyncDisposable
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool CreateHardLink(string fileName, string existingFileName, IntPtr securityAttributes);
 
+    /// <summary>
+    /// Loads one file, riding out dropped connections: a network error, an overloaded server (408, 429, 5xx)
+    /// or a stall resumes the file at its last byte after a short wait. The count of attempts starts over
+    /// whenever an attempt got data, so only a connection that stays down fails the job.
+    /// </summary>
+    private async Task DownloadWithRetriesAsync(ModelDownloadJob job, HubFile file, string part, CancellationToken cancellationToken)
+    {
+        var failures = 0;
+        while (true)
+        {
+            var before = File.Exists(part) ? new FileInfo(part).Length : 0;
+            try
+            {
+                await DownloadFileAsync(job, file, part, cancellationToken).ConfigureAwait(false);
+                if (job.Notice is not null) { job.Notice = null; Notify(force: true); }
+                return;
+            }
+            catch (TransientDownloadException exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                var after = File.Exists(part) ? new FileInfo(part).Length : 0;
+                failures = after > before ? 1 : failures + 1;
+                if (failures >= MaxAttemptsWithoutProgress)
+                    throw new HttpRequestException($"Die Verbindung zu Hugging Face kam nicht wieder ({exception.Message}). Der Download kann fortgesetzt werden.", exception);
+                var delay = RetryDelay(failures);
+                ModelHubLog.DownloadRetrying(_logger, exception.InnerException ?? exception, job.Repo, job.Label, failures, delay.TotalSeconds);
+                job.BytesPerSecond = 0;
+                job.Notice = $"Verbindung unterbrochen – neuer Versuch in {Math.Ceiling(delay.TotalSeconds):0} s";
+                Notify(force: true);
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                job.Notice = "Verbindung wird wiederhergestellt …";
+                Notify(force: true);
+            }
+        }
+    }
+
+    private static bool IsTransient(HttpStatusCode status) =>
+        status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests || (int)status >= 500;
+
     private async Task DownloadFileAsync(ModelDownloadJob job, HubFile file, string part, CancellationToken cancellationToken)
     {
         var existing = File.Exists(part) ? new FileInfo(part).Length : 0;
         if (existing == file.Size && file.Size > 0) return;
         var others = MeasureDone(job) - Math.Min(existing, file.Size);
         if (existing > file.Size) { File.Delete(part); existing = 0; }
+        // Every wait on the network ends after StallTimeout without data: a silently dropped
+        // connection (sleep, network switch, a virtual adapter coming up) would otherwise hang forever.
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        stall.CancelAfter(StallTimeout);
         // Always ask the resolve URL again: the signed CDN address it redirects to expires.
         using var request = new HttpRequestMessage(HttpMethod.Get, ResolveUri(job.Repo, job.Commit, file.Path));
         if (existing > 0) request.Headers.Range = new RangeHeaderValue(existing, null);
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        HttpResponseMessage sent;
+        try { sent = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TransientDownloadException($"Hugging Face antwortete {StallTimeout.TotalSeconds:0} s lang nicht", exception);
+        }
+        catch (HttpRequestException exception) when (exception.StatusCode is null)
+        {
+            throw new TransientDownloadException(exception.Message, exception);
+        }
+        using var response = sent;
+        if (IsTransient(response.StatusCode))
+            throw new TransientDownloadException($"Hugging Face antwortete mit {(int)response.StatusCode}");
         if (existing > 0 && response.StatusCode == HttpStatusCode.OK)
         {
             // The server ignored the range: start this file from the beginning.
@@ -381,15 +518,34 @@ public sealed class ModelDownloadService : IAsyncDisposable
                 ? $"{file.Path} gibt es auf Hugging Face nicht mehr."
                 : $"Hugging Face antwortete beim Laden von {file.Path} mit {(int)response.StatusCode}.");
 
-        await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        Stream source;
+        try { source = await response.Content.ReadAsStreamAsync(stall.Token).ConfigureAwait(false); }
+        catch (Exception exception) when (exception is IOException or HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TransientDownloadException(exception.Message, exception);
+        }
+        await using var body = source;
         await using var target = new FileStream(part, existing > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20, useAsync: true);
         var buffer = new byte[8 << 20];
         var written = existing;
         var window = System.Diagnostics.Stopwatch.StartNew();
         var windowBytes = 0L;
-        int read;
-        while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        while (true)
         {
+            int read;
+            stall.CancelAfter(StallTimeout);
+            try { read = await body.ReadAsync(buffer, stall.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TransientDownloadException($"seit {StallTimeout.TotalSeconds:0} s kamen keine Daten an", exception);
+            }
+            catch (Exception exception) when (exception is IOException or HttpRequestException && !cancellationToken.IsCancellationRequested)
+            {
+                // Read errors are the network's ("response ended prematurely", connection reset); write errors below are the disk's.
+                throw new TransientDownloadException(exception.Message, exception);
+            }
+            if (read == 0) break;
+            if (job.Notice is not null) job.Notice = null;
             await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             written += read;
             windowBytes += read;
@@ -406,8 +562,13 @@ public sealed class ModelDownloadService : IAsyncDisposable
             Notify();
         }
         await target.FlushAsync(cancellationToken).ConfigureAwait(false);
-        if (written != file.Size) throw new IOException($"{file.Path} ist unvollständig ({written} von {file.Size} Bytes); der Download kann fortgesetzt werden.");
+        // A connection closed early resumes; more bytes than Hugging Face lists is no network hiccup.
+        if (written < file.Size) throw new TransientDownloadException($"{file.Path} kam unvollständig an ({written} von {file.Size} Bytes)");
+        if (written > file.Size) throw new IOException($"{file.Path} ist größer als angegeben ({written} statt {file.Size} Bytes).");
     }
+
+    /// <summary>A network problem that a later attempt at the same byte can fix.</summary>
+    private sealed class TransientDownloadException(string message, Exception? inner = null) : Exception(message, inner);
 
     private static async Task<bool> HashMatchesAsync(string path, string expected, CancellationToken cancellationToken)
     {
@@ -452,6 +613,84 @@ public sealed class ModelDownloadService : IAsyncDisposable
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>
+    /// The finished download replaces the older versions of its quantization in the same folder. Files that
+    /// another unfinished download still takes over (its reuse sources) stay until that one is done.
+    /// </summary>
+    private ModelVersionCleanup ReplaceOlderVersions(ModelDownloadJob job)
+    {
+        try
+        {
+            HashSet<string> keep;
+            lock (_gate)
+                keep = _jobs.Where(j => !ReferenceEquals(j, job) && j.State is not (ModelDownloadState.Completed or ModelDownloadState.Canceled))
+                    .SelectMany(j => j.Reuse.Values).Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var result = ModelHubVersionCleanup.RemoveOlderCopies(job.Folder, job.Repo, job.Commit, job.Label, job.Files.Select(f => f.Path), keep);
+            if (result.Removed.Count == 0 && result.InUse.Count == 0) return result;
+            var kept = ModelHubCatalogId.SnapshotFolder(job.Folder, job.Repo, job.Commit) + Path.DirectorySeparatorChar;
+            lock (_gate)
+            {
+                job.ReplacedOlder = true;
+                job.ReplacedBytes += result.FreedBytes;
+                foreach (var path in result.InUse)
+                    if (!job.PendingRemoval.Contains(path, StringComparer.OrdinalIgnoreCase)) job.PendingRemoval.Add(path);
+                foreach (var other in _jobs)
+                {
+                    // Nothing in the snapshot that was just completed may ever be deleted as an old version.
+                    if (!ReferenceEquals(other, job)) other.PendingRemoval.RemoveAll(path => path.StartsWith(kept, StringComparison.OrdinalIgnoreCase));
+                }
+                // Finished downloads of the replaced versions are gone from disk: their cards go too.
+                _jobs.RemoveAll(j => !ReferenceEquals(j, job) && j.State == ModelDownloadState.Completed && j.Repo == job.Repo
+                    && j.Label == job.Label && j.Commit != job.Commit && SameFolder(j.Folder, job.Folder));
+                Save();
+            }
+            ModelHubLog.VersionReplaced(_logger, job.Repo, job.Label, result.Removed.Count, result.InUse.Count, result.FreedBytes);
+            return result;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // The new version is in place either way; an old copy that stays is no download error.
+            ModelHubLog.Minor(_logger, exception, "replace older version");
+            return ModelVersionCleanup.None;
+        }
+    }
+
+    /// <summary>Deletes files of replaced versions that were in use before (the runtime has let go of them by now).</summary>
+    private void RetryPendingRemovals()
+    {
+        List<(ModelDownloadJob Job, List<string> Paths)> pending;
+        lock (_gate) pending = _jobs.Where(j => j.PendingRemoval.Count > 0).Select(j => (j, j.PendingRemoval.ToList())).ToList();
+        if (pending.Count == 0) return;
+        var changed = false;
+        foreach (var (job, paths) in pending)
+        {
+            try
+            {
+                var (freed, inUse) = ModelHubVersionCleanup.RetryRemoval(paths);
+                if (inUse.Count == paths.Count) continue;
+                lock (_gate)
+                {
+                    job.ReplacedBytes += freed;
+                    job.PendingRemoval.RemoveAll(path => !inUse.Contains(path, StringComparer.OrdinalIgnoreCase));
+                }
+                changed = true;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { ModelHubLog.Minor(_logger, exception, "remove older version"); }
+        }
+        if (!changed) return;
+        lock (_gate) Save();
+        Notify(force: true);
+    }
+
+    /// <summary>Lets settings that named a replaced version (selected model, context limit) follow the new one.</summary>
+    private async Task ReportReplacedAsync(ModelDownloadJob job, IReadOnlyList<string> oldIds, CancellationToken cancellationToken)
+    {
+        if (_versionReplaced is null) return;
+        try { await _versionReplaced(job.Folder, oldIds, job.CatalogId, cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { ModelHubLog.Minor(_logger, exception, "move settings to new version"); }
     }
 
     /// <summary>After a download, waits until the gateway lists the model (its catalog rescans every 10 s).</summary>

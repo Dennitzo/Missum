@@ -236,7 +236,7 @@ def op_view_capture(arguments, context):
     operation_id = ops.text(arguments, "operationId")
     if not operation_id:
         raise ops.OpsError("unreal.operation_id_required", "Eine Aufnahme braucht eine operationId.")
-    root = context.get("captureRoot") or ""
+    root = ops.capture_root(context)
     if not root:
         raise ops.OpsError("unreal.capture_root_missing",
                            "Das Missum-Aufnahmeverzeichnis wurde dem Editor nicht mitgeteilt.")
@@ -249,7 +249,9 @@ def op_view_capture(arguments, context):
     real_root = os.path.realpath(root).lower()
     real_target = os.path.realpath(output_path).lower()
     if not real_target.startswith(real_root + os.sep):
-        raise ops.OpsError("unreal.capture_path", "Das Bildziel liegt nicht im Missum-Aufnahmeordner.")
+        raise ops.OpsError("unreal.capture_path",
+                           f"Das Bildziel liegt nicht im Aufnahmeordner des Projekts ({root}).")
+    os.makedirs(root, exist_ok=True)
     if os.path.exists(output_path):
         raise ops.OpsError("unreal.capture_path", "Das Bildziel existiert bereits.")
 
@@ -293,6 +295,10 @@ def op_view_capture(arguments, context):
         record["position"] = ops.vector_dict(position)
         record["rotation"] = ops.rotation_dict(rotation)
         record["fieldOfView"] = camera_field_of_view(component)
+        transform = {"location": ops.vector_dict(position), "rotation": ops.rotation_dict(rotation),
+                     "scale": {"x": 1.0, "y": 1.0, "z": 1.0}}
+        if _toolset_capture(record, output_path, transform, ops.flag(arguments, "annotate", False)):
+            return _public(record)
         before = viewport_camera_info()
         if before is not None:
             record["_restore"] = (before[0], before[1])
@@ -304,6 +310,9 @@ def op_view_capture(arguments, context):
             return {"state": "failed", "operationId": operation_id,
                     "errorCode": "unreal.capture_viewport_uncontrolled",
                     "errorMessage": record.get("errorMessage", ""), "route": "viewportMove"}
+
+    if source == "viewport" and _toolset_capture(record, output_path, None, ops.flag(arguments, "annotate", False)):
+        return _public(record)
 
     directories = _screenshot_directories()
     record["directories"] = directories
@@ -322,6 +331,61 @@ def op_view_capture(arguments, context):
         _restore_viewport(record)
         return {"state": "failed", "operationId": operation_id, "route": record["route"]}
     return {"state": "pending", "operationId": operation_id, "route": record["route"]}
+
+
+def _public(record):
+    return {key: value for key, value in record.items() if not key.startswith("_")}
+
+
+def _toolset_capture(record, output_path, transform, annotate):
+    """Erster Aufnahmeweg ab UE 5.8: Epics CaptureViewport rendert synchron ein PNG.
+
+    Für eine Kamera wird ihre Pose übergeben; der Editor-Viewport bleibt unverändert. Fehlt das
+    Toolset oder scheitert es, folgen HighResShot und die übrigen Rückfallwege.
+    """
+    try:
+        import unreal_toolsets as toolsets
+        captured = toolsets.capture_viewport(transform, annotate)
+    except BaseException as error:
+        record["attempts"].append(f"EditorAppToolset.CaptureViewport fehlgeschlagen ({type(error).__name__}: {error})")
+        return False
+    if captured is None:
+        record["attempts"].append("EditorAppToolset.CaptureViewport nicht geladen")
+        return False
+    raw, meta = captured
+    try:
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        with open(output_path, "wb") as stream:
+            stream.write(raw)
+    except OSError as error:
+        record["attempts"].append(f"CaptureViewport-Bild nicht schreibbar ({error})")
+        return False
+    record["route"] = "editorToolsetCapture"
+    record["attempts"].append("EditorAppToolset.CaptureViewport" + (" mit Raster und Beschriftung" if annotate else ""))
+    record["captureMeta"] = meta
+    _note_field_of_view(record, meta)
+    if annotate:
+        record["annotated"] = True
+        # Epics Beschriftungen liegen genau auf den Actors und verdecken kleine Objekte.
+        record["annotationNote"] = ("Raster und Namen dienen der Orientierung und können kleine Objekte verdecken; "
+                                    "das Aussehen mit einer Aufnahme ohne annotate prüfen.")
+    _complete(record, output_path, "editorToolsetCapture")
+    return True
+
+
+def _note_field_of_view(record, meta):
+    """CaptureViewport rendert mit dem Blickwinkel des Viewports; weicht die Kamera ab, wird das benannt."""
+    wanted = record.get("fieldOfView")
+    used = (meta or {}).get("cameraFOV")
+    try:
+        wanted, used = float(wanted), float(used)
+    except (TypeError, ValueError):
+        return
+    if abs(wanted - used) > 0.5:
+        record["capturedFieldOfView"] = used
+        record["fieldOfViewNote"] = (f"Aufgenommen mit dem Viewport-Blickwinkel {used:g}° statt {wanted:g}° der Kamera: "
+                                     "Position und Richtung stimmen, der Bildausschnitt ist "
+                                     + ("weiter." if used > wanted else "enger."))
 
 
 def _restore_viewport(record):
@@ -468,7 +532,8 @@ def op_actor_set(arguments, context):
         actor.set_actor_label(ops.text(arguments, "label"))
         changed.append("label")
     if "visible" in arguments:
-        actor.set_is_hidden_ed(not ops.flag(arguments, "visible", True))
+        if ops.set_actor_visible(actor, ops.flag(arguments, "visible", True)) is None:
+            raise ops.OpsError("unreal.actor_visibility_refused", "Die Sichtbarkeit des Actors ließ sich nicht setzen.")
         changed.append("visible")
     property_name = ops.text(arguments, "property")
     if property_name:
@@ -594,12 +659,17 @@ def op_actor_verify(arguments, context):
         result["inView"] = bool(angle <= half and (not result.get("maxDistance")
                                                    or distance <= float(result.get("maxDistance"))))
     if "expectLocation" in arguments:
+        # Wie place und set: die Actor-Position (Pivot). Früher zählte die Mitte der Begrenzung; bei
+        # einem importierten Mesh mit Pivot unten (E2E-Lauf 5) lag sie 50 cm daneben.
         expected = ops.vector_from(arguments, "expectLocation")
         tolerance = float(ops.number(arguments, "tolerance", 5.0))
-        delta = math.sqrt(sum((a - b) ** 2 for a, b in
-                              zip((origin.x, origin.y, origin.z), expected)))
+        pivot = actor.get_actor_location()
+        delta = math.sqrt(sum((a - b) ** 2 for a, b in zip((pivot.x, pivot.y, pivot.z), expected)))
+        center_delta = math.sqrt(sum((a - b) ** 2 for a, b in zip((origin.x, origin.y, origin.z), expected)))
         result["locationDelta"] = delta
         result["locationMatches"] = bool(delta <= tolerance)
+        result["boundsCenterDelta"] = center_delta
+        result["boundsCenterMatches"] = bool(center_delta <= tolerance)
     if "expectExtent" in arguments:
         expected = ops.vector_from(arguments, "expectExtent")
         deltas = [abs(a - b) for a, b in zip((extent.x, extent.y, extent.z), expected)]

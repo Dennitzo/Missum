@@ -1,0 +1,85 @@
+[
+  {
+    "tool": "unreal.toolset",
+    "arguments": {
+      "operation": "list"
+    }
+  },
+  {
+    "tool": "unreal.toolset",
+    "arguments": {
+      "operation": "describe",
+      "toolset": "BlueprintTools",
+      "query": "variable"
+    }
+  },
+  {
+    "tool": "unreal.toolset",
+    "arguments": {
+      "operation": "describe",
+      "toolset": "DataTableTools",
+      "tool": "create"
+    }
+  },
+  {
+    "tool": "unreal.toolset",
+    "arguments": {
+      "operation": "call",
+      "toolset": "BlueprintTools",
+      "tool": "list_variables",
+      "arguments": {
+        "blueprint": "/Game/MissumTest/BP_Schalter.BP_Schalter"
+      },
+      "operationId": "phaseAB-vars"
+    }
+  },
+  {
+    "tool": "unreal.toolset",
+    "arguments": {
+      "operation": "call",
+      "toolset": "LogsToolset",
+      "tool": "GetLogCategories",
+      "arguments": {
+        "filter": "Python"
+      },
+      "operationId": "phaseAB-logs"
+    }
+  },
+  {
+    "tool": "unreal.toolset",
+    "arguments": {
+      "operation": "call",
+      "toolset": "EditorAppToolset",
+      "tool": "IsPIERunning",
+      "operationId": "phaseAB-pie"
+    }
+  },
+  {
+    "tool": "unreal.toolset",
+    "arguments": {
+      "operation": "call",
+      "toolset": "AgentSkillToolset",
+      "tool": "ListSkills",
+      "operationId": "phaseAB-skills"
+    }
+  },
+  {
+    "tool": "unreal.toolset",
+    "arguments": {
+      "operation": "call",
+      "toolset": "EditorAppToolset",
+      "tool": "CaptureViewport",
+      "operationId": "phaseAB-shot"
+    }
+  },
+  {
+    "tool": "unreal.toolset",
+    "arguments": {
+      "operation": "call",
+      "toolset": "AutomationTestToolset",
+      "tool": "DiscoverTests",
+      "operationId": "phaseAB-tests"
+    },
+    "timeout": 300
+  }
+]

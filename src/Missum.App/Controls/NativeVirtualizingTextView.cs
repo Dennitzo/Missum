@@ -65,10 +65,16 @@ internal sealed class NativeVirtualizingTextView : ContentControl
         });
     }
 
-    internal static FrameworkElement CreateSourceBlock(string source, object anchor, NativeStreamingMarkdown.PreparedSource? prepared = null)
+    /// <param name="live">The model is still writing this block: its text is revealed at reading pace.</param>
+    /// <param name="revealKey">Identifies the block across rebuilds, so shown text never animates twice.</param>
+    /// <param name="revealOrder">The block's offset in its message: blocks of one message reveal in this order.</param>
+    internal static FrameworkElement CreateSourceBlock(string source, object anchor, NativeStreamingMarkdown.PreparedSource? prepared = null,
+        string? revealKey = null, bool live = false, bool showInitial = false, long? revealOrder = null)
     {
-        if (source.Length <= 16_384) return prepared is not null
-            ? new NativeStreamingMarkdown(prepared) { Tag = anchor } : new NativeStreamingMarkdown(source) { Tag = anchor };
+        if (source.Length <= 16_384) return revealKey is not null
+            ? new NativeStreamingMarkdown(source, revealKey, live, prepared, live && showInitial, revealOrder) { Tag = anchor }
+            : prepared is not null
+                ? new NativeStreamingMarkdown(prepared) { Tag = anchor } : new NativeStreamingMarkdown(source) { Tag = anchor };
         // A fenced program or malformed/unclosed formula can be one atomic
         // source block. Page that exceptional block rather than instantiate an
         // unbounded native TextBlock; the original source remains copyable.
@@ -79,10 +85,16 @@ internal sealed class NativeVirtualizingTextView : ContentControl
         return card;
     }
 
-    internal static void UpdateSourceBlock(ContentControl host, string source, object anchor, NativeStreamingMarkdown.PreparedSource? prepared = null)
+    internal static void UpdateSourceBlock(ContentControl host, string source, object anchor, NativeStreamingMarkdown.PreparedSource? prepared = null,
+        string? revealKey = null, bool live = false, long? revealOrder = null)
     {
         if (host.Content is NativeStreamingMarkdown markdown && source.Length <= 16_384)
-        { markdown.Tag = anchor; if (prepared is not null) markdown.UpdatePreparedSource(prepared); else markdown.UpdateText(source); }
-        else host.Content = CreateSourceBlock(source, anchor, prepared);
+        {
+            markdown.Tag = anchor;
+            if (prepared is not null) markdown.UpdatePreparedSource(prepared); else markdown.UpdateText(source);
+            // After the text: a completed answer then drains its remaining backlog quickly, still fading in.
+            markdown.IsLive = live;
+        }
+        else host.Content = CreateSourceBlock(source, anchor, prepared, revealKey, live, revealOrder: revealOrder);
     }
 }

@@ -28,3 +28,25 @@ Auch bereits gesetzte `ASSISTANT_DATA_ROOT`- und `ASSISTANT_INSTANCE_KEY`-Variab
 werden dafür überschrieben und anschließend wiederhergestellt. Der Autostart des
 nativen Modellservers ist während des Tests deaktiviert. Das normale Beenden von
 Missum lässt den gemeinsam verwendeten Modellprozess weiterlaufen.
+
+## Ausgabegrenze für Werkzeugaufrufe
+
+Das Gateway liest die Antwort des nativen Modells als Strom. Ein einzelner Werkzeugaufruf darf dabei
+höchstens 131.072 Zeichen Argumente haben (`ModelRuntimeClient.MaximumToolArgumentCharacters`). Das ist
+das Doppelte des größten Textarguments, das ein Werkzeug deklariert (65.536 Zeichen); ein gültiger Aufruf
+bleibt auch mit JSON-Escaping darunter. Außerdem bricht das Gateway den Strom ab, sobald ein Modellturn
+mehr Aufrufe liefert als erlaubt (einer, bei parallelen Aufrufen 120).
+
+Grund: `max_tokens` ist bei Modellen mit langem Kontext der ganze Rest des Kontexts, oft Hunderttausende
+Token. Ein Grammatik- oder Sampling-Fehler kann einen Aufruf deshalb sehr lange wachsen lassen. Im
+Blender-Test mit Qwen4 wuchs ein `scene.edit`-Aufruf auf über 58.000 Token, und der Lauf schien zu
+hängen.
+
+Ablauf bei Überschreitung:
+- Das Gateway trennt die Verbindung sofort; llama.cpp beendet daraufhin die Generierung.
+- Es fragt erneut, mit einem Hinweis, den Aufruf kompakt zu wiederholen, große Inhalte aufzuteilen und
+  höchstens die erlaubte Zahl Aufrufe zu liefern. Der Fortschritt zeigt dabei `generationRetry` mit
+  `tool_arguments_limit` oder `tool_call_count_limit`.
+- Nach drei erfolglosen Versuchen endet der Modellaufruf mit `tool_output_limit`. Der Lauf meldet dann
+  `provider.tool_output_limit` als wiederholbaren Fehler; der Arbeitsstand bleibt erhalten. Das ist kein
+  Verbindungsfehler und löst keine dauerhafte Anbieter-Wiederholung aus.

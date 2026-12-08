@@ -178,7 +178,7 @@ def _world_bounds(obj, depsgraph):
     }
 
 
-def _object_summary(obj, include_modifiers=False, depsgraph=None):
+def _object_summary(obj, include_modifiers=False, depsgraph=None, include_mesh=False, mesh_depsgraph=None):
     data = {
         "name": obj.name,
         "type": obj.type,
@@ -199,7 +199,50 @@ def _object_summary(obj, include_modifiers=False, depsgraph=None):
         ]
     if depsgraph is not None:
         data["worldBounds"] = _world_bounds(obj, depsgraph)
+    if include_mesh and obj.type == "MESH":
+        data["mesh"] = _mesh_stats(obj, mesh_depsgraph)
     return data
+
+
+def _mesh_stats(obj, depsgraph):
+    """Punkte, Kanten, Flächen und Dreiecke (mit Modifikatoren ausgewertet), UV-Karten, Materialplätze."""
+    mesh = obj.data
+    stats = {"vertices": len(mesh.vertices), "edges": len(mesh.edges), "faces": len(mesh.polygons),
+             "triangles": sum(len(poly.vertices) - 2 for poly in mesh.polygons),
+             "uvMaps": [layer.name for layer in mesh.uv_layers], "materialSlots": len(obj.material_slots),
+             "modifiers": len(obj.modifiers)}
+    if depsgraph is not None and obj.modifiers:
+        evaluated = obj.evaluated_get(depsgraph)
+        try:
+            data = evaluated.to_mesh()
+            stats["evaluatedTriangles"] = sum(len(poly.vertices) - 2 for poly in data.polygons)
+            stats["evaluatedVertices"] = len(data.vertices)
+        finally:
+            evaluated.to_mesh_clear()
+    return stats
+
+
+def _material_summary(material):
+    """Werte aus dem Principled-BSDF-Knoten (nicht aus der Viewport-Anzeige) und die Knotentypen."""
+    entry = {"name": material.name, "users": material.users,
+             "viewportColor": [round(value, 4) for value in material.diffuse_color]}
+    tree = material.node_tree if getattr(material, "node_tree", None) else None
+    principled = next((node for node in tree.nodes if node.type == "BSDF_PRINCIPLED"), None) if tree else None
+    if principled is not None:
+        for key, socket_name in (("baseColor", "Base Color"), ("metallic", "Metallic"), ("roughness", "Roughness"),
+                                 ("alpha", "Alpha")):
+            socket = principled.inputs.get(socket_name)
+            if socket is None:
+                continue
+            if socket.is_linked:
+                entry[key] = "verknüpft: " + socket.links[0].from_node.type
+            else:
+                value = socket.default_value
+                entry[key] = [round(float(item), 4) for item in value] if hasattr(value, "__len__") else round(float(value), 4)
+    if tree is not None:
+        entry["nodeTypes"] = sorted({node.type for node in tree.nodes})
+        entry["images"] = sorted({node.image.name for node in tree.nodes if node.type == "TEX_IMAGE" and node.image})
+    return entry
 
 
 def scene_read(args, context):
@@ -212,7 +255,8 @@ def scene_read(args, context):
     wanted_names = {name for name in _names_of(args, "objectNames", "objects")}
 
     if detail == "full":
-        include.update({"objects", "materials", "cameras", "lights", "collections", "world", "render", "modifiers", "bounds"})
+        include.update({"objects", "materials", "cameras", "lights", "collections", "world", "render", "modifiers", "bounds",
+                        "mesh"})
     if not include:
         include = {"objects"}
 
@@ -232,10 +276,15 @@ def scene_read(args, context):
     if wanted_names:
         objects = [obj for obj in objects if obj.name in wanted_names]
 
-    if "objects" in include or "bounds" in include:
+    if "objects" in include or "bounds" in include or "mesh" in include:
         shown = objects[:limit]
         depsgraph = bpy.context.evaluated_depsgraph_get() if "bounds" in include else None
-        result["objects"] = [_object_summary(obj, "modifiers" in include, depsgraph) for obj in shown]
+        mesh_depsgraph = bpy.context.evaluated_depsgraph_get() if "mesh" in include else None
+        result["objects"] = [_object_summary(obj, "modifiers" in include, depsgraph, "mesh" in include, mesh_depsgraph)
+                             for obj in shown]
+        if "mesh" in include:
+            result["triangleTotal"] = sum(item.get("mesh", {}).get("evaluatedTriangles", item.get("mesh", {}).get("triangles", 0))
+                                          for item in result["objects"])
         if depsgraph is not None:
             units = bpy.context.scene.unit_settings
             result["units"] = {"system": units.system, "scaleLength": units.scale_length}
@@ -251,17 +300,7 @@ def scene_read(args, context):
         result["selection"] = [obj.name for obj in objects]
 
     if "materials" in include:
-        result["materials"] = [
-            {
-                "name": material.name,
-                "baseColor": list(round(value, 4) for value in material.diffuse_color),
-                "metallic": round(float(getattr(material, "metallic", 0.0)), 4),
-                "roughness": round(float(getattr(material, "roughness", 0.5)), 4),
-                "useNodes": bool(material.use_nodes),
-                "users": material.users,
-            }
-            for material in bpy.data.materials
-        ]
+        result["materials"] = [_material_summary(material) for material in bpy.data.materials][:limit]
 
     if "cameras" in include:
         active = bpy.context.scene.camera.name if bpy.context.scene.camera else None
@@ -349,6 +388,10 @@ _PRIMITIVES = {
 }
 
 
+_RADIUS_KEYS = {"sphere": "radius", "icosphere": "radius", "cylinder": "radius", "circle": "radius",
+                "cone": "radius1", "torus": "major_radius"}
+
+
 def _add_primitive(primitive, args):
     if primitive == "uv_sphere":
         primitive = "sphere"
@@ -364,6 +407,22 @@ def _add_primitive(primitive, args):
         raise ToolError("blender.operator_missing", f"Operator {operator_name} fehlt in dieser Blender-Version.")
     func = getattr(operator, operator_name.split(".", 1)[1])
     kwargs = dict(extra)
+    # radius und depth waren im Schema beschrieben, wurden aber nie übergeben.
+    radius = args.get("radius")
+    if radius is not None:
+        value = _as_float(radius, None, "radius")
+        if value is None or not math.isfinite(value) or value <= 0:
+            raise ToolError("blender.argument_invalid", "radius braucht eine positive Zahl.")
+        key = _RADIUS_KEYS.get(primitive)
+        if key is None:
+            raise ToolError("blender.argument_invalid",
+                            f"radius gilt für {', '.join(sorted(_RADIUS_KEYS))}; für {primitive} dimensions oder scale nutzen.")
+        kwargs[key] = value
+    depth = args.get("depth")
+    if depth is not None:
+        if primitive not in ("cylinder", "cone"):
+            raise ToolError("blender.argument_invalid", "depth (Höhe) gilt für cylinder und cone.")
+        kwargs["depth"] = _as_float(depth, 2.0, "depth")
     location = _as_vector(args.get("location"), [0.0, 0.0, 0.0], "location")
     func(location=location, **kwargs)
     obj = bpy.context.view_layer.objects.active
@@ -389,7 +448,14 @@ def op_object_create(args, context):
     rotation = args.get("rotationDegrees")
     if rotation is not None:
         obj.rotation_euler = _degrees_to_radians(_as_vector(rotation, [0, 0, 0], "rotationDegrees"))
-    if scale is not None:
+    applied_dimensions = None
+    if args.get("dimensions") is not None:
+        # Maße gehen in das Netz, das Objekt behält Skalierung 1: Bevel-Breiten bleiben gleichmäßig, Kinder erben
+        # keine verzerrte Skalierung, und der Export braucht kein transform_apply (Regel aus blender-core).
+        obj.data.transform(mathutils.Matrix.Diagonal((*scale, 1.0)))
+        obj.data.update()
+        applied_dimensions = list(scale)
+    elif scale is not None:
         if isinstance(scale, (int, float)):
             obj.scale = (float(scale),) * 3
         else:
@@ -402,20 +468,29 @@ def op_object_create(args, context):
         "location": [round(value, 4) for value in obj.location],
     }
     if primitive == "cube":
-        result["localDimensions"] = [abs(axis) for axis in obj.scale]
+        result["localDimensions"] = [abs(axis) for axis in (applied_dimensions or obj.scale)]
+        if applied_dimensions:
+            result["scaleApplied"] = True
     return result
 
 
 def op_object_duplicate(args, context):
     _mode_object()
     sources = _active_or_named(args)
+    new_name = _as_str(args, "newName")
+    if new_name and len(sources) != 1:
+        raise ToolError("blender.argument_invalid", "newName gilt nur beim Duplizieren eines einzelnen Objekts.")
+    if new_name and bpy.data.objects.get(new_name) is not None:
+        raise ToolError("blender.name_taken", f"'{new_name}' wird bereits verwendet.")
     copies = []
     for source in sources:
         copy = source.copy()
         if source.data is not None:
             copy.data = source.data.copy()
-        copy.name = f"{source.name}.kopie"
+        copy.name = new_name or f"{source.name}.kopie"
         bpy.context.scene.collection.objects.link(copy)
+        if args.get("location") is not None:
+            copy.location = _as_vector(args.get("location"), list(copy.location), "location")
         copies.append(copy.name)
     return {"duplicated": copies}
 
@@ -724,7 +799,9 @@ def op_camera_create(args, context):
     bpy.context.scene.collection.objects.link(obj)
     obj.location = _as_vector(args.get("location"), [7.0, -7.0, 5.0], "location")
     if args.get("lookAt") is not None:
-        _aim_camera(obj, _as_vector(args.get("lookAt"), [0, 0, 0], "lookAt"))
+        # Ein Objektname war laut Beschreibung erlaubt, wurde aber als Zahlentripel verlangt (E2E-Lauf B1b).
+        bpy.context.view_layer.update()
+        _aim_camera(obj, _look_at_point(args.get("lookAt")))
     else:
         obj.rotation_euler = _degrees_to_radians(
             _as_vector(args.get("rotationDegrees"), [63.0, 0.0, 45.0], "rotationDegrees")
@@ -739,6 +816,17 @@ def op_camera_create(args, context):
         "active": bpy.context.scene.camera.name if bpy.context.scene.camera else None,
         "lens": round(float(camera_data.lens), 3),
     }
+
+
+def _look_at_point(value):
+    """lookAt als Objektname (Mitte seiner Weltgrenzen) oder als Punkt [x, y, z]; für Kamera und Licht gleich."""
+    if isinstance(value, str):
+        other = _object(value)
+        corners = [other.matrix_world @ mathutils.Vector(corner) for corner in other.bound_box]
+        if corners:
+            return list(sum(corners, mathutils.Vector()) / len(corners))
+        return list(other.matrix_world.translation)
+    return _as_vector(value, [0, 0, 0], "lookAt")
 
 
 def _aim_camera(camera, target):
@@ -767,11 +855,8 @@ def op_camera_set(args, context):
     if args.get("location") is not None:
         camera.location = _as_vector(args.get("location"), list(camera.location), "location")
     if args.get("lookAt") is not None:
-        target = args.get("lookAt")
-        if isinstance(target, str):
-            other = _object(target)
-            target = list(other.matrix_world.translation)
-        _aim_camera(camera, _as_vector(target, [0, 0, 0], "lookAt"))
+        bpy.context.view_layer.update()
+        _aim_camera(camera, _look_at_point(args.get("lookAt")))
     elif args.get("rotationDegrees") is not None:
         camera.rotation_euler = _degrees_to_radians(
             _as_vector(args.get("rotationDegrees"), [0, 0, 0], "rotationDegrees")
@@ -831,7 +916,8 @@ def op_light_create(args, context):
         if hasattr(light_data, "spot_size"):
             light_data.spot_size = math.radians(angle)
     if args.get("lookAt") is not None:
-        direction = mathutils.Vector(_as_vector(args.get("lookAt"), [0, 0, 0], "lookAt")) - obj.location
+        bpy.context.view_layer.update()
+        direction = mathutils.Vector(_look_at_point(args.get("lookAt"))) - obj.location
         if direction.length > 1e-6:
             obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
     return {
@@ -1055,7 +1141,12 @@ def _existing_backups(blend_path):
 def _workspace_project_file(target, workspace_root):
     import os
 
-    target = os.path.abspath(os.path.expanduser(target))
+    target = os.path.expanduser(target)
+    # Relative Pfade gelten im Projektordner (wie bei export und import), nicht im Arbeitsordner von Blender;
+    # "Szene_Kopie.blend" lag sonst angeblich außerhalb des Projekts (E2E-Lauf B1b).
+    if workspace_root and not os.path.isabs(target):
+        target = os.path.join(workspace_root, target)
+    target = os.path.abspath(target)
     if workspace_root:
         root = os.path.normcase(os.path.realpath(workspace_root))
         resolved = os.path.normcase(os.path.realpath(target))
@@ -1142,9 +1233,19 @@ def op_project_save_as(args, context):
     target = _workspace_project_file(target, workspace_root)
     if bpy.data.filepath:
         current = os.path.normcase(os.path.realpath(bpy.data.filepath))
-        if os.path.normcase(os.path.realpath(target)) != current:
-            raise ToolError("blender.project_already_named", "Die Szene hat bereits eine Projektdatei. Speichere am aktuellen Pfad.")
-        return _save_project(workspace_root=workspace_root)
+        if os.path.normcase(os.path.realpath(target)) == current:
+            return _save_project(workspace_root=workspace_root)
+        # Eine benannte Szene bleibt an ihre Datei gebunden; ein anderer Name ergibt eine Kopie (Sicherung),
+        # die offene Datei wechselt nicht. Früher wurde der Wunsch abgelehnt (E2E-Lauf B1b).
+        if os.path.exists(target):
+            raise ToolError("blender.project_exists", "Die gewählte .blend-Datei existiert bereits; einen neuen Namen wählen.")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        result = bpy.ops.wm.save_as_mainfile(filepath=target, copy=True, relative_remap=True)
+        if "FINISHED" not in result or not os.path.isfile(target):
+            raise ToolError("blender.save_failed", "Die Kopie wurde nicht geschrieben.")
+        return {"saved": True, "copySaved": True, "savedTo": bpy.data.filepath, "copyPath": target,
+                "note": "Kopie gespeichert; die offene Datei und die Bindung bleiben unverändert. Zum Bearbeiten der "
+                        "Kopie project.open in einem eigenen Schritt."}
     if os.path.exists(target):
         raise ToolError("blender.project_exists", "Die gewählte .blend-Datei existiert bereits. Öffne sie vor dem Bearbeiten.")
     return _save_project(target, workspace_root)
@@ -1218,6 +1319,61 @@ def op_project_export(args, context):
         "objects": exported[:200],
         "nextStep": "In Unreal mit unreal.asset operation import und filePath auf diese Datei importieren.",
     }
+
+
+IMPORT_FORMATS = {".fbx": "fbx", ".glb": "gltf", ".gltf": "gltf", ".obj": "obj", ".usd": "usd", ".usda": "usd",
+                  ".usdc": "usd", ".usdz": "usd", ".stl": "stl", ".ply": "ply"}
+
+
+def op_project_import(args, context):
+    """Importiert eine Datei aus dem Projektordner in die offene Szene (FBX, glTF/GLB, OBJ, USD, STL, PLY)."""
+    import os
+
+    workspace_root = context.get("workspaceRoot", "")
+    relative = _as_str(args, "importPath")
+    if not relative:
+        raise ToolError("blender.argument_invalid", "project.import braucht importPath (Datei im Projektordner).")
+    if not workspace_root:
+        raise ToolError("blender.import_workspace", "Für den Import ist ein Projektordner nötig.")
+    source = relative if os.path.isabs(relative) else os.path.join(workspace_root, relative)
+    source = os.path.realpath(source)
+    root = os.path.realpath(workspace_root)
+    if os.path.commonpath([source, root]) != root:
+        raise ToolError("blender.import_outside", "Die Importdatei muss im Projektordner liegen.")
+    if not os.path.isfile(source):
+        raise ToolError("blender.import_missing", f"Die Datei {relative} gibt es nicht.")
+    kind = IMPORT_FORMATS.get(os.path.splitext(source)[1].lower())
+    if kind is None:
+        raise ToolError("blender.import_format", "Importierbar sind " + ", ".join(sorted(IMPORT_FORMATS)) + ".")
+    _mode_object()
+    before = {obj.name for obj in bpy.data.objects}
+    try:
+        if kind == "fbx":
+            result = bpy.ops.import_scene.fbx(filepath=source)
+        elif kind == "gltf":
+            result = bpy.ops.import_scene.gltf(filepath=source)
+        elif kind == "obj":
+            result = bpy.ops.wm.obj_import(filepath=source)
+        elif kind == "usd":
+            result = bpy.ops.wm.usd_import(filepath=source)
+        elif kind == "stl":
+            result = bpy.ops.wm.stl_import(filepath=source)
+        else:
+            result = bpy.ops.wm.ply_import(filepath=source)
+    except Exception as error:
+        raise ToolError("blender.import_failed", f"Der Import ist fehlgeschlagen: {error}") from error
+    if "FINISHED" not in result:
+        raise ToolError("blender.import_failed", f"Der Import meldete {sorted(result)}.")
+    created = sorted({obj.name for obj in bpy.data.objects} - before)
+    location = args.get("location")
+    if location is not None:
+        offset = mathutils.Vector(_as_vector(location, [0, 0, 0], "location"))
+        for name in created:
+            obj = bpy.data.objects[name]
+            if obj.parent is None:
+                obj.location = obj.location + offset
+    return {"imported": os.path.relpath(source, root), "format": kind, "newObjects": created[:200],
+            "objectCount": len(created)}
 
 
 def op_project_open(args, context):
@@ -1294,9 +1450,43 @@ def _viewport_window_and_area(scene):
     return None, None, None
 
 
+def _review_capture(args, context, target):
+    """Kontaktbogen aus mehreren Ansichten über blender-asset-qa/review_shots (Workbench, ohne Kamera)."""
+    bridge = _skills()
+    path = bridge._resolve_script(bridge._resolve_skill("blender-asset-qa"), "review_shots")
+    raw = {"out": target, "mode": _as_str(args, "reviewMode", "solid").lower(),
+           "res": int(_as_float(args.get("width"), 512, "width")) if args.get("width") else 512}
+    names = args.get("objects")
+    if isinstance(names, list) and names:
+        raw["objects"] = [str(name) for name in names]
+    views = args.get("views")
+    if isinstance(views, list) and views:
+        raw["views"] = [str(name) for name in views]
+    try:
+        arguments = bridge.normalize_arguments(path, raw, context.get("workspaceRoot", ""), bpy.data.filepath or "")
+        outcome, seconds = bridge._run_live(path, arguments, "Missum: Prüfansicht", push_undo=False)
+    except bridge.SkillError as error:
+        raise ToolError(error.code, error.message) from error
+    size = _png_size(target)
+    if size is None:
+        raise ToolError("blender.capture_failed",
+                        f"review_shots hat keinen Kontaktbogen geschrieben: {outcome if isinstance(outcome, dict) else ''}")
+    return {
+        "view": "review",
+        "captureMethod": "blender-asset-qa/review_shots",
+        "reviewMode": raw["mode"],
+        "views": (outcome or {}).get("views") if isinstance(outcome, dict) else None,
+        "width": size[0],
+        "height": size[1],
+        "seconds": round(seconds, 2),
+        "note": "Kontaktbogen mehrerer Ansichten. reviewMode random färbt jedes Teil (lose Teile), wire zeigt die "
+                "Topologie, material die Materialien.",
+    }
+
+
 def view_capture(args, context):
     view = _as_str(args, "view", "viewport").lower()
-    if view not in ("window", "viewport", "render"):
+    if view not in ("window", "viewport", "render", "review"):
         view = "viewport"
     engine_name = _as_str(args, "engine", "workbench").lower()
     width = int(_as_float(args.get("width"), 1280, "width"))
@@ -1320,6 +1510,9 @@ def view_capture(args, context):
             os.remove(target)
         except OSError as error:
             raise ToolError("blender.capture_failed", f"Alte Bilddatei nicht ersetzbar: {error}")
+
+    if view == "review":
+        return _review_capture(args, context, target)
 
     if view == "window":
         window = bpy.context.window
@@ -1355,7 +1548,8 @@ def view_capture(args, context):
         render.resolution_percentage = 100
         render.filepath = target
 
-        if use_camera and scene.camera is None:
+        # Ein Render braucht eine Kamera; eine neue Szene.blend hat keine. Dann eine vorübergehende.
+        if (use_camera or view == "render") and scene.camera is None:
             center, radius = _scene_bounds_center()
             temp_camera = _temporary_camera(center, radius)
             scene.camera = temp_camera
@@ -1364,7 +1558,13 @@ def view_capture(args, context):
         if view == "viewport" and not bpy.app.background:
             window, area, region = _viewport_window_and_area(scene)
             if window is not None and area is not None and region is not None:
-                viewport_attempt = _viewport_opengl_capture(window, area, region, target)
+                # Standardmäßig auf die Szene (oder objects) zoomen: in einer neuen Szene war der Tisch aus
+                # E2E-Lauf B3 nur ein Fleck. Die Ansicht des Nutzers wird danach genau wiederhergestellt.
+                restore = _frame_viewport(window, area, region, args) if _as_bool(args.get("frame"), True) else None
+                try:
+                    viewport_attempt = _viewport_opengl_capture(window, area, region, target)
+                finally:
+                    _restore_viewport(area, restore)
                 if viewport_attempt == "finished":
                     method = "viewport.opengl"
 
@@ -1425,6 +1625,68 @@ def view_capture(args, context):
 # custom python (escape hatch for later modelling tasks)
 # --------------------------------------------------------------------------- #
 
+def _scene_fingerprint(limit=4000):
+    """Grober Fingerabdruck des sichtbaren Szenenstands: Objekte, Lage, Netze, Modifier, Materialien, Welt, Render.
+
+    custom.run galt immer als Änderung, auch beim reinen Lesen; jede Prüfrechnung erzwang eine neue Aufnahme
+    (E2E-Läufe B1b und B3). Gleicher Fingerabdruck vorher und nachher heißt: nichts Sichtbares hat sich geändert.
+    """
+    import hashlib
+
+    digest = hashlib.sha256()
+
+    def feed(*values):
+        digest.update(repr(values).encode("utf-8", "replace"))
+
+    for obj in list(bpy.data.objects)[:limit]:
+        # Direkte Werte statt matrix_world: die Matrix folgt erst bei der nächsten Auswertung.
+        feed(obj.name, obj.type, tuple(round(v, 5) for v in obj.location), tuple(round(v, 5) for v in obj.rotation_euler),
+             tuple(round(v, 5) for v in obj.scale), tuple(round(v, 5) for v in obj.delta_location),
+             bool(obj.hide_viewport), bool(obj.hide_render), obj.parent.name if obj.parent else None,
+             obj.data.name if obj.data else None,
+             [(mod.name, mod.type, bool(mod.show_viewport)) for mod in obj.modifiers],
+             [slot.material.name if slot.material else None for slot in obj.material_slots])
+        data = obj.data
+        if obj.type == "MESH" and data is not None:
+            feed(len(data.vertices), len(data.polygons), len(data.uv_layers))
+            if 0 < len(data.vertices) <= 200000:
+                # Prüfsumme der Punktlage: verschobene Punkte bei gleicher Anzahl fallen auf.
+                coordinates = [0.0] * (len(data.vertices) * 3)
+                data.vertices.foreach_get("co", coordinates)
+                feed(round(sum(coordinates), 4), round(sum(value * (index % 97 + 1) for index, value in enumerate(coordinates)), 3))
+        elif obj.type == "LIGHT" and data is not None:
+            feed(data.type, round(float(data.energy), 5), tuple(round(v, 5) for v in data.color))
+        elif obj.type == "CAMERA" and data is not None:
+            feed(round(float(data.lens), 5))
+    for material in list(bpy.data.materials)[:limit]:
+        tree = material.node_tree if getattr(material, "node_tree", None) else None
+        nodes = []
+        if tree is not None:
+            for node in tree.nodes:
+                values = []
+                for socket in node.inputs:
+                    value = getattr(socket, "default_value", None)
+                    if isinstance(value, (int, float)):
+                        values.append(round(float(value), 5))
+                    elif value is not None and hasattr(value, "__len__"):
+                        try:
+                            values.append(tuple(round(float(item), 5) for item in value))
+                        except TypeError:
+                            pass
+                nodes.append((node.type, values))
+            feed(len(tree.links))
+        feed(material.name, nodes)
+    scene = bpy.context.scene
+    world = scene.world
+    if world is not None and getattr(world, "node_tree", None):
+        feed([(node.type, [getattr(s, "default_value", None) is not None and str(getattr(s, "default_value"))[:60]
+                           for s in node.inputs]) for node in world.node_tree.nodes])
+    render = scene.render
+    feed(render.engine, render.resolution_x, render.resolution_y, bool(render.film_transparent),
+         scene.camera.name if scene.camera else None, scene.frame_current)
+    return digest.hexdigest()
+
+
 def custom_python(args, context, allow):
     if not allow:
         raise ToolError(
@@ -1442,6 +1704,10 @@ def custom_python(args, context, allow):
                 f"Der Code enthält '{forbidden}'. Prozess- und Dateisystem-Zerstörung ist nicht erlaubt.",
             )
     objects_before = {obj.name for obj in bpy.data.objects}
+    try:
+        fingerprint_before = _scene_fingerprint()
+    except Exception:  # noqa: BLE001 - ohne Fingerabdruck gilt jeder Lauf als Änderung
+        fingerprint_before = None
     namespace = {"bpy": bpy, "mathutils": mathutils, "set_render_engine": _set_render_engine, "result": None}
     try:
         program = compile(code, "<missum>", "exec")
@@ -1464,11 +1730,16 @@ def custom_python(args, context, allow):
         "projectPath": bpy.data.filepath or "",
         "unsavedChanges": bool(bpy.data.is_dirty),
         "newObjects": sorted({obj.name for obj in bpy.data.objects} - objects_before),
-        # Direct bpy changes do not consistently set is_dirty (particularly in
-        # a timer). This is a mutation tool, so require a fresh image after any
-        # successful script rather than treating the dirty flag as a receipt.
+        # is_dirty is unreliable in a timer; a fingerprint of the visible state decides instead. A script
+        # that only reads leaves it unchanged and needs no new picture; any doubt counts as a change.
         "changedScene": True,
     }
+    try:
+        if fingerprint_before is not None and _scene_fingerprint() == fingerprint_before:
+            answer["changedScene"] = False
+            answer["changeCheck"] = "Szenenstand unverändert (Fingerabdruck gleich); keine neue Aufnahme nötig."
+    except Exception:  # noqa: BLE001
+        pass
     if _as_bool(args.get("save"), False):
         answer["saved"] = _save_project(workspace_root=context.get("workspaceRoot", ""))
         answer["unsavedChanges"] = bool(bpy.data.is_dirty)
@@ -1491,6 +1762,46 @@ def custom_python(args, context, allow):
 # --------------------------------------------------------------------------- #
 # viewport grabbing
 # --------------------------------------------------------------------------- #
+
+def _frame_viewport(window, area, region, args):
+    """Zoomt die 3D-Ansicht auf objects oder alle sichtbaren Objekte; liefert den alten Blick zum Wiederherstellen."""
+    space = area.spaces.active
+    view = getattr(space, "region_3d", None)
+    if view is None:
+        return None
+    saved = (view.view_location.copy(), view.view_rotation.copy(), view.view_distance, view.view_perspective)
+    names = [str(name) for name in (args.get("objects") or []) if str(name) in bpy.data.objects]
+    try:
+        with bpy.context.temp_override(window=window, area=area, region=region, space=space):
+            if names:
+                view_layer = bpy.context.view_layer
+                previous = [obj for obj in view_layer.objects if obj.select_get()]
+                for obj in view_layer.objects:
+                    obj.select_set(obj.name in names)
+                bpy.ops.view3d.view_selected(use_all_regions=False)
+                for obj in view_layer.objects:
+                    obj.select_set(obj in previous)
+            else:
+                bpy.ops.view3d.view_all(use_all_regions=False, center=False)
+        # Etwas Rand, damit Kanten nicht am Bildrand abgeschnitten werden (E2E-Lauf B4).
+        view.view_distance *= 1.25
+    except (RuntimeError, TypeError):
+        return saved
+    return saved
+
+
+def _restore_viewport(area, saved):
+    if saved is None:
+        return
+    view = getattr(area.spaces.active, "region_3d", None)
+    if view is None:
+        return
+    location, rotation, distance, perspective = saved
+    view.view_location = location
+    view.view_rotation = rotation
+    view.view_distance = distance
+    view.view_perspective = perspective
+
 
 def _viewport_opengl_capture(window, area, region, target):
     """Grab the picture that is really shown in the 3D view.
@@ -1588,7 +1899,42 @@ OPERATIONS = {
     "project.saveAs": op_project_save_as,
     "project.export": op_project_export,
     "project.open": op_project_open,
+    "project.import": op_project_import,
 }
+
+# Gleichbedeutende Schlüssel, die Modelle laut Schema oder aus Gewohnheit senden.
+_STEP_ALIASES = {"rotation": "rotationDegrees", "rotate": "rotateDegrees", "newname": "newName"}
+
+
+def _normalize_step(step):
+    """Schlüssel so lesen, wie Modelle sie schreiben.
+
+    - Leerzeichen um Schlüssel entfernen: Die JSON-Grammatik von llama.cpp lässt bekannte Schlüssel nur in
+      Schema-Reihenfolge zu; ein Modell, das abweicht, schrieb deshalb "name " statt "name", und der Wert
+      ging still verloren (E2E-Lauf B1, 07.12.2026).
+    - rotation wirkt wie rotationDegrees, objectNames wie names.
+    - objectName, object und child benennen das Zielobjekt; bei object.duplicate mit Quelle ist objectName
+      der Name der Kopie.
+    """
+    normalized = {}
+    for key, value in step.items():
+        clean = str(key).strip()
+        if clean not in normalized:
+            normalized[clean] = value
+    for alias, canonical in _STEP_ALIASES.items():
+        for key in list(normalized):
+            if key.lower() == alias and key != canonical and canonical not in normalized:
+                normalized[canonical] = normalized.pop(key)
+    if "objectNames" in normalized and "names" not in normalized:
+        normalized["names"] = normalized.pop("objectNames")
+    op = str(normalized.get("op", ""))
+    if op == "object.duplicate" and "newName" not in normalized and "objectName" in normalized \
+            and ("name" in normalized or "names" in normalized):
+        normalized["newName"] = normalized.pop("objectName")
+    for alias in ("objectName", "object", "child"):
+        if alias in normalized and "name" not in normalized and isinstance(normalized[alias], str):
+            normalized["name"] = normalized.pop(alias)
+    return normalized
 
 
 def scene_edit(args, context):
@@ -1624,6 +1970,7 @@ def scene_edit(args, context):
     for index, step in enumerate(operations):
         if not isinstance(step, dict):
             raise ToolError("blender.argument_invalid", f"Schritt {index + 1} ist kein Objekt.")
+        step = _normalize_step(step)
         name = _as_str(step, "op")
         handler = OPERATIONS.get(name)
         if handler is None:
@@ -1747,11 +2094,51 @@ def operation_status(args, context):
     }
 
 
+_SKILL_BRIDGE = None
+
+
+def _skills():
+    """Lädt skill_bridge.py aus diesem Ordner erst beim ersten Skill-Aufruf, ohne __pycache__."""
+    global _SKILL_BRIDGE
+    if _SKILL_BRIDGE is None:
+        import importlib.util
+        import sys
+        from pathlib import Path
+        location = Path(__file__).resolve().parent / "skill_bridge.py"
+        spec = importlib.util.spec_from_file_location("missum_skill_bridge", location)
+        module = importlib.util.module_from_spec(spec)
+        previous = sys.dont_write_bytecode
+        try:
+            sys.dont_write_bytecode = True
+            spec.loader.exec_module(module)
+        finally:
+            sys.dont_write_bytecode = previous
+        _SKILL_BRIDGE = module
+    return _SKILL_BRIDGE
+
+
 def handle(cmd, args, operation_id, context):
     """Runs one command in the main thread and returns the reply envelope."""
     args = args if isinstance(args, dict) else {}
     context = dict(context)
     context["operationId"] = operation_id or context.get("operationId", "")
+    if isinstance(cmd, str) and cmd.startswith("skill."):
+        bridge = _skills()
+        context["saveProject"] = lambda: _save_project(workspace_root=context.get("workspaceRoot", ""))
+        handler = bridge.COMMANDS.get(cmd)
+        if handler is None:
+            return {"ok": False, "error": {"code": "blender.command_unknown",
+                                           "message": f"Unbekanntes Skill-Kommando '{cmd}'. Zulässig: "
+                                                      + ", ".join(sorted(bridge.COMMANDS)) + "."}}
+        try:
+            return {"ok": True, "result": handler(args, context)}
+        except bridge.SkillError as error:
+            return {"ok": False, "error": {"code": error.code, "message": error.message}}
+        except ToolError as error:
+            return {"ok": False, "error": {"code": error.code, "message": error.message}}
+        except Exception as error:  # noqa: BLE001 - never kill Blender, report instead
+            detail = "".join(traceback.format_exception_only(type(error), error)).strip()
+            return {"ok": False, "error": {"code": "blender.skill_failed", "message": detail}}
     try:
         if cmd == "scene.read":
             return {"ok": True, "result": scene_read(args, context)}
@@ -1766,7 +2153,7 @@ def handle(cmd, args, operation_id, context):
         raise ToolError(
             "blender.command_unknown",
             f"Unbekanntes Kommando '{cmd}'. Zulässig: hello, scene.read, scene.edit, view.capture, "
-            "operation.status, custom.python.",
+            "operation.status, custom.python, skill.list, skill.guide, skill.describe, skill.run, skill.job.",
         )
     except ToolError as error:
         return {"ok": False, "error": {"code": error.code, "message": error.message}}

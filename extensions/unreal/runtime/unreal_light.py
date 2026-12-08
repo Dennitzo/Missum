@@ -117,7 +117,9 @@ def apply_photometric(actor, arguments, applied, refused):
             applied.append("use_temperature = True")
         if not placed:
             refused.append(f"{argument_name}: keine passende Eigenschaft ({', '.join(property_names)})")
-    color = ops.mapping(arguments, "lightColor")
+    # {r,g,b}, [r,g,b] oder "#RRGGBB" wie bei Materialien; der Manifesteintrag fehlte bis zum E2E-Lauf.
+    import unreal_materials as materials
+    color = materials.color_value(arguments, "lightColor")
     if color:
         value = unreal.LinearColor(float(color.get("r", 1)), float(color.get("g", 1)),
                                    float(color.get("b", 1)), float(color.get("a", 1)))
@@ -131,10 +133,10 @@ def apply_photometric(actor, arguments, applied, refused):
         else:
             refused.append("castShadows: cast_shadows/cast_dynamic_shadow nicht setzbar")
     if "visible" in arguments:
-        try:
-            actor.set_is_hidden_ed(not ops.flag(arguments, "visible", True))
-            applied.append("visible")
-        except BaseException:
+        route = ops.set_actor_visible(actor, ops.flag(arguments, "visible", True))
+        if route:
+            applied.append(f"visible -> {route}")
+        else:
             refused.append("visible: kein Zugriff auf die Sichtbarkeit")
 
 
@@ -152,12 +154,24 @@ def read_photometric(actor):
                 break
         if value is None or callable(value):
             continue
-        text = str(value)
-        try:
-            report[name] = float(value)
-        except (TypeError, ValueError):
-            report[name] = text
+        report[name] = photometric_value(value)
     return report
+
+
+def photometric_value(value):
+    """Lesbare Werte statt "<Struct 'Color' (0x…)>": Farben als Kanäle samt #RRGGBB, Enums als Name."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return float(value)
+    color_types = tuple(item for item in (getattr(unreal, "Color", None), getattr(unreal, "LinearColor", None))
+                        if isinstance(item, type))
+    if color_types and isinstance(value, color_types):
+        channels = {key: float(getattr(value, key)) for key in "rgba"}
+        scale = 1.0 if isinstance(value, getattr(unreal, "Color", ())) else 255.0
+        channels["hex"] = "#" + "".join(f"{max(0, min(255, round(channels[key] * scale))):02X}" for key in "rgb")
+        return channels
+    return ops.enum_name(value)
 
 
 @ops.operation("light.create", "Setzt eine gerichtete, Punkt-, Spot-, Rechteck-, Himmels-, Nebel- oder Postprozesslichtquelle.")
@@ -232,14 +246,54 @@ def op_light_read(arguments, context):
     }
 
 
-def sun_position_from_time(hour, latitude_deg=51.0):
-    """Grobsonnenstand aus Tageszeit: Höhe und Azimut in Grad, ohne Jahreszeit."""
-    altitude = 90.0 - abs(hour * 15.0 - 180.0)
-    declination = math.radians(23.44 * math.sin(math.radians((hour - 6.0) * 3.0)))
+def sun_position_from_time(hour, latitude_deg=51.0, declination_deg=10.0):
+    """Sonnenstand aus Tageszeit: Höhe und Azimut (Nord = 0, Ost = 90) in Grad.
+
+    Ortszeit = Sonnenzeit, mittlere Breite und eine feste, frühlingshafte Deklination statt Jahreszeit:
+    Mittag rund 49°, 16:30 rund 25°, Mitternacht unter dem Horizont.
+    """
+    hour_angle = math.radians((float(hour) % 24.0 - 12.0) * 15.0)
     latitude = math.radians(latitude_deg)
-    altitude_deg = math.degrees(altitude * 0.6 + declination * 0.4)
-    azimuth = 90.0 + (hour - 6.0) * 15.0
-    return max(-90.0, min(90.0, altitude_deg)), azimuth % 360.0
+    declination = math.radians(declination_deg)
+    sine = (math.sin(latitude) * math.sin(declination)
+            + math.cos(latitude) * math.cos(declination) * math.cos(hour_angle))
+    altitude = math.degrees(math.asin(max(-1.0, min(1.0, sine))))
+    # Azimut von Süden nach Westen gemessen, dann auf Nord = 0 gedreht.
+    from_south = math.atan2(math.sin(hour_angle),
+                            math.cos(hour_angle) * math.sin(latitude) - math.tan(declination) * math.cos(latitude))
+    azimuth = (math.degrees(from_south) + 180.0) % 360.0
+    return altitude, azimuth
+
+
+def capture_sky_light(sky_light, applied):
+    """Schaltet die Echtzeiterfassung des Himmelslichts ein und erfasst den Himmel sofort neu."""
+    notes = []
+    component = ops.attribute(sky_light, "light_component", "sky_light_component")
+    if component is None:
+        try:
+            component = sky_light.get_component_by_class(unreal.SkyLightComponent)
+        except BaseException:
+            component = None
+    if component is None:
+        return ["Himmelslicht ohne Komponente; Erfassung nicht gesetzt"]
+    # Ein neu gesetztes SkyLight ist Stationary: ohne gebaute Beleuchtung trägt es dann nichts bei und
+    # die Echtzeiterfassung greift nicht. Live geprüft (UE 5.8): erst Movable hellt Schattenseiten auf.
+    try:
+        component.set_mobility(unreal.ComponentMobility.MOVABLE)
+        applied.append("movable")
+    except BaseException as error:
+        notes.append(f"Himmelslicht nicht beweglich gesetzt: {error}")
+    try:
+        component.set_editor_property("real_time_capture", True)
+        applied.append("realTimeCapture")
+    except BaseException as error:
+        notes.append(f"Echtzeiterfassung nicht gesetzt: {error}")
+    try:
+        component.recapture_sky()
+        applied.append("recaptureSky")
+    except BaseException as error:
+        notes.append(f"Himmel nicht neu erfasst: {error}")
+    return notes
 
 
 @ops.operation("sky.create", "Setzt in einem Schritt Sonne, Himmelslicht, Nebel und optional Wolken.")
@@ -302,6 +356,10 @@ def op_sky_create(arguments, context):
             continue
         created.append({"actor": ops.actor_report(optional), "kind": optional_kind,
                         "applied": [], "refused": []})
+
+    # Ohne Erfassung des Himmels bleibt das Himmelslicht schwarz: sonnenabgewandte Flächen wurden im
+    # E2E-Lauf reines Schwarz. Echtzeiterfassung folgt Atmosphäre und Tageszeit, recapture_sky holt sie sofort.
+    notes.extend(capture_sky_light(sky_light, sky_applied))
 
     ops.mark_world_dirty(world)
     return {

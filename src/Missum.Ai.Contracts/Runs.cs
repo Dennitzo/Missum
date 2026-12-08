@@ -179,7 +179,10 @@ public sealed record CodingRunOptions(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WorkspacePath = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ContinueSessionContext = false,
     // "Fortsetzen" of a stopped or failed run: the stored working plan of that run stays valid as it is.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ResumeWorkingPlan = false);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ResumeWorkingPlan = false,
+    // Skill „Lean-Beweis“: null (default) = Science stages require a counter check of every new or changed Lean file;
+    // false = switched off in the settings. Only false is sent, so older gateways keep accepting the request.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? RequireLeanCounterChecks = null);
 
 public sealed record DocumentContextDescriptor(
     DocumentContextMode Mode,

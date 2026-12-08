@@ -63,7 +63,8 @@ public sealed class ScienceProjectLayoutTests
         Assert.Contains("work/lean/Basis/", standard, StringComparison.Ordinal);
         Assert.Contains("Baut auf:", standard, StringComparison.Ordinal);
         Assert.Contains("PascalCase", standard, StringComparison.Ordinal);
-        Assert.Contains("nie über math.formalProof mit source", standard, StringComparison.Ordinal);
+        Assert.Contains("endgültige Sätze", standard, StringComparison.Ordinal);
+        Assert.Contains("zählen nie als Beleg", standard, StringComparison.Ordinal);
     }
 
     private const string LeanHeader = "/-\nBeweis: Gowdy-Klammeralgebra\nKapitel: 21\nBaut auf: GeometrieFeld/ADM/AdmZwang\n"

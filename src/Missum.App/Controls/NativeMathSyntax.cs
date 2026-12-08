@@ -92,6 +92,49 @@ public static class NativeMathSyntax
         return result;
     }
 
+    /// <summary>
+    /// The earliest explicit formula opener whose closing delimiter has not arrived yet but still can:
+    /// a display opener anywhere, an inline opener only on the unfinished last line. -1 when none.
+    /// Price-like openers ('$5') and every delimiter inside code never count.
+    /// </summary>
+    internal static int FindOpenDelimiter(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var index = 0;
+        while (index < text.Length)
+        {
+            if ((text[index] is '`' or '~') && IsFenceStart(text, index, out var fenceLength))
+            {
+                index = EndOfFence(text, index, fenceLength);
+                continue;
+            }
+            if (text[index] == '`' && !IsEscaped(text, index))
+            {
+                index = EndOfCodeSpan(text, index);
+                continue;
+            }
+            if (!TryDelimiter(text, index, out var opening, out var closing, out var display)) { index++; continue; }
+            var closeIndex = FindClosing(text, index + opening.Length, closing, display);
+            if (closeIndex < 0)
+            {
+                if (display) return index;
+                var price = opening == "$" && char.IsDigit(text[index + 1]);
+                var lineEnd = EndOfLine(text, index + opening.Length);
+                if (!price && lineEnd == text.Length) return index;
+                index = price ? index + 1 : lineEnd;
+                continue;
+            }
+            var body = text.AsSpan(index + opening.Length, closeIndex - index - opening.Length);
+            if (body.IsWhiteSpace() || (opening == "$" && !IsInlineDollarBody(body, text, closeIndex)))
+            {
+                index += opening.Length;
+                continue;
+            }
+            index = closeIndex + closing.Length;
+        }
+        return -1;
+    }
+
     private static bool TryDelimiter(string text, int index, out string opening, out string closing, out bool display)
     {
         opening = closing = string.Empty;

@@ -59,7 +59,7 @@ public sealed class WorkspaceImageInputLiveTests(ITestOutputHelper output)
         var downloads = new List<(ArtifactDescriptor Artifact, byte[] Bytes)>();
         try
         {
-            var result = JsonSerializer.SerializeToElement(await tool.ExecuteAsync(proposal, workspace, null, gateway, token), Json);
+            var result = JsonSerializer.SerializeToElement(await tool.ExecuteAsync(proposal, workspace, null, gateway, token: token), Json);
             uploadId = result.GetProperty("uploadId").GetString();
             Assert.False(string.IsNullOrWhiteSpace(uploadId));
             Assert.Equal("file", result.GetProperty("source").GetString());
@@ -142,6 +142,9 @@ public sealed class WorkspaceImageInputLiveTests(ITestOutputHelper output)
             Assert.Equal(JsonSerializer.Serialize(events, Json), JsonSerializer.Serialize(replay, Json));
             var artifacts = events.Where(item => item.Type == RunEventTypes.ArtifactCreated)
                 .Select(item => item.Data.Deserialize<ArtifactDescriptor>(Json)!).ToArray();
+            // The analysed image keeps the name of the loaded file, not the media worker's "original.png".
+            var originalArtifact = Assert.Single(artifacts, item => item.Metadata?.GetValueOrDefault("role") == "original");
+            Assert.Equal(Path.GetFileName(imagePath), originalArtifact.FileName);
             foreach (var artifact in artifacts)
             {
                 var destination = Path.Combine(workspace, "analysis-" + Guid.NewGuid().ToString("N") + ".bin");

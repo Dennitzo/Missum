@@ -71,6 +71,9 @@ public sealed partial class NativeAssistantPage
             if (receipt.ActualHeight > 44 || gap > 18 || gap < -1)
                 throw new InvalidOperationException($"Fortsetzen hat weiterhin einen Leerraum: Zeile {receipt.ActualHeight}, Abstand {gap}.");
             var markdown = Descendants(tail).OfType<NativeStreamingMarkdown>().Single();
+            // The live reveal trails the model by about half a second; while the model prepares a tool it catches up.
+            await WaitForPagingSmokeAsync(() => !markdown.IsPreparing, "Die laufende Textanzeige holte den Modelltext nicht ein.");
+            ConversationContent.UpdateLayout();
             if (markdown.IsPreparing || !markdown.Source.Contains("als abgeschlossen.", StringComparison.Ordinal)
                 || !VisibleText(tail).Contains("als abgeschlossen.", StringComparison.Ordinal))
                 throw new InvalidOperationException("Das vollständige Satzende ist während der Werkzeugvorbereitung nicht sichtbar.");

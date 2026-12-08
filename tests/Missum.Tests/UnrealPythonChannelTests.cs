@@ -21,8 +21,33 @@ public sealed class UnrealPythonChannelTests(ITestOutputHelper output)
     private static string RuntimeDirectory => Path.Combine(Repository, "extensions", "unreal", "runtime");
 
     [Fact]
+    public void LauncherAdapterAndRuntimeStoreCapturesInTheProjectFolder()
+    {
+        // Starter, Adapter und Editorlaufzeit müssen dieselbe Ablage wählen, sonst lehnt die Laufzeit das
+        // Bildziel ab; keiner der drei darf Aufnahmen in den temporären Ordner legen.
+        var launcher = File.ReadAllText(LauncherSource);
+        var adapter = File.ReadAllText(AdapterSource);
+        var runtime = File.ReadAllText(Path.Combine(RuntimeDirectory, "unreal_ops.py"));
+        var capture = File.ReadAllText(Path.Combine(RuntimeDirectory, "unreal_capture.py"));
+        var toolsets = File.ReadAllText(Path.Combine(RuntimeDirectory, "unreal_toolsets.py"));
+
+        Assert.Contains("\"Captures\", \"Unreal\"", launcher, StringComparison.Ordinal);
+        Assert.Contains("\"Captures\", \"Unreal\"", adapter, StringComparison.Ordinal);
+        Assert.Contains("\"Captures\", \"Unreal\"", runtime, StringComparison.Ordinal);
+        Assert.Contains("MISSUM_UNREAL_CAPTURE_ROOT\"] = captureRoot", launcher, StringComparison.Ordinal);
+        Assert.Contains("var captureRoot = CaptureDirectory(workspace);", launcher, StringComparison.Ordinal);
+        Assert.Contains("var directory = CaptureDirectory;", adapter, StringComparison.Ordinal);
+        Assert.DoesNotContain("Path.Combine(Root, \"captures\")", adapter, StringComparison.Ordinal);
+        Assert.Contains("root = ops.capture_root(context)", capture, StringComparison.Ordinal);
+        Assert.Contains("root = ops.capture_root(context)", toolsets, StringComparison.Ordinal);
+        Assert.DoesNotContain("context.get(\"captureRoot\")", capture + toolsets, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void LauncherIsFoundWithoutAnyFixedPath()
     {
+        foreach (var candidate in UnrealLauncherLocator.Candidates())
+            output.WriteLine($"Kandidat: {candidate.Executable} über {candidate.Source}, vorhanden={File.Exists(candidate.Executable)}");
         var location = UnrealLauncherLocator.Locate();
         if (location is null)
         {
@@ -62,6 +87,8 @@ public sealed class UnrealPythonChannelTests(ITestOutputHelper output)
         Assert.True(File.Exists(Path.Combine(RuntimeDirectory, "unreal_bootstrap.py")), "Die Python-Laufzeit fehlt.");
         Assert.True(File.Exists(Path.Combine(RuntimeDirectory, "unreal_ops.py")), "Das Operationsregister fehlt.");
         Assert.True(File.Exists(Path.Combine(RuntimeDirectory, "unreal_materials.py")), "Die Materialwerkzeuge fehlen.");
+        Assert.True(File.Exists(Path.Combine(RuntimeDirectory, "unreal_graph.py")), "Die Knoten- und Pinwerkzeuge fehlen.");
+        Assert.True(File.Exists(Path.Combine(RuntimeDirectory, "unreal_toolsets.py")), "Die Brücke zu Epics Toolsets fehlt.");
         Assert.False(Directory.Exists(Path.Combine(Repository, "extensions", "unreal", "editor")),
             "Der Ordner mit eigenem C++-Editor-Plugin darf nicht mehr existieren.");
     }
@@ -124,7 +151,7 @@ public sealed class UnrealPythonChannelTests(ITestOutputHelper output)
 
         var sent = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var match in System.Text.RegularExpressions.Regex.Matches(adapter,
-                     @"""(?<name>(blueprint|camera|view|level|asset|material|actor|light|sky|class|operation|channel)\.[a-z.]+)""")
+                     @"""(?<name>(blueprint|camera|view|level|asset|material|actor|light|sky|class|operation|channel|toolset)\.[a-z.]+)""")
                      .Cast<System.Text.RegularExpressions.Match>())
             sent.Add(match.Groups["name"].Value);
 
@@ -138,6 +165,55 @@ public sealed class UnrealPythonChannelTests(ITestOutputHelper output)
         Assert.True(missing.Length == 0,
             "Kommandos ohne Registrierung in der Python-Laufzeit: " + string.Join(", ", missing));
     }
+
+    [Fact]
+    public void BlueprintEditsOfManifestAdapterAndRuntimeAgree()
+    {
+        // The model sees the edit enum, the adapter passes it on, the runtime executes it. All three must agree,
+        // otherwise a valid model call ends in "Die Blueprint-Operation wird nicht unterstützt".
+        using var manifest = OpenManifest();
+        var blueprint = manifest.RootElement.GetProperty("tools").EnumerateArray()
+            .Single(tool => tool.GetProperty("modelToolName").GetString() == "unreal.blueprint");
+        var edits = blueprint.GetProperty("inputSchema").GetProperty("properties").GetProperty("edit").GetProperty("enum")
+            .EnumerateArray().Select(item => item.GetString()!).ToArray();
+        foreach (var expected in new[] { "node.add", "node.types", "pin.connect", "pin.set", "component.add", "dsl.write", "variable.add" })
+            Assert.Contains(expected, edits);
+
+        var adapter = File.ReadAllText(AdapterSource);
+        var block = adapter[adapter.IndexOf("BlueprintEdits =", StringComparison.Ordinal)..];
+        block = block[..block.IndexOf("];", StringComparison.Ordinal)];
+        var runtime = File.ReadAllText(Path.Combine(RuntimeDirectory, "unreal_blueprint.py"));
+        foreach (var edit in edits)
+        {
+            Assert.Contains($"\"{edit}\"", block, StringComparison.Ordinal);
+            Assert.Contains($"\"{edit}\"", runtime, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void ToolsetBridgeStaysOffEpicsMcpServerAndBlocksUnfilteredPython()
+    {
+        using var manifest = OpenManifest();
+        var tools = manifest.RootElement.GetProperty("tools").EnumerateArray().ToArray();
+        Assert.True(tools.Length <= 16, "Das Gateway erlaubt höchstens 16 Werkzeuge pro Aktion.");
+        var toolset = tools.Single(tool => tool.GetProperty("modelToolName").GetString() == "unreal.toolset");
+        var operations = toolset.GetProperty("inputSchema").GetProperty("properties").GetProperty("operation").GetProperty("enum")
+            .EnumerateArray().Select(item => item.GetString()).ToArray();
+        Assert.Equal(ToolsetOperations, operations);
+
+        var bridge = File.ReadAllText(Path.Combine(RuntimeDirectory, "unreal_toolsets.py"));
+        Assert.Contains("execute_tool", bridge, StringComparison.Ordinal);
+        Assert.Contains("\"ProgrammaticToolset\"", bridge, StringComparison.Ordinal);
+        Assert.Contains("\"MCPClientToolset\"", bridge, StringComparison.Ordinal);
+        Assert.Contains("ScopedEditorTransaction", bridge, StringComparison.Ordinal);
+        // Missum never switches on Epic's unauthenticated MCP server.
+        var launcher = File.ReadAllText(LauncherSource);
+        Assert.DoesNotContain("\"ModelContextProtocol\"", launcher, StringComparison.Ordinal);
+        Assert.DoesNotContain("ModelContextProtocolStartServer", launcher, StringComparison.Ordinal);
+        Assert.Contains("-EnablePlugins=", launcher, StringComparison.Ordinal);
+    }
+
+    private static readonly string[] ToolsetOperations = ["list", "describe", "call"];
 
     private static string[] ManifestToolNames()
     {

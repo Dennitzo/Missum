@@ -18,7 +18,6 @@ internal static class IntegrationStateStore
 
     private const string BindingFileName = "blender.json";
     private const string StatusFileName = "status.json";
-    private const string CaptureFolderName = "captures";
     private const int RememberedOperations = 40;
 
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -182,6 +181,14 @@ internal static class IntegrationStateStore
     public static JsonObject? VisionPending(JsonObject state) => state["visionPending"] as JsonObject;
 
     /// <summary>
+    /// Ergebnis des letzten qa_check (blender-asset-qa) samt der Änderung, nach der er lief. Der Sichtbefund
+    /// nennt es mit, wenn es zum offenen Stand gehört; eine spätere Änderung macht es veraltet.
+    /// </summary>
+    public static void RememberQa(JsonObject state, JsonObject qa) => state["lastQa"] = qa;
+
+    public static JsonObject? LastQa(JsonObject state) => state["lastQa"] as JsonObject;
+
+    /// <summary>
     /// <c>scene</c> for a picture taken inside a controlled Blender, <c>window</c> for a picture of a
     /// window that was only found. A window picture has no scene binding, so its verdict is closed by
     /// the picture alone instead of being refused for a missing connection.
@@ -326,10 +333,17 @@ internal static class IntegrationStateStore
         WriteAtomically(StatusFilePath, statuses.ToJsonString(Json));
     }
 
-    /// <summary>Artifact path for one preview image; previews are tool output, never project files.</summary>
+    /// <summary>
+    /// Aufnahmen liegen im Projektordner der Sitzung unter Captures\Blender, nie in %TEMP% (wie bei Unreal:
+    /// Captures\Unreal). Die Blender-Laufzeit nimmt nur Ziele in genau diesem Ordner an.
+    /// </summary>
+    internal static string CaptureDirectoryFor(string workspace) =>
+        Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace)), "Captures", "Blender");
+
+    /// <summary>Pfad für eine neue Aufnahme im Aufnahmeordner des Projekts.</summary>
     public static string NewCapturePath(string kind)
     {
-        var directory = Path.Combine(RootDirectory, CaptureFolderName);
+        var directory = CaptureDirectoryFor(WorkspaceRoot);
         Directory.CreateDirectory(directory);
         var name = string.Concat(kind.Where(static character => char.IsAsciiLetterOrDigit(character) || character is '-'))
             .ToLowerInvariant();

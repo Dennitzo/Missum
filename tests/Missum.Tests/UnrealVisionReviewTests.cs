@@ -63,4 +63,62 @@ public sealed class UnrealVisionReviewTests
 
         Assert.False(MissumAiAssistantService.UnrealReviewHasVisionReceipt(arguments, steps, now));
     }
+
+    [Fact]
+    public void SavingOrReadingAfterTheCaptureKeepsTheReviewValidAndTheHashMayBeOmitted()
+    {
+        // E2E-Lauf vom 07.12.2026: Qwen4 speicherte die Karte nach der Aufnahme und ließ beim ersten
+        // Bericht analyzedSha256 weg; beides darf die Prüfung des genau analysierten Bildes nicht kippen.
+        const string hash = "0dccadf94f7c70a8f188593aa207fb3bcb17a819b55ba6b426520a4036dd5539";
+        var now = DateTimeOffset.UtcNow;
+        var steps = new[]
+        {
+            new AssistantToolStep("capture", "unreal.view.capture", "completed", StartedAt: now,
+                OutputJson: JsonSerializer.Serialize(new { operationId = "shot-2", sha256 = hash })),
+            new AssistantToolStep("analysis", "media.analyze", "completed", StartedAt: now.AddSeconds(1),
+                OutputJson: JsonSerializer.Serialize(new
+                {
+                    analysis = "Würfel mit orangem Lichtschimmer auf dem Boden.",
+                    primaryUpload = new { sha256 = hash, exactRequestedUpload = true },
+                })),
+            new AssistantToolStep("save", "unreal.level", "completed", StartedAt: now.AddSeconds(2),
+                InputJson: JsonSerializer.Serialize(new { operation = "save", assetPath = "/Game/Maps/Szene" })),
+            new AssistantToolStep("verify", "unreal.actor", "completed", StartedAt: now.AddSeconds(3),
+                InputJson: JsonSerializer.Serialize(new { operation = "verify", actorName = "BP_Lichtschalter_C_0" })),
+            new AssistantToolStep("types", "unreal.blueprint", "completed", StartedAt: now.AddSeconds(4),
+                InputJson: JsonSerializer.Serialize(new { operation = "edit", edit = "node.types", assetPath = "/Game/BP" })),
+        };
+        var withoutHash = JsonSerializer.SerializeToElement(new
+        {
+            visionReview = new { verdict = "verified", operationId = "shot-2", summary = "ok" },
+        });
+        var wrongHash = JsonSerializer.SerializeToElement(new
+        {
+            visionReview = new { verdict = "verified", operationId = "shot-2", analyzedSha256 = new string('a', 64) },
+        });
+
+        Assert.Null(MissumAiAssistantService.UnrealReviewReceiptProblem(withoutHash, steps, now));
+        // Der Adapter vergleicht selbst den Hash: Missum trägt ihn vor dem Weiterreichen nach.
+        var completed = MissumAiAssistantService.CompleteReviewHash("unreal.status", withoutHash, steps, now);
+        Assert.Equal(hash, completed.GetProperty("visionReview").GetProperty("analyzedSha256").GetString());
+        Assert.Equal("ok", completed.GetProperty("visionReview").GetProperty("summary").GetString());
+        Assert.Null(MissumAiAssistantService.UnrealReviewReceiptProblem(completed, steps, now));
+        var otherShot = JsonSerializer.SerializeToElement(new
+        {
+            visionReview = new { verdict = "verified", operationId = "shot-1", summary = "ok" },
+        });
+        Assert.False(MissumAiAssistantService.CompleteReviewHash("unreal.status", otherShot, steps, now)
+            .GetProperty("visionReview").TryGetProperty("analyzedSha256", out _));
+        Assert.Contains("gehört nicht zur letzten Aufnahme",
+            MissumAiAssistantService.UnrealReviewReceiptProblem(wrongHash, steps, now), StringComparison.Ordinal);
+
+        var moved = steps.Append(new AssistantToolStep("place", "unreal.actor", "completed", StartedAt: now.AddSeconds(5),
+            InputJson: JsonSerializer.Serialize(new { operation = "place", primitive = "cube" }))).ToArray();
+        Assert.Contains("unreal.actor", MissumAiAssistantService.UnrealReviewReceiptProblem(withoutHash, moved, now),
+            StringComparison.Ordinal);
+
+        var unanalyzed = new[] { steps[0] };
+        Assert.Contains("noch nicht ausgewertet",
+            MissumAiAssistantService.UnrealReviewReceiptProblem(withoutHash, unanalyzed, now), StringComparison.Ordinal);
+    }
 }
