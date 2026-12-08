@@ -30,18 +30,50 @@ class PreparationProgressTests(unittest.TestCase):
 
     def test_heartbeat_or_repeated_count_does_not_extend_idle_deadline(self):
         self.progress.observe({"prompt_progress": {"processed": 512}})
+        self.now = 10
+        self.progress.observe({"prompt_progress": {"processed": 1024}})
         self.now = 250
         self.progress.observe({"prompt_progress": {"processed": 512, "time_ms": 250000}})
         self.progress.observe({"content": "", "tokens_evaluated": 1_000_000})
-        self.now = 300
+        self.now = 310
         with self.assertRaisesRegex(session_cache.PreparationTimeoutError, "no token progress"):
+            self.progress.check()
+
+    def test_a_cold_first_batch_may_stay_silent_longer_than_five_minutes(self):
+        # DeepSeek-V4.1-Flash after a fresh load: the first 2048-token batch took more than five minutes.
+        self.now = 25 * 60
+        self.progress.check()
+        self.progress.observe({"prompt_progress": {"processed": 0}})  # a first report of the cached prefix only
+        self.now = 29 * 60
+        self.progress.check()
+        self.progress.observe({"prompt_progress": {"processed": 2048}})
+        self.now = 29 * 60 + 299
+        self.progress.check()
+        self.now = 29 * 60 + 300
+        with self.assertRaisesRegex(session_cache.PreparationTimeoutError, "no token progress for 300 seconds"):
+            self.progress.check()
+
+    def test_a_first_batch_that_never_ends_still_times_out(self):
+        self.now = session_cache.PREPARATION_FIRST_PROGRESS_SECONDS
+        with self.assertRaises(session_cache.PreparationTimeoutError):
+            self.progress.check()
+
+    def test_slow_batches_widen_the_stall_budget(self):
+        self.progress.observe({"prompt_progress": {"processed": 2048}})
+        for index in range(2, 5):
+            self.now = (index - 1) * 200
+            self.progress.observe({"prompt_progress": {"processed": index * 2048}})
+        self.now += 599
+        self.progress.check()
+        self.now += 1
+        with self.assertRaises(session_cache.PreparationTimeoutError):
             self.progress.check()
 
     def test_invalid_progress_does_not_extend_idle_deadline(self):
         self.now = 250
         self.progress.observe({"prompt_progress": {"processed": 1_000_001}})
         self.progress.observe({"prompt_progress": {"processed": True}})
-        self.now = 300
+        self.now = session_cache.PREPARATION_FIRST_PROGRESS_SECONDS
         with self.assertRaises(session_cache.PreparationTimeoutError):
             self.progress.check()
 

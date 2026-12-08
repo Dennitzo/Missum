@@ -27,7 +27,8 @@ import urllib.request
 import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from session_cache import NativeSessionCache, PreparationCancelledError, PreparationProgress, PreparationTimeoutError
+from session_cache import NativeSessionCache, PreparationCancelledError, PreparationProgress, PreparationTimeoutError, \
+    PREPARATION_DRAIN_SECONDS, PREPARATION_FIRST_PROGRESS_SECONDS
 
 SHARD = re.compile(r"^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$", re.IGNORECASE)
 # One named accelerator ("CUDA0", "Vulkan1"): the model's KV cache does not depend on which one.
@@ -1676,7 +1677,9 @@ class GpuLoadManager:
         # drained. Acquire the same manager lock before checking that state.
         with self.lock:
             try:
-                self.sessions._idle_slot(model, timeout=90.0)
+                # A cancelled prefill ends only after llama's current batch, which can take minutes on a cold,
+                # CPU-offloaded model; report "idle" only once the slot really drained.
+                self.sessions._idle_slot(model, timeout=PREPARATION_DRAIN_SECONDS)
                 return dict(status="idle")
             except Exception as error:
                 return dict(status="unavailable", detail=str(error)[:500])
@@ -1721,7 +1724,9 @@ class GpuLoadManager:
         The session cache drains the slot before releasing the preparation lease.
         """
         progress = PreparationProgress(len(body["prompt"]), cancelled, report=report)
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=300)
+        # The watchdog enforces the progress budget (long first batch, then adaptive); the socket deadline only
+        # catches a server that stops answering altogether and must not be shorter than that first budget.
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=PREPARATION_FIRST_PROGRESS_SECONDS + 60)
         finished, failures = threading.Event(), []
         response = None
 

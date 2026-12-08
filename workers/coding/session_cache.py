@@ -22,6 +22,15 @@ import uuid
 # anyway (the single slot cannot start it earlier) and keeps the snapshot exact.
 INTERRUPTED_SAVE_IDLE_SECONDS = 90.0
 PREPARATION_IDLE_SECONDS = 300.0
+# llama.cpp reports prompt progress only after a whole batch. Right after a model load the first batch of a large,
+# partly CPU-offloaded model also pages its weights in from disk: observed 215-230 s for 2048 tokens, and more
+# than five minutes for DeepSeek-V4.1-Flash, which the old five-minute budget cancelled mid-batch. Until the
+# first batch has advanced, preparation may therefore stay silent this long.
+PREPARATION_FIRST_PROGRESS_SECONDS = 30 * 60.0
+# After that a stall is several times the slowest batch seen so far, never less than the idle budget.
+PREPARATION_STALL_FACTOR = 3.0
+# A cancelled prefill stops only after llama finishes its current batch; the barrier waits that long.
+PREPARATION_DRAIN_SECONDS = PREPARATION_FIRST_PROGRESS_SECONDS
 PREPARATION_MAXIMUM_SECONDS = 2 * 60 * 60.0
 # Checkpoint only long uncached portions. Each checkpoint writes the entire KV
 # prefix, so short intervals can turn a long prefill into quadratic disk I/O.
@@ -44,13 +53,25 @@ class PreparationTimeoutError(TimeoutError):
 
 
 class PreparationProgress:
-    """Only advancing native token counts extend the preparation idle budget."""
+    """Only advancing native token counts extend the preparation idle budget.
+
+    Until the first batch has advanced (a first report may only state the cached prefix), the budget is
+    PREPARATION_FIRST_PROGRESS_SECONDS; afterwards PREPARATION_STALL_FACTOR times the slowest batch interval,
+    at least PREPARATION_IDLE_SECONDS.
+    """
     def __init__(self, total, cancelled=None, clock=None, report=None):
         self.total, self.cancelled = total, cancelled
         self.report = report
         self.clock = clock or time.monotonic
         self.started = self.updated = self.clock()
         self.processed = -1
+        self.first_reported = None
+        self.slowest_batch = 0.0
+
+    def idle_budget(self):
+        if self.first_reported is None or self.processed <= self.first_reported:
+            return PREPARATION_FIRST_PROGRESS_SECONDS
+        return max(PREPARATION_IDLE_SECONDS, PREPARATION_STALL_FACTOR * self.slowest_batch)
 
     def check(self):
         if self.cancelled and self.cancelled():
@@ -58,8 +79,9 @@ class PreparationProgress:
         now = self.clock()
         if now - self.started >= PREPARATION_MAXIMUM_SECONDS:
             raise PreparationTimeoutError("Subagent preparation exceeded its two-hour maximum")
-        if now - self.updated >= PREPARATION_IDLE_SECONDS:
-            raise PreparationTimeoutError("Subagent preparation made no token progress for five minutes")
+        budget = self.idle_budget()
+        if now - self.updated >= budget:
+            raise PreparationTimeoutError(f"Native preparation made no token progress for {int(budget)} seconds")
 
     def observe(self, event):
         self.check()
@@ -68,8 +90,14 @@ class PreparationProgress:
             return
         processed = progress.get("processed")
         if type(processed) is int and self.processed < processed <= self.total:
+            now = self.clock()
+            if self.first_reported is None:
+                self.first_reported = processed
+            elif self.processed > self.first_reported:
+                # The cold first batch (weights paged in from disk) is not a measure for the following ones.
+                self.slowest_batch = max(self.slowest_batch, now - self.updated)
             self.processed = processed
-            self.updated = self.clock()
+            self.updated = now
             if self.report:
                 self.report(processed)
 

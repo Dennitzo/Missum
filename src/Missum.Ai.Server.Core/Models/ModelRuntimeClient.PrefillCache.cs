@@ -6,6 +6,8 @@ namespace Missum.Ai.Server.Core.Models;
 
 public sealed partial class ModelRuntimeClient
 {
+    // Above PREPARATION_DRAIN_SECONDS (30 min) of the native supervisor.
+    internal static readonly TimeSpan NativePrefillDrainTimeout = TimeSpan.FromMinutes(35);
     // Matches PREFILL_CHECKPOINT_TOKENS in the native supervisor.
     private const int NativePrefillCheckpointTokens = 65_536;
     // The supervisor owns the physical slot. Older or external runtimes keep
@@ -114,7 +116,9 @@ public sealed partial class ModelRuntimeClient
         // The turn remains locked while cleanup runs, even if the caller has
         // cancelled. Only retry the idle check, never the prefill itself.
         const int maximumAttempts = 3;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        // The supervisor drains a cancelled prefill for up to 30 minutes (PREPARATION_DRAIN_SECONDS): llama stops
+        // only after its current batch, which takes minutes on a cold, CPU-offloaded model.
+        using var timeout = new CancellationTokenSource(NativePrefillDrainTimeout);
         try
         {
             for (var attempt = 1; ; attempt++)
