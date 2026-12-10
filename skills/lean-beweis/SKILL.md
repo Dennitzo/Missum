@@ -18,12 +18,12 @@ nichts oder weniger aussagen als behauptet. Dieser Skill verhindert das.
 2. **Signatur einfrieren.** Steht die Signatur, ändere sie nicht, nur damit ein Beweis gelingt: keine Hypothese
    hinzufügen, die den Schluss enthält; den Schluss nicht abschwächen; einen verlangten Satz nicht still durch einen
    leichteren ersetzen. Ist eine Änderung nötig, sag es und begründe es.
-3. **Namen prüfen statt raten.** Erfundene oder veraltete Mathlib-Namen sind die häufigste Fehlerursache. Prüfe jeden
-   Namen vor dem Gebrauch mit einer Namensprobe oder lass `exact?`, `apply?`, `rw?` in einem Entwurf suchen und
-   übernimm den gefundenen Ausdruck wörtlich (siehe Werkzeugkasten).
-4. **Schrittweise beweisen.** Schreibe ein bis zwei Taktiken, dann prüfen. Offene Ziele meldet der Compiler als
-   `unsolved goals` mit dem aktuellen Zielzustand: Lies ihn und plane den nächsten Schritt danach. Behebe Fehler in
-   dieser Reihenfolge: Syntax, Typen, offene Ziele, Linter. Hänge nach einem Fehler keine weiteren Taktiken an.
+3. **Namen prüfen statt raten.** Prüfe einen Mathlib-Namen, den du nicht aus der geprüften Liste
+   (`referenzen/taktiken-und-namen.md`) kennst, vor dem Gebrauch mit einer Namensprobe oder lass `exact?`, `apply?`,
+   `rw?` in einem Entwurf suchen und übernimm den gefundenen Ausdruck wörtlich (siehe Werkzeugkasten).
+4. **Schrittweise beweisen.** Schreibe ein bis zwei Taktiken, dann prüfen – als Entwurf, bevor der Satz in die Datei
+   kommt. Schreibe nie eine Taktik „auf Verdacht“ hinter eine andere: Ob nach `field_simp`, `simp` oder `norm_num`
+   noch ein Ziel offen ist, zeigt nur die Prüfung. Hänge nach einem Fehler keine weiteren Taktiken an.
    Wiederhole keinen unveränderten Versuch; nach drei erfolglosen Anläufen zerlege in Hilfslemmata.
 5. **Gegenproben – Pflicht für jeden Hauptsatz.** Prüfe als Entwurf, dass falsche Varianten scheitern:
    - **A – Schluss verschoben:** `lhs = rhs` wird zu `lhs = (rhs) + 1`. Wird das bewiesen, sind die Voraussetzungen
@@ -37,6 +37,31 @@ nichts oder weniger aussagen als behauptet. Dieser Skill verhindert das.
    Axiomenaudit nach der letzten Änderung ist ein formaler Beleg. Aussagezeile und Text nennen genau das Bewiesene:
    die exakten Satznamen, ihre Hypothesen und was nicht formalisiert ist (zum Beispiel Asymptotik, Herleitung aus
    der Metrik, Numerik). Nenne nur Satznamen, die in der Datei stehen. Ein nicht gelungener Beweis heißt „unbewiesen“.
+
+## Fehler lesen und beheben
+
+Eine gescheiterte Prüfung liefert `errors`: je Fehler `line` (Zeile in deiner Datei), `source` (die Zeile selbst),
+`theorem` (der betroffene Satz) und `message` (Compilermeldung; bei offenen Zielen steht am Ende der Zielzustand nach
+`⊢`). `errorCount` nennt die Gesamtzahl, `theoremsWithoutErrors` die Sätze ohne Fehler.
+
+- Behebe **den ersten Fehler zuerst** und prüfe erneut; spätere Fehler sind oft Folgefehler.
+- Ändere nur den betroffenen Satz. Sätze in `theoremsWithoutErrors` bleiben, wie sie sind.
+- Lies den Zielzustand, bevor du etwas änderst: Die nächste Taktik richtet sich nach dem Ziel hinter `⊢`, nicht nach
+  dem Plan von vorher.
+- Derselbe Fehler zum zweiten Mal heißt: andere Taktik oder Zwischenschritt mit `have`, nicht dieselbe Zeile nochmal.
+
+**Die häufigsten Fehler** (Auswertung von 431 gescheiterten Prüfungen eines Forschungsprojekts) und ihr Rezept:
+
+| Meldung | Anteil | Ursache | Rezept |
+|---|---|---|---|
+| `unsolved goals`, `ring failed` | 42 % | `ring` kann keine Hypothesen und keine Nenner; nach `field_simp` bleibt eine Gleichung, die erst mit einer Hypothese stimmt | Ziel lesen. Mit Gleichungshypothese: `field_simp` und dann `linear_combination h` (statt `ring`). Fehlt `≠ 0`: `have ht : t ≠ 0 := …` vor `field_simp`. Sonst Zwischenschritt mit `have` |
+| `No goals to be solved` | 27 % | eine Taktik steht hinter einem schon geschlossenen Ziel, meist `ring` nach `field_simp`, `simp` oder `norm_num` | die genannte Zeile löschen, nichts anderes ändern |
+| `rewrite failed: Did not find an occurrence of the pattern` | 22 % | das Ziel enthält das Muster nicht wörtlich: nicht ausgewertetes `(fun u => …) x`, Kastung `↑n`, andere Klammerung, Muster unter `∑`/`∫`/`fun` | Muster mit dem `target expression` der Meldung vergleichen. `(fun …) x`: erst `beta_reduce` oder `show <ausgewertetes Ziel>`. Kastung: `push_cast`. Unter Bindern: `simp_rw [h]` oder `simp only [h]` statt `rw`. Andere Form: `rw [show a = b from by ring]` |
+| `This simp argument is unused` | 20 % | Lemma in `simp [...]` wird nicht gebraucht | das genannte Argument streichen; besser: im Entwurf `simp?` und das gemeldete `simp only [...]` übernehmen |
+| `Type mismatch`, `Application type mismatch` | 19 % | Lemma hat eine andere Form oder andere Argumente als angenommen | Signatur per Namensprobe ansehen; `.symm`, `.le`, `.ne'`; Zahlentyp `(2 : ℝ)`; Kastung `exact_mod_cast` |
+| `Unknown identifier`, `Unknown constant` | 9 % | Name erfunden, veraltet oder aus einer anderen Projektdatei | Namensprobe oder `exact?`. Sätze anderer Projektdateien gibt es hier nicht: Jede Datei importiert nur Mathlib und beweist, was sie braucht, selbst |
+
+Weitere Meldungen: `referenzen/taktiken-und-namen.md`.
 
 ## Verbotene Muster (alle schon vorgekommen)
 
@@ -76,8 +101,10 @@ druckt meist seine Signatur, auch `failed to infer universe levels` bei universu
 - Mehr: `referenzen/taktiken-und-namen.md`; Fehlerbeispiele: `referenzen/fehlerkatalog.md`; Gegenproben im
   Einzelnen: `referenzen/gegenproben.md`.
 
-**Lean-4-Fallen:** keine Lean-3-Syntax (`begin … end`, `λ x,`); `λ` ist Syntax, als Name `lam` verwenden; `mut` ist
-reserviert. In Lean ist `x / 0 = 0` – Sätze mit Division brauchen `≠ 0`-Hypothesen, sonst sind sie aus dem falschen
+**Lean-4-Fallen:** keine Lean-3-Syntax (`begin … end`, `λ x,`, `∑ i in s` – jetzt `∑ i ∈ s`); `λ`, `Π`, `Σ`, `π`
+sind Syntax oder vergeben: als Namen `lam`, `Pi`, `Sig`, `p` verwenden, die Kreiszahl ist `Real.pi`; `mut` ist
+reserviert. `push_neg` ist veraltet: `push Not at h`. Mehrere Taktiken auf demselben Ziel trennt `;` oder eine
+neue Zeile – `<;>` nur, wenn die linke Taktik mehrere Ziele erzeugt. In Lean ist `x / 0 = 0` – Sätze mit Division brauchen `≠ 0`-Hypothesen, sonst sind sie aus dem falschen
 Grund wahr. In ℕ ist `2 - 3 = 0` – in ℝ oder ℤ rechnen. Zahlentypen angeben: `(2 : ℝ)`, `((n : ℕ) : ℝ)`.
 
 **Skripte (falls verfügbar):** `scripts/lean_ehrlichkeit.py DATEI` findet die verbotenen Muster statisch;
@@ -87,11 +114,14 @@ Grund wahr. In ℕ ist `2 - 3 = 0` – in ℝ oder ℤ rechnen. Zahlentypen ange
 
 - Prüfen ausschließlich mit dem Prüfwerkzeug (`math.formalProof`, `operation=check`). Endgültige Sätze als Datei
   über `path`; Entwürfe, Namensproben und Gegenproben über `source`. Entwürfe zählen nie als Beleg.
-- Warnungen sind Fehler: keine unbenutzten Variablen oder Hypothesen, kein wirkungsloses `<;>`, `try` oder
-  `simp`-Argument, keine Taktik nach geschlossenem Ziel.
-- Verboten überall, auch in Kommentaren: das Zeichen `#`, `sorry`, `admit`, `axiom`, `set_option`, `macro`,
-  `notation` und weitere Metabefehle sowie die Wörter `Lean`, `System`, `IO`, `constant`, `attribute`. Nur
-  `import Mathlib`.
+- Unbenutzte Variablen und Hypothesen sind immer Fehler, ebenso jede Taktik nach geschlossenem Ziel. Reine
+  Stilwarnungen (unbenutztes `simp`-Argument, `<;>` statt `;`, wirkungsloses `try`, veralteter Satzname) kommen je
+  nach Einstellung als `styleHints` zurück, ohne die Annahme zu verhindern, oder zählen als Fehler (`styleWarnings`
+  im Ergebnis sagt, was gilt). Behebe sie in beiden Fällen, wenn du die Datei ohnehin änderst.
+- Verboten überall, auch in Kommentaren und Namen: die Zeichen `#`, `«`, `»` (schreibe „Nr. 3“, keine
+  Markdown-Überschriften), `sorry`, `admit`, `axiom`, `set_option`, `macro`, `notation` und weitere Metabefehle
+  sowie die Wörter `Lean`, `System`, `IO`, `constant`, `attribute`, `export`, `prefix`. Die Prüfung nennt Zeile und
+  Spalte des Verstoßes. Nur `import Mathlib` – keine Importe anderer Projektdateien.
 - Jede Datei beginnt mit dem Kopfblock `Beweis`, `Kapitel` (Nummer), `Baut auf`, `Aussage`. Die Aussagezeile ist
   ein Satz, der genau das Bewiesene nennt.
 

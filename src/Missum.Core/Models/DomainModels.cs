@@ -335,6 +335,8 @@ public sealed record AppSettings
     public bool IsMemoryEnabled { get; init; } = true;
     /// <summary>Skill „Lean-Beweis“: a Science stage needs a counter check of every Lean file written since its last one.</summary>
     public bool RequireLeanCounterChecks { get; init; } = true;
+    /// <summary>Lean check: warnings of pure style linters (unused simp argument, <c>&lt;;&gt;</c>, deprecated name) are hints, not errors.</summary>
+    public bool AllowLeanStyleWarnings { get; init; } = true;
     public string Language { get; init; } = DefaultLanguage;
     public WindowPlacement Window { get; init; } = new();
     public double NavigationPaneWidth { get; init; } = 320;

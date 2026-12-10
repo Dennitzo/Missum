@@ -33,7 +33,7 @@ public sealed class SkillCatalogTests
     {
         var request = new RunRequest(MissumAiProtocol.Version, RunMode.Coding, [new("user", [new("text", "Beweise den Satz.")])]);
         var messages = RunProcessor.CreateInitialMessages(request, "coding", [ClientToolNames.MathFormalProof, "coding.write"]);
-        var skill = Assert.Single(messages, static message => message.Content?.Contains("MISSUM_LEAN_BEWEIS_SKILL_V2\n", StringComparison.Ordinal) == true);
+        var skill = Assert.Single(messages, static message => message.Content?.Contains("MISSUM_LEAN_BEWEIS_SKILL_V3\n", StringComparison.Ordinal) == true);
         Assert.Equal("system", skill.Role);
         Assert.DoesNotContain("description: Lean-4-Beweise", skill.Content, StringComparison.Ordinal);
         // The skill text stays as written; Missum only appends where its references and scripts are.
@@ -43,9 +43,9 @@ public sealed class SkillCatalogTests
             Assert.Contains(phrase, skill.Content, StringComparison.Ordinal);
 
         SkillInjection.Ensure(messages, [ClientToolNames.MathFormalProof]);
-        Assert.Single(messages, static message => message.Content?.Contains("MISSUM_LEAN_BEWEIS_SKILL_V2\n", StringComparison.Ordinal) == true);
+        Assert.Single(messages, static message => message.Content?.Contains("MISSUM_LEAN_BEWEIS_SKILL_V3\n", StringComparison.Ordinal) == true);
         Assert.DoesNotContain(RunProcessor.CreateInitialMessages(request, "coding", ["coding.write"]),
-            static message => message.Content?.Contains("MISSUM_LEAN_BEWEIS_SKILL_V2", StringComparison.Ordinal) == true);
+            static message => message.Content?.Contains("MISSUM_LEAN_BEWEIS_SKILL_V3", StringComparison.Ordinal) == true);
     }
 
     [Fact]

@@ -91,6 +91,8 @@ internal sealed class NativeVirtualizingTextView : ContentControl
         if (host.Content is NativeStreamingMarkdown markdown && source.Length <= 16_384)
         {
             markdown.Tag = anchor;
+            // Live before the text: the first new text of a continued run is paced and fades in.
+            if (live) markdown.IsLive = true;
             if (prepared is not null) markdown.UpdatePreparedSource(prepared); else markdown.UpdateText(source);
             // After the text: a completed answer then drains its remaining backlog quickly, still fading in.
             markdown.IsLive = live;

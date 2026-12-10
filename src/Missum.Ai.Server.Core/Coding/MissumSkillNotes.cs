@@ -14,6 +14,9 @@ internal static class MissumSkillNotes
             - scripts/lean_ehrlichkeit.py führt Missum selbst aus: nach jedem Schreiben einer .lean-Datei (Ergebnis unter
               leanEhrlichkeit im Werkzeugergebnis) und bei jeder Prüfung über path. FEHLER verhindern KernelAccepted wie ein
               Compilerfehler; WARNUNG verlangt eine Gegenprobe; HINWEIS ist nur ein Hinweis.
+            - Eine gescheiterte Prüfung nennt unter lean.errors je Fehler Zeile, Quellzeile, Satz und Meldung mit
+              Zielzustand (errorCount: Gesamtzahl; theoremsWithoutErrors: Sätze ohne Fehler). Behebe den ersten zuerst.
+              lean.styleHints sind Stilhinweise einer angenommenen Datei.
             - scripts/lean_gegenprobe.py: math.formalProof mit operation=counterCheck, path der Datei und theorems (die
               Hauptsätze). ORIGINAL muss bestehen, alle Varianten müssen scheitern; eine überlebende Variante ist ein Befund,
               den du behebst oder ausdrücklich meldest. Nenne im Bericht je Hauptsatz die Gegenproben und ihr Ergebnis.

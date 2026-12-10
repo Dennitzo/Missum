@@ -36,6 +36,9 @@ public static class LeanProofHarness
         RESULT ={"success": False, "projectId": CONFIG["projectId"], "operation": CONFIG.get("operation", "check"),
                   "formalVerification": "NotEstablished", "sourceContract": CONTRACT, "leanVersion": VERSION,
                   "projectDirectory": "lean", "networkAccess": "not-required", "diagnostics": []}
+        if isinstance(CONFIG.get("skill"), str):
+            # Which version of the skill „Lean-Beweis“ guided the author: lets failure rates be compared later.
+            RESULT["skill"] = CONFIG["skill"][:80]
 
         def atomic_write(path, text):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,8 +79,14 @@ public static class LeanProofHarness
         def validate(source):
             if not source.strip() or len(source) > 64000:
                 raise ValueError("Lean source must contain 1 to 64000 characters.")
-            if any(c in source for c in "#«»"):
-                raise ValueError("Directives and escaped identifiers are not accepted in declarative proof sources.")
+            for number, text in enumerate(source.splitlines(), 1):
+                column = next((i for i, c in enumerate(text) if c in "#«»"), -1)
+                if column >= 0:
+                    # Name the place: the character is rejected everywhere, also in comments and strings.
+                    raise ValueError("Directives and escaped identifiers are not accepted in declarative proof sources: '"
+                                     + text[column] + "' in line " + str(number) + ", column " + str(column + 1) + ": "
+                                     + text.strip()[:160] + " -- The characters # « » are rejected everywhere, also in comments "
+                                     "(write 'Nr. 3' instead of a number sign, no Markdown headings). Remove it and check again.")
             def trusted_import(match):
                 modules = match.group(1).split()
                 if not modules or any(re.fullmatch(r"(?:Mathlib|Std|Init)(?:\.[A-Za-z0-9_]+)*", m) is None for m in modules):
@@ -91,8 +100,72 @@ public static class LeanProofHarness
                          "ofReduceNat", "export", "notation", "infix", "infixl", "infixr", "prefix", "postfix"}
             bad = forbidden.intersection(re.findall(r"[^\W]+", stripped, re.UNICODE))
             if bad:
-                raise ValueError("Unsupported declaration or proof admission: " + ", ".join(sorted(bad)))
+                places = []
+                for word in sorted(bad):
+                    number = next((n for n, text in enumerate(stripped.splitlines(), 1)
+                                   if re.search(r"(?<![^\W])" + re.escape(word) + r"(?![^\W])", text, re.UNICODE)), 0)
+                    places.append(word + " (line " + str(number) + ")")
+                raise ValueError("Unsupported declaration or proof admission: " + ", ".join(places)
+                                 + " -- These words are rejected everywhere, also in comments and names. Reword and check again.")
             return stripped
+
+        MESSAGE = re.compile(r"^(.*?\.lean):(\d+):(\d+): (error|warning|info)(?:\([^)]*\))?: (.*)$")
+        # Linters about the style of a proof script. They say nothing about what a theorem states or proves.
+        STYLE_LINTERS = {"linter.unusedSimpArgs", "linter.unnecessarySeqFocus", "linter.unusedTactic",
+                         "linter.unreachableTactic", "linter.unnecessarySimpa", "linter.deprecated"}
+
+        def compiler_messages(text, offset):
+            # One entry per compiler message, with the line of the checked source instead of the audit copy.
+            blocks, current = [], None
+            for line in text.splitlines():
+                if "MISSUM_AXIOM_AUDIT:" in line:
+                    current = None
+                    continue
+                match = MESSAGE.match(line)
+                if match:
+                    current = {"line": max(1, int(match.group(2)) - offset), "column": int(match.group(3)) + 1,
+                               "severity": match.group(4), "lines": [match.group(5)]}
+                    blocks.append(current)
+                elif current is not None:
+                    current["lines"].append(line)
+            for block in blocks:
+                message = "\n".join(block.pop("lines")).rstrip()
+                linter = re.search(r"set_option (linter\.[A-Za-z0-9_.]+) false", message)
+                block["message"] = message
+                # A deprecated declaration name is linter.deprecated (its message has no note); a deprecated
+                # tactic such as push_neg is not governed by that option and stays a plain warning.
+                block["linter"] = linter.group(1) if linter else (
+                    "linter.deprecated" if "has been deprecated: " in message.split("\n")[0] else None)
+            return blocks
+
+        def shorten(text, limit):
+            # A goal state ends with the goal: keep the beginning (the error) and the end (the goal).
+            if len(text) <= limit:
+                return text
+            head = limit * 2 // 5
+            return text[:head].rstrip() + "\n  [...]\n" + text[-(limit - head - 9):].lstrip()
+
+        def error_report(blocks, source, budget=5200, first=2200, rest=520, maximum=10):
+            lines = source.splitlines()
+            declarations = [(number, match.group(1)) for number, text in enumerate(lines, 1)
+                            for match in [re.match(r"\s*(?:private\s+|protected\s+)?(?:theorem|lemma|def|example|instance)\s+([^\s:({\[]+)?", text)]
+                            if match]
+            report, used = [], 0
+            for index, block in enumerate(blocks):
+                if len(report) >= maximum or used >= budget:
+                    break
+                entry = {"line": block["line"], "column": block["column"]}
+                if 1 <= block["line"] <= len(lines):
+                    entry["source"] = lines[block["line"] - 1].strip()[:200]
+                owner = [name for number, name in declarations if number <= block["line"]]
+                if owner and owner[-1]:
+                    entry["theorem"] = owner[-1]
+                if block["severity"] == "warning":
+                    entry["warning"] = block["linter"] or "warning"
+                entry["message"] = shorten(block["message"], min(first if index == 0 else rest, max(200, budget - used)))
+                used += len(entry["message"]) + len(entry.get("source", "")) + 60
+                report.append(entry)
+            return report
 
         def name_examples(source):
             # Rename anonymous examples only outside comments and strings. Their kernel
@@ -243,8 +316,19 @@ public static class LeanProofHarness
                 RESULT.update(success=True, prepared=True,
                               message="Lean sources prepared; the compiler has not checked the statement.")
                 return 0
-            checked = run([compiler, "-DwarningAsError=true", str(audit_file)], ROOT, env)
+            # Warnings fail the check here instead of in the compiler, so that style hints can be told apart
+            # from warnings about the statement (unused hypotheses and variables always fail).
+            checked = run([compiler, str(audit_file)], ROOT, env)
             RESULT.update(exitCode=checked["exitCode"], stdout=checked["stdout"], stderr=checked["stderr"])
+            allow_style = CONFIG.get("allowStyleWarnings", False) is True
+            RESULT["styleWarnings"] = "hints" if allow_style else "errors"
+            blocks = compiler_messages(checked["stdout"] + "\n" + checked["stderr"], 2)
+            style = [b for b in blocks if b["severity"] == "warning" and allow_style and b["linter"] in STYLE_LINTERS]
+            failing = [b for b in blocks if b["severity"] == "error" or (b["severity"] == "warning" and b not in style)]
+            if style:
+                # The first lines name the argument or tactic; the note about the linter option is left out.
+                RESULT["styleHints"] = ["line " + str(b["line"]) + ": " + " ".join(
+                    part.strip() for part in b["message"].split("\n")[:2] if part.strip())[:200] for b in style]
             marker = "MISSUM_AXIOM_AUDIT:"
             # Compiler messages without the audit line, also on success (e.g. "Try this:" of exact? in a draft).
             messages = "\n".join(line for line in (checked["stdout"] + "\n" + checked["stderr"]).splitlines()
@@ -252,8 +336,19 @@ public static class LeanProofHarness
             if messages:
                 RESULT["compilerMessages"] = messages
             audits = [json.loads(line.split(marker, 1)[1]) for line in checked["stdout"].splitlines() if marker in line]
-            if checked["exitCode"] != 0:
+            if checked["exitCode"] != 0 or failing:
                 RESULT["diagnostics"] = (checked["stdout"] + "\n" + checked["stderr"]).strip().splitlines()
+                RESULT["errorCount"] = len(failing)
+                RESULT["errors"] = error_report(failing, source)
+                # Answers of exact?, apply?, simp? and rw? in a draft that also has errors.
+                found = ["line " + str(b["line"]) + ": " + b["message"][:300] for b in blocks if b["severity"] == "info"][:6]
+                if found:
+                    RESULT["suggestions"] = found
+                flawed = {entry.get("theorem") for entry in error_report(failing, source, budget=10**9, maximum=10**6)}
+                names = [m.group(1) for m in re.finditer(r"(?m)^\s*(?:private\s+|protected\s+)?(?:theorem|lemma)\s+([^\s:({\[]+)", source)]
+                RESULT["theoremsWithoutErrors"] = [name for name in names if name not in flawed][:30]
+                if checked["exitCode"] == 0:
+                    RESULT["message"] = "Warnings count as errors in this check: remove what they name (see errors)."
                 return checked["exitCode"] or 1
             if len(audits) != 1 or not audits[0].get("proofs"):
                 RESULT["message"] = "Compiler succeeded, but no theorem declaration was available for axiom inspection. Add a theorem or example."
@@ -304,6 +399,16 @@ public static class LeanProofHarness
             if len(value) > 1800:
                 wire[field] = value[:1800]
                 wire[field + "Truncated"] = True
+        if wire.get("errors"):
+            # The error report carries every message with its source line and goal; the raw streams repeat it.
+            for field in ("stdout", "stderr", "compilerMessages", "stdoutTruncated", "stderrTruncated"):
+                wire.pop(field, None)
+            wire["diagnostics"] = [line[:160] for line in wire.get("diagnostics", [])[:3]]
+            wire["diagnosticsTruncated"] = True
+            wire["errorsShown"] = len(wire["errors"])
+        if len(wire.get("styleHints", [])) > 12:
+            wire["styleHintCount"] = len(wire["styleHints"])
+            wire["styleHints"] = wire["styleHints"][:12]
         if len(wire.get("diagnostics", [])) > 12:
             wire["diagnostics"] = wire["diagnostics"][:12]
             wire["diagnosticsTruncated"] = True
@@ -320,7 +425,7 @@ public static class LeanProofHarness
         if len(wire.get("compilerMessages", "")) > 1800:
             wire["compilerMessages"] = wire["compilerMessages"][:1800]
             wire["compilerMessagesTruncated"] = True
-        if len(json.dumps(wire, ensure_ascii=True)) > 5000:
+        if len(json.dumps(wire, ensure_ascii=False)) > (9000 if wire.get("errors") else 5000):
             wire.pop("stdout", None)
             wire.pop("stderr", None)
             # Keep the compiler's own messages (Try this, errors with goals) within the small response budget.

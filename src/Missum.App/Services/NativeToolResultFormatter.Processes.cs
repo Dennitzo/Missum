@@ -1,3 +1,4 @@
+using System.Text;
 using System.Globalization;
 using System.Text.Json;
 using Missum.Ai.Contracts;
@@ -16,6 +17,23 @@ internal static partial class NativeToolResultFormatter
     internal const string NoOutputYetText = "Noch keine Ausgabe.";
     internal const string LiveTailText = "Live-Ausschnitt während der Ausführung: die letzten 65.536 Zeichen je Ausgabekanal. Die vollständige Ausgabe folgt nach Abschluss.";
     internal const string TruncatedOutputText = "Die Werkzeugausgabe ist gekürzt.";
+
+    private static string LeanErrorReport(JsonElement lean)
+    {
+        if (Property(lean, "errors") is not { ValueKind: JsonValueKind.Array } errors) return "";
+        var text = new StringBuilder();
+        foreach (var error in errors.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.Object))
+        {
+            if (text.Length > 0) text.Append("\n\n");
+            text.Append("Zeile ").Append(Property(error, "line").ValueKind == JsonValueKind.Number ? Property(error, "line").GetRawText() : "?");
+            if (Text(error, "theorem") is { Length: > 0 } theorem) text.Append(" · ").Append(theorem);
+            if (Text(error, "source") is { Length: > 0 } source) text.Append("\n  ").Append(source);
+            text.Append('\n').Append(Text(error, "message"));
+        }
+        if (Property(lean, "errorCount").ValueKind == JsonValueKind.Number && Property(lean, "errorCount").GetInt32() > errors.GetArrayLength())
+            text.Append("\n\n… insgesamt ").Append(Property(lean, "errorCount").GetInt32()).Append(" Fehler; die übrigen stehen im Beleg.");
+        return text.ToString();
+    }
 
     private static IEnumerable<Block> ProcessReceipt(string tool, JsonElement input, JsonElement output, string status, bool failed, string path)
     {
@@ -41,7 +59,11 @@ internal static partial class NativeToolResultFormatter
 
         if (tool == ClientToolNames.MathFormalProof && !accepted && !running)
         {
-            foreach (var block in Essentials(lean, errorsOnly: true)) yield return block;
+            // The error report (line, source line, theorem, message with goal) replaces the raw compiler lines.
+            var report = LeanErrorReport(lean);
+            if (report.Length > 0) yield return new("Lean-Fehler", report, "text");
+            foreach (var block in Essentials(lean, errorsOnly: true))
+                if (report.Length == 0 || block.Title != Label("diagnostics")) yield return block;
             if (!lean.Equals(output))
                 foreach (var block in Essentials(output, errorsOnly: true, descend: false)) yield return block;
         }

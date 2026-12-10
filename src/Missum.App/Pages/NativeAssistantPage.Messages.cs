@@ -118,6 +118,9 @@ public sealed partial class NativeAssistantPage
             else
             {
                 var markdown = (NativeStreamingMarkdown)element;
+                // A continued run ("Lauf fortsetzen") turns a finished block live again: live first, so that its very
+                // first new text is paced and fades in instead of being shown at once.
+                if (live) markdown.IsLive = true;
                 if (markdown.Source != value)
                 {
                     if (live || markdown.IsLive) markdown.UpdateText(value);

@@ -29,6 +29,11 @@ public sealed partial class NativeAssistantPage
     private async Task VerifyStreamingRevealSmokeAsync(JsonElement original)
     {
         if (!IsMessageFooterSmoke) throw new InvalidOperationException("Isoliertes Testprofil erforderlich.");
+        // The smoke measures the fade itself, whatever "Animation effects" says on this machine.
+        // MISSUM_SMOKE_SYSTEM_ANIMATION_SETTING=1 keeps the system's answer (e.g. to check a Remote Desktop session).
+        NativeTextFade.ForceAnimations = Environment.GetEnvironmentVariable("MISSUM_SMOKE_SYSTEM_ANIMATION_SETTING") != "1";
+        // A machine that is busy with something else (a local model answering) stalls the pace; the other checks still hold.
+        var lenientPace = Environment.GetEnvironmentVariable("MISSUM_SMOKE_LENIENT_PACE") == "1";
         var fadeRepaint = await VerifyFadeRepaintSmokeAsync();
         var session = Guid.NewGuid();
         var id = Guid.NewGuid().ToString();
@@ -155,7 +160,7 @@ public sealed partial class NativeAssistantPage
                 leaks,
             };
             if (leaks.Count > 0 || formulasShownUntypeset > 0 || revealedLengths.Count < 40 || maximumLag is < 10 or > 900
-                || longestGap > 1_200 || paceVariation > 0.2 || metrics.frames < 50
+                || !lenientPace && (longestGap > 1_200 || paceVariation > 0.2) || metrics.frames < 50
                 || metrics.highlighters == 0 || metrics.fadedElements == 0 || !fadesSeen || remainingFades > 0
                 || NativeTextFade.ActiveCount > 0 || !metrics.displayed || metrics.tables != 1 || finalFormulas.Length < 6
                 || !metrics.finalFormulasTypeset)
@@ -221,8 +226,83 @@ public sealed partial class NativeAssistantPage
             if (!_virtualMessages.ContainsKey(longId) || !virtualRevealing)
                 throw new InvalidOperationException("Beim Wechsel einer laufenden Antwort in die virtuelle Ansicht erschien der Text auf einmal.");
 
+            // Real runs: a stopped answer is continued ("Lauf fortsetzen"). The same message turns live again and grows;
+            // the new text reveals and fades like in a first run, in the direct view and in the virtual one.
+            var continued = new List<object>();
+            var scrolledBack = new List<object>();
+            foreach (var longAnswer in new[] { false, true })
+            {
+                var continuedId = Guid.NewGuid().ToString();
+                var stoppedText = string.Join("\n\n", Enumerable.Range(0, longAnswer ? 90 : 4).Select(index => paragraph + index));
+                object Stopped(string content, string status) => new { id = continuedId, sessionId = session, role = "assistant", content, status,
+                    createdAt = at, updatedAt = DateTimeOffset.UtcNow };
+                snapshot["isRunning"] = JsonSerializer.SerializeToElement(false);
+                snapshot.Remove("runMessageId");
+                snapshot.Remove("activeRunSessionId");
+                snapshot["messages"] = JsonSerializer.SerializeToElement(new[] { Stopped(stoppedText, "cancelled") });
+                ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot));
+                RenderMessagesNow();
+                await Task.Delay(1_200, _lifetime.Token);
+                NativeStreamingMarkdown.ResetFadeDiagnostics();
+                snapshot["isRunning"] = JsonSerializer.SerializeToElement(true);
+                snapshot["runMessageId"] = JsonSerializer.SerializeToElement(continuedId);
+                snapshot["activeRunSessionId"] = JsonSerializer.SerializeToElement(session);
+                snapshot["messages"] = JsonSerializer.SerializeToElement(new[] { Stopped(stoppedText, "streaming") });
+                ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot));
+                RenderMessagesNow();
+                var addition = " Der fortgesetzte Lauf schreibt weiter. " + string.Concat(Enumerable.Repeat("Neuer Text des fortgesetzten Laufs erscheint weich. ", 12))
+                    + "\n\n" + string.Concat(Enumerable.Repeat("Ein weiterer Absatz folgt nach der Fortsetzung. ", 8));
+                var sent = 0;
+                var bursts = new Random(11);
+                while (sent < addition.Length)
+                {
+                    sent = Math.Min(addition.Length, sent + bursts.Next(6, 40));
+                    ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new { sessionId = session, messageId = continuedId,
+                        content = stoppedText + addition[..sent], updatedAt = DateTimeOffset.UtcNow }));
+                    await Task.Delay(bursts.Next(60, 200), _lifetime.Token);
+                }
+                bool Revealing() => _messageViews.TryGetValue(continuedId, out var entry)
+                    && Descendants(entry.View).OfType<NativeStreamingMarkdown>().Any(block => block.IsRevealing);
+                for (var wait = 0; wait < 200 && Revealing(); wait++) await Task.Delay(50, _lifetime.Token);
+                var result = new { longAnswer, virtualView = _virtualMessages.ContainsKey(continuedId), added = addition.Length,
+                    faded = NativeStreamingMarkdown.FadedCharacters, unfaded = NativeStreamingMarkdown.UnfadedCharacters,
+                    reasons = NativeStreamingMarkdown.UnfadedReasons.ToArray() };
+                continued.Add(result);
+                if (result.unfaded > 0 || result.faded < addition.Length * 0.9 || result.virtualView != longAnswer)
+                    throw new InvalidOperationException("Der Text eines fortgesetzten Laufs erschien ohne Einblendung: " + JsonSerializer.Serialize(continued));
+                if (!longAnswer) continue;
+                // The reader scrolls back in the running long answer: sections written long ago are realized again. They are
+                // shown as they are. Replaying their reveal would let their height grow frame by frame and the view jump.
+                _scrollNewSessionToLatest = false;
+                var replayed = 0;
+                var offsets = new HashSet<int>();
+                var grown = stoppedText + addition;
+                foreach (var target in new[] { 0.0, ConversationScroll.ScrollableHeight * 0.4 })
+                {
+                    ConversationScroll.ChangeView(null, target, null, true);
+                    for (var frame = 0; frame < 45; frame++)
+                    {
+                        await Task.Delay(33, _lifetime.Token);
+                        if (frame % 6 == 0)
+                        {
+                            grown += " Weiterer Text.";
+                            ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new { sessionId = session, messageId = continuedId,
+                                content = grown, updatedAt = DateTimeOffset.UtcNow }));
+                        }
+                        replayed = Math.Max(replayed, Descendants(_messageViews[continuedId].View).OfType<NativeStreamingMarkdown>()
+                            .Count(block => block.IsRevealing && block.Source.Length - block.RevealedLength > 40 && !grown.EndsWith(block.Source, StringComparison.Ordinal)));
+                        if (frame >= 12) offsets.Add((int)Math.Round(ConversationScroll.VerticalOffset));
+                    }
+                    scrolledBack.Add(new { target = (int)target, replayed, positions = offsets.Count });
+                    if (replayed > 0 || offsets.Count > 1)
+                        throw new InvalidOperationException("Beim Zurückscrollen im laufenden Text wird alter Text erneut eingeblendet oder die Ansicht springt: "
+                            + JsonSerializer.Serialize(scrolledBack));
+                    offsets.Clear();
+                }
+            }
+
             await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-streaming-reveal-validation.json"),
-                JsonSerializer.Serialize(new { passed = true, metrics, openedMidAnswerShowsWrittenText = true,
+                JsonSerializer.Serialize(new { passed = true, metrics, openedMidAnswerShowsWrittenText = true, continued, scrolledBack,
                     burstWithCompletionReveals = true, virtualSwitchContinuesReveal = true,
                     modelRequests = 0, userDataModified = false }), _lifetime.Token);
         }

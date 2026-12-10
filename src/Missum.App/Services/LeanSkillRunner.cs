@@ -16,13 +16,26 @@ internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
 {
     internal const string SkillId = "lean-beweis";
     private static volatile bool s_requireCounterChecks = true;
+    private static volatile bool s_allowStyleWarnings = true;
 
     /// <summary>The settings switch „Gegenprobe für jede Lean-Datei verlangen“; applied at start and after every save.</summary>
     public static void ApplySettings(Missum.Core.Models.AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         s_requireCounterChecks = settings.RequireLeanCounterChecks;
+        s_allowStyleWarnings = settings.AllowLeanStyleWarnings;
     }
+
+    /// <summary>The settings switch „Stil-Hinweise des Lean-Linters blockieren nicht“.</summary>
+    public static bool AllowStyleWarnings => s_allowStyleWarnings;
+
+    /// <summary>The style linters whose warnings are hints while <see cref="AllowStyleWarnings"/> is on (as in the check harness).</summary>
+    internal static readonly string[] StyleLinters = ["linter.unusedSimpArgs", "linter.unnecessarySeqFocus", "linter.unusedTactic",
+        "linter.unreachableTactic", "linter.unnecessarySimpa", "linter.deprecated"];
+
+    /// <summary>Counter checks compile with the same strictness as the check: a file accepted with style hints must pass as the original.</summary>
+    internal static string CheckCommand => "lean -DwarningAsError=true"
+        + (s_allowStyleWarnings ? string.Concat(StyleLinters.Select(static linter => " -Dweak." + linter + "=false")) : "");
 
     public static bool RequireCounterChecks => s_requireCounterChecks;
     internal const string ScriptFolder = "generated/skills/lean-beweis/scripts";
@@ -90,7 +103,7 @@ internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
                     + " Nenne nur Satznamen, die in der Datei stehen.",
             };
         var target = await TargetAsync(projectId, layout, workspaceRoot, leanFile, cancellationToken).ConfigureAwait(false);
-        string[] arguments = [target, "--pruefbefehl", "lean -DwarningAsError=true {datei}", "--parallel", "3",
+        string[] arguments = [target, "--pruefbefehl", CheckCommand + " {datei}", "--parallel", "3",
             "--zeitlimit", Math.Clamp(timeoutSeconds, 60, 1800).ToString(System.Globalization.CultureInfo.InvariantCulture), "--json",
             "--satz", .. theorems];
         var run = await sandbox.RunPythonAsync(projectId, ScriptFolder + "/lean_gegenprobe.py", arguments,
@@ -131,7 +144,7 @@ internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
             ["operation"] = "counterCheck",
             ["path"] = leanFile,
             ["script"] = "skills/lean-beweis/scripts/lean_gegenprobe.py",
-            ["command"] = "lean -DwarningAsError=true (Lean 4.30.0, Mathlib im Forschungsrunner)",
+            ["command"] = CheckCommand + " (Lean 4.30.0, Mathlib im Forschungsrunner)",
             ["counterChecks"] = findings.DeepClone(),
             ["survivors"] = survived.Count,
             ["invalidCounterChecks"] = new JsonArray([.. invalid.Select(static name => (JsonNode)JsonValue.Create(name)!)]),

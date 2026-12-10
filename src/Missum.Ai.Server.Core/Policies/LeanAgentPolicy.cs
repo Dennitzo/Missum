@@ -16,7 +16,8 @@ internal static class LeanAgentPolicy
         relativen .lean-path (endgültiger Satz); operation=counterCheck führt die Gegenproben einer Datei aus. Die
         Compilerausgabe kommt auch bei Erfolg zurück (compilerMessages, etwa „Try this“ von exact?).
         Annahmen als Parameter/Hypothesen, keine neuen Axiome, sorry/admit-Lücken oder Metaprogramme. Teile schwierige
-        Aussagen in Lemmas; lies Compilerdiagnosen und korrigiere gezielt. Wiederhole keinen unveränderten Fehler.
+        Aussagen in Lemmas; lies die Fehlerliste (errors: Zeile, Quellzeile, Satz, Meldung mit Zielzustand) und
+        korrigiere gezielt den ersten Fehler zuerst. Wiederhole keinen unveränderten Fehler.
         Nur formalVerification=KernelAccepted mit bestandenem axiomAudit ist ein formaler Beleg. Speichere seine
         Quellen- und Prüfbindung bei der erläuterten Aussage in der Projektdatei. Der Kernel bestätigt den geschriebenen Satz unter seinen
         Voraussetzungen; physikalische Modellannahmen und empirische Übereinstimmung brauchen eigene Belege.

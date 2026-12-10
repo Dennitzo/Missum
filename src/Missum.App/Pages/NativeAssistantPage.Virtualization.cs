@@ -28,6 +28,8 @@ public sealed partial class NativeAssistantPage
         /// <summary>Every block key published so far, and the ones new in the publication being applied: those fade in.</summary>
         internal HashSet<string> KnownKeys { get; } = new(StringComparer.Ordinal);
         internal HashSet<string> FreshKeys { get; } = new(StringComparer.Ordinal);
+        /// <summary>When each block first appeared in this message (frame clock); the first publication counts as "before".</summary>
+        internal Dictionary<string, double> KnownSince { get; } = new(StringComparer.Ordinal);
         internal bool Preparing { get; set; }
         internal long Generation { get; set; }
         internal IReadOnlyList<LogicalBlock> Blocks { get; set; } = [];
@@ -156,6 +158,8 @@ public sealed partial class NativeAssistantPage
                 foreach (var block in logical)
                     if (block.Kind != "text" && !state.KnownKeys.Contains(block.Key)) state.FreshKeys.Add(block.Key);
             state.KnownKeys.UnionWith(logical.Select(block => block.Key));
+            foreach (var block in logical)
+                state.KnownSince.TryAdd(block.Key, state.FirstPublishedAt is null ? double.NegativeInfinity : NativeTextFade.Now);
             state.Panel.SetRows(logical.Select(block => VirtualRow(id, current, block)).ToArray());
             state.FreshKeys.Clear();
             state.FirstPublishedAt ??= NativeTextFade.Now;
@@ -349,9 +353,14 @@ public sealed partial class NativeAssistantPage
                 // Blocks realized with the message's first publication were written before the reader arrived.
                 // A message that switches from the direct view to this one (it grew past 8,192 characters) was watched
                 // already: its blocks continue their reveal instead of showing everything at once.
-                var showInitial = !_renderedDirectly.Contains(id)
-                    && (!_virtualMessages.TryGetValue(id, out var owner) || owner.FirstPublishedAt is not { } published
-                        || NativeTextFade.Now - published < 300);
+                var firstPublication = !_virtualMessages.TryGetValue(id, out var owner) || owner.FirstPublishedAt is not { } published
+                    || NativeTextFade.Now - published < 300;
+                // A section realized later by scrolling (the reader goes back in a running or continued answer) was
+                // written long ago. Without a reveal to continue it is shown as it is: replaying it would let every
+                // such section grow line by line, and the view would jump between positions while it does.
+                var showInitial = firstPublication ? !_renderedDirectly.Contains(id)
+                    : !(owner!.KnownSince.TryGetValue(block.Key, out var since) && NativeTextFade.Now - since < 1_500)
+                        && NativeRevealRegistry.ShownPrefix(RevealKey(id, block.Key), block.Text) < 0;
                 var finishing = JustFinished(id, message);
                 view = new ContentControl { Content = NativeVirtualizingTextView.CreateSourceBlock(block.Text, anchor, block.Prepared,
                         RevealKey(id, block.Key), IsLiveAnswer(message) || finishing, showInitial, block.Start),

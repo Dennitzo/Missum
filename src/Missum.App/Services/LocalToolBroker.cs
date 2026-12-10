@@ -281,6 +281,7 @@ public sealed partial class LocalToolBroker(
                     return explanation;
         if (result.TryGetProperty("lean", out var lean) && lean.ValueKind == JsonValueKind.Object)
         {
+            if (LeanErrorSummary(lean) is { } summary) return summary;
             var details = lean.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String
                 ? message.GetString() : null;
             if (string.IsNullOrWhiteSpace(details) && lean.TryGetProperty("diagnostics", out var diagnostics)
@@ -290,6 +291,31 @@ public sealed partial class LocalToolBroker(
             if (!string.IsNullOrWhiteSpace(details)) return "Lean-Prüfung fehlgeschlagen: " + details[..Math.Min(details.Length, 1200)];
         }
         return "Das wissenschaftliche Werkzeug meldete eine fehlgeschlagene Ausführung oder Prüfung.";
+    }
+
+    /// <summary>
+    /// The first compiler errors in readable form: source line, theorem, message and goal. The complete report
+    /// (result.lean.errors) follows in the result; this text survives where only the failure message is kept.
+    /// </summary>
+    internal static string? LeanErrorSummary(JsonElement lean)
+    {
+        if (!lean.TryGetProperty("errors", out var errors) || errors.ValueKind != JsonValueKind.Array || errors.GetArrayLength() == 0) return null;
+        var total = lean.TryGetProperty("errorCount", out var count) && count.TryGetInt32(out var value) ? value : errors.GetArrayLength();
+        var text = new StringBuilder("Lean-Prüfung fehlgeschlagen: " + total + (total == 1 ? " Fehler" : " Fehler, der erste zuerst") + ".");
+        foreach (var error in errors.EnumerateArray().Take(2))
+        {
+            static string? Text(JsonElement item, string name) =>
+                item.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+            text.Append("\nZeile ").Append(error.TryGetProperty("line", out var line) ? line.GetRawText() : "?");
+            if (Text(error, "theorem") is { } theorem) text.Append(" (").Append(theorem).Append(')');
+            if (Text(error, "source") is { } source) text.Append(": ").Append(source);
+            if (Text(error, "message") is { } message) text.Append('\n').Append(message.Length > 700 ? message[..700] + " […]" : message);
+        }
+        text.Append("\nAlle Fehler mit Quellzeile und Zielzustand: result.lean.errors. Zeilen zählen in der geprüften Datei. "
+            + "Behebe den ersten Fehler zuerst; spätere sind oft Folgefehler.");
+        if (lean.TryGetProperty("theoremsWithoutErrors", out var fine) && fine.ValueKind == JsonValueKind.Array && fine.GetArrayLength() > 0)
+            text.Append(" Ohne Fehler: ").Append(string.Join(", ", fine.EnumerateArray().Take(12).Select(static name => name.GetString()))).Append('.');
+        return text.ToString();
     }
 
     private async Task<object> ExecuteIsolatedLeanToolAsync(ToolProposal proposal, ChatSession session, CancellationToken cancellationToken)
@@ -369,6 +395,14 @@ public sealed partial class LocalToolBroker(
             if (!origin.StartsWith("../", StringComparison.Ordinal) && origin != ".." && !Path.IsPathRooted(origin))
                 copiedArguments["origin"] = origin;
             leanArguments = JsonSerializer.SerializeToElement(copiedArguments, JsonOptions);
+        }
+        if (proposal.Name == ClientToolNames.MathFormalProof)
+        {
+            // Host settings of the check, never the model's: the style-warning switch and the skill version for the receipt.
+            var configured = JsonNode.Parse(leanArguments.GetRawText())!.AsObject();
+            configured["allowStyleWarnings"] = LeanSkillRunner.AllowStyleWarnings;
+            configured["skill"] = Missum.Skills.SkillCatalog.Get(LeanSkillRunner.SkillId).Marker;
+            leanArguments = JsonSerializer.SerializeToElement(configured, JsonOptions);
         }
         var script = LeanProofHarness.CreateScript(leanArguments);
         await sandbox.WriteTextAsync(projectId, scriptPath, script, cancellationToken: cancellationToken).ConfigureAwait(false);

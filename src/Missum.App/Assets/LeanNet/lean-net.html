@@ -76,7 +76,11 @@ input[type=search]:focus{border-color:color-mix(in srgb,var(--accent) 60%,transp
 .edge-hit{fill:none;stroke:transparent;stroke-width:10;cursor:help}
 .blabel{cursor:pointer}
 .blabel text{paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
-.nlabel{pointer-events:none;paint-order:stroke;stroke:var(--bg);stroke-width:3.5px;stroke-linejoin:round;font-size:11px;fill:var(--text)}
+.nlabel{pointer-events:none;paint-order:stroke;stroke:var(--bg);stroke-linejoin:round;fill:var(--text)}
+.ringlabel{cursor:pointer;stroke:transparent;stroke-linejoin:round;transition:fill-opacity .15s}
+.ringlabel.on{fill:var(--text);fill-opacity:1 !important;font-weight:600}
+.ring{transition:stroke-opacity .15s}
+.ring.on{stroke:var(--accent);stroke-opacity:.55 !important}
 @media (prefers-reduced-motion:reduce){*{transition:none !important;animation:none !important}}
 </style>
 </head>
@@ -102,7 +106,7 @@ input[type=search]:focus{border-color:color-mix(in srgb,var(--accent) 60%,transp
 var NS='http://www.w3.org/2000/svg';
 var EN=false;
 function t(de,en){return EN?en:de;}
-var S={net:null,known:{},filter:'all',query:'',selected:null,hover:null,scale:1,tx:0,ty:0,spinning:false,branchFocus:null};
+var S={net:null,known:{},filter:'all',query:'',selected:null,hover:null,scale:1,tx:0,ty:0,spinning:false,branchFocus:null,ringFocus:null,ringHover:null};
 var C=500,R=410,R0=74;
 var $=function(id){return document.getElementById(id);};
 function el(name,attrs,parent){var e=document.createElementNS(NS,name);for(var k in attrs)if(attrs[k]!==undefined&&attrs[k]!==null)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e;}
@@ -137,7 +141,7 @@ function chrome(){
   $('search').placeholder=t('Beweis suchen …','Search proofs …');
   $('spin').innerHTML='';$('spin').appendChild(document.createTextNode(t('Netz spinnen','Spin the web')));
   $('reset').textContent=t('Ansicht zurücksetzen','Reset view');
-  $('hint').textContent=t('Mausrad: zoomen · Ziehen: verschieben · Klick: Details','Wheel: zoom · Drag: pan · Click: details');
+  $('hint').textContent=t('Mausrad: zoomen · Ziehen: verschieben · Klick: Details · „Kap.“: Kapitel zeigen','Wheel: zoom · Drag: pan · Click: details · “Ch.”: show chapter');
   $('close').setAttribute('aria-label',t('Schließen','Close'));
   var f=$('filters');f.innerHTML='';
   [['all',t('Alle','All')],['gaps',t('Lücken','Gaps')],['verified',t('Geprüft','Verified')]].forEach(function(x){var b=h('button',S.filter===x[0]?'on':'',x[1]);b.onclick=function(){S.filter=x[0];chrome();applyFocus();};f.appendChild(b);});
@@ -192,11 +196,18 @@ function render(fresh){
   // Ring threads: slightly sagging polygons between the spokes, like a real orb web.
   for(var i=0;i<net.rings.length;i++){
     var r=ringRadius(i,nR),d='';
-    if(B<3){el('circle',{cx:C,cy:C,r:r,fill:'none',stroke:'var(--text)','stroke-opacity':.10,'stroke-width':1},bg);}
+    if(B<3){el('circle',{cx:C,cy:C,r:r,fill:'none',stroke:'var(--text)','stroke-opacity':.10,'stroke-width':1,'class':'ring','data-ring':i},bg);}
     else{for(var k=0;k<=B;k++){var a=-Math.PI/2+(k%B)*L.sector,p=polar(r,a);if(k===0)d='M'+p[0]+' '+p[1];else{var ma=a-L.sector/2,cp=polar(r*Math.cos(L.sector/2)*0.93,ma);d+=' Q'+cp[0]+' '+cp[1]+' '+p[0]+' '+p[1];}}
       el('path',{d:d,fill:'none',stroke:'var(--text)','stroke-opacity':.10,'stroke-width':1,'class':'ring','data-ring':i},bg);}
+    // Chapter labels lie above the proofs: hover shows only this chapter's proofs, a click keeps it.
     var la=L.start+(B>1?L.sector/2:0.5),lp=polar(r-2,la);
-    var rt=el('text',{x:lp[0],y:lp[1],'text-anchor':'middle','font-size':ringFont,fill:'var(--muted)','fill-opacity':.8,'data-ring':i,'class':'ringlabel'},bg);rt.textContent=net.rings[i].label;
+    var rt=el('text',{x:lp[0],y:lp[1],'text-anchor':'middle','font-size':ringFont,'data-size':ringFont,fill:'var(--muted)','fill-opacity':.8,'data-ring':i,'class':'ringlabel',tabindex:0,role:'button'},lg);rt.textContent=net.rings[i].label;
+    (function(ring,label){
+      label.addEventListener('mousemove',function(ev){if(S.ringHover!==ring){S.ringHover=ring;applyFocus();}ringTip(ev,ring);});
+      label.addEventListener('mouseleave',function(){S.ringHover=null;hideTip();applyFocus();});
+      label.addEventListener('click',function(ev){ev.stopPropagation();S.ringFocus=S.ringFocus===ring?null:ring;applyFocus();});
+      label.addEventListener('keydown',function(ev){if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();S.ringFocus=S.ringFocus===ring?null:ring;applyFocus();}});
+    })(i,rt);
   }
   // Spokes: one per branch, from the foundation to the frame.
   net.branches.forEach(function(b){var a=L.angles[b.id],p=polar(R+18,a);el('line',{x1:C,y1:C,x2:p[0],y2:p[1],stroke:'var(--text)','stroke-opacity':.16,'stroke-width':1.1},bg);});
@@ -231,8 +242,9 @@ function render(fresh){
       if(n.root)el('circle',{r:rad+4,fill:'none',stroke:sc,'stroke-opacity':.9,'stroke-width':1.6,'stroke-dasharray':n.status==='stale'?'3 2':null},g);
     }
     el('circle',{r:Math.max(rad+5,9),'class':'hit'},g);
-    var showLabel=n.root||S.scale>=1.45;
-    if(showLabel){var tx=el('text',{x:0,y:-(rad+7),'text-anchor':'middle','class':'nlabel'},g);tx.textContent=short(n.title,34);}
+    // Every proof has its heading; updateLabels sizes it to the zoom and hides those that would overlap.
+    // In the top layer, so no other proof covers it; the spinning animation shows it with its ring.
+    var tx=el('text',{x:p.x,y:p.y-(rad+7),'text-anchor':'middle','class':'nlabel','data-id':n.id,'data-rad':rad,'data-ring':n.ring},lg);tx.textContent=short(n.title,34);
     outer.addEventListener('mousemove',function(ev){if(S.hover!==n.id){S.hover=n.id;applyFocus();}nodeTip(ev,n);});
     outer.addEventListener('mouseleave',function(){S.hover=null;hideTip();applyFocus();});
     outer.addEventListener('click',function(ev){ev.stopPropagation();select(n.id);});
@@ -244,13 +256,13 @@ function render(fresh){
     var a=L.angles[b.id],p=polar(R+44,a),cos=Math.cos(a);
     var g=el('g',{'class':'blabel','data-branch':b.id},lg);
     var anchor=Math.abs(cos)<0.25?'middle':(cos>0?'start':'end');
-    var tx=el('text',{x:p[0],y:p[1]+4,'text-anchor':anchor,'font-size':13,'font-weight':600,fill:'var(--text)'},g);tx.textContent=b.title;
-    var sub=el('text',{x:p[0],y:p[1]+19,'text-anchor':anchor,'font-size':11,fill:'var(--muted)'},g);sub.textContent=b.verified+'/'+b.count+' '+t('geprüft','verified')+(b.open?' · '+b.open+' '+t('offen','open'):'');
+    var tx=el('text',{x:p[0],y:p[1]+4,'data-y':p[1],'data-dy':4,'data-size':13,'text-anchor':anchor,'font-size':13,'font-weight':600,fill:'var(--text)','class':'zlabel'},g);tx.textContent=b.title;
+    var sub=el('text',{x:p[0],y:p[1]+19,'data-y':p[1],'data-dy':19,'data-size':11,'text-anchor':anchor,'font-size':11,fill:'var(--muted)','class':'zlabel'},g);sub.textContent=b.verified+'/'+b.count+' '+t('geprüft','verified')+(b.open?' · '+b.open+' '+t('offen','open'):'');
     g.addEventListener('mousemove',function(ev){branchTip(ev,b);});g.addEventListener('mouseleave',hideTip);
     g.addEventListener('click',function(ev){ev.stopPropagation();S.branchFocus=S.branchFocus===b.id?null:b.id;applyFocus();});
   });
   S.known={};net.nodes.forEach(function(n){S.known[n.id]=n.status;});
-  applyTransform();applyFocus();
+  applyTransform();applyFocus();layoutLabels();
   if(S.selected){if(byId[S.selected])panel(byId[S.selected]);else closePanel();}
 }
 
@@ -270,6 +282,7 @@ function matches(n){
   if(S.filter==='gaps'&&!(n.status==='open'||n.status==='failed'||n.status==='missing'||n.status==='stale'||n.status==='unchecked'))return false;
   if(S.filter==='verified'&&!(n.status==='verified'||n.root))return false;
   if(S.branchFocus&&n.branch!==S.branchFocus&&!n.root)return false;
+  var ring=chapterFocus();if(ring!==null&&n.ring!==ring&&!n.root)return false;
   if(S.query){var q=S.query.toLowerCase();var hay=(n.title+' '+n.id+' '+n.statement+' '+n.theorems.map(function(x){return x.name;}).join(' ')).toLowerCase();if(hay.indexOf(q)<0)return false;}
   return true;
 }
@@ -286,6 +299,58 @@ function applyFocus(){
     p.classList.toggle('fade',!on);
     var path=lit&&on&&(S._up[to]&&(f===focus||S._up[f]));
     p.style.stroke=path?'var(--text)':'';p.style.strokeOpacity=lit&&on?'.95':'';
+  });
+  var ring=chapterFocus();
+  document.querySelectorAll('.ring,.ringlabel').forEach(function(r){var i=+r.getAttribute('data-ring');r.classList.toggle('on',ring===i);if(r.classList.contains('ringlabel'))r.style.fillOpacity=ring!==null&&ring!==i?'.35':'';});
+  S._lit=lit;updateLabels();
+}
+
+// Hover shows a chapter for the moment; a click keeps it until it is clicked again or the background is clicked.
+function chapterFocus(){return S.ringHover!==null?S.ringHover:S.ringFocus;}
+function ringTip(ev,i){
+  var ring=S.net.rings[i];if(!ring)return;
+  var list=S.net.nodes.filter(function(n){return !n.root&&n.ring===i;});
+  var ok=list.filter(function(n){return n.status==='verified';}).length,open=list.filter(function(n){return n.status==='open'||n.status==='failed'||n.status==='missing';}).length;
+  var tip=$('tip');tip.innerHTML='';
+  var chapter=ring.firstChapter!=null?ring.firstChapter:ring.FirstChapter;
+  tip.appendChild(h('h3','',chapter!=null?t('Kapitel ','Chapter ')+chapter:t('Ohne Kapitel','No chapter')));
+  tip.appendChild(h('div','meta',list.length+' '+t(list.length===1?'Beweis':'Beweise',list.length===1?'proof':'proofs')+' · '+ok+' '+t('geprüft','verified')+(open?' · '+open+' '+t('offen oder gescheitert','open or failed'):'')));
+  var hint=h('div','meta',S.ringFocus===i?t('Klick: wieder alle Kapitel zeigen','Click: show all chapters again'):t('Klick: nur dieses Kapitel dauerhaft zeigen','Click: keep showing only this chapter'));hint.style.marginTop='5px';tip.appendChild(hint);
+  place(ev);
+}
+
+// Headings keep one size on screen while zooming: zooming in spreads the proofs apart, so headings that overlapped
+// at a distance separate. Headings that would still overlap are hidden, the more important ones are kept.
+var labelFrame=0;
+function updateLabels(){
+  if(labelFrame)return;
+  labelFrame=requestAnimationFrame(function(){labelFrame=0;layoutLabels();});
+}
+function layoutLabels(){
+  if(!S.net||!L)return;
+  // Up to the zoom where proof headings appear, text grows with the web; beyond it, it keeps that size on screen.
+  var k=Math.min(1,1.45/S.scale);
+  document.querySelectorAll('.zlabel').forEach(function(x){x.setAttribute('font-size',+x.getAttribute('data-size')*k);x.setAttribute('y',+x.getAttribute('data-y')+(+x.getAttribute('data-dy'))*k);});
+  document.querySelectorAll('.ringlabel').forEach(function(x){x.setAttribute('font-size',+x.getAttribute('data-size')*k);x.style.strokeWidth=3*k+'px';});
+  var size=11*k,lit=S._lit,focus=S.hover||S.selected,labels=[];
+  document.querySelectorAll('.nlabel').forEach(function(x){
+    var n=byId[x.getAttribute('data-id')],p=L.pos[x.getAttribute('data-id')];if(!n||!p)return;
+    var rad=+x.getAttribute('data-rad'),y=-(rad+2+5*k);x.setAttribute('x',p.x);
+    x.setAttribute('font-size',size);x.setAttribute('y',p.y+y);x.style.strokeWidth=3.5*k+'px';
+    if(!x._w0&&x.style.display!=='none'&&x.getComputedTextLength)x._w0=x.getComputedTextLength()/size;
+    var w=(x._w0||0.56*x.textContent.length)*size;
+    var visible=matches(n)&&(!lit||lit[n.id]);
+    // Below the label zoom only the centre and the proof in focus are named.
+    var wanted=n.root||n.id===focus||(S.scale>=1.45&&visible)||(chapterFocus()!==null&&visible);
+    var prio=(n.id===focus?4:0)+(n.root?3:0)+(lit&&lit[n.id]?2:0)+(visible?1:0)+Math.min(0.9,n.theorems.length/50);
+    var pad=2*k;labels.push({x:x,show:wanted,prio:prio,l:p.x-w/2-pad,r:p.x+w/2+pad,t:p.y+y-size*0.95,b:p.y+y+size*0.3});
+  });
+  labels.sort(function(a,b){return b.prio-a.prio;});
+  var placed=[];
+  labels.forEach(function(a){
+    var free=a.show&&!placed.some(function(b){return a.l<b.r&&b.l<a.r&&a.t<b.b&&b.t<a.b;});
+    if(free)placed.push(a);
+    a.x.style.display=free?'':'none';
   });
 }
 
@@ -368,7 +433,7 @@ function linkTo(id){var n=byId[id];var b=h('button','link');var d=h('span','dot'
 // Zoom and pan.
 function applyTransform(){$('view').setAttribute('transform','translate('+S.tx+' '+S.ty+') scale('+S.scale+')');}
 function svgPoint(cx,cy){var svg=$('svg'),pt=svg.createSVGPoint();pt.x=cx;pt.y=cy;return pt.matrixTransform(svg.getScreenCTM().inverse());}
-function zoomAt(cx,cy,f){var p=svgPoint(cx,cy);var ns=Math.min(6,Math.max(0.5,S.scale*f));var k=ns/S.scale;S.tx=p.x-(p.x-S.tx)*k;S.ty=p.y-(p.y-S.ty)*k;var labels=(S.scale>=1.45)!==(ns>=1.45);S.scale=ns;applyTransform();if(labels)render(false);}
+function zoomAt(cx,cy,f){var p=svgPoint(cx,cy);var ns=Math.min(6,Math.max(0.5,S.scale*f));var k=ns/S.scale;S.tx=p.x-(p.x-S.tx)*k;S.ty=p.y-(p.y-S.ty)*k;S.scale=ns;applyTransform();updateLabels();}
 function centerOn(id){var p=L&&L.pos[id];if(!p)return;S.tx=C-p.x*S.scale;S.ty=C-p.y*S.scale;applyTransform();}
 function fitView(){var svg=$('svg');var w=svg.clientWidth||1000,hh=svg.clientHeight||1000;var s=Math.min(w,hh);svg.setAttribute('viewBox',((w-s)/2/s*-1000)+' '+((hh-s)/2/s*-1000)+' '+(1000*w/s)+' '+(1000*hh/s));}
 var drag=null;
@@ -378,11 +443,11 @@ $('stage').addEventListener('pointermove',function(ev){
   if(!drag)return;
   if(!drag.moved){if(Math.abs(ev.clientX-drag.sx)+Math.abs(ev.clientY-drag.sy)<4)return;drag.moved=true;$('stage').classList.add('dragging');hideTip();try{$('stage').setPointerCapture(drag.id);}catch(e){}}
   var a=svgPoint(drag.x,drag.y),b=svgPoint(ev.clientX,ev.clientY);S.tx+=b.x-a.x;S.ty+=b.y-a.y;applyTransform();drag.x=ev.clientX;drag.y=ev.clientY;});
-$('stage').addEventListener('pointerup',function(ev){var moved=drag&&drag.moved;drag=null;$('stage').classList.remove('dragging');if(!moved&&ev.target.closest&&!ev.target.closest('.node')&&!ev.target.closest('.blabel')){if(S.selected)closePanel();if(S.branchFocus){S.branchFocus=null;applyFocus();}}});
-$('reset').onclick=function(){S.scale=1;S.tx=0;S.ty=0;S.branchFocus=null;S.query='';$('search').value='';render(false);};
+$('stage').addEventListener('pointerup',function(ev){var moved=drag&&drag.moved;drag=null;$('stage').classList.remove('dragging');if(!moved&&ev.target.closest&&!ev.target.closest('.node')&&!ev.target.closest('.blabel')&&!ev.target.closest('.ringlabel')){if(S.selected)closePanel();if(S.branchFocus||S.ringFocus!==null){S.branchFocus=null;S.ringFocus=null;applyFocus();}}});
+$('reset').onclick=function(){S.scale=1;S.tx=0;S.ty=0;S.branchFocus=null;S.ringFocus=null;S.ringHover=null;S.query='';$('search').value='';render(false);};
 $('close').onclick=closePanel;
 $('search').addEventListener('input',function(){S.query=this.value.trim();applyFocus();});
-document.addEventListener('keydown',function(ev){if(ev.target&&ev.target.tagName==='INPUT')return;if(ev.key==='Escape')closePanel();else if(ev.key==='+'||ev.key==='=')zoomAt(innerWidth/2,innerHeight/2,1.2);else if(ev.key==='-')zoomAt(innerWidth/2,innerHeight/2,1/1.2);else if(ev.key==='0')$('reset').onclick();});
+document.addEventListener('keydown',function(ev){if(ev.target&&ev.target.tagName==='INPUT')return;if(ev.key==='Escape'){if(S.ringFocus!==null){S.ringFocus=null;applyFocus();}closePanel();}else if(ev.key==='+'||ev.key==='=')zoomAt(innerWidth/2,innerHeight/2,1.2);else if(ev.key==='-')zoomAt(innerWidth/2,innerHeight/2,1/1.2);else if(ev.key==='0')$('reset').onclick();});
 window.addEventListener('resize',fitView);
 
 // "Spin the web": rings and their proofs appear in the order of the publication.

@@ -10,6 +10,7 @@ namespace Missum.Tests;
 
 public sealed class LeanToolIntegrationTests
 {
+    private static readonly string[] StyledTheorems = ["stilprobe"];
     [Theory]
     [InlineData(ChatMode.General)]
     [InlineData(ChatMode.Coding)]
@@ -65,6 +66,23 @@ public sealed class LeanToolIntegrationTests
         Assert.Equal("failed", rejected.Status);
         Assert.Equal("NotEstablished", rejected.Result.GetProperty("formalVerification").GetString());
         Assert.NotEmpty(rejected.Result.GetProperty("lean").GetProperty("diagnostics").EnumerateArray());
+        // The error report names the line of the checked source (not of the audit copy) and the source line itself.
+        var firstError = rejected.Result.GetProperty("lean").GetProperty("errors")[0];
+        Assert.Equal(2, firstError.GetProperty("line").GetInt32());
+        Assert.Contains("norm_num", firstError.GetProperty("source").GetString());
+        Assert.StartsWith("Lean-Prüfung fehlgeschlagen: 1 Fehler", rejected.Message);
+        Assert.Equal("MISSUM_LEAN_BEWEIS_SKILL_V3", rejected.Result.GetProperty("lean").GetProperty("skill").GetString());
+        // A pure style warning comes back as a hint and does not withhold acceptance; the counter check of that
+        // file compiles its original with the same strictness.
+        var styled = Path.Combine(workspace, "work", "lean", "Basis", "Stil.lean");
+        Directory.CreateDirectory(Path.GetDirectoryName(styled)!);
+        await File.WriteAllTextAsync(styled, "import Mathlib\n/-\nBeweis: Stilprobe\nKapitel: 1\nBaut auf: keine\nAussage: Aus a = b folgt a + 0 = b.\n-/\n\n"
+            + "theorem stilprobe (a b : ℝ) (h : a = b) : a + 0 = b := by\n  simp [h, mul_comm]\n", deadline.Token);
+        var hinted = await Execute(new { projectId, path = "work/lean/Basis/Stil.lean", timeoutSeconds = 120 });
+        Assert.True(hinted.Status == "completed", JsonSerializer.Serialize(hinted));
+        Assert.Contains("mul_comm", hinted.Result.GetProperty("lean").GetProperty("styleHints")[0].GetString());
+        var countered = await Execute(new { projectId, operation = "counterCheck", path = "work/lean/Basis/Stil.lean", theorems = StyledTheorems, timeoutSeconds = 300 });
+        Assert.True(countered.Status == "completed", JsonSerializer.Serialize(countered));
         layout = await sandbox.EnsureProjectAsync(projectId, deadline.Token);
         Assert.True(File.Exists(Path.Combine(layout.WorkPath, checkedPath.Replace('/', Path.DirectorySeparatorChar))));
         Assert.All(accepted.Result.GetProperty("runs").EnumerateArray(), run => Assert.Equal(0, run.GetProperty("exitCode").GetInt32()));

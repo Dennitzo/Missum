@@ -122,6 +122,7 @@ public sealed partial class SettingsPage : Page
             LiquidGlassToggle.IsOn = ViewModel.IsLiquidGlassEnabled;
             MemoryToggle.IsOn = ViewModel.IsMemoryEnabled;
             LeanCounterCheckToggle.IsOn = ViewModel.RequireLeanCounterChecks;
+            LeanStyleWarningsToggle.IsOn = ViewModel.AllowLeanStyleWarnings;
         }
         finally
         {
@@ -249,6 +250,13 @@ public sealed partial class SettingsPage : Page
     {
         if (_synchronizing) return;
         ViewModel.RequireLeanCounterChecks = LeanCounterCheckToggle.IsOn;
+    }
+
+    /// <summary>Lean check: whether pure style warnings come back as hints instead of errors.</summary>
+    private void OnLeanStyleWarningsToggled(object sender, RoutedEventArgs e)
+    {
+        if (_synchronizing) return;
+        ViewModel.AllowLeanStyleWarnings = LeanStyleWarningsToggle.IsOn;
     }
 
     private async void OnCreateBackup(object sender, RoutedEventArgs e)

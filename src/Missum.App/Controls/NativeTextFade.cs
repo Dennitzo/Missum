@@ -28,7 +28,7 @@ internal interface INativeRevealFade
 /// seen as a soft wave behind the reading position. Formulas, display blocks, table rows and code cards fade
 /// as whole elements on the compositor thread with the same duration and curve.
 /// </summary>
-internal static class NativeTextFade
+internal static partial class NativeTextFade
 {
     internal const double DurationMs = 800;
     internal const int Steps = 32;
@@ -60,18 +60,48 @@ internal static class NativeTextFade
     /// <summary>Elements faded since start (smokes and diagnostics).</summary>
     internal static long FadedElements { get; private set; }
 
+    /// <summary>Smokes: fade regardless of the session's animation setting (a smoke may run over Remote Desktop).</summary>
+    internal static bool ForceAnimations { get; set; }
+
+    private static double _animationsCheckedAt = double.NegativeInfinity;
+
+    [System.Runtime.InteropServices.LibraryImport("user32.dll")]
+    private static partial int GetSystemMetrics(int index);
+
+    /// <summary>
+    /// The reader's "Animation effects" choice as Windows stores it (UserPreferencesMask, bit 33 = client area
+    /// animation). A Remote Desktop session switches the effective value off for the connection, whatever the reader
+    /// chose; that is not a wish to see text pop in.
+    /// </summary>
+    private static bool StoredAnimationPreference()
+    {
+        try
+        {
+            using var desktop = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop");
+            return desktop?.GetValue("UserPreferencesMask") is not byte[] { Length: > 4 } mask || (mask[4] & 0x02) != 0;
+        }
+        catch (Exception exception) when (exception is System.Security.SecurityException or UnauthorizedAccessException or IOException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>Windows' "Animation effects" setting; off means text simply appears.</summary>
     internal static bool AnimationsEnabled
     {
         get
         {
+            if (ForceAnimations) return true;
+            // Connecting or leaving Remote Desktop changes the answer without a reliable event: look again now and then.
+            if (Now - _animationsCheckedAt > 5_000) { _animationsEnabled = null; _animationsCheckedAt = Now; }
             if (_animationsEnabled is { } enabled) return enabled;
             try
             {
                 _settings ??= new Windows.UI.ViewManagement.UISettings();
                 _settings.AnimationsEnabledChanged -= OnAnimationsEnabledChanged;
                 _settings.AnimationsEnabledChanged += OnAnimationsEnabledChanged;
-                _animationsEnabled = _settings.AnimationsEnabled;
+                const int RemoteSession = 0x1000;
+                _animationsEnabled = GetSystemMetrics(RemoteSession) != 0 ? StoredAnimationPreference() : _settings.AnimationsEnabled;
             }
             catch (Exception exception) when (exception is System.Runtime.InteropServices.COMException or InvalidOperationException)
             {

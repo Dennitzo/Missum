@@ -152,6 +152,14 @@
             Toggled="OnLeanCounterCheckToggled"
             AutomationProperties.Name="{StaticResource UiRequireLeanCounterChecks}" />
           <TextBlock Margin="0,-6,0,0" Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiRequireLeanCounterChecksExplanation}" TextWrapping="Wrap" />
+          <ToggleSwitch
+            x:Name="LeanStyleWarningsToggle"
+            Header="{StaticResource UiAllowLeanStyleWarnings}"
+            OffContent="{StaticResource UiOff}"
+            OnContent="{StaticResource UiOn}"
+            Toggled="OnLeanStyleWarningsToggled"
+            AutomationProperties.Name="{StaticResource UiAllowLeanStyleWarnings}" />
+          <TextBlock Margin="0,-6,0,0" Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiAllowLeanStyleWarningsExplanation}" TextWrapping="Wrap" />
           <Button Click="OnOpenSkills" Content="{StaticResource UiViewSkills}" HorizontalAlignment="Left" AutomationProperties.Name="{StaticResource UiViewSkills}" Style="{StaticResource MissumPrimaryButtonStyle}" />
         </StackPanel>
       </Border>

@@ -8,15 +8,25 @@ Gebrauch immer erst eine Namensprobe.
 
 | Meldung | Bedeutung | Was tun |
 |---|---|---|
-| `unknown identifier` / `unknown constant` | Name gibt es nicht (oder Namensraum fehlt) | Namensprobe; Präfix prüfen (`Real.`, `Complex.`, `Finset.`, `intervalIntegral.`); mit `exact?` suchen |
+| `unknown identifier` / `unknown constant` | Name gibt es nicht (oder Namensraum fehlt), oder er steht in einer anderen Projektdatei | Namensprobe; Präfix prüfen (`Real.`, `Complex.`, `Finset.`, `intervalIntegral.`); mit `exact?` suchen; Hilfssätze anderer Dateien in dieser Datei selbst beweisen |
+| `rewrite failed: Did not find an occurrence of the pattern` | das Ziel enthält die linke Seite nicht wörtlich | `target expression` der Meldung lesen. `(fun u => …) x` zuerst mit `beta_reduce` oder `show …` auswerten; Kastungen mit `push_cast`; unter `∑`, `∫`, `fun`: `simp_rw [h]` oder `simp only [h]`; abweichende Form: `rw [show a = b from by ring]` |
+| `apply failed: could not unify the conclusion` | der Schluss des Lemmas passt nicht zum Ziel | Signatur per Namensprobe; Ziel mit `show` oder `rw` in die Form des Lemmas bringen; `refine lemma ?_ ?_` für offene Argumente; `exact?` |
+| `This simp argument is unused` | Lemma in `simp [...]` trägt nichts bei | Argument streichen; im Entwurf `simp?` und das gemeldete `simp only [...]` übernehmen |
+| `simp made no progress` | `simp` kann am Ziel nichts vereinfachen | Zeile streichen oder die passende Taktik wählen (`ring`, `linarith`, `unfold`) |
+| `Used tac1 <;> tac2 where (tac1; tac2) would suffice` | `<;>` ohne mehrere Ziele | `;` oder neue Zeile |
+| `tactic does nothing` / `this tactic is never executed` | wirkungsloses `try …` oder Taktik hinter geschlossenem Ziel | Zeile streichen |
+| `push_neg has been deprecated` | Taktik umbenannt | `push Not` bzw. `push Not at h` |
+| `failed to compile definition, consider marking it as 'noncomputable'` | `def` benutzt reelle Division, `Real.sqrt`, `Classical.choice` | `noncomputable def …` oder die Datei mit `noncomputable section` beginnen |
+| `unexpected token 'Π'`/`'Σ'`/`'π'`/`'in'` | Syntaxzeichen als Name oder Lean-3-Summe | Namen `Pi`, `Sig`, `p`; `∑ i ∈ s, f i` |
+| `typeclass instance problem is stuck` | Typ einer Zahl oder Variablen ist nicht bestimmt | Typ angeben: `(0 : ℝ)`, `(x : ℝ)` |
 | `unsolved goals` | Beweis unvollständig; der Zielzustand steht in der Meldung | Ziel lesen, nächsten Schritt danach wählen |
-| `no goals to be proved` | eine Taktik läuft nach geschlossenem Ziel (oft `ring` nach `field_simp`) | letzte Taktik entfernen |
+| `No goals to be solved` | eine Taktik läuft nach geschlossenem Ziel (oft `ring` nach `field_simp`, `simp` oder `norm_num`) | die genannte Zeile entfernen |
 | `unused variable` (Linter) | Variable oder Hypothese wird nicht gebraucht | aus der Aussage streichen – nie mit `have _ := h` verstecken |
 | `failed to synthesize` | Typklasse fehlt, meist ein Zahlentyp | Typ angeben: `(2 : ℝ)`, `((n : ℕ) : ℝ)` |
 | `type mismatch` | Ausdruck hat einen anderen Typ als erwartet | Typen beider Seiten ansehen; Kastung `(x : ℝ)`; richtige Form des Lemmas (`.symm`, `.le`) |
 | `motive is not type correct` | `rw` ändert einen Term, von dem andere abhängen | Aussage verallgemeinern: `generalize`, oder `suffices` plus `convert` |
 | `linarith failed` | Ziel nichtlinear oder Hilfsaussage fehlt | `nlinarith [sq_nonneg (a - b), mul_pos ha hb]`; Zwischenschritt mit `have` |
-| `ring` scheitert nach `field_simp` | Nenner nicht weggekürzt, `≠ 0` fehlt im Kontext | `have ht : t ≠ 0 := …` vor `field_simp`; Potenzen: `pow_ne_zero` |
+| `ring` scheitert nach `field_simp` | Nenner nicht weggekürzt, `≠ 0` fehlt im Kontext; oder die Gleichung gilt erst mit einer Hypothese | `have ht : t ≠ 0 := …` vor `field_simp`; Potenzen: `pow_ne_zero`; mit Hypothese `h`: `field_simp` und `linear_combination h` (Koeffizienten wie unten bestimmen) |
 | `deprecated` (als Fehler) | Name veraltet; die Meldung nennt den neuen | neuen Namen verwenden |
 | Zeitüberschreitung | `simp`, `nlinarith`, `field_simp` zu teuer | `simp only [...]`, weniger Hinweise, Zwischenlemmata |
 
