@@ -147,6 +147,49 @@ public sealed class ScientificExecutionProvenanceTests
     }
 
     [Fact]
+    public async Task LeanChecksDoNotMeasureTheirOwnReceiptsAndPruneOldAuditCopies()
+    {
+        // De-Broglie-Bohm: 2,336 receipts, 628 audit copies and 172 drafts broke every check at the 4,096-file and
+        // 512-KiB limits ("Der vollständige Dateihashbeleg überschreitet das 512-KiB-Metadatenlimit").
+        await using var environment = await TestEnvironment.CreateAsync();
+        using var sandbox = Sandbox(environment);
+        var layout = await sandbox.EnsureProjectAsync("lean-many-receipts");
+        await sandbox.WriteTextAsync(layout.ProjectId, "check.py", "print('check')");
+        var missum = Path.Combine(layout.WorkPath, "lean", ".missum");
+        var receipts = Directory.CreateDirectory(Path.Combine(missum, "receipts")).FullName;
+        var audit = Directory.CreateDirectory(Path.Combine(missum, "audit")).FullName;
+        for (var index = 0; index < 4200; index++)
+            await File.WriteAllTextAsync(Path.Combine(receipts, $"receipt-{index:D5}-{new string('a', 32)}.json"), "{\"success\":true}");
+        var old = DateTime.UtcNow.AddDays(-2);
+        for (var index = 0; index < 300; index++)
+        {
+            var file = Path.Combine(audit, $"MissumAudit{index:D24}.lean");
+            await File.WriteAllTextAsync(file, "example : 1 = 1 := rfl");
+            File.SetLastWriteTimeUtc(file, old.AddMinutes(index));
+        }
+        var fresh = Path.Combine(audit, "MissumAuditfresh.lean");
+        await File.WriteAllTextAsync(fresh, "example : 2 = 2 := rfl");
+
+        // Old audit copies beyond the newest 128 go; the newest and every recent one stay.
+        Assert.Equal(300 + 1 - LeanWorkArtifacts.KeepNewest, LeanWorkArtifacts.Prune(layout.WorkPath));
+        Assert.True(File.Exists(fresh));
+        Assert.Equal(LeanWorkArtifacts.KeepNewest, Directory.GetFiles(audit).Length);
+        Assert.True(File.Exists(Path.Combine(audit, $"MissumAudit{299:D24}.lean")));
+
+        var script = Path.Combine(layout.WorkPath, "check.py");
+        var snapshot = await ResearchSandboxService.CaptureExecutionSnapshotAsync(layout, Guid.NewGuid().ToString("N"),
+            script, executionProfile: ResearchExecutionProfile.LeanProof);
+        Assert.DoesNotContain(snapshot.InputHashes.Keys, path => path.Contains("/.missum/receipts/", StringComparison.Ordinal));
+        Assert.Contains("work/lean/.missum/audit/MissumAuditfresh.lean", snapshot.InputHashes.Keys);
+        // A read of a receipt still has no measured state; generic Python runs keep measuring everything.
+        Assert.Throws<IOException>(() => ResearchSandboxService.BindExecutionReadTrace(snapshot, new(
+            new HashSet<string>(StringComparer.Ordinal) { "work/lean/.missum/receipts/receipt-00000-" + new string('a', 32) + ".json" },
+            new HashSet<string>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal))));
+        await Assert.ThrowsAsync<IOException>(() => ResearchSandboxService.CaptureExecutionSnapshotAsync(
+            layout, Guid.NewGuid().ToString("N"), script));
+    }
+
+    [Fact]
     public async Task HistoricalDuplicateSnapshotsDoNotExhaustTheActiveExecutionQuota()
     {
         await using var environment = await TestEnvironment.CreateAsync();

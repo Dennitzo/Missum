@@ -323,24 +323,23 @@ class GpuPlacementTests(unittest.TestCase):
                         compute=context * per_token // 4, extra=0, rows=[total // 2, total - total // 2] if split else [total])
         return project
 
-    def test_placement_plan_names_the_largest_context_across_both_gpus(self):
+    def test_placement_plan_no_longer_searches_the_largest_context(self):
         manager, _ = self.placement_manager()
         gib = 1024**3
-        # 60 GiB never fits one GPU; split, GPU1 (40 GiB free, 38 GiB after the reserve) holds half of it.
-        project = self.curve(60 * gib, 512 * 1024)
+        # The Model Hub estimates the largest window itself; the pre-check projects only the requested one.
+        project = self.curve(20 * gib, 256 * 1024)
         with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
                 manager, "project_device_bytes", side_effect=project) as project_calls:
             plan = manager.placement_plan(self.model["id"])
-        self.assertEqual(0, plan["maxSingleGpuContext"])
-        found = plan["maxMultiGpuContext"]
-        self.assertIn("CUDA0,CUDA1", [call.args[1] for call in project_calls.call_args_list])
-        rows = project(None, "CUDA0,CUDA1", dict(context=found))["rows"]
-        self.assertLessEqual(rows[1], 38 * gib)
-        best = max(context for context in range(4096, 32769, 1024)
-                   if project(None, "CUDA0,CUDA1", dict(context=context))["rows"][1] <= 38 * gib)
-        self.assertGreaterEqual(found, best * 0.98)
-        self.assertEqual((False, (46 + 38) * gib), (plan["multiContextCapped"], plan["multiCapacityBytes"]))
-        self.assertAlmostEqual(640 * 1024, plan["multiBytesPerToken"], delta=1024)
+        self.assertEqual(1, project_calls.call_count)
+        self.assertNotIn("maxSingleGpuContext", plan)
+        self.assertNotIn("maxMultiGpuContext", plan)
+        self.assertFalse((self.root / "context-capacity.json").exists())
+        # Weights alone too large for GPU0: no window is named either.
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
+                manager, "project_device_bytes", side_effect=self.curve(60 * gib, 512 * 1024)):
+            large = manager.placement_plan(self.model["id"])
+        self.assertNotIn("maxSingleGpuContext", large)
 
     def test_placement_plan_reports_the_pair_or_main_agent_only_without_loading(self):
         manager, placements = self.placement_manager()
@@ -350,58 +349,18 @@ class GpuPlacementTests(unittest.TestCase):
         with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
                 manager, "project_device_bytes", side_effect=project) as project_calls:
             pair = manager.placement_plan(self.model["id"], 16384)
-            calls = project_calls.call_count
             again = manager.placement_plan(self.model["id"], 16384)
+            calls = project_calls.call_count
             main_only = manager.placement_plan(self.model["id"], 32768)
         self.assertEqual([], placements)
-        # Cached: the repeated plan and the 32k decision (the model maximum, already projected) add nothing.
-        self.assertEqual(calls, project_calls.call_count)
+        # Cached: the repeated plan adds nothing; the 32k decision is one more projection.
+        self.assertEqual(calls + 1, project_calls.call_count)
         self.assertEqual(pair, again)
         self.assertEqual(("single-gpu", True, 16384, "llama-fit-params"),
                          (pair["placement"], pair["subagentExpected"], pair["contextLength"], pair["source"]))
         self.assertEqual(("single-gpu", False), (main_only["placement"], main_only["subagentExpected"]))
         with self.assertRaises(ValueError):
             manager.placement_plan(self.model["id"], 1000)
-
-    def test_placement_plan_finds_the_largest_context_on_the_smaller_gpu(self):
-        manager, _ = self.placement_manager()
-        gib = 1024**3
-        # 20 GiB fixed, 256 KiB per token and a little more at large windows; GPU1 is the smaller GPU.
-        project = self.curve(20 * gib, 256 * 1024, growth=2)
-        gpus = [self.gpus[0], dict(self.gpus[1], free=25 * gib)]
-        with patch.object(catalog, "gpu_inventory", return_value=gpus), patch.object(
-                manager, "project_device_bytes", side_effect=project) as project_calls:
-            plan = manager.placement_plan(self.model["id"])
-        capacity = 25 * gib - 2048 * 1024**2
-        best = max(context for context in range(4096, 32769, 1024)
-                   if project(None, None, dict(context=context))["bytes"] <= capacity)
-        found = plan["maxSingleGpuContext"]
-        self.assertLessEqual(project(None, None, dict(context=found))["bytes"], capacity)
-        self.assertGreaterEqual(found, best * 0.98)
-        self.assertEqual((False, 1, capacity, 32768), (plan["contextCapped"], plan["capacityGpu"],
-                                                       plan["capacityBytes"], plan["modelMaximumContext"]))
-        self.assertAlmostEqual(256 * 1024, plan["bytesPerToken"], delta=256 * 1024 * 0.2)
-        self.assertLessEqual(sum("," not in call.args[1] for call in project_calls.call_args_list), 8)
-        # A restarted supervisor reads the answer instead of projecting again.
-        restarted, _ = self.placement_manager()
-        with patch.object(catalog, "gpu_inventory", return_value=gpus), patch.object(
-                restarted, "project_device_bytes", side_effect=project) as again:
-            self.assertEqual(found, restarted.placement_plan(self.model["id"])["maxSingleGpuContext"])
-        self.assertEqual(1, again.call_count)  # Only the decision at the model maximum.
-
-    def test_placement_plan_caps_at_the_model_maximum_and_reports_no_room(self):
-        manager, _ = self.placement_manager()
-        gib = 1024**3
-        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
-                manager, "project_device_bytes", side_effect=self.curve(10 * gib, 64 * 1024)):
-            roomy = manager.placement_plan(self.model["id"])
-        self.assertEqual((32768, True), (roomy["maxSingleGpuContext"], roomy["contextCapped"]))
-        tight, _ = self.placement_manager()
-        (self.root / "context-capacity.json").unlink()
-        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
-                tight, "project_device_bytes", side_effect=self.curve(39 * gib, 64 * 1024)):
-            none = tight.placement_plan(self.model["id"])
-        self.assertEqual((0, False), (none["maxSingleGpuContext"], none["contextCapped"]))
 
     def test_placement_plan_counts_resident_models_as_free_memory(self):
         manager, state, _ = self.successful_manager()

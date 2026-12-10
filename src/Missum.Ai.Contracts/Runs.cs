@@ -66,7 +66,10 @@ public sealed record RunRequest(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SubagentRunContext? Subagent = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ContextProfileVersion = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WorkflowProfile = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] UserProfileSection? UserProfile = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] UserProfileSection? UserProfile = null,
+    // "Denkprozess anzeigen": the gateway forwards the model's reasoning text as reasoning.delta events. Unset (the
+    // default) keeps reasoning private and sends phase changes only. Only true is sent, so older gateways keep working.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? IncludeReasoningText = null);
 
 /// <summary>
 /// Personal context, separate from the user prompt. <see cref="Text"/> is the stable profile; the

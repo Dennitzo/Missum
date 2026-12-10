@@ -1279,7 +1279,13 @@ public sealed partial class RunProcessor : BackgroundService
                         // Retain the exact internal channel for cancellation recovery,
                         // without writing or transmitting growing reasoning receipts.
                         if (!string.IsNullOrEmpty(progress.ReasoningDelta))
+                        {
                             interruptedReasoning.Append(progress.ReasoningDelta);
+                            // "Denkprozess anzeigen": the client asked to see the reasoning text itself.
+                            if (request.IncludeReasoningText == true && request.Subagent is null)
+                                await _repository.AppendEventAsync(runId, RunEventTypes.ReasoningDelta,
+                                    new ReasoningDeltaEvent(progress.ReasoningDelta, (int)roundCount), token).ConfigureAwait(false);
+                        }
                         return;
                     }
                     if (string.Equals(progress.State, "contentDelta", StringComparison.Ordinal)
@@ -1297,6 +1303,10 @@ public sealed partial class RunProcessor : BackgroundService
 
                     if (progress.State == "generationRetry")
                     {
+                        // A new attempt replaces the reasoning text the client shows for this round.
+                        if (request.IncludeReasoningText == true && request.Subagent is null && interruptedReasoning.Length > 0)
+                            await _repository.AppendEventAsync(runId, RunEventTypes.ReasoningDelta,
+                                new ReasoningDeltaEvent("", (int)roundCount, ReplaceFrom: 0), token).ConfigureAwait(false);
                         liveTextGate = new IncrementalVisibleTextGate(enabled: !suppressRequiredToolTurn);
                         codingText?.RestartAttempt();
                         interruptedContent.Clear();

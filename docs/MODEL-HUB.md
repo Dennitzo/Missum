@@ -93,17 +93,16 @@ Instanz auf die andere GPU. Eine Instanz braucht einen festen Anteil (Gewichte, 
 Grundpuffer) und einen Anteil, der pro Token Fenster wächst (q8_0-KV-Cache, ein zweites Fenster für einen
 MTP-Entwurf, Attention-Rechenpuffer). Der Tooltip nennt beide Anteile und den freien Speicher, gegen den gerechnet wurde.
 
-- **Gefüllter Punkt (geprüft):** Die Quantisierung liegt im AI-Modellordner, auch wenn der Hub in einen anderen
-  Download-Ordner lädt, denn die Katalog-ID hängt nur vom Pfad im Hugging-Face-Cache ab. Der Hub fragt
-  `POST /v1/models/placement` ab. Der Supervisor projiziert mit `llama-fit-params` auf den echten Dateien, ohne etwas zu
-  laden. Zuerst rechnet er beim Modellmaximum und bei 4096 Token, dann nähert er sich mit der Illinois-Variante der
-  Regula falsi dem größten passenden Fenster in 1024er-Schritten (meist 4 bis 7 Projektionen, je 1–2 s). Das Ergebnis
-  steht in `context-capacity.json` im State-Ordner der Runtime. Läuft gerade ein Modell von Missum, zählt sein Speicher
-  als frei, weil Missum es vor dem Laden entlädt. Den Docker-Stack oder die native Runtime startet der Hub dafür nicht.
-- **Ring (geschätzt)**, in dieser Reihenfolge:
-  1. **Hochgerechnet:** Eine andere Quantisierung desselben Modells ist schon geprüft. Der Anteil pro Token und der
-     freie Speicher werden übernommen, die Gewichte im gemessenen GPU-Anteil der Dateien skaliert. So bleiben Tabellen,
-     die llama.cpp im Arbeitsspeicher hält (Qwens „lazy PLE“), auch bei den anderen Quantisierungen außen vor.
+Der Wert ist **immer eine Überschlagsrechnung** (Ring statt Punkt), auch für heruntergeladene Quantisierungen. Lokale
+Modelle dienen nur dazu, die Kalibriertabelle des Algorithmus zu messen. Die Liste rechnet nicht mit ihnen nach.
+Früher fragte der Hub für Quantisierungen im AI-Modellordner zusätzlich die Gateway-Vorabprüfung
+(`POST /v1/models/placement`). Deren `llama-fit-params`-Suche ersetzte die Schätzung nach einigen Sekunden durch einen
+Wert, der bei manchen Architekturen falsch war (DeepSeek-V4.1-Flash-1017). Die Vorabprüfung sucht deshalb kein größtes
+Fenster mehr. Sie projiziert nur noch das angefragte Kontextlimit (eine oder zwei GPUs) und führt keinen
+`context-capacity.json`-Cache mehr. Die Schätzung nutzt, in dieser Reihenfolge:
+
+  1. **Gemessener KV-Bedarf:** Hat die laufende Runtime für die Architektur schon Sitzungen gespeichert
+     (`NativeKvMeasurements`), ersetzt deren KV pro Token den Kalibrierfaktor. Das wird beim Öffnen des Hubs einmal gelesen.
   2. **GGUF-Kopf mit Kalibrierung:** Der Hub liest per Range-Anfrage das erste Megabyte der kleinsten Quantisierung
      (einmal je Modellversion). Daraus kommen Architektur, Attention-Schichten (Intervall bzw. KV-Köpfe je Schicht),
      KV-Köpfe, Kopfgröße und Vorhersageschichten. Eine Kalibriertabelle je Architektur korrigiert die Formel. Sie stammt
@@ -129,7 +128,7 @@ Welcher Wert erscheint, folgt der Spalte „Passt in VRAM“ daneben: eine GPU, 
 zählt auch der nutzbare Arbeitsspeicher (85 % abzüglich
 8 GiB), in dem llama.cpp Schichten auslagert (langsamer). Diese Stufe ist immer geschätzt.
 
-  Ohne Antwort des Gateways gilt die Gesamtgröße der kleineren GPU statt ihres freien Speichers.
+  Gerechnet wird mit der Gesamtgröße der GPUs, nicht mit ihrem gerade freien Speicher.
 
 ## Downloads (`ModelDownloadService`)
 

@@ -307,6 +307,8 @@ public partial class App : Application
             UserMemoryService.ApplySettings(settings.Current);
             settings.Changed += static (_, args) => UserMemoryService.ApplySettings(args.Current);
             LeanSkillRunner.ApplySettings(settings.Current);
+            AssistantCoordinator.ApplySettings(settings.Current);
+            settings.Changed += static (_, args) => AssistantCoordinator.ApplySettings(args.Current);
             settings.Changed += static (_, args) => LeanSkillRunner.ApplySettings(args.Current);
             await MaintainUserMemoryAsync();
             await settings.UpdateAsync(current => ApplyRuntimeProfile(current, RuntimeProfile));

@@ -199,7 +199,7 @@ public sealed class ModelHubTests
         var estimate = ContextCapacityEstimator.Estimate(Quant(18 * Gb), 30_000_000_000, null, two, 1_048_576);
         var perToken = 30.0 * 1.6e6 / 1024 + 14_000 * 0.57;
         var expected = (int)(Math.Floor(((gpu - (2L << 30)) - (18 * Gb * 1.05 + (2L << 30))) / perToken / 1024) * 1024);
-        Assert.Equal((false, ContextCapacitySource.Parameters), (estimate.Exact, estimate.Source));
+        Assert.Equal((false, ContextCapacitySource.Parameters), (false, estimate.Source));
         Assert.InRange(estimate.MaxContext, expected - 1024, expected + 1024);
         expected = estimate.MaxContext;
         Assert.Equal("bis ca. " + ContextCapacityEstimator.ShortTokens(expected) + " Token", estimate.Label);
@@ -232,46 +232,11 @@ public sealed class ModelHubTests
         Assert.Contains("Arbeitsspeicher", offloaded.Detail, StringComparison.Ordinal);
         Assert.Contains("Arbeitsspeicher", offloaded.Detail, StringComparison.Ordinal);
         Assert.Equal(0, ContextCapacityEstimator.Estimate(Quant(400 * Gb), 816_000_000_000, null, two, 1_048_576, offload: true).MaxContext);
-        // The supervisor's measured free memory replaces the GPU size.
+        // An explicit free capacity replaces the GPU size.
         Assert.True(ContextCapacityEstimator.Estimate(Quant(18 * Gb), 30_000_000_000, null, two, 1_048_576, 40L << 30).MaxContext < estimate.MaxContext);
 
-        // The supervisor's search on downloaded files.
-        var plan = new Missum.Ai.Contracts.ModelPlacementPlan("coding/m~1", 1_048_576, "multi-gpu", false, 64L << 30, "llama-fit-params", 23_827_841_024)
-        {
-            MaxSingleGpuContext = 627_712, ModelMaximumContext = 1_048_576, BytesPerToken = 34_530, ContextBytesPerToken = 13_700,
-            DraftBytesPerToken = 13_700, ComputeBytesPerToken = 7_130, FixedBytes = 25_400_000_000, CapacityBytes = 47_250_000_000, CapacityGpu = 1,
-        };
-        var checkedCapacity = ContextCapacityEstimator.FromPlan(plan, two)!;
-        Assert.Equal((627_712, true, "bis ca. 628k Token"), (checkedCapacity.MaxContext, checkedCapacity.Exact, checkedCapacity.Label));
-        Assert.Contains("Pro Token etwa 33,7 KB (KV-Cache 13,4 KB, MTP-Entwurf 13,4 KB, Rechenpuffer 7 KB)", checkedCapacity.Detail, StringComparison.Ordinal);
-        Assert.Contains("llama-fit-params", checkedCapacity.Detail, StringComparison.Ordinal);
-        Assert.Null(ContextCapacityEstimator.FromPlan(Missum.Ai.Contracts.ModelPlacementPlan.Unavailable("coding/m~1", "runtime_control_unavailable"), two));
-
-        // Other quantizations of the checked model: the same growth per token, weights scaled by their device share.
-        var q4 = new HubQuantization("UD-Q4_K_XL", [new HubFile("Q4/m-00001-of-00002.gguf", 24_719_106_144, null), new HubFile("Q4/m-00002-of-00002.gguf", 11_520_258_240, null)], []);
-        var q4s = new HubQuantization("UD-Q4_K_S", [new HubFile("Q4S/m.gguf", 37_100_000_000, null)], []);
-        var q8 = new HubQuantization("Q8_0", [new HubFile("Q8/m.gguf", 62_900_000_000, null)], []);
-        var scaledQ4s = ContextCapacityEstimator.FromCheckedSibling(q4s, q4, plan, 1_048_576, two)!;
-        var scaledQ8 = ContextCapacityEstimator.FromCheckedSibling(q8, q4, plan, 1_048_576, two)!;
-        Assert.Equal(ContextCapacitySource.ScaledFromChecked, scaledQ4s.Source);
-        Assert.InRange(scaledQ4s.MaxContext, 560_000, 640_000);
-        Assert.InRange(scaledQ8.MaxContext, 100_000, 150_000);
-        Assert.Contains("UD-Q4_K_XL", scaledQ8.Detail, StringComparison.Ordinal);
-        Assert.Null(ContextCapacityEstimator.FromCheckedSibling(q8, q4, plan with { WeightsBytes = null }, 1_048_576, two));
-
-        // Across both GPUs, checked and scaled the same way.
-        var withSplit = plan with
-        {
-            MaxMultiGpuContext = 1_048_576, MultiContextCapped = true, MultiBytesPerToken = 52_000, MultiFixedBytes = 28_000_000_000,
-            MultiWeightsBytes = 23_900_000_000, MultiCapacityBytes = 94_500_000_000,
-        };
-        Assert.Equal("bis 1M Token (Max.) · 2 GPUs", ContextCapacityEstimator.FromPlan(withSplit, two, multiGpu: true)!.Label);
-        var bf16 = new HubQuantization("BF16", [new HubFile("BF16/m.gguf", 116_000_000_000, null)], []);
-        var scaledSplit = ContextCapacityEstimator.FromCheckedSibling(bf16, q4, withSplit, 1_048_576, two, multiGpu: true)!;
-        var q8Split = ContextCapacityEstimator.FromCheckedSibling(q8, q4, withSplit, 1_048_576, two, multiGpu: true)!;
-        Assert.InRange(q8Split.MaxContext, 500_000, 1_048_576);
-        Assert.InRange(scaledSplit.MaxContext, 4096, q8Split.MaxContext - 1);
-        Assert.Null(ContextCapacityEstimator.FromPlan(plan, two, multiGpu: true));
+        // Only the estimate exists: no source names a check on the local files any more.
+        Assert.Equal([ContextCapacitySource.GgufHeader, ContextCapacitySource.Parameters], Enum.GetValues<ContextCapacitySource>());
     }
 
     private static readonly string[] HeaderTokens = ["a", "b"];

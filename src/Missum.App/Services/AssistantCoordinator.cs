@@ -2346,15 +2346,25 @@ public sealed partial class AssistantCoordinator(
         };
     }
 
+    /// <summary>"Denkprozess anzeigen" (applied at start and after every save): the main agent's reasoning text is displayed.</summary>
+    internal static bool ReasoningVisible { get; set; }
+
+    internal static void ApplySettings(AppSettings settings) => ReasoningVisible = settings.IsReasoningVisible;
+
+    private static bool ShowsReasoningText(AssistantToolStep step) =>
+        ReasoningVisible && step.Tool == "assistant.reasoning" && step.AgentId is null;
+
     private static AssistantToolStep DisplayToolStep(AssistantToolStep step) => step with
     {
         DisplayHeader = AssistantToolStepHeaders.Create(step),
-        Detail = step.Tool is "assistant.narration" or "assistant.progress" or "assistant.steering" ? step.Detail : null,
+        // Reasoning bodies stay out of the display unless "Denkprozess anzeigen" is on (main agent only): they can be
+        // long (runs before 2026-10-22 stored them) and subagents keep theirs private.
+        Detail = step.Tool is "assistant.narration" or "assistant.progress" or "assistant.steering" || ShowsReasoningText(step) ? step.Detail : null,
         InputJson = null, PreviewHtml = null,
         OutputJson = step.Tool is "assistant.continuation" or "subagent" or "subagent.completed"
             && step.OutputJson?.Length <= 32768 ? step.OutputJson : null,
         Explanation = step.Explanation is { Length: > 400 } explanation ? explanation[..400] : step.Explanation,
-        DetailsDeferred = step.Tool is not ("assistant.narration" or "assistant.progress" or "assistant.steering"),
+        DetailsDeferred = step.Tool is not ("assistant.narration" or "assistant.progress" or "assistant.steering") && !ShowsReasoningText(step),
     };
 
     private static object ToArtifactDto(ChatArtifact artifact) => ToArtifactDtoWithPosition(artifact, null);

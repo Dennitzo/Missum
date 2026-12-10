@@ -40,6 +40,22 @@ public sealed class CodingWorkingStateIntegrationTests
         Assert.Contains(events, item => item.Type == RunEventTypes.ModelGeneration
             && item.Data.GetProperty("state").GetString() == "reasoningStarted");
     }
+    [Fact]
+    public async Task ReasoningTextReachesTheClientOnlyWhenTheRunAsksForIt()
+    {
+        // "Denkprozess anzeigen": the client asks for the reasoning text; the phases stay as before.
+        using var harness = new Harness();
+        harness.Handler.EmitReasoning = true;
+        var run = (await harness.Repository.CreateAsync(Request() with { IncludeReasoningText = true }, null)).Snapshot.RunId;
+        await harness.DriveUntilCompletedAsync(run);
+        var events = await harness.Repository.GetEventsAfterAsync(run, 0);
+        var deltas = events.Where(item => item.Type == RunEventTypes.ReasoningDelta).ToArray();
+        Assert.NotEmpty(deltas);
+        Assert.All(deltas, item => Assert.False(string.IsNullOrEmpty(item.Data.GetProperty("delta").GetString())));
+        Assert.Contains(events, item => item.Type == RunEventTypes.ModelGeneration
+            && item.Data.GetProperty("state").GetString() == "reasoningStarted");
+    }
+
     private static RunRequest Request(string text = "Implementiere die Aufgabe mit zwei unabhängigen lesenden Prüfungen.") => new(
         MissumAiProtocol.Version, RunMode.Coding, [new("user", [new("text", text)])], ClientCapabilities: Capabilities,
         AllowedServerTools: WebTools, PreferredCodingModelId: NativeHandler.ModelId,

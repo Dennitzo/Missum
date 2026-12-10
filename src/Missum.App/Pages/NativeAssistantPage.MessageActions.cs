@@ -130,8 +130,18 @@ public sealed partial class NativeAssistantPage
     private string ContextSpeechSource(JsonElement message, string? stepId)
     {
         if (stepId is null) return PlanDisplayContent(message);
-        var step = MessageSteps(message).FirstOrDefault(step => S(step, "id") == stepId && S(step, "tool") == "assistant.narration");
+        var step = MessageSteps(message).FirstOrDefault(step => S(step, "id") == stepId
+            && (S(step, "tool") == "assistant.narration" || ShowsReasoning && S(step, "tool") == "assistant.reasoning"));
         return S(step, "detail", S(step, "explanation"));
+    }
+
+    /// <summary>"Denkprozess anzeigen": the reasoning blocks of a message, read before its answer by "Vorlesen".</summary>
+    private List<(string StepId, string Text)>? VisibleReasoning(string messageId)
+    {
+        if (!ShowsReasoning || !DisplayMessages.TryGetValue(messageId, out var message)) return null;
+        var parts = MessageSteps(message).Where(step => S(step, "tool") == "assistant.reasoning" && !string.IsNullOrWhiteSpace(S(step, "detail")))
+            .Select(step => (S(step, "id"), S(step, "detail"))).ToList();
+        return parts.Count > 0 ? parts : null;
     }
 
     private async void CopyMessageText(MessageActionView view)
@@ -180,7 +190,8 @@ public sealed partial class NativeAssistantPage
         { await smoke("start", view.MessageId); return; }
         // A virtual footer can leave the viewport while preceding audio stops.
         // The clicked source survives recycling and navigation independently.
-        var source = new MessageSpeechSource(view.OwnerMessageId, view.SteeringStepId, view.Text, view.IsStreaming);
+        var source = new MessageSpeechSource(view.OwnerMessageId, view.SteeringStepId, view.Text, view.IsStreaming,
+            start is null && view.SteeringStepId is null ? VisibleReasoning(view.MessageId) : null);
         _messageSpeechActionBusy = true;
         _messageSpeechStopRequested = false;
         RefreshAllMessageActions();
@@ -266,7 +277,21 @@ public sealed partial class NativeAssistantPage
         }
     }
 
-    private static Task SpeakMessageActionSourceAsync(MissumAiAssistantService service, MessageSpeechSource source,
+    private static async Task SpeakMessageActionSourceAsync(MissumAiAssistantService service, MessageSpeechSource source,
+        Guid sessionId, Guid messageId, bool childMessage, MessageSpeechStart? start,
+        Func<MissumAiSpeechUpdate, Task> update, Func<SpeechPlaybackProgress, Task> progress, CancellationToken cancellationToken)
+    {
+        // Visible reasoning is read first, block by block with its own highlight, then the answer.
+        foreach (var (stepId, text) in source.Reasoning ?? [])
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await service.SpeakVisibleMessageAsync(sessionId, messageId, text, 0, stepId, update, progress, cancellationToken).ConfigureAwait(true);
+        }
+        await SpeakMessageActionAnswerAsync(service, source, sessionId, messageId, childMessage, start, update, progress, cancellationToken)
+            .ConfigureAwait(true);
+    }
+
+    private static Task SpeakMessageActionAnswerAsync(MissumAiAssistantService service, MessageSpeechSource source,
         Guid sessionId, Guid messageId, bool childMessage, MessageSpeechStart? start,
         Func<MissumAiSpeechUpdate, Task> update, Func<SpeechPlaybackProgress, Task> progress, CancellationToken cancellationToken)
     {
@@ -500,7 +525,8 @@ public sealed partial class NativeAssistantPage
     private readonly record struct MessageActionRenderState(bool HasText, bool IsStreaming, bool CanRead,
         bool Active, bool Busy, bool CanPause, bool IsPaused, bool Automatic, string Status);
 
-    private sealed record MessageSpeechSource(string OwnerMessageId, string? SteeringStepId, string Text, bool IsStreaming);
+    private sealed record MessageSpeechSource(string OwnerMessageId, string? SteeringStepId, string Text, bool IsStreaming,
+        IReadOnlyList<(string StepId, string Text)>? Reasoning = null);
     private sealed record MessageSpeechStart(string Text, int Offset, string? StepId);
 
     private sealed class MessageActionView(string messageId)

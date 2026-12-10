@@ -597,8 +597,22 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
         return changed;
     }
 
+    // A Lean run never reads Lake packages and build artifacts or Missum's own receipts: a project that builds Mathlib
+    // locally holds 120,000 files in work/lean/.lake, and every proof check adds a receipt (2,336 in De-Broglie-Bohm).
+    // Counting the receipts broke every check of such a project at the 4,096-file and 512-KiB limits. A Python read of
+    // an excluded file still fails BindExecutionReadTrace, because it has no measured state. Generic Python runs keep
+    // measuring the complete tree.
     private static string? ExecutionExcludedDirectoryPattern(ResearchExecutionProfile executionProfile) =>
-        executionProfile == ResearchExecutionProfile.LeanProof ? "work/**/.lake/" : null;
+        executionProfile == ResearchExecutionProfile.LeanProof ? "work/**/.lake/, work/**/.missum/receipts/" : null;
+
+    private static bool IsExcludedWorkDirectory(ResearchExecutionProfile executionProfile, string prefix, string path)
+    {
+        if (executionProfile != ResearchExecutionProfile.LeanProof || prefix != "work") return false;
+        var name = Path.GetFileName(path);
+        if (name.Equals(".lake", StringComparison.OrdinalIgnoreCase)) return true;
+        return name.Equals("receipts", StringComparison.OrdinalIgnoreCase)
+            && Path.GetFileName(Path.GetDirectoryName(path)) is { } parent && parent.Equals(".missum", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static async Task<SortedDictionary<string, string>> HashTreeAsync(string root, string prefix, CancellationToken token)
         => await HashTreeAsync(root, prefix, ResearchExecutionProfile.General, token).ConfigureAwait(false);
@@ -622,10 +636,9 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
                 if (Directory.Exists(path))
                 {
                     // The formal harness imports only provisioned /opt/mathlib, not project Lake
-                    // packages or build artifacts. Keep those unused trees out of its bounded
-                    // receipt; an unexpected Python read still fails BindExecutionReadTrace.
-                    if (executionProfile == ResearchExecutionProfile.LeanProof && prefix == "work"
-                        && Path.GetFileName(path).Equals(".lake", StringComparison.OrdinalIgnoreCase)) continue;
+                    // packages or build artifacts, and only writes its receipts. Keep those trees out of
+                    // every bounded receipt; an unexpected Python read still fails BindExecutionReadTrace.
+                    if (IsExcludedWorkDirectory(executionProfile, prefix, path)) continue;
                     pending.Push(path); continue;
                 }
                 hashes.Add(prefix + "/" + relative.Replace('\\', '/'), await FileHashAsync(path, token).ConfigureAwait(false));

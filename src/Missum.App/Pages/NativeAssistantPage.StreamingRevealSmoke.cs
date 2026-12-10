@@ -175,8 +175,55 @@ public sealed partial class NativeAssistantPage
             if (opened.DisplayedSource != written || opened.IsRevealing)
                 throw new InvalidOperationException("Beim Öffnen einer laufenden Antwort wurde bereits geschriebener Text erneut animiert.");
 
+            // Real runs: an answer the server held back arrives in one burst together with the completion.
+            var burstId = Guid.NewGuid().ToString();
+            snapshot["runMessageId"] = JsonSerializer.SerializeToElement(burstId);
+            snapshot["messages"] = JsonSerializer.SerializeToElement(new[] { new { id = burstId, sessionId = session, role = "assistant",
+                content = "", status = "streaming", createdAt = at, updatedAt = DateTimeOffset.UtcNow } });
+            ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot));
+            RenderMessagesNow();
+            var burst = string.Concat(Enumerable.Repeat("Der Server hielt diese Antwort zurück und schickt sie am Ende auf einmal. ", 8));
+            ApplyEvent("conversation.messageCommitted", JsonSerializer.SerializeToElement(new { sessionId = session, message = new { id = burstId,
+                sessionId = session, role = "assistant", content = burst, status = "completed", createdAt = at, updatedAt = DateTimeOffset.UtcNow } }));
+            RenderMessagesNow();
+            var burstBlock = _messageBlocks[burstId].Values.OfType<NativeStreamingMarkdown>().Single();
+            var burstRevealing = burstBlock.IsRevealing;
+            var burstFadesBefore = NativeTextFade.CreatedHighlighters;
+            for (var wait = 0; wait < 100 && burstBlock.IsRevealing; wait++) await Task.Delay(50, _lifetime.Token);
+            if (!burstRevealing || burstBlock.IsRevealing || burstBlock.DisplayedSource != burst || NativeTextFade.CreatedHighlighters == burstFadesBefore)
+                throw new InvalidOperationException("Eine Antwort, die zusammen mit dem Abschluss eintraf, erschien ohne Einblendung: "
+                    + JsonSerializer.Serialize(new { burstRevealing, stillRevealing = burstBlock.IsRevealing }));
+
+            // Real runs: a watched answer grows past 8,192 characters and switches to the virtual view mid-reveal.
+            var longId = Guid.NewGuid().ToString();
+            var paragraph = "Ein langer Absatz einer Science-Antwort, der zwischen den Werkzeugschritten weiterwächst und gelesen wird. ";
+            var longText = string.Join("\n\n", Enumerable.Range(0, 90).Select(index => paragraph + index));
+            snapshot["runMessageId"] = JsonSerializer.SerializeToElement(longId);
+            snapshot["messages"] = JsonSerializer.SerializeToElement(new[] { new { id = longId, sessionId = session, role = "assistant",
+                content = "", status = "streaming", createdAt = at, updatedAt = DateTimeOffset.UtcNow } });
+            ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot));
+            RenderMessagesNow();
+            ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new { sessionId = session, messageId = longId,
+                content = longText[..2_000], updatedAt = DateTimeOffset.UtcNow }));
+            RenderMessagesNow();
+            await Task.Delay(300, _lifetime.Token);
+            ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new { sessionId = session, messageId = longId,
+                content = longText, updatedAt = DateTimeOffset.UtcNow }));
+            RenderMessagesNow();
+            var virtualRevealing = false;
+            for (var wait = 0; wait < 60 && !virtualRevealing; wait++)
+            {
+                await Task.Delay(50, _lifetime.Token);
+                RenderMessagesNow();
+                virtualRevealing = _virtualMessages.ContainsKey(longId)
+                    && Descendants(_messageViews[longId].View).OfType<NativeStreamingMarkdown>().Any(block => block.IsRevealing);
+            }
+            if (!_virtualMessages.ContainsKey(longId) || !virtualRevealing)
+                throw new InvalidOperationException("Beim Wechsel einer laufenden Antwort in die virtuelle Ansicht erschien der Text auf einmal.");
+
             await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-streaming-reveal-validation.json"),
                 JsonSerializer.Serialize(new { passed = true, metrics, openedMidAnswerShowsWrittenText = true,
+                    burstWithCompletionReveals = true, virtualSwitchContinuesReveal = true,
                     modelRequests = 0, userDataModified = false }), _lifetime.Token);
         }
         finally { ApplyEvent("state.snapshot", original); RenderMessagesNow(); }

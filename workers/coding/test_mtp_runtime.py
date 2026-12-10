@@ -123,7 +123,7 @@ class MtpRuntimeTests(unittest.TestCase):
                 catalog, "available_host_memory", return_value=100_000 * mib), patch.object(
                 catalog, "estimate_replica_bytes", return_value=48_000 * mib) as estimate:
             constrained = catalog.moe_performance_options(model, policy, devices, "llama-server.exe")
-            estimate.assert_called_once_with(model, model["context"], weight_bytes=45_000 * mib)
+            estimate.assert_called_once_with(model, model["context"], weight_bytes=45_000 * mib, kv_bytes=None)
             full_resident = catalog.moe_performance_options(
                 model, policy, [{"device": "CUDA0", "free": 64_000 * mib}], "llama-server.exe")
 

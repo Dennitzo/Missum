@@ -98,7 +98,8 @@ internal static class ConversationToolStepStorage
 
     internal static AssistantToolStep Header(AssistantToolStep step)
     {
-        var narration = step.Tool is "assistant.narration" or "assistant.progress" or "assistant.steering";
+        // Reasoning keeps its text too: "Denkprozess anzeigen" shows it after a reload (it exists only when requested).
+        var narration = step.Tool is "assistant.narration" or "assistant.progress" or "assistant.steering" or "assistant.reasoning";
         return step with
         {
             DisplayHeader = AssistantToolStepHeaders.Create(step),

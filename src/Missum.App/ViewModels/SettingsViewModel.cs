@@ -27,6 +27,7 @@ public sealed partial class SettingsViewModel(
         MissumAiServerUrl != _preferencesBaseline.MissumAiServerUrl
         || NativeModelRoot != ConfiguredModelRoot(_preferencesBaseline)
         || IsAutomaticSpeechEnabled != _preferencesBaseline.IsAutomaticSpeechEnabled
+        || IsReasoningVisible != _preferencesBaseline.IsReasoningVisible
         || LiveCaptionLanguage != _preferencesBaseline.LiveCaptionLanguage
         || Theme != _preferencesBaseline.Theme
         || AccentColor != _preferencesBaseline.AccentColor
@@ -50,6 +51,9 @@ public sealed partial class SettingsViewModel(
 
     [ObservableProperty]
     public partial bool IsAutomaticSpeechEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool IsReasoningVisible { get; set; }
 
     [ObservableProperty]
     public partial string LiveCaptionLanguage { get; set; } = "auto";
@@ -105,6 +109,7 @@ public sealed partial class SettingsViewModel(
         _preferencesRevision = current.PreferencesRevision;
         _preferencesBaseline = current;
         IsAutomaticSpeechEnabled = current.IsAutomaticSpeechEnabled;
+        IsReasoningVisible = current.IsReasoningVisible;
         MissumAiServerUrl = current.MissumAiServerUrl;
         NativeModelRoot = ConfiguredModelRoot(current);
         LiveCaptionLanguage = current.LiveCaptionLanguage;
@@ -200,6 +205,7 @@ public sealed partial class SettingsViewModel(
     private AssistantSettingsPatch CreatePreferencesPatch() => new()
         {
             IsAutomaticSpeechEnabled = IsAutomaticSpeechEnabled,
+            IsReasoningVisible = IsReasoningVisible,
             MissumAiServerUrl = MissumAiServerUrl,
             NativeModelRoot = NativeModelRoot == ConfiguredModelRoot(_preferencesBaseline) ? null : NativeModelRoot,
             LiveCaptionLanguage = string.IsNullOrWhiteSpace(LiveCaptionLanguage) ? "auto" : LiveCaptionLanguage.Trim(),

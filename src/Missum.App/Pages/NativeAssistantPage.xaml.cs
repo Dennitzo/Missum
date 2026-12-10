@@ -108,6 +108,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         _settings = App.Current.GetService<SettingsCoordinator>();
         _computerApprovals = App.Current.GetService<ComputerActionApprovalService>();
         _computerApprovals.Changed += OnComputerApprovalsChanged;
+        _settings.Changed += OnReasoningVisibilityChanged;
         _inspectorRequested = _settings.Current.AssistantOutputsVisible;
         _microphone = App.Current.GetService<MicrophoneTranscriptionService>();
         _microphone.TurnChanged += OnTranscript;
@@ -486,6 +487,9 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     private readonly Dictionary<string, (JsonElement Source, string Signature)> _sourceMessageSignatures = new(StringComparer.Ordinal);
     private void ResetConversationViews()
     {
+        // A conversation opened again shows its text at once; only text arriving while the reader watches reveals.
+        _renderedDirectly.Clear();
+        _streamingSeenAt.Clear();
         _targetedPromptWindows.Clear();
         _promptTailRestoreRequests.Clear();
         ClearToolTabs();
@@ -1251,7 +1255,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         _hostSubscription.Dispose();
         _reasoningFlyout?.Hide(); _modelSelectionFlyout?.Hide();
         HideWorkingPlanView();
-        _disposed = true; _computerApprovals.Changed -= OnComputerApprovalsChanged; _draftTimer.Stop(); _renderTimer.Stop(); _processesClock?.Stop(); _microphone.TurnChanged -= OnTranscript; _lifetime.Cancel(); _lifetime.Dispose();
+        _disposed = true; _computerApprovals.Changed -= OnComputerApprovalsChanged; _settings.Changed -= OnReasoningVisibilityChanged; _draftTimer.Stop(); _renderTimer.Stop(); _processesClock?.Stop(); _microphone.TurnChanged -= OnTranscript; _lifetime.Cancel(); _lifetime.Dispose();
     }
 }
 

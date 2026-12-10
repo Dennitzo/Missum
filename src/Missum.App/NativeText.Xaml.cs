@@ -33,6 +33,7 @@ internal static partial class NativeText
         ("UiAIConnection", "AI-Verbindung", "AI connection"),
         ("UiConnectDirectlyToTheDocker", "Direkte Verbindung zum Docker-Gateway auf dem GPU-Server. Es werden keine Schlüssel, Zertifikate oder Fingerprints benötigt.", "Connect directly to the Docker gateway on the GPU server. No keys, certificates, or fingerprints are required."),
         ("UiAutomaticallyReadNewAIResponses", "Neue AI-Antworten automatisch vorlesen", "Automatically read new AI responses aloud"),
+        ("UiShowReasoning", "Denkprozess anzeigen", "Show thinking"),
         ("UiOff", "Aus", "Off"),
         ("UiOn", "Ein", "On"),
         ("UiDockerGatewayAddress", "Docker-Gatewayadresse", "Docker gateway address"),

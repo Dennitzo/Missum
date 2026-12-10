@@ -105,8 +105,10 @@ class PreparationProgress:
 class NativeSessionCache:
     def __init__(self, directory, router, fingerprint, maximum_bytes=64 * 1024**3,
                  free_reserve=4 * 1024**3, estimate_bytes=None, prepare_completion=None,
-                 fingerprint_aliases=None):
+                 fingerprint_aliases=None, measured=None):
         self.directory = Path(directory).resolve()
+        # Called with (model, saved tokens, bytes) after every written snapshot: a KV measurement of this build.
+        self.measured = measured
         self.directory.mkdir(parents=True, exist_ok=True)
         self.router, self.fingerprint = router, fingerprint
         # Earlier fingerprints of the same loaded configuration (a single-GPU model used to be
@@ -594,6 +596,11 @@ class NativeSessionCache:
             self._prune(protected=[target.name])
             result = self._record(model, "save", dict(status="saved", savedTokens=response["n_saved"],
                                              bytes=response.get("n_written", target.stat().st_size)))
+            if self.measured:
+                try:
+                    self.measured(model, result["savedTokens"], result["bytes"])
+                except Exception:
+                    pass  # A measurement only refines estimates; it never fails a save.
             if prompt_tokens is not None:
                 try:
                     tokens = self._snapshot_tail(target, prompt_tokens, response["n_saved"])

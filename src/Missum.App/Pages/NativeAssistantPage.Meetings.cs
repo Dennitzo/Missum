@@ -46,6 +46,20 @@ public sealed partial class NativeAssistantPage
 
     private bool IsMeetingsMode => _mode == MeetingsMode;
 
+    /// <summary>"Denkprozess anzeigen" in ChatGPT, Codex and Claude Science (meetings render their AI elsewhere).</summary>
+    private bool ShowsReasoning => !IsMeetingsMode && _settings.Current.IsReasoningVisible;
+
+    /// <summary>Switching "Denkprozess anzeigen" redraws the conversation with or without the reasoning text.</summary>
+    private void OnReasoningVisibilityChanged(object? sender, Missum.App.Services.SettingsChangedEventArgs e)
+    {
+        if (e.Previous.IsReasoningVisible == e.Current.IsReasoningVisible || _disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            foreach (var id in _messages.Keys.ToArray()) InvalidateMessagePresentation(id);
+        });
+    }
+
     private MeetingSessionService Meetings
     {
         get

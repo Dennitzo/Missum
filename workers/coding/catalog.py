@@ -27,6 +27,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from kv_measurements import KvMeasurements
 from session_cache import NativeSessionCache, PreparationCancelledError, PreparationProgress, PreparationTimeoutError, \
     PREPARATION_DRAIN_SECONDS, PREPARATION_FIRST_PROGRESS_SECONDS
 
@@ -52,6 +53,10 @@ MTP_SWITCH_ENVIRONMENT = "MISSUM_MTP_DISABLED"
 # The exact spellings the installed router has to advertise before a preset may
 # ask for speculation; verified against llama.cpp b12347-mix-241a0f3.
 MTP_REQUIRED_FLAGS = ("--spec-type", "--spec-draft-model", "--spec-draft-n-max")
+# Draft models of their own architecture (DFlash; DeepSeek ships it as "dspark-<model>.gguf"). They carry no NextN
+# head, so mtp_kind cannot see them; the Unsloth llama.cpp build loads them with --spec-type draft-dspark or
+# draft-dflash next to the target (--spec-draft-model). The official build lacks these speculation types.
+DRAFT_ARCHITECTURES = ("dflash",)
 _MTP_CAPABILITY = {}
 _METADATA_CACHE = {}
 # Counter instance of each GPU's physical node on a linked WDDM adapter ("CUDA0" -> instance),
@@ -540,6 +545,31 @@ def matching_mtp(model, candidates, scopes):
     return [item[3] for item in matches]
 
 
+def matching_dflash(model, candidates):
+    """The DFlash/DSpark draft of a model: same snapshot, same embedding width, same declared model name.
+
+    Returns (shards, spec type, whether the draft has experts) for the smallest matching draft, or None.
+    """
+    scope, _, metadata, _ = model
+    architecture = metadata["general.architecture"]
+    width = metadata.get(f"{architecture}.embedding_length")
+    name = metadata.get("general.name")
+    matches = []
+    for draft_scope, draft, shards, spec_type in candidates:
+        draft_architecture = draft["general.architecture"]
+        if draft_scope != scope or not width or draft.get(f"{draft_architecture}.embedding_length") != width:
+            continue
+        if name and draft.get("general.name") and draft["general.name"] != name:
+            continue
+        size = sum(shard.stat().st_size for shard in shards)
+        experts = (draft.get(f"{draft_architecture}.expert_count") or 0) > 1
+        matches.append((size, str(shards[0]), shards, spec_type, experts))
+    if not matches:
+        return None
+    matches.sort(key=lambda item: (item[0], item[1]))
+    return matches[0][2], matches[0][3], matches[0][4]
+
+
 def matching_engram(path, root, metadata, shards):
     if metadata["general.architecture"] != "deepseek41" or len(shards) != 1:
         return None
@@ -566,6 +596,7 @@ def discover_models(root):
     root = resolve_model_catalog_root(root)
     found = []
     mtp_drafts = []
+    dflash_drafts = []
     mtp_models = []
     mtp_families = {}
     for path in sorted(root.rglob("*.gguf")):
@@ -597,6 +628,13 @@ def discover_models(root):
             if not architecture or metadata["general.type"] != "model":
                 continue
             scope = mtp_scope(path, root)
+            if architecture in DRAFT_ARCHITECTURES:
+                allowed_target = scope.parent.parent if scope.parent.name.casefold() == "snapshots" else scope
+                if all(part.resolve().is_relative_to(allowed_target) and not any(char in str(part) for char in "\r\n")
+                       for part in shards):
+                    spec_type = "draft-dspark" if name.casefold().startswith("dspark") else "draft-dflash"
+                    dflash_drafts.append((scope, metadata, tuple(shards), spec_type))
+                continue
             marked = bool(MTP_MARKER.search(name)
                           or any(parent.casefold() == "mtp" for parent in path.relative_to(scope).parts[:-1]))
             kind = mtp_kind(metadata, shards, marked)
@@ -667,6 +705,21 @@ def discover_models(root):
         except OSError:
             # A cache file may disappear between discovery and pairing.
             continue
+    for model in mtp_models:
+        if any(alias.get("mtp") or alias.get("mtp_embedded") for alias in model[3]):
+            continue
+        try:
+            choice = matching_dflash(model, dflash_drafts)
+        except OSError:
+            continue
+        if choice:
+            shards, spec_type, experts = choice
+            for alias in model[3]:
+                alias["mtp"] = shards[0]
+                if len(shards) > 1:
+                    alias["mtp_shards"] = shards
+                alias["mtpSpecType"] = spec_type
+                alias["mtpDraftExperts"] = experts
     return found
 
 
@@ -919,7 +972,21 @@ def mtp_load_options(model, shards=None, binary=None):
     supported, _ = native_mtp_support(binary)
     if not supported:
         return {}
-    return {"mtpMode": "external", "mtpPath": parts[0].as_posix(), "mtpShards": [item.as_posix() for item in parts]}
+    options = {"mtpMode": "external", "mtpPath": parts[0].as_posix(), "mtpShards": [item.as_posix() for item in parts]}
+    if spec_type := model.get("mtpSpecType"):
+        # Only builds that name this speculation type can load a DFlash/DSpark draft.
+        try:
+            help_text = native_server_help(binary) if binary else None
+        except (OSError, subprocess.SubprocessError):
+            help_text = None
+        if help_text is not None and spec_type not in help_text:
+            return {}
+        options["specType"] = spec_type
+        if model.get("mtpDraftExperts") and (help_text is None or "--spec-draft-cpu-moe" in help_text):
+            # A mixture-of-experts draft (DSpark: 8 GB) keeps its experts in system RAM when the target itself is
+            # fitted over GPUs and RAM, so the fitter's VRAM plan for the target stays intact.
+            options["draftCpuMoe"] = True
+    return options
 
 
 def write_presets(root, target, placements=None, managed_gpu=False, fit_target="2048", gpu_layers="auto",
@@ -1018,7 +1085,8 @@ def write_presets(root, target, placements=None, managed_gpu=False, fit_target="
                 # Skip the extra decode at startup for disk-backed Engram tables.
                 lines += [f"shard = {model['engram'].as_posix()}", "warmup = false"]
             if policy.get("mtpMode"):
-                speculators = "draft-mtp,ngram-simple" if policy.get("promptLookup") else "draft-mtp"
+                speculator = policy.get("specType", "draft-mtp")
+                speculators = speculator + ",ngram-simple" if policy.get("promptLookup") else speculator
                 lines += [f"spec-type = {speculators}", f"spec-draft-n-max = {mtp_draft_tokens()}"]
                 if policy.get("promptLookup"):
                     # ngram-simple requires the draft to cover at least the
@@ -1029,6 +1097,8 @@ def write_presets(root, target, placements=None, managed_gpu=False, fit_target="
                     lines += [f"spec-draft-model = {policy['mtpPath']}"]
                     if placement:
                         lines += [f"spec-draft-device = {placement}", "spec-draft-ngl = 999"]
+                    elif policy.get("draftCpuMoe") and policy.get("fit") == "on":
+                        lines += ["spec-draft-cpu-moe = true"]
         lines.append("")
     text = "\n".join(lines)
     target = Path(target)
@@ -1426,7 +1496,7 @@ def parse_fit_projection(output, device, model, policy):
                 rows=[row[0] + extra for row, extra in zip(rows, extras)])
 
 
-def estimate_replica_bytes(model, context, weight_bytes=None):
+def estimate_replica_bytes(model, context, weight_bytes=None, kv_bytes=None):
     """Admission estimate from GGUF dimensions; native allocation is final authority.
 
     Hybrid attention intervals and prediction-only layers are explicit GGUF
@@ -1446,7 +1516,8 @@ def estimate_replica_bytes(model, context, weight_bytes=None):
         # Only dense attention gets token-sized KV. Recurrent state buffers
         # still exist in the other layers; do not shrink them with the mask.
         recurrent_extra = recurrent_state_bytes(metadata, layers - dense_layers)
-    kv = estimate_q8_session_bytes(metadata, context)
+    # A KV measurement of the running build (kv_measurements.py) beats the header formulas.
+    kv = kv_bytes if kv_bytes is not None else estimate_q8_session_bytes(metadata, context)
     # Admission must not treat an unknown KV layout as a zero-byte cache.
     # Additional runtime buffers and the separate per-device reserve cover
     # CUDA graphs and batching before a native allocation is attempted.
@@ -1455,7 +1526,7 @@ def estimate_replica_bytes(model, context, weight_bytes=None):
             if kv is not None else None)
 
 
-def moe_performance_options(model, policy, devices, binary):
+def moe_performance_options(model, policy, devices, binary, measured_kv=None):
     """Keep GPU-resident experts when they fit; cache host experts under VRAM pressure."""
     if not binary or not devices or policy.get("profileId") or policy["split"] not in ("none", "layer"):
         return {}
@@ -1484,7 +1555,9 @@ def moe_performance_options(model, policy, devices, binary):
     if architecture == "qwen4exp":
         weights -= sum((model_metadata(path, allow_metadata_only=True, inspect_mtp=True) or {}).get("lazy_ple_bytes", 0)
                        for path in model_shards(model["path"]))
-    required = estimate_replica_bytes(model, policy["context"] or model["context"], weight_bytes=weights)
+    context = policy["context"] or model["context"]
+    required = estimate_replica_bytes(model, context, weight_bytes=weights,
+                                      kv_bytes=measured_kv(model, context) if measured_kv else None)
     host_free = available_host_memory()
     if required is not None and required > available * mib and host_free is not None and host_free > weights + 4096 * mib:
         # llama.cpp's fitter accounts for this budget when placing host experts.
@@ -1505,6 +1578,10 @@ def recurrent_state_bytes(metadata, layers):
         return 0
     convolution = max(0, (number("ssm.conv_kernel") or 1) - 1) * (inner + 2 * (number("ssm.group_count") or 1) * state)
     return layers * (state * inner + convolution) * 4 * 2
+
+
+# Measured KV bytes per token of DeepSeek-V4.1 on the Unsloth build (see estimate_q8_session_bytes).
+DEEPSEEK41_SESSION_BYTES_PER_TOKEN = 2020
 
 
 def estimate_q8_session_bytes(metadata, tokens):
@@ -1539,6 +1616,15 @@ def estimate_q8_session_bytes(metadata, tokens):
         compressed = (tokens + 127) // 128 + 1
         rows = layers * (tokens * key_row + quarter * (key_row + indexer_row) + compressed * key_row)
         return int((rows + tokens * 64) * 1.25) + 128 * 1024**2
+    if architecture == "deepseek41":
+        # DeepSeek-V4.1 on the Unsloth build Missum runs keeps a compressed cache: a snapshot of 38,593 tokens of
+        # DeepSeek-V4.1-Flash-1017 UD-IQ3_S (b13069-mix, 2026-12-08) held 77,959,476 bytes, 2,020 bytes per token.
+        # llama-fit-params projects 2,368 bytes per token for this layout; the header's dense K+V formula
+        # (head_count_kv 1, key/value 512) would reserve about 48 KB. A quarter of margin plus slot metadata; a
+        # measurement of the running build (kv_measurements.py) supersedes it.
+        if not layers:
+            return None
+        return int(tokens * DEEPSEEK41_SESSION_BYTES_PER_TOKEN * 1.25) + 128 * 1024**2
     heads = number("attention.head_count")
     embedding = number("embedding_length")
     kv_heads = number("attention.head_count_kv") or heads
@@ -1570,14 +1656,16 @@ class GpuLoadManager:
         self.projections = {}
         self.projection_lock = threading.Lock()
         self.baseline_devices = None
-        self.capacity_cache = None
         self.router_allreduce = os.environ.get("GGML_CUDA_ALLREDUCE", "").strip().lower() or None
         self.router_cuda_graphs_disabled = "GGML_CUDA_DISABLE_GRAPHS" in os.environ
         self.lock = threading.RLock()
         self.binary = Path(binary) if binary else None
+        # KV bytes per token this build really stores, per architecture, from the session snapshots it writes.
+        self.kv_measurements = KvMeasurements(state, self.binary, runtime_file_identity(self.binary))
         self.sessions = NativeSessionCache(Path(state) / "session-cache", self.router, self.session_fingerprint,
                                            estimate_bytes=self.session_size_estimate,
                                            prepare_completion=self.prepare_completion,
+                                           measured=self._observe_kv,
                                            fingerprint_aliases=self.session_fingerprint_aliases)
 
     def session_model(self, model_id):
@@ -1591,7 +1679,17 @@ class GpuLoadManager:
 
     def session_size_estimate(self, model_id, tokens):
         metadata = model_metadata(Path(self.session_model(model_id)["path"]), allow_metadata_only=True) or {}
-        return estimate_q8_session_bytes(metadata, tokens)
+        measured = self.kv_measurements.session_bytes(metadata.get("general.architecture"), tokens)
+        return measured if measured is not None else estimate_q8_session_bytes(metadata, tokens)
+
+    def _observe_kv(self, model_id, tokens, size):
+        metadata = model_metadata(Path(self.session_model(model_id)["path"]), allow_metadata_only=True) or {}
+        self.kv_measurements.observe(metadata.get("general.architecture"), tokens, size)
+
+    def measured_kv_bytes(self, model, tokens):
+        """KV bytes of `tokens` from this build's measurement for the model's architecture, or None."""
+        metadata = model_metadata(Path(model["path"]), allow_metadata_only=True) or {}
+        return self.kv_measurements.session_bytes(metadata.get("general.architecture"), tokens)
 
     def session_fingerprint_aliases(self, model_id):
         """Fingerprints a single-GPU model had before they became device neutral: one per GPU index."""
@@ -1644,6 +1742,8 @@ class GpuLoadManager:
             # llama.cpp persists draft state alongside the target slot.
             fingerprint["mtp"] = dict(mode=policy["mtpMode"], draftTokens=mtp_draft_tokens(),
                                       files=file_identity([Path(path) for path in policy.get("mtpShards", [])]))
+            if policy.get("specType"):
+                fingerprint["mtp"]["specType"] = policy["specType"]
             if policy.get("promptLookup"):
                 fingerprint["mtp"]["promptLookup"] = MOE_PROMPT_LOOKUP_TOKENS
         if policy["split"] == "tensor" or policy.get("profileId") or policy.get("contextPolicy") == "profile-fallback-full-context":
@@ -1965,7 +2065,7 @@ class GpuLoadManager:
                     return dict(result, reason="subagent.vram_insufficient", requiredBytes=reserve,
                                 freeBytes=secondary_gpu["free"])
                 return dict(result, allowed=True, contextLength=context)
-            estimate = estimate_replica_bytes(model, context)
+            estimate = estimate_replica_bytes(model, context, kv_bytes=self.measured_kv_bytes(model, context))
             if estimate is None:
                 return dict(result, reason="subagent.resource_estimate_unavailable")
             required = max(self.allocations.get(base, 0), estimate) + reserve
@@ -2076,119 +2176,6 @@ class GpuLoadManager:
                     self.projections[key] = projection
         return policy, projection
 
-    def _context_capacity(self, model, model_id, device, devices, maximum, mtp_options, split=False):
-        """Largest window (in steps of 1024 tokens) at which one instance plus the reserve fits.
-
-        On one GPU it is measured against the smaller of GPU0 and GPU1, so the other GPU holds a
-        second instance at that window as well. With `split` the instance spreads its layers over
-        GPU0 and GPU1 and every GPU must stay within its own free memory. KV cache, an MTP draft and
-        attention compute grow with the window, slightly faster than linearly: projections at the
-        model maximum and at 4096 tokens bracket the answer and regula falsi closes in from below
-        in a few steps. The result, with the bytes per token near it, is kept in context-capacity.json.
-        """
-        reserve = int(self.fit_target) * 1024**2
-        considered = sorted([item for item in devices if item["index"] in (0, 1)] or devices[:1],
-                            key=lambda item: item["device"])
-        if split:
-            if len(considered) < 2:
-                return None
-            device = ",".join(item["device"] for item in considered)
-            capacities = [item["free"] - reserve for item in considered]
-            capacity, capacity_gpu = sum(capacities), None
-
-            def excess(projection):
-                return max(row - room for row, room in zip(projection["rows"], capacities))
-        else:
-            smaller = min(considered, key=lambda item: item["free"])
-            capacity, capacity_gpu = smaller["free"] - reserve, smaller["index"]
-
-            def excess(projection):
-                return projection["bytes"] - capacity
-        policy, _ = self._load_policy(model, None if split else device, maximum, maximum, False, model_id,
-                                      mtp_options, True, None, devices)
-        key = hashlib.sha256(json.dumps([model_id, model_file_identity(model), runtime_file_identity(self.binary),
-            {name: policy.get(name) for name in ("batchSize", "ubatchSize", "mtpMode", "cacheK", "cacheV")},
-            capacity // (256 * 1024**2), str(self.fit_target), maximum, split], sort_keys=True, default=str).encode()).hexdigest()
-        stored = self._capacity_store()
-        if key in stored:
-            return stored[key]
-        points = {}
-
-        def need(context):
-            if context not in points:
-                _, projection = self._projection(model, model_id, device, devices, context, maximum, mtp_options)
-                points[context] = projection
-            return points[context]
-
-        top, bottom = need(maximum), need(min(4096, maximum))
-        if top is None or bottom is None:
-            return None
-        if excess(top) <= 0:
-            low, high = maximum, None
-        elif excess(bottom) > 0:
-            low, high = 0, min(4096, maximum)
-        else:
-            # Illinois variant of regula falsi: when one end keeps moving, the other end's weight
-            # halves, so a curved need still converges in a few projections.
-            low, high = min(4096, maximum), maximum
-            low_gap, high_gap, side = excess(bottom), excess(top), 0
-            for _ in range(6):
-                guess = int(low - low_gap * (high - low) / (high_gap - low_gap)) // 1024 * 1024
-                if not low < guess < high:
-                    guess = (low + high) // 2 // 1024 * 1024
-                if not low < guess < high or need(guess) is None:
-                    break
-                gap = excess(points[guess])
-                if gap <= 0:
-                    low, low_gap = guess, gap
-                    high_gap = high_gap / 2 if side < 0 else high_gap
-                    side = -1
-                else:
-                    high, high_gap = guess, gap
-                    low_gap = low_gap / 2 if side > 0 else low_gap
-                    side = 1
-                if high - low <= max(1024, low // 100):
-                    break
-        # Growth per token near the answer, split into its parts, and the part that does not grow.
-        measured = sorted(context for context, projection in points.items() if projection is not None)
-        upper = high if high in points else max(measured)
-        lower = low if low in points and low != upper else min(measured)
-        result = dict(context=low, capped=low == maximum, maximum=maximum, capacityBytes=capacity,
-                      capacityGpu=capacity_gpu, weightsBytes=top["weights"])
-        if upper > lower:
-            span = upper - lower
-            first, second = points[lower], points[upper]
-            per_token = (second["bytes"] - first["bytes"]) / span
-            kv = max(0, (second["context"] - first["context"]) / span)
-            compute = max(0, (second["compute"] - first["compute"]) / span)
-            result.update(bytesPerToken=int(per_token), contextBytesPerToken=int(kv),
-                          computeBytesPerToken=int(compute),
-                          draftBytesPerToken=int(kv) if policy.get("mtpMode") else 0,
-                          fixedBytes=int(first["bytes"] - per_token * lower))
-        stored[key] = result
-        self._save_capacity_store(stored)
-        return result
-
-    def _capacity_store(self):
-        if self.capacity_cache is None:
-            try:
-                value = json.loads((Path(self.state) / "context-capacity.json").read_text(encoding="utf-8"))
-                self.capacity_cache = value if isinstance(value, dict) else {}
-            except (OSError, ValueError):
-                self.capacity_cache = {}
-        return self.capacity_cache
-
-    def _save_capacity_store(self, stored):
-        while len(stored) > 256:
-            stored.pop(next(iter(stored)))
-        path = Path(self.state) / "context-capacity.json"
-        try:
-            temporary = path.with_suffix(".new")
-            temporary.write_text(json.dumps(stored), encoding="utf-8")
-            temporary.replace(path)
-        except OSError:
-            pass  # Only a cache: the next plan computes it again.
-
     def _single_gpu_decision(self, model, model_id, device, devices, context_length, maximum, mtp_options):
         """Projected need of one instance on `device` and whether GPU0 and GPU1 can hold it."""
         policy, projection = self._projection(model, model_id, device, devices, context_length, maximum, mtp_options)
@@ -2248,37 +2235,17 @@ class GpuLoadManager:
         device = choose_single_gpu(model, devices, self.fit_target)
         mtp_options = mtp_load_options(model, binary=self.binary)
         if device is None:
-            # The weights alone exceed GPU0: only the window across both GPUs can be named.
-            plan = dict(plan, maxSingleGpuContext=0)
-            self._add_multi_gpu_capacity(plan, model, model_id, devices, maximum, mtp_options)
+            # The weights alone exceed GPU0: the model loads across both GPUs.
             return plan
         decision = self._single_gpu_decision(model, model_id, device, devices, context_length, maximum, mtp_options)
         if decision is None:
             return dict(plan, placement="unknown", source="no-projection")
-        plan = dict(plan, contextLength=decision["context"], placement=decision["placement"],
+        # No search for the largest window: the Model Hub estimates it from the GGUF header and its
+        # calibration table, which local measurements tuned once; a projection per model replaced
+        # that estimate with values that were off for some architectures (DeepSeek-V4.1).
+        return dict(plan, contextLength=decision["context"], placement=decision["placement"],
                     subagentExpected=decision["subagentExpected"], requiredBytes=decision["requiredBytes"],
                     weightsBytes=decision["projection"]["weights"], source="llama-fit-params")
-        # The largest window on one GPU, with its growth per token and the part that does not grow:
-        # a caller can scale them to another quantization of the same model.
-        capacity = self._context_capacity(model, model_id, device, devices, maximum, mtp_options)
-        if capacity is not None:
-            plan.update(maxSingleGpuContext=capacity["context"], contextCapped=capacity["capped"],
-                        capacityBytes=capacity["capacityBytes"], capacityGpu=capacity["capacityGpu"],
-                        **{name: capacity[name] for name in ("bytesPerToken", "contextBytesPerToken",
-                           "computeBytesPerToken", "draftBytesPerToken", "fixedBytes") if name in capacity})
-            if not capacity["capped"]:
-                self._add_multi_gpu_capacity(plan, model, model_id, devices, maximum, mtp_options)
-        return plan
-
-    def _add_multi_gpu_capacity(self, plan, model, model_id, devices, maximum, mtp_options):
-        """The largest window with the layers split over GPU0 and GPU1, as multi* fields of the plan."""
-        capacity = self._context_capacity(model, model_id, None, devices, maximum, mtp_options, split=True)
-        if capacity is not None:
-            plan.update(maxMultiGpuContext=capacity["context"], multiContextCapped=capacity["capped"],
-                        multiCapacityBytes=capacity["capacityBytes"], multiWeightsBytes=capacity["weightsBytes"],
-                        **{"multi" + name[0].upper() + name[1:]: capacity[name] for name in (
-                            "bytesPerToken", "contextBytesPerToken", "computeBytesPerToken", "draftBytesPerToken",
-                            "fixedBytes") if name in capacity})
 
     def _load_policy(self, model, device, context_length, maximum, replica, base, mtp_options,
                      allow_performance, forced_policy, devices):
@@ -2304,7 +2271,7 @@ class GpuLoadManager:
                 if key in parent_policy:
                     policy[key] = parent_policy[key]
         policy = dict(policy, **mtp_options)
-        performance = (moe_performance_options(model, policy, devices, self.binary)
+        performance = (moe_performance_options(model, policy, devices, self.binary, self.measured_kv_bytes)
                        if allow_performance else {})
         return vision_batch_policy(model, dict(policy, **performance)), performance
 

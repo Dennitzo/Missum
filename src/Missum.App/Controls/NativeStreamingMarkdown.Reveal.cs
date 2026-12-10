@@ -15,8 +15,10 @@ public sealed partial class NativeStreamingMarkdown
 {
     /// <summary>The longest a revealed formula waits for its typeset image before it is shown anyway.</summary>
     internal const double FormulaWaitMs = 450;
-    /// <summary>Larger jumps appear directly; fading them would only delay reading.</summary>
-    private const int MaximumFadedGrowth = 1500;
+    /// <summary>A block holds at most 16,384 characters: every step fades, also a whole block that joins at once.</summary>
+    private const int MaximumFadedGrowth = 16_384;
+    /// <summary>The longest a tool row or card waits for the text before it, then it fades in anyway.</summary>
+    internal const double ElementWaitMs = 4000;
     /// <summary>After this absence (another tab, scrolled away) a block shows its current text instead of replaying it.</summary>
     private const double ResumeJoinMs = 1000;
     private readonly string? _revealKey;
@@ -31,6 +33,14 @@ public sealed partial class NativeStreamingMarkdown
     private int _publishedCloserLength;
     private readonly HashSet<(int Start, string Text)> _preparedFormulas = [];
     private readonly Dictionary<int, double> _formulaWaits = [];
+    /// <summary>
+    /// A reveal step re-parses its block. On a busy UI thread publishing every display frame squeezed the 800 ms fade
+    /// into two or three jumps; a block therefore publishes at most every <see cref="MinimumPublishMs"/> and the
+    /// pacer's progress accumulates in between.
+    /// </summary>
+    internal const double MinimumPublishMs = 33;
+    private double _lastShownAt = double.NegativeInfinity;
+    private bool _publishPending;
 
     /// <summary>Pauses every live reveal, e.g. while the reader selects text (a changing run breaks a selection).</summary>
     internal static Func<bool>? RevealPaused { get; set; }
@@ -86,8 +96,10 @@ public sealed partial class NativeStreamingMarkdown
         if (showInitial) pacer.ShowAll();
         // Back after a longer absence: what was written meanwhile appears at once.
         else if (shown >= 0 && now - recordedAt > ResumeJoinMs) pacer.Join(now);
-        // A block that arrives already long while nothing of its message is being revealed was written before.
-        else if (shown < 0 && text.Length > NativeRevealPacer.JoinCharacters && _driver.Channel.Backlog(now) <= 0) pacer.Join(now);
+        // A block that arrives already long while nothing of its message is being revealed was written before. Not for a
+        // block the model is writing now: a new segment after a tool call or an answer the server held back and sent
+        // in one burst would otherwise appear at once instead of being revealed.
+        else if (!_live && shown < 0 && text.Length > NativeRevealPacer.JoinCharacters && _driver.Channel.Backlog(now) <= 0) pacer.Join(now);
         if (pacer.Revealed > 0) ShowRevealed();
         _driver.Attach(this, arrived: true);
         PrepareFormulas();
@@ -118,7 +130,8 @@ public sealed partial class NativeStreamingMarkdown
     private void ShowRevealed()
     {
         if (_pacer is not { } pacer) return;
-        if (_revealKey is not null) NativeRevealRegistry.Record(_revealKey, pacer.Text[..pacer.Revealed], NativeTextFade.Now);
+        _lastShownAt = NativeTextFade.Now;
+        if (_revealKey is not null) NativeRevealRegistry.Record(_revealKey, pacer.Text, pacer.Revealed, _lastShownAt);
         var shown = pacer.RevealedText;
         _requestedCloser = (shown, pacer.CloserLength);
         if (shown == _targetPrepared?.Source)
@@ -173,16 +186,46 @@ public sealed partial class NativeStreamingMarkdown
         PrepareFormulas();
     }
 
+    /// <summary>Characters that chat blocks published with and without a fade, and why not (smokes and diagnostics).</summary>
+    internal static long FadedCharacters { get; private set; }
+    internal static long UnfadedCharacters { get; private set; }
+    internal static List<string> UnfadedReasons { get; } = [];
+
+    internal static void ResetFadeDiagnostics()
+    {
+        FadedCharacters = UnfadedCharacters = 0;
+        UnfadedReasons.Clear();
+    }
+
+    private void NoteFade(string source, bool faded, string reason)
+    {
+        if (_revealKey is null) return;
+        var stable = Math.Max(0, _publishedSource.Length - _publishedCloserLength);
+        var added = source.Length - CommonPrefix(_publishedSource[..stable], source);
+        if (added <= 0) return;
+        if (faded) { FadedCharacters += added; return; }
+        UnfadedCharacters += added;
+        if (UnfadedReasons.Count < 40) UnfadedReasons.Add($"{reason} +{added} live={_live} key={_revealKey[(_revealKey.IndexOf('/') + 1)..]}");
+    }
+
     /// <summary>A fade sink for a publication that extends the shown text by a reveal step; null otherwise.</summary>
     private SectionFade? RevealFadeFor(string source)
     {
-        if (_pacer is not { } pacer || !NativeTextFade.AnimationsEnabled) return null;
+        var reason = FadeObstacle(source);
+        NoteFade(source, reason is null, reason ?? "");
+        return reason is null ? new SectionFade(this) : null;
+    }
+
+    private string? FadeObstacle(string source)
+    {
+        if (!NativeTextFade.AnimationsEnabled) return "animationsOff";
+        if (_pacer is not { } pacer) return "noPacer";
         // A provisional closer ("**", "`", "](url)") is not part of the text that the next step extends.
         var stable = Math.Max(0, _publishedSource.Length - _publishedCloserLength);
-        if (!source.AsSpan().StartsWith(_publishedSource.AsSpan(0, stable), StringComparison.Ordinal)
-            || source.Length - stable > MaximumFadedGrowth) return null;
+        if (!source.AsSpan().StartsWith(_publishedSource.AsSpan(0, stable), StringComparison.Ordinal)) return "rewritten";
+        if (source.Length - stable > MaximumFadedGrowth) return "tooLarge";
         var closer = _requestedCloser.Source == source ? _requestedCloser.Length : 0;
-        return source.Length - closer <= pacer.JoinedThrough ? null : new SectionFade(this);
+        return source.Length - closer <= pacer.JoinedThrough ? "joined" : null;
     }
 
     /// <summary>Remembers whether the published text ends with a provisional closer.</summary>
@@ -208,6 +251,19 @@ public sealed partial class NativeStreamingMarkdown
         }
 
         public void Element(UIElement element) => NativeTextFade.FadeElement(element);
+    }
+
+    /// <summary>
+    /// Everything in a running answer that is not text (a tool step, a receipt, files, the thinking row) appears
+    /// through the same reveal: it waits until the text received before it is shown, then fades in as one element.
+    /// </summary>
+    /// <param name="messageKey">The part of the reveal keys before "/": the message.</param>
+    internal static void RevealElement(string? messageKey, UIElement element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        if (!NativeTextFade.AnimationsEnabled) return;
+        if (RevealDriver.Existing(messageKey) is { } driver && driver.Gate(element)) return;
+        NativeTextFade.FadeElement(element);
     }
 
     /// <summary>Holds the reveal before a formula whose image is not typeset yet, at most <see cref="FormulaWaitMs"/>.</summary>
@@ -276,6 +332,34 @@ public sealed partial class NativeStreamingMarkdown
         private readonly Dictionary<NativeRevealPacer, NativeStreamingMarkdown> _owners = [];
         private readonly Func<double, bool> _frame;
         private DispatcherQueueTimer? _timer;
+        // Elements that wait for the text before them: (element, its opacity, the blocks to wait for, deadline).
+        private readonly List<(UIElement Element, double Opacity, NativeRevealPacer[] Before, double Deadline)> _gates = [];
+
+        internal static RevealDriver? Existing(string? messageKey) =>
+            messageKey is not null && Drivers.TryGetValue(messageKey, out var driver) ? driver : null;
+
+        /// <summary>Hides the element until the blocks that still reveal text are shown; false when nothing is pending.</summary>
+        internal bool Gate(UIElement element)
+        {
+            var before = Channel.Pacers.Where(pacer => !pacer.IsComplete).ToArray();
+            if (before.Length == 0) return false;
+            _gates.Add((element, element.Opacity, before, NativeTextFade.Now + ElementWaitMs));
+            element.Opacity = 0;
+            Wake();
+            return true;
+        }
+
+        private void ReleaseGates(double now, bool all)
+        {
+            for (var index = _gates.Count - 1; index >= 0; index--)
+            {
+                var gate = _gates[index];
+                if (!all && now < gate.Deadline && gate.Before.Any(pacer => !pacer.IsComplete && Channel.Contains(pacer))) continue;
+                _gates.RemoveAt(index);
+                gate.Element.Opacity = gate.Opacity;
+                NativeTextFade.FadeElement(gate.Element);
+            }
+        }
 
         private RevealDriver(string? key)
         {
@@ -314,6 +398,7 @@ public sealed partial class NativeStreamingMarkdown
                 Channel.Remove(pacer);
                 _owners.Remove(pacer);
             }
+            if (Channel.IsEmpty) ReleaseGates(NativeTextFade.Now, all: true);
             if (Channel.IsEmpty && _key is not null && Drivers.TryGetValue(_key, out var current) && ReferenceEquals(current, this))
                 Drivers.Remove(_key);
             if (!Channel.IsEmpty) Wake();
@@ -327,17 +412,41 @@ public sealed partial class NativeStreamingMarkdown
 
         private bool OnFrame(double now)
         {
+            ReleaseGates(now, all: Channel.IsEmpty);
             if (Channel.IsEmpty) return false;
             if (RevealPaused?.Invoke() == true)
             {
-                Schedule(100);
+                Schedule(_gates.Count > 0 ? 33 : 100);
                 return false;
             }
+            var deferred = false;
             if (Channel.Tick(now) is { } changed)
                 foreach (var pacer in changed)
-                    if (_owners.TryGetValue(pacer, out var owner) && ReferenceEquals(owner._pacer, pacer)) owner.ShowRevealed();
+                    if (_owners.TryGetValue(pacer, out var owner) && ReferenceEquals(owner._pacer, pacer))
+                    {
+                        if (now - owner._lastShownAt < MinimumPublishMs && !pacer.IsComplete)
+                        {
+                            owner._publishPending = true;
+                            deferred = true;
+                            continue;
+                        }
+                        owner._publishPending = false;
+                        owner.ShowRevealed();
+                    }
+            // Steps held back by the rate limit appear on a later frame, also when the channel itself is idle.
+            foreach (var (pacer, owner) in _owners.ToArray())
+                if (owner._publishPending && ReferenceEquals(owner._pacer, pacer))
+                {
+                    if (now - owner._lastShownAt >= MinimumPublishMs || pacer.IsComplete)
+                    {
+                        owner._publishPending = false;
+                        owner.ShowRevealed();
+                    }
+                    else deferred = true;
+                }
             foreach (var (pacer, owner) in _owners.ToArray())
                 if (!owner._live && pacer.IsComplete && ReferenceEquals(owner._pacer, pacer)) owner.FinishReveal();
+            if (deferred || _gates.Count > 0) return true;
             switch (Channel.NextDue(now))
             {
                 case 0: return true;

@@ -11,7 +11,10 @@ internal static class NativeActivityProjection
     private static string Text(JsonElement value, string key) => value.ValueKind == JsonValueKind.Object
         && value.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() ?? "" : "";
 
-    internal static IReadOnlyList<Entry> Build(IEnumerable<JsonElement> steps, bool active, int contentLength, bool waitingForModel = false)
+    /// <param name="showReasoning">"Denkprozess anzeigen": reasoning steps with text are output of their own (rendered
+    /// as muted streaming text) instead of a reason to show the thinking placeholder.</param>
+    internal static IReadOnlyList<Entry> Build(IEnumerable<JsonElement> steps, bool active, int contentLength, bool waitingForModel = false,
+        bool showReasoning = false)
     {
         var result = new List<Entry>();
         var slot = "activity:start";
@@ -36,6 +39,14 @@ internal static class NativeActivityProjection
             var id = Text(step, "id");
             var offset = step.TryGetProperty("contentOffset", out var position) && position.ValueKind == JsonValueKind.Number
                 && position.TryGetInt32(out var value) && value >= 0 ? Math.Clamp(value, cursor, contentLength) : cursor;
+            if (showReasoning && tool == "assistant.reasoning" && !string.IsNullOrWhiteSpace(Text(step, "detail")))
+            {
+                AnswerUntil(offset);
+                result.Add(new("reasoning:" + id, step, offset, ReplacesKey: slot));
+                slot = "activity:after:" + id;
+                thinking = completedTool = false;
+                continue;
+            }
             if (tool is "assistant.reasoning" or "assistant.progress")
             {
                 thinking = true;
@@ -64,8 +75,11 @@ internal static class NativeActivityProjection
         var compactingAtTail = result.LastOrDefault() is { } last
             && Text(last.Step, "tool") == "context.compact"
             && Text(last.Step, "status") is "running" or "pending";
+        // Visible reasoning at the tail is the model's current output: no "Denke nach" row beside it.
+        var reasoningAtTail = showReasoning && result.LastOrDefault() is { } tail && tail.Key.StartsWith("reasoning:", StringComparison.Ordinal);
         // No completed/historical thinking rows, and never a placeholder before an answer.
-        if (active && !compactingAtTail && (waitingForModel || thinkingAtTail || completedAtTail || result.Count == 0)) result.Add(new(slot, Active, cursor));
+        if (active && !compactingAtTail && !reasoningAtTail && (waitingForModel || thinkingAtTail || completedAtTail || result.Count == 0))
+            result.Add(new(slot, Active, cursor));
         return result;
     }
 }

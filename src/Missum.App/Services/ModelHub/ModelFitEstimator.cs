@@ -54,12 +54,15 @@ public static class ModelFitEstimator
     public static long Needed(HubQuantization quantization, GgufShape shape, int context)
     {
         var weights = (long)(quantization.TotalBytes * 1.05);
-        var kv = (long)((shape.KvBytesPerToken + 24) * (double)context * 1.1) + (long)(shape.RecurrentStateBytes * 1.1);
+        // Compressed caches (DeepSeek-V4/V4.1 on the Unsloth build, Muse-Spark) are a fraction of the header formula.
+        var kv = (long)((shape.KvBytesPerToken * ContextCapacityEstimator.KvFactor(shape.Architecture) + 24) * (double)context * 1.1)
+            + (long)(shape.RecurrentStateBytes * 1.1);
         var compute = (long)(1.5 * Gib) + (long)(context * (double)shape.MicroBatch * 2.5);
         var draft = HasDraft(quantization, shape) ? kv : 0;
         return weights + kv + compute + draft + 512L * 1024 * 1024;
     }
 
+    /// <summary>A draft the runtime loads with the model: an MTP head or companion, or a DSpark/DFlash draft.</summary>
     internal static bool HasDraft(HubQuantization quantization, GgufShape shape) =>
         shape.NextnLayers > 0 || quantization.Companions.Any(c => ModelHubQuantizations.IsDraft(c.Path));
 

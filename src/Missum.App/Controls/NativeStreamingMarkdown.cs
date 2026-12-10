@@ -164,7 +164,7 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
         {
             Children.Clear(); _sections.Clear();
             _speechFallback = new TextBlock { Text = prepared.Source, TextWrapping = TextWrapping.Wrap,
-                IsTextSelectionEnabled = true, FontSize = BodyFontSize, Foreground = NativeThemeBrushes.Text };
+                IsTextSelectionEnabled = true, FontSize = BodyFontSize, Foreground = TextBrush };
             Children.Add(_speechFallback);
             RenderRevision++;
         }
@@ -265,7 +265,7 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
             if (index < _sections.Count && !used.Contains(_sections[index]) && _sections[index].Specification.Kind == specification.Kind)
                 reusable = _sections[index];
             reusable ??= _sections.FirstOrDefault(section => !used.Contains(section) && section.Specification.Kind == specification.Kind);
-            var section = reusable ?? CreateSection(specification.Kind);
+            var section = reusable ?? CreateSection(specification.Kind, TextBrush);
             UpdateSection(section, specification, fade, created: reusable is null);
             next[index] = section;
             used.Add(section);
@@ -284,7 +284,28 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
         _sections.AddRange(next.Select(section => section!));
     }
 
-    private static SectionView CreateSection(SectionKind kind)
+    /// <summary>
+    /// Reasoning text ("Denkprozess anzeigen"): the same streaming and fade, visibly greyer than the answer, so it reads
+    /// as the model's thinking. The whole block is dimmed, so formulas, tables and the fade share the same grey.
+    /// </summary>
+    internal bool Muted
+    {
+        get => _muted;
+        set
+        {
+            if (_muted == value) return;
+            _muted = value;
+            Opacity = value ? MutedOpacity : 1;
+        }
+    }
+
+    internal const double MutedOpacity = 0.55;
+
+    private bool _muted;
+
+    private static SolidColorBrush TextBrush => NativeThemeBrushes.Text;
+
+    private static SectionView CreateSection(SectionKind kind, SolidColorBrush foreground)
     {
         var text = new TextBlock
         {
@@ -294,7 +315,7 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
             FontWeight = Microsoft.UI.Text.FontWeights.Normal,
             FontSize = kind == SectionKind.Code ? 15 : BodyFontSize,
             LineHeight = 26,
-            Foreground = NativeThemeBrushes.Text,
+            Foreground = foreground,
         };
         if (kind is SectionKind.Paragraph or SectionKind.Math or SectionKind.Table) return new SectionView(text, text);
 
@@ -380,6 +401,7 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
         {
             var fresh = section.MathText is null;
             section.MathText ??= new NativeMathParagraph();
+            section.MathText.Foreground = TextBrush;
             section.MathText.FontSize = SectionFontSize(specification.HeadingLevel);
             section.MathText.FontWeight = specification.HeadingLevel > 0
                 ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;

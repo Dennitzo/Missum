@@ -34,8 +34,9 @@ internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
         if (!await ReadyAsync(cancellationToken).ConfigureAwait(false)) return null;
         var layout = await PrepareAsync(projectId, cancellationToken).ConfigureAwait(false);
         var target = await TargetAsync(projectId, layout, workspaceRoot, leanFile, cancellationToken).ConfigureAwait(false);
+        // The Lean profile: the script reads Lean files and its own modules, never a project's Lake packages.
         var run = await sandbox.RunPythonAsync(projectId, ScriptFolder + "/lean_ehrlichkeit.py", [target, "--json"], 120, ".",
-            ResearchExecutionProfile.General, cancellationToken).ConfigureAwait(false);
+            ResearchExecutionProfile.LeanProof, cancellationToken).ConfigureAwait(false);
         return Findings(run, "lean_ehrlichkeit.py " + target);
     }
 
@@ -51,7 +52,7 @@ internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
         // Every file under work/lean is read for the name index; the check itself is the publication (rule P1).
         var lean = Directory.Exists(Path.Combine(layout.WorkPath, "lean")) ? "lean" : ScriptFolder;
         var run = await sandbox.RunPythonAsync(projectId, ScriptFolder + "/lean_ehrlichkeit.py",
-            [lean, "--json", "--publikation", copy, "--wurzel", "."], 300, ".", ResearchExecutionProfile.General, cancellationToken).ConfigureAwait(false);
+            [lean, "--json", "--publikation", copy, "--wurzel", "."], 300, ".", ResearchExecutionProfile.LeanProof, cancellationToken).ConfigureAwait(false);
         var findings = Findings(run, "lean_ehrlichkeit.py --publikation Publikation.md --wurzel work");
         if (findings is null) return null;
         // Only the publication comparison belongs to this check; file findings are reported when the files are written.

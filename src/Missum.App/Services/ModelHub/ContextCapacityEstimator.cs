@@ -1,14 +1,9 @@
 using System.Globalization;
-using Missum.Ai.Contracts;
 
 namespace Missum.App.Services.ModelHub;
 
 public enum ContextCapacitySource
 {
-    /// <summary>llama-fit-params on the downloaded files (the native supervisor).</summary>
-    Checked,
-    /// <summary>Another quantization of the model was checked; its growth per token is reused.</summary>
-    ScaledFromChecked,
     /// <summary>Attention layout from the GGUF header before the download.</summary>
     GgufHeader,
     /// <summary>Only file size and parameter count.</summary>
@@ -22,10 +17,7 @@ public enum ContextCapacitySource
 /// </summary>
 public sealed record ContextCapacity(
     int MaxContext, bool Capped, ContextCapacitySource Source, long BytesPerToken, long FixedBytes, long CapacityBytes,
-    string Label, string Detail, bool MultiGpu = false)
-{
-    public bool Exact => Source == ContextCapacitySource.Checked;
-}
+    string Label, string Detail, bool MultiGpu = false);
 
 /// <summary>
 /// One instance needs a fixed part (weights, projector, CUDA context, base buffers) plus a part that grows per
@@ -61,61 +53,60 @@ public static class ContextCapacityEstimator
         return considered.Count < 2 ? 0 : Math.Max(0, considered.Sum(g => g.TotalBytes - ModelFitEstimator.GpuReserve));
     }
 
-    /// <summary>The supervisor's search on the downloaded files, or null when it had no answer.</summary>
-    public static ContextCapacity? FromPlan(ModelPlacementPlan plan, SystemResourceSnapshot system, bool multiGpu = false)
-    {
-        if (multiGpu)
-            return plan.MaxMultiGpuContext is { } split
-                ? Describe(split, plan.MultiContextCapped, ContextCapacitySource.Checked, plan.MultiBytesPerToken ?? 0,
-                    plan.MultiContextBytesPerToken ?? 0, plan.MultiDraftBytesPerToken ?? 0, plan.MultiComputeBytesPerToken ?? 0,
-                    plan.MultiFixedBytes ?? 0, plan.MultiCapacityBytes ?? DefaultMultiCapacity(system), system, null, true)
-                : null;
-        if (plan.MaxSingleGpuContext is not { } window) return null;
-        return Describe(window, plan.ContextCapped, ContextCapacitySource.Checked, plan.BytesPerToken ?? 0,
-            plan.ContextBytesPerToken ?? 0, plan.DraftBytesPerToken ?? 0, plan.ComputeBytesPerToken ?? 0,
-            plan.FixedBytes ?? 0, plan.CapacityBytes ?? DefaultCapacity(system), system, measuredLabel: null);
-    }
-
     /// <summary>
-    /// Another quantization of a checked model: the same growth per token, the fixed part with the weights scaled
-    /// by the measured device share of the files (tables llama keeps in host memory stay out, as when measured).
+    /// Per architecture, measured on 2026-12-08 with llama-fit-params of the runtime build on the local models in
+    /// D:\Huggingface\hub (q8_0 KV, layer split over two Quadro RTX 8000, batch 2048 for mixture-of-experts models,
+    /// 512 for dense ones, as the runtime loads them), from the projections at 32,768 and 131,072 tokens:
+    /// - KvFactor: KV per token relative to the GGUF-header formula (an indexer adds a quarter on Qwen4; DeepSeek-V4,
+    ///   DeepSeek-V4.1 and Muse-Spark keep compressed caches);
+    /// - ComputeSplitPerToken: growth of the GPU compute buffers per token across both GPUs;
+    /// - HostComputePerToken: growth of the compute buffers in system RAM (counted when layers are offloaded);
+    /// - BaseComputeSplitBytes: GPU compute buffers at no window plus a CUDA context per GPU;
+    /// - WeightShare: the share of the model files resident in memory (Qwen's lazy PLE and DeepSeek-V4.1's Engram
+    ///   tables stay file-backed).
+    /// The official build (b12991) projects exactly the same, so the difference of the builds shows only at run time
+    /// (measured for DeepSeek-V4.1, see <see cref="UnslothDeepSeek41"/>). The values before replaced KV factors of 1.35 (Qwen3-VL) and 0.96
+    /// (DeepSeek-V4.1) and compute of 13 to 17 KB per token measured with batch 512. Other architectures use the
+    /// default row for their kind; a measurement of the running build (NativeKvMeasurements) replaces the KV factor.
     /// </summary>
-    public static ContextCapacity? FromCheckedSibling(HubQuantization quantization, HubQuantization measured,
-        ModelPlacementPlan plan, int maximum, SystemResourceSnapshot system, bool multiGpu = false)
-    {
-        var (fixedBytes, perToken, weights, capacity) = multiGpu
-            ? (plan.MultiFixedBytes, plan.MultiBytesPerToken, plan.MultiWeightsBytes, plan.MultiCapacityBytes)
-            : (plan.FixedBytes, plan.BytesPerToken, plan.WeightsBytes, plan.CapacityBytes);
-        if (fixedBytes is not > 0 || perToken is not > 0 || weights is not > 0 || capacity is not > 0 || measured.ModelBytes <= 0) return null;
-        var share = Math.Min(1.0, weights.Value / (double)measured.ModelBytes);
-        var scaled = fixedBytes.Value - weights.Value + (long)(quantization.ModelBytes * share);
-        return multiGpu
-            ? Solve(scaled, perToken.Value, plan.MultiContextBytesPerToken ?? 0, plan.MultiDraftBytesPerToken ?? 0,
-                plan.MultiComputeBytesPerToken ?? 0, capacity.Value, maximum, ContextCapacitySource.ScaledFromChecked, system, measured.Label, true)
-            : Solve(scaled, perToken.Value, plan.ContextBytesPerToken ?? 0, plan.DraftBytesPerToken ?? 0,
-                plan.ComputeBytesPerToken ?? 0, capacity.Value, maximum, ContextCapacitySource.ScaledFromChecked, system, measured.Label);
-    }
+    internal sealed record Calibration(double KvFactor, double ComputeSplitPerToken, double WeightShare,
+        double HostComputePerToken, long BaseComputeSplitBytes);
 
-    /// <summary>
-    /// Per architecture, from llama-fit-params b12991 on the local models in E:\Huggingface\hub (2026-12-05, q8_0 KV,
-    /// layer split over two Quadro RTX 8000): the measured KV per token relative to the GGUF-header formula (an
-    /// indexer adds a quarter on Qwen4, compressed caches need far less on DeepSeek-V4 and Muse-Spark), the attention
-    /// compute per token across two GPUs, and the share of the files that lands in GPU memory (Qwen's lazy PLE and
-    /// DeepSeek-V4.1's Engram tables stay file-backed). Other architectures use the default row.
-    /// </summary>
-    private sealed record Calibration(double KvFactor, double ComputeSplitPerToken, double WeightShare);
+    private const long BaseCompute = (long)(4.0 * Gib);
 
     private static readonly Dictionary<string, Calibration> Calibrations = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["qwen35"] = new(1.0, 12_300, 1.0),
-        ["qwen4exp"] = new(1.25, 12_900, 0.7),
-        ["qwen3vlmoe"] = new(1.35, 13_000, 1.0),
-        ["deepseek4"] = new(0.08, 16_800, 1.0),
-        ["deepseek41"] = new(0.96, 16_800, 0.56),
-        ["muse-spark"] = new(0.26, 32_800, 1.0),
+        ["qwen35"] = new(1.0, 13_300, 1.0, 4_100, BaseCompute),
+        ["qwen4exp"] = new(1.25, 16_000, 0.7, 4_200, (long)(4.6 * Gib)),
+        ["qwen3vlmoe"] = new(1.0, 33_600, 1.0, 16_400, BaseCompute),
+        ["deepseek4"] = new(0.078, 18_400, 1.0, 8_300, (long)(4.4 * Gib)),
+        ["deepseek41"] = new(0.058, 72_800, 0.57, 28_700, (long)(5.0 * Gib)),
+        ["muse-spark"] = new(0.26, 32_800, 1.0, 16_400, (long)(5.1 * Gib)),
     };
 
-    private static readonly Calibration DefaultCalibration = new(1.0, 14_000, 1.0);
+    // Unknown architectures: dense models like Qwen3.8 dense, mixture-of-experts models (batch 2048) like the upper
+    // end of the measured ones.
+    private static readonly Calibration DefaultCalibration = new(1.0, 14_000, 1.0, 4_100, BaseCompute);
+    private static readonly Calibration DefaultMoeCalibration = new(1.0, 34_000, 1.0, 16_400, BaseCompute);
+
+    /// <summary>
+    /// DeepSeek-V4.1-Flash-1017 UD-IQ3_S (423.6 GB of files, 1 GB projector) on the Unsloth build b13069-mix, loaded
+    /// with 258,560 tokens, q8_0 KV, fit over GPU0 and GPU1 plus system RAM:
+    /// - KV: a session snapshot of 38,593 tokens holds 77,959,476 bytes, 2,020 bytes per token, and llama-fit-params
+    ///   projects 2,368; 0.058 of the GGUF-header formula (43,520 bytes per token, dense K+V) covers both with margin.
+    /// - Whole process: 169.9 GiB working set plus 2 × 47,805 MiB on the GPUs, 263.3 GiB (282.7 GB). Less the window
+    ///   (KV and the projected compute on GPU and host) and the base buffers, the files resident in memory are 56 % of
+    ///   the model files: the Engram tables stay largely file-backed. 0.57 keeps a little margin.
+    /// </summary>
+    internal static Calibration UnslothDeepSeek41 => Calibrations["deepseek41"];
+
+    private static Calibration CalibrationFor(GgufShape? shape) =>
+        shape is not null && Calibrations.TryGetValue(shape.Architecture, out var known) ? known
+            : shape is { ExpertCount: > 1 } ? DefaultMoeCalibration : DefaultCalibration;
+
+    /// <summary>The KV factor of an architecture relative to the GGUF-header formula (1 without a calibration).</summary>
+    internal static double KvFactor(string? architecture) =>
+        architecture is not null && Calibrations.TryGetValue(architecture, out var known) ? known.KvFactor : DefaultCalibration.KvFactor;
 
     // On one GPU the compute grows a little more than half as fast as across two (Qwen4-35B-A3B: 7.3 KB vs 12.9 KB).
     private const double SingleComputeShare = 0.57;
@@ -126,43 +117,49 @@ public static class ContextCapacityEstimator
         + Math.Max(0, (long)(system.RamTotalBytes * .85) - 8 * Gib);
 
     /// <summary>
-    /// Before a download, and for every quantization without a check: the GGUF attention layout with the calibration
+    /// Always an estimate, also for downloaded quantizations: the GGUF attention layout with the calibration
     /// of its architecture, else the parameter count. <paramref name="offload"/> counts the system RAM llama may use
     /// for layers that do not fit the GPUs (slower).
     /// </summary>
     public static ContextCapacity Estimate(HubQuantization quantization, long? parameters, GgufShape? shape,
-        SystemResourceSnapshot system, int maximum, long? capacityBytes = null, bool multiGpu = false, bool offload = false)
+        SystemResourceSnapshot system, int maximum, long? capacityBytes = null, bool multiGpu = false, bool offload = false,
+        double? measuredKvBytesPerToken = null)
     {
         var split = multiGpu || offload && system.Gpus.Count > 1;
         var capacity = offload ? DefaultOffloadCapacity(system, capacityBytes)
             : capacityBytes is > 0 ? capacityBytes.Value : split ? DefaultMultiCapacity(system) : DefaultCapacity(system);
-        var calibration = shape is not null && Calibrations.TryGetValue(shape.Architecture, out var known) ? known : DefaultCalibration;
-        var compute = calibration.ComputeSplitPerToken * (split ? 1 : SingleComputeShare);
-        // Each GPU keeps a base compute buffer and a CUDA context (about 2 GiB together).
+        var calibration = CalibrationFor(shape);
+        // GPU compute grows per token; with offload the compute buffers in system RAM count as well.
+        var compute = calibration.ComputeSplitPerToken * (split ? 1 : SingleComputeShare) + (offload ? calibration.HostComputePerToken : 0);
+        // Base compute buffers and a CUDA context per GPU (measured per architecture; at least 2 GiB per GPU).
+        var baseBytes = split ? Math.Max(4 * Gib, calibration.BaseComputeSplitBytes) : Math.Max(2 * Gib, calibration.BaseComputeSplitBytes / 2);
         var fixedBytes = (long)((quantization.ModelBytes * calibration.WeightShare + (quantization.TotalBytes - quantization.ModelBytes)) * 1.05)
-            + (long)((split ? 2 : 1) * 2 * Gib);
+            + baseBytes;
         if (shape is not null)
         {
-            var kv = (shape.KvBytesPerToken * calibration.KvFactor + 24) * 1.1;
+            // A measurement of the running build (session snapshots, NativeKvMeasurements) beats the calibration table,
+            // with the supervisor's quarter of margin.
+            var kv = measuredKvBytesPerToken is > 0 ? measuredKvBytesPerToken.Value * 1.25
+                : (shape.KvBytesPerToken * calibration.KvFactor + 24) * 1.1;
             var draft = ModelFitEstimator.HasDraft(quantization, shape) ? kv : 0;
             return Solve(fixedBytes + (long)(shape.RecurrentStateBytes * 1.1), kv + draft + compute, kv, draft, compute,
-                capacity, maximum, ContextCapacitySource.GgufHeader, system, null, split, offload);
+                capacity, maximum, ContextCapacitySource.GgufHeader, system, split, offload);
         }
         // About 1.6 MB of q8_0 KV per billion parameters and 1k tokens; without a parameter count 6 % of the files at 32k.
         var kvPerToken = parameters is > 0 ? parameters.Value / 1e9 * 1.6e6 / 1024
             : quantization.ModelBytes * .06 / ModelFitEstimator.DefaultContext;
         return Solve(fixedBytes, kvPerToken + compute, kvPerToken, 0, compute,
-            capacity, maximum, ContextCapacitySource.Parameters, system, null, split, offload);
+            capacity, maximum, ContextCapacitySource.Parameters, system, split, offload);
     }
 
     private static ContextCapacity Solve(long fixedBytes, double perToken, double kv, double draft, double compute, long capacity,
-        int maximum, ContextCapacitySource source, SystemResourceSnapshot system, string? measuredLabel, bool multiGpu = false,
+        int maximum, ContextCapacitySource source, SystemResourceSnapshot system, bool multiGpu = false,
         bool offload = false)
     {
         var window = perToken <= 0 || fixedBytes + perToken * SmallestWindow > capacity ? 0
             : (int)Math.Min(maximum, Math.Floor((capacity - fixedBytes) / perToken / Step) * Step);
         return Describe(window, window > 0 && window >= maximum, source, (long)perToken, (long)kv, (long)draft, (long)compute,
-            fixedBytes, capacity, system, measuredLabel, multiGpu, offload);
+            fixedBytes, capacity, system, multiGpu, offload);
     }
 
     /// <summary>"259k", "1M": a window in the list.</summary>
@@ -173,7 +170,7 @@ public static class ContextCapacityEstimator
     private static string Kilobytes(long bytes) => (bytes / 1024.0).ToString("0.#", German) + " KB";
 
     private static ContextCapacity Describe(int window, bool capped, ContextCapacitySource source, long perToken, long kv, long draft,
-        long compute, long fixedBytes, long capacity, SystemResourceSnapshot system, string? measuredLabel, bool multiGpu = false,
+        long compute, long fixedBytes, long capacity, SystemResourceSnapshot system, bool multiGpu = false,
         bool offload = false)
     {
         // Always in tokens; offload or the second GPU stand in the "Passt in VRAM" column beside it and in the tooltip.
@@ -209,13 +206,9 @@ public static class ContextCapacityEstimator
             lines.Add($"Pro Token etwa {Kilobytes(perToken)}" + (parts.Count > 1 ? " (" + string.Join(", ", parts) + ")" : "")
                 + (fixedBytes > 0 ? $", fester Anteil etwa {ModelHubFormat.Gigabytes(fixedBytes)}." : "."));
         }
-        lines.Add(source switch
-        {
-            ContextCapacitySource.Checked => "Geprüft mit llama-fit-params auf den lokalen Dateien.",
-            ContextCapacitySource.ScaledFromChecked => $"Hochgerechnet aus der geprüften Quantisierung {measuredLabel}. Nach dem Download prüft Missum genau.",
-            ContextCapacitySource.GgufHeader => "Geschätzt aus Dateigröße und GGUF-Kopf, kalibriert an lokal gemessenen Modellen. Nach dem Download prüft Missum genau.",
-            _ => "Geschätzt aus Dateigröße und Parametern. Nach dem Download prüft Missum genau.",
-        });
+        lines.Add(source == ContextCapacitySource.GgufHeader
+            ? "Geschätzt aus Dateigröße und GGUF-Kopf, kalibriert an lokal gemessenen Modellen."
+            : "Geschätzt aus Dateigröße und Parametern.");
         return new ContextCapacity(window, capped, source, perToken, fixedBytes, capacity, label, string.Join("\n", lines), multiGpu);
     }
 }

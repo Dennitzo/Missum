@@ -17,7 +17,7 @@ public sealed partial class SqliteConversationSnapshotRepository
             'updatedAt',json_extract(s.value,'$.updatedAt'),'agentId',json_extract(s.value,'$.agentId'),
             'displayHeader',json_extract(s.value,'$.displayHeader'),
             'explanation',substr(json_extract(s.value,'$.explanation'),1,400),
-            'detail',CASE WHEN json_extract(s.value,'$.tool') IN ('assistant.narration','assistant.progress','assistant.steering')
+            'detail',CASE WHEN json_extract(s.value,'$.tool') IN ('assistant.narration','assistant.progress','assistant.steering','assistant.reasoning')
                 THEN json_extract(s.value,'$.detail') ELSE NULL END,
             'outputJson',CASE WHEN json_extract(s.value,'$.tool') = 'assistant.continuation'
                 AND json_valid(json_extract(s.value,'$.outputJson')) THEN json_object(
@@ -43,7 +43,7 @@ public sealed partial class SqliteConversationSnapshotRepository
                     'attemptStartedAt',COALESCE(json_extract(s.value,'$.outputJson')->>'$.attemptStartedAt',
                         json_extract(s.value,'$.outputJson')->>'$.assistantMessage.createdAt'),
                     'subagentStorageKey',json_extract(s.value,'$.outputJson')->>'$.subagentStorageKey')||'' ELSE NULL END,
-            'detailsDeferred',json(CASE WHEN json_extract(s.value,'$.tool') IN ('assistant.narration','assistant.progress','assistant.steering')
+            'detailsDeferred',json(CASE WHEN json_extract(s.value,'$.tool') IN ('assistant.narration','assistant.progress','assistant.steering','assistant.reasoning')
                 THEN 'false' ELSE 'true' END)
         )) FROM json_each(m.tool_steps_json) s))
         """;

@@ -16,6 +16,9 @@ internal sealed class SpeechStreamingSession : IDisposable
     private readonly CancellationToken _token;
     private bool _finished;
     private readonly HashSet<string> _spokenNarrations = new(StringComparer.Ordinal);
+    // "Denkprozess anzeigen": reasoning text read like the answer, per reasoning step (one per model round).
+    private readonly Dictionary<string, SpeechStreamingTextBuffer> _reasoning = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _reasoningBaseline = new(StringComparer.Ordinal);
 
     public SpeechStreamingSession(ChatMessage initialMessage, Func<SpeechStreamingChunk, CancellationToken, Task> play,
         CancellationToken cancellationToken = default)
@@ -31,7 +34,10 @@ internal sealed class SpeechStreamingSession : IDisposable
         SessionId = initialMessage.SessionId;
         _buffer = new(initialMessage.Content);
         foreach (var step in initialMessage.ToolSteps ?? [])
+        {
             if (step.Tool == "assistant.narration") _spokenNarrations.Add(step.Id);
+            if (step.Tool == MissumAiAssistantService.ReasoningStepTool) _reasoningBaseline[step.Id] = step.Detail ?? "";
+        }
         _cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _token = _cancellation.Token;
         Completion = PlayQueuedAsync(play, waitForResume, playbackLifetime);
@@ -46,6 +52,9 @@ internal sealed class SpeechStreamingSession : IDisposable
     public bool WasCancelled => _token.IsCancellationRequested;
     public bool WaitForActionBoundary { get; init; }
 
+    /// <summary>"Denkprozess anzeigen": the visible reasoning text is read as it streams, before the answer it leads to.</summary>
+    public bool ReadsReasoning { get; init; }
+
     public void Observe(MissumAiAssistantUpdate update)
     {
         if (update.Message.Id != MessageId || update.Message.SessionId != SessionId) return;
@@ -56,13 +65,17 @@ internal sealed class SpeechStreamingSession : IDisposable
         }
         var flushSentence = update.Kind == MissumAiAssistantUpdateKind.Status
             && update.ToolStep is { AgentId: null, Tool: not MissumAiAssistantService.ReasoningStepTool };
-        if (update.Kind is not (MissumAiAssistantUpdateKind.Delta or MissumAiAssistantUpdateKind.Completed) && !flushSentence) return;
+        var reasoningUpdate = ReadsReasoning && update.Kind == MissumAiAssistantUpdateKind.Status
+            && update.ToolStep is { AgentId: null, Tool: MissumAiAssistantService.ReasoningStepTool };
+        if (update.Kind is not (MissumAiAssistantUpdateKind.Delta or MissumAiAssistantUpdateKind.Completed) && !flushSentence && !reasoningUpdate) return;
         // A sentence boundary is not a completed narration block. The next
         // main-agent tool status (or run completion) seals the preceding text.
         if (WaitForActionBoundary && update.Kind == MissumAiAssistantUpdateKind.Delta) return;
         lock (_gate)
         {
             if (_finished || _token.IsCancellationRequested) return;
+            if (ReadsReasoning) QueueReasoning(update);
+            if (reasoningUpdate) return;
             foreach (var step in update.Message.ToolSteps ?? [])
             {
                 if (step.Tool != "assistant.narration" || step.Status != "completed" || !_spokenNarrations.Add(step.Id)) continue;
@@ -90,6 +103,26 @@ internal sealed class SpeechStreamingSession : IDisposable
                 _finished = true;
                 _queue.Writer.TryComplete();
             }
+        }
+    }
+
+    private void QueueReasoning(MissumAiAssistantUpdate update)
+    {
+        foreach (var step in update.Message.ToolSteps ?? [])
+        {
+            if (step.Tool != MissumAiAssistantService.ReasoningStepTool || step.AgentId is not null) continue;
+            if (!_reasoning.TryGetValue(step.Id, out var buffer))
+                _reasoning[step.Id] = buffer = new(_reasoningBaseline.GetValueOrDefault(step.Id, ""));
+            var detail = step.Detail ?? "";
+            var complete = step.Status == "completed" || update.Kind == MissumAiAssistantUpdateKind.Completed;
+            var chunks = buffer.Take(detail, complete);
+            if (buffer.HasConflictingRevision)
+            {
+                // A retried round replaced its reasoning: read only what follows the new text from here on.
+                _reasoning[step.Id] = new(detail);
+                continue;
+            }
+            foreach (var chunk in chunks) _queue.Writer.TryWrite(chunk with { SourceStepId = step.Id });
         }
     }
 

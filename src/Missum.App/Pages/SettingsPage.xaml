@@ -76,6 +76,13 @@
             OffContent="{StaticResource UiOff}"
             OnContent="{StaticResource UiOn}" />
 
+          <ToggleSwitch
+            Header="{StaticResource UiShowReasoning}"
+            IsOn="{x:Bind ViewModel.IsReasoningVisible, Mode=TwoWay}"
+            OffContent="{StaticResource UiOff}"
+            OnContent="{StaticResource UiOn}"
+            AutomationProperties.Name="{StaticResource UiShowReasoning}" />
+
           <Grid ColumnSpacing="10">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*" />

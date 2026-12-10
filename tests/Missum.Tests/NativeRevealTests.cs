@@ -231,6 +231,19 @@ public sealed class NativeRevealTests
     }
 
     [Fact]
+    public void TextThatJoinsAtOnceStillCountsAsNewAndFadesIn()
+    {
+        // A whole turn of a slow model arrives after a long pause: it is shown at once, but not as "already seen".
+        var pacer = new NativeRevealPacer("Anfang. ", 8, live: true, now: 0);
+        Assert.Equal(8, pacer.JoinedThrough);
+        pacer.SetText("Anfang. " + string.Concat(Enumerable.Repeat("Ein ganzer Absatz kommt nach der Pause. ", 20)), live: true, now: 5_000);
+        Assert.True(pacer.Revealed > 600);
+        Assert.Equal(8, pacer.JoinedThrough);
+        pacer.Join(5_000);
+        Assert.Equal(8, pacer.JoinedThrough);
+    }
+
+    [Fact]
     public void StallWhileTheModelWritesDeepensTheBuffer()
     {
         var channel = new NativeRevealChannel();

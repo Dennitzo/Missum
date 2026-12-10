@@ -57,6 +57,7 @@ public sealed partial class NativeAssistantPage
         // Keep its visual parent and controls throughout streaming and virtualization.
         var messageActions = MessageActionsFor(messageId, message);
         if (!panel.Children.Contains(messageActions)) panel.Children.Add(messageActions);
+        if (IsLiveAnswer(message)) _streamingSeenAt[messageId] = NativeTextFade.Now;
         if (UpdateVirtualMessageBlocks(messageId, message, panel, messageActions))
         {
             UpdatePlanInteraction(messageId, message, panel, messageActions);
@@ -66,6 +67,8 @@ public sealed partial class NativeAssistantPage
         // reader arrived: show it at once. Only text that appears while the reader watches is paced.
         var firstRender = !_messageBlocks.ContainsKey(messageId);
         if (!_messageBlocks.TryGetValue(messageId, out var blocks)) _messageBlocks[messageId] = blocks = new(StringComparer.Ordinal);
+        // Seen in this view: when the message later switches to the virtual view, its blocks continue their reveal.
+        _renderedDirectly.Add(messageId);
         var desired = new List<FrameworkElement>();
         var content = PlanDisplayContent(message);
         var assistant = S(message, "role") == "assistant";
@@ -94,14 +97,24 @@ public sealed partial class NativeAssistantPage
         var sequence = 0;
         var toolNumber = 0;
         var live = IsLiveAnswer(message);
-        void Text(string key, string value, int sourceStart = -1, bool activitySlot = false, string? replacesKey = null, string? speechStepId = null)
+        var justFinished = JustFinished(messageId, message);
+        // Whatever appears while the reader watches the answer run fades in: text through its reveal, every other
+        // block (tool step, receipt, files, thinking row) as one element once the text before it is shown.
+        _fadeNewBlocks = (live || justFinished) && !firstRender ? messageId : null;
+        void Text(string key, string value, int sourceStart = -1, bool activitySlot = false, string? replacesKey = null, string? speechStepId = null,
+            bool muted = false)
         {
             if (string.IsNullOrWhiteSpace(value)) return;
             if (!blocks.TryGetValue(key, out var element) || element is not NativeStreamingMarkdown)
                 // A live block reveals at reading pace and parses its own prefixes: no full parse per delta here.
                 // A finished block that was just being revealed under the same key drains the rest instead of popping in.
-                blocks[key] = element = new NativeStreamingMarkdown(value, RevealKey(messageId, key), live,
-                    live ? null : NativeStreamingMarkdown.PrepareSource(value), showInitial: live && firstRender);
+            {
+                // A block whose first text arrived together with the completion still reveals and fades: it is built
+                // live and drains its text quickly instead of appearing at once.
+                blocks[key] = element = new NativeStreamingMarkdown(value, RevealKey(messageId, key), live || justFinished,
+                    live || justFinished ? null : NativeStreamingMarkdown.PrepareSource(value), showInitial: live && firstRender);
+                if (!live) ((NativeStreamingMarkdown)element).IsLive = false;
+            }
             else
             {
                 var markdown = (NativeStreamingMarkdown)element;
@@ -113,6 +126,7 @@ public sealed partial class NativeAssistantPage
                 // After the text: a completed answer then drains its remaining backlog quickly, still fading in.
                 markdown.IsLive = live;
             }
+            ((NativeStreamingMarkdown)element).Muted = muted;
             UpdateMessageSpeechSource((NativeStreamingMarkdown)element, messageId, sourceStart, value, speechStepId);
             desired.Add(activitySlot ? ActivityContainer(messageId, key, element, replacesKey) : element);
         }
@@ -159,7 +173,8 @@ public sealed partial class NativeAssistantPage
         var eligible = ComputerStepBundling.Bundle(positionedSteps.Skip(firstStep).Where(step => !IsDeepResearchReceipt(step)
             && !IsAcceptedSubagentManagementStep(step, subagentReceipts)
             && (S(step, "tool") != "assistant.continuation" || S(step, "status") == "completed")), content);
-        var projected = assistant ? NativeActivityProjection.Build(eligible, S(message, "status") is "streaming" or "pending", content.Length, WaitingForModel(messageId, message)) : [];
+        var projected = assistant ? NativeActivityProjection.Build(eligible, S(message, "status") is "streaming" or "pending", content.Length,
+            WaitingForModel(messageId, message), ShowsReasoning) : [];
         foreach (var activity in projected)
         {
             var step = activity.Step;
@@ -212,6 +227,12 @@ public sealed partial class NativeAssistantPage
             {
                 Text(activity.Key, detail, 0, activitySlot: true, activity.ReplacesKey, speechStepId: id);
                 ArtifactsAfterStep(id);
+                continue;
+            }
+            if (tool == "assistant.reasoning" && activity.Key.StartsWith("reasoning:", StringComparison.Ordinal))
+            {
+                // "Denkprozess anzeigen": the reasoning streams like an answer, in the muted text color.
+                Text(activity.Key, S(step, "detail"), 0, activitySlot: true, activity.ReplacesKey, speechStepId: id, muted: true);
                 continue;
             }
             // The preparation receipt stores an idempotent request before the
@@ -292,8 +313,12 @@ public sealed partial class NativeAssistantPage
         for (var i = 0; i < desired.Count; i++)
         {
             if (i < panel.Children.Count && ReferenceEquals(panel.Children[i], desired[i])) continue;
-            panel.Children.Remove(desired[i]); panel.Children.Insert(i, desired[i]);
+            var added = !panel.Children.Remove(desired[i]);
+            panel.Children.Insert(i, desired[i]);
+            // A slot fades its content when it receives it (ActivityContainer).
+            if (added && desired[i] is not ActivitySlotView) FadeInNewBlock(desired[i]);
         }
+        _fadeNewBlocks = null;
         foreach (var stale in blocks.Where(pair => !desiredSet.Contains(pair.Value)).Select(pair => pair.Key).ToArray())
         {
             ReleaseSteeringPromptActions(messageId, blocks[stale]);
@@ -322,8 +347,23 @@ public sealed partial class NativeAssistantPage
             else blocks[containerKey] = existing = new ActivitySlotView();
         }
         var slot = (ActivitySlotView)existing;
-        if (!ReferenceEquals(slot.Content, content)) slot.Content = content;
+        if (!ReferenceEquals(slot.Content, content))
+        {
+            slot.Content = content;
+            FadeInNewBlock(content);
+        }
         return slot;
+    }
+
+    /// <summary>The message whose new blocks fade in during the current block update; null for history.</summary>
+    private string? _fadeNewBlocks;
+
+    /// <summary>A block that is not streamed text appears through the message's reveal (see RevealElement).</summary>
+    private void FadeInNewBlock(FrameworkElement block)
+    {
+        if (_fadeNewBlocks is not { } messageId || block is NativeStreamingMarkdown
+            || block is ContentControl { Content: NativeStreamingMarkdown }) return;
+        NativeStreamingMarkdown.RevealElement(messageId, block);
     }
 
     private static JsonElement[] VisibleNativeMessageArtifacts(JsonElement[] artifacts)

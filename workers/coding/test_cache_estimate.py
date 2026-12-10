@@ -17,6 +17,17 @@ class CacheEstimateTests(unittest.TestCase):
         metadata["deepseek4.attention.head_count"] = 128
         self.assertEqual(estimate, catalog.estimate_q8_session_bytes(metadata, 1048576))
 
+    def test_deepseek41_uses_the_compressed_cache_of_the_unsloth_build(self):
+        # DeepSeek-V4.1-Flash-1017 UD-IQ3_S on b13069-mix: 38593 tokens were 77959476 bytes in the snapshot.
+        metadata = {"general.architecture": "deepseek41", "deepseek41.block_count": 40,
+                    "deepseek41.attention.head_count": 64, "deepseek41.attention.head_count_kv": 1,
+                    "deepseek41.attention.key_length": 512, "deepseek41.attention.value_length": 512,
+                    "deepseek41.embedding_length": 5120}
+        self.assertGreater(catalog.estimate_q8_session_bytes(metadata, 38593), 77959476)
+        # The dense header formula would reserve about 48 KB per token (12 GB at 258560 tokens).
+        self.assertLess(catalog.estimate_q8_session_bytes(metadata, 258560), 1024**3)
+        self.assertLess(catalog.estimate_q8_session_bytes(metadata, 1048576), 4 * 1024**3)
+
     def test_deepseek4_missing_indexer_dimension_requests_safe_fallback(self):
         metadata = {"general.architecture": "deepseek4", "deepseek4.block_count": 43,
                     "deepseek4.attention.key_length": 512}

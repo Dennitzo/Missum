@@ -119,11 +119,11 @@ internal sealed class NativeRevealPacer
         return new(Math.Max(0, plan.ReceivedWeight - before), Math.Max(0, delta));
     }
 
-    /// <summary>Shows everything that may be shown now, without pacing.</summary>
+    /// <summary>Shows everything that may be shown now, without pacing. It still fades in, as one step.</summary>
     internal void Join(double now)
     {
         var plan = PlanAt(now);
-        if (plan.Ceiling > Revealed) JoinedThrough = Revealed = plan.Ceiling;
+        if (plan.Ceiling > Revealed) Revealed = plan.Ceiling;
         Position = Math.Max(Position, plan.WeightAt(Revealed));
     }
 
@@ -417,21 +417,27 @@ internal static class NativeRevealRegistry
 {
     private const int Capacity = 256;
     private static readonly object Gate = new();
-    private static readonly Dictionary<string, LinkedListNode<(string Key, string Text, double At)>> Entries = new(StringComparer.Ordinal);
-    private static readonly LinkedList<(string Key, string Text, double At)> Recency = new();
+    // The shown prefix is kept as (source, length): a reveal records every frame, and copying the prefix each time
+    // cost a string of the whole block per frame.
+    private static readonly Dictionary<string, LinkedListNode<(string Key, string Text, int Length, double At)>> Entries = new(StringComparer.Ordinal);
+    private static readonly LinkedList<(string Key, string Text, int Length, double At)> Recency = new();
 
-    internal static void Record(string key, string revealedText, double now = 0)
+    internal static void Record(string key, string revealedText, double now = 0) => Record(key, revealedText, revealedText.Length, now);
+
+    /// <summary>The first <paramref name="length"/> characters of <paramref name="text"/> are shown.</summary>
+    internal static void Record(string key, string text, int length, double now)
     {
+        length = Math.Clamp(length, 0, text.Length);
         lock (Gate)
         {
             if (Entries.TryGetValue(key, out var node))
             {
                 Recency.Remove(node);
-                node.Value = (key, revealedText, now);
+                node.Value = (key, text, length, now);
                 Recency.AddFirst(node);
                 return;
             }
-            Entries[key] = Recency.AddFirst((key, revealedText, now));
+            Entries[key] = Recency.AddFirst((key, text, length, now));
             while (Entries.Count > Capacity)
             {
                 var oldest = Recency.Last!;
@@ -452,7 +458,7 @@ internal static class NativeRevealRegistry
             recordedAt = double.NegativeInfinity;
             if (!Entries.TryGetValue(key, out var node)) return -1;
             recordedAt = node.Value.At;
-            return NativeStreamingMarkdown.CommonPrefix(node.Value.Text, text);
+            return Math.Min(node.Value.Length, NativeStreamingMarkdown.CommonPrefix(node.Value.Text, text));
         }
     }
 }

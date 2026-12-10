@@ -158,6 +158,11 @@ public sealed partial class NativeAssistantPage
             await VerifyConversationAutoScrollSmokeAsync(snapshot);
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "slow-reveal")
+        {
+            await VerifySlowStreamingRevealSmokeAsync(_snapshot.Clone());
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "streaming-reveal")
         {
             // Paced, formula-prepared, fading answer text plus the existing streaming checks it touches.

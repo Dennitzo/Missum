@@ -20,8 +20,11 @@ internal interface INativeRevealFade
 /// Fades newly revealed text in without touching the text itself. A TextHighlighter paints the new
 /// characters' foreground on top of the unchanged runs: no run is split, nothing re-lays out, and the
 /// highlighter disappears once the text has reached its own color. All fades share the display-synchronized
-/// <see cref="NativeFrameClock"/> and a small set of pre-built alpha brushes, so a frame only swaps brushes and
-/// invalidates rendering. The ease-in-out curve keeps a new word faint for a moment, so the reveal is clearly
+/// <see cref="NativeFrameClock"/> and a small set of pre-built alpha brushes. A step replaces the highlighter by one
+/// with the next brush: only a change of the highlighter collection repaints the text on screen. Swapping the brush
+/// of a highlighter in place, or changing the brush's color, repaints nothing until the text is laid out again, so
+/// on a slow stream (no text following within the fade) a word stayed invisible and then appeared at once
+/// (measured on screen captures by the slow-reveal smoke). The ease-in-out curve keeps a new word faint for a moment, so the reveal is clearly
 /// seen as a soft wave behind the reading position. Formulas, display blocks, table rows and code cards fade
 /// as whole elements on the compositor thread with the same duration and curve.
 /// </summary>
@@ -104,11 +107,21 @@ internal static class NativeTextFade
         phrase.Finished.Add(() => link.UnderlineStyle = previous);
     }
 
-    internal sealed class TextFade(IList<TextHighlighter> owner, TextHighlighter highlighter, SolidColorBrush[] ramp)
+    internal sealed class TextFade(IList<TextHighlighter> owner, TextHighlighter highlighter, SolidColorBrush[] ramp, int start, int length)
     {
         internal IList<TextHighlighter> Owner { get; } = owner;
-        internal TextHighlighter Highlighter { get; } = highlighter;
+        internal TextHighlighter Highlighter { get; set; } = highlighter;
         internal SolidColorBrush[] Ramp { get; } = ramp;
+        internal int Start { get; } = start;
+        internal int Length { get; } = length;
+    }
+
+    private static TextHighlighter CreateHighlighter(int start, int length, SolidColorBrush foreground)
+    {
+        var highlighter = new TextHighlighter { Background = Transparent, Foreground = foreground };
+        highlighter.Ranges.Add(new TextRange { StartIndex = start, Length = length });
+        FadeHighlighters.AddOrUpdate(highlighter, Ramps);
+        return highlighter;
     }
 
     /// <summary>Starts a phrase now; it advances with every display frame.</summary>
@@ -125,11 +138,9 @@ internal static class NativeTextFade
     {
         if (length <= 0 || start < 0) return;
         var ramp = RampFor(color);
-        var highlighter = new TextHighlighter { Background = Transparent, Foreground = ramp[Math.Clamp(phrase.Step, 0, Steps)] };
-        highlighter.Ranges.Add(new TextRange { StartIndex = start, Length = length });
-        FadeHighlighters.AddOrUpdate(highlighter, Ramps);
+        var highlighter = CreateHighlighter(start, length, ramp[Math.Clamp(phrase.Step, 0, Steps)]);
         owner.Add(highlighter);
-        phrase.Texts.Add(new TextFade(owner, highlighter, ramp));
+        phrase.Texts.Add(new TextFade(owner, highlighter, ramp, start, length));
         CreatedHighlighters++;
     }
 
@@ -203,9 +214,11 @@ internal static class NativeTextFade
             phrase.Step = step;
             foreach (var fade in phrase.Texts)
             {
-                // Swapping the brush repaints the text without layout (verified on pixels by the streaming smoke).
-                if (step >= Steps) fade.Owner.Remove(fade.Highlighter);
-                else fade.Highlighter.Foreground = fade.Ramp[step];
+                // A new highlighter per step: the collection change is what repaints the text on screen.
+                fade.Owner.Remove(fade.Highlighter);
+                if (step >= Steps) continue;
+                fade.Highlighter = CreateHighlighter(fade.Start, fade.Length, fade.Ramp[step]);
+                fade.Owner.Add(fade.Highlighter);
             }
             if (step >= Steps)
             {

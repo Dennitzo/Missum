@@ -76,7 +76,7 @@ public sealed partial class MissumAiAssistantService
                     new(chunk.Text, "AI-Antwort (live)", null, messageId, update.Message.ContentProfile,
                         chunk.SourceOffset, chunk.SourceMarkdown), token).ConfigureAwait(false);
             }, microphone.WaitForSpeechResumeAsync, microphone.BeginSpeechSession(resetPause: true),
-                CancellationToken.None);
+                CancellationToken.None) { ReadsReasoning = settings.Current.IsReasoningVisible };
             _automaticSpeechSession = session;
             _automaticSpeechRunId = update.LocalRunId ?? (started ? null : baseline?.RunId);
             _ = PublishAutomaticSpeechStartAsync(session, status);

@@ -54,6 +54,31 @@ internal static class NativeFrameClock
 
     private static void OnRendering(object? sender, object args) => Frame();
 
+    private static double _lastFailureReport = double.NegativeInfinity;
+
+    /// <summary>Writes a dropped subscriber's exception to Diagnostics/native-ui-render-errors.jsonl (at most every 5 s).</summary>
+    private static void ReportFailure(Exception exception)
+    {
+        var now = Now;
+        if (now - _lastFailureReport < 5000) return;
+        _lastFailureReport = now;
+        try
+        {
+            var path = System.IO.Path.Combine(App.Current.DataDirectory, "Diagnostics", "native-ui-render-errors.jsonl");
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+            System.IO.File.AppendAllText(path, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                at = DateTimeOffset.UtcNow, phase = "NativeFrameClock.Frame", processId = Environment.ProcessId,
+                exceptionType = exception.GetType().FullName, hresult = $"0x{exception.HResult:X8}",
+                message = exception.Message, stack = exception.StackTrace,
+            }) + Environment.NewLine);
+        }
+        catch (Exception logging) when (logging is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Debug.WriteLine($"Frame clock diagnostic failed: {logging}; original: {exception}");
+        }
+    }
+
     private static void Frame()
     {
         var now = Now;
@@ -65,7 +90,9 @@ internal static class NativeFrameClock
             try { keep = frame(now); }
             catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
             {
+                // A failing subscriber (a reveal or fade) leaves the clock; say so, it otherwise stops without a trace.
                 keep = false;
+                ReportFailure(exception);
             }
             if (!keep) Subscribers.Remove(frame);
         }

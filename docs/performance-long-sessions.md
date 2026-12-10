@@ -160,3 +160,26 @@ above have passed; they do not replace a long-duration streaming soak.
 
 Actual overnight acceptance remains pending until its duration report has been
 produced; unit tests, accelerated replays and builds do not establish it.
+
+## Streaming reveal and fade
+
+Everything that appears in a running answer goes through one reveal. Text is
+paced by `NativeRevealChannel` and fades in with `NativeTextFade`. Blocks that
+are not text (tool steps, receipts, files, the thinking row) call
+`NativeStreamingMarkdown.RevealElement`: they wait until the text received
+before them is shown (at most 4 s) and then fade in as one element. This holds
+for the direct and the virtual message view. Text that joins at once (a whole
+turn after a long pause, a block that returns after an absence) is shown in one
+step and still fades.
+
+A fade step replaces its `TextHighlighter` by a new one. Swapping the brush of
+a highlighter in place, or changing the brush color, is not painted until the
+text is laid out again. On a fast stream the following text hid that; on a slow
+stream (DeepSeek-V4.1-Flash-1017 offloaded to RAM) a new word stayed invisible
+for the 800 ms of its fade and then appeared at once.
+
+Regression: `MISSUM_SMOKE_UI_RESPONSIVENESS=slow-reveal` measures one fade on
+screen captures (a `RenderTargetBitmap` renders afresh and cannot show this) and
+streams a Claude Science shaped answer at one token every 0.5 to 2.5 s. It
+writes `native-slow-reveal-validation.json`. `streaming-reveal` covers fast
+streams.

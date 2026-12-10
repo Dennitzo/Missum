@@ -13,7 +13,8 @@ public sealed partial class NativeAssistantPage
     private sealed record NativeSourceAnchor(string MessageId, int Start, string Source, string? StepId = null);
     internal sealed record LogicalBlock(string Key, string Kind, string Text, int Start, JsonElement Data,
         JsonElement[]? Artifacts = null, int Number = 0, string? ReplacesKey = null,
-        bool OwnsActivitySlot = false, NativeStreamingMarkdown.PreparedSource? Prepared = null, string? SpeechStepId = null);
+        bool OwnsActivitySlot = false, NativeStreamingMarkdown.PreparedSource? Prepared = null, string? SpeechStepId = null,
+        bool Muted = false);
     private sealed class VirtualMessageState(NativeVirtualizingBlockPanel panel)
     {
         internal NativeVirtualizingBlockPanel Panel { get; } = panel;
@@ -24,6 +25,9 @@ public sealed partial class NativeAssistantPage
         internal Dictionary<string, NativeStreamingMarkdown.PreparedSource> PreparedSources { get; } = new(StringComparer.Ordinal);
         /// <summary>When the first blocks were published; blocks realized in that first pass show their text at once.</summary>
         internal double? FirstPublishedAt { get; set; }
+        /// <summary>Every block key published so far, and the ones new in the publication being applied: those fade in.</summary>
+        internal HashSet<string> KnownKeys { get; } = new(StringComparer.Ordinal);
+        internal HashSet<string> FreshKeys { get; } = new(StringComparer.Ordinal);
         internal bool Preparing { get; set; }
         internal long Generation { get; set; }
         internal IReadOnlyList<LogicalBlock> Blocks { get; set; } = [];
@@ -86,7 +90,7 @@ public sealed partial class NativeAssistantPage
         }
         var version = MessageVersion(message);
         var input = new NativeChatRenderInput(content, steps, VisibleNativeMessageArtifacts(Items(message, "artifacts")),
-            S(message, "status"), hasOlder, WaitingForModel(id, message), S(message, "error"));
+            S(message, "status"), hasOlder, WaitingForModel(id, message), S(message, "error"), ShowsReasoning);
         if (state.Input?.Equivalent(input) == true)
         {
             state.Version = version;
@@ -107,7 +111,8 @@ public sealed partial class NativeAssistantPage
         IReadOnlyList<LogicalBlock> logical;
         try
         {
-            logical = await Task.Run(() => BuildLogicalBlocks(message, input.Content, input.Steps, input.Artifacts, input.HasOlder, state.TextIndices, input.Waiting, state.PreparedSources),
+            logical = await Task.Run(() => BuildLogicalBlocks(message, input.Content, input.Steps, input.Artifacts, input.HasOlder, state.TextIndices, input.Waiting, state.PreparedSources,
+                input.ShowReasoning),
                 _lifetime.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { return; }
@@ -128,7 +133,8 @@ public sealed partial class NativeAssistantPage
                 || !DisplayMessages.TryGetValue(id, out var current)) return;
             var hasOlder = _toolStepWindows.TryGetValue(id, out var latestWindow) && S(latestWindow, "hasMore") == "True";
             var latest = new NativeChatRenderInput(PlanDisplayContent(current), MessageSteps(current),
-                VisibleNativeMessageArtifacts(Items(current, "artifacts")), S(current, "status"), hasOlder, WaitingForModel(id, current), S(current, "error"));
+                VisibleNativeMessageArtifacts(Items(current, "artifacts")), S(current, "status"), hasOlder, WaitingForModel(id, current), S(current, "error"),
+                ShowsReasoning);
             if (!input.CanPublishBefore(latest) || _conversationSelection?.IsSelecting == true)
             {
                 // RenderMessagesNow may already have cached the newer envelope
@@ -143,7 +149,15 @@ public sealed partial class NativeAssistantPage
             state.Version = version;
             state.Input = input;
             state.Blocks = logical;
+            // Blocks that appear while the reader watches the answer run fade in; the first publication and blocks
+            // realized later by scrolling do not.
+            state.FreshKeys.Clear();
+            if (state.FirstPublishedAt is not null && (IsLiveAnswer(current) || JustFinished(id, current)))
+                foreach (var block in logical)
+                    if (block.Kind != "text" && !state.KnownKeys.Contains(block.Key)) state.FreshKeys.Add(block.Key);
+            state.KnownKeys.UnionWith(logical.Select(block => block.Key));
             state.Panel.SetRows(logical.Select(block => VirtualRow(id, current, block)).ToArray());
+            state.FreshKeys.Clear();
             state.FirstPublishedAt ??= NativeTextFade.Now;
             _conversationSelection?.TrackSelectionWithin(state.Panel);
             QueueConversationLayoutProjection(ShouldFollowConversationTail);
@@ -153,14 +167,16 @@ public sealed partial class NativeAssistantPage
 
     internal static List<LogicalBlock> BuildLogicalBlocks(JsonElement message, string content,
         JsonElement[] steps, JsonElement[] artifacts, bool hasOlder, Dictionary<string, NativeTextBlockIndex> indices,
-        bool waitingForModel = false, Dictionary<string, NativeStreamingMarkdown.PreparedSource>? preparedSources = null)
+        bool waitingForModel = false, Dictionary<string, NativeStreamingMarkdown.PreparedSource>? preparedSources = null,
+        bool showReasoning = false)
     {
         var result = new List<LogicalBlock>();
         var assistant = S(message, "role") == "assistant";
         if (assistant) result.Add(new("header", "header", "", 0, default));
         if (hasOlder) result.Add(new("earlierBlocks", "earlier", "Frühere Werkzeugschritte laden", 0, default));
         var usedIndices = new HashSet<string>(StringComparer.Ordinal);
-        void Text(string key, string value, int offset, bool activitySlot = false, string? replacesKey = null, string? speechStepId = null)
+        void Text(string key, string value, int offset, bool activitySlot = false, string? replacesKey = null, string? speechStepId = null,
+            bool muted = false)
         {
             if (string.IsNullOrWhiteSpace(value)) return;
             usedIndices.Add(key);
@@ -178,7 +194,8 @@ public sealed partial class NativeAssistantPage
                         preparedSources[blockKey] = prepared = NativeStreamingMarkdown.PrepareSource(block.Source);
                 }
                 result.Add(new(blockKey, "text", block.Source, offset < 0 ? offset : offset + block.Start, default,
-                    ReplacesKey: firstVisibleBlock ? replacesKey : null, OwnsActivitySlot: activitySlot, Prepared: prepared, SpeechStepId: speechStepId));
+                    ReplacesKey: firstVisibleBlock ? replacesKey : null, OwnsActivitySlot: activitySlot, Prepared: prepared, SpeechStepId: speechStepId,
+                    Muted: muted));
                 firstVisibleBlock = false;
             }
         }
@@ -218,7 +235,8 @@ public sealed partial class NativeAssistantPage
             var eligible = ComputerStepBundling.Bundle(steps.Where(step => !IsDeepResearchReceipt(step)
                 && !IsAcceptedSubagentManagementStep(step, receipts)
                 && (S(step, "tool") != "assistant.continuation" || S(step, "status") == "completed")), content);
-            foreach (var activity in NativeActivityProjection.Build(eligible, S(message, "status") is "streaming" or "pending", content.Length, waitingForModel))
+            foreach (var activity in NativeActivityProjection.Build(eligible, S(message, "status") is "streaming" or "pending", content.Length, waitingForModel,
+                showReasoning))
             {
                 var step = activity.Step;
                 var next = activity.Offset is { } position ? Math.Clamp(position, offset, content.Length) : offset;
@@ -235,6 +253,8 @@ public sealed partial class NativeAssistantPage
                     && (tool != "assistant.continuation" || S(step, "status") == "completed"))
                 {
                     if (tool == "assistant.narration") Text(activity.Key, S(step, "detail"), 0, activitySlot: true, activity.ReplacesKey, speechStepId: stepId);
+                    else if (tool == "assistant.reasoning" && activity.Key.StartsWith("reasoning:", StringComparison.Ordinal))
+                        Text(activity.Key, S(step, "detail"), 0, activitySlot: true, activity.ReplacesKey, speechStepId: stepId, muted: true);
                     else if (tool == "assistant.steering")
                     {
                         if (!string.IsNullOrWhiteSpace(S(step, "detail")))
@@ -270,6 +290,17 @@ public sealed partial class NativeAssistantPage
     private static bool IsLiveAnswer(JsonElement message) =>
         S(message, "role") == "assistant" && S(message, "status") is "streaming" or "pending";
 
+    // When each message was last seen streaming, and the messages rendered in the direct (non-virtual) view.
+    private readonly Dictionary<string, double> _streamingSeenAt = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _renderedDirectly = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The answer finished within the last moment: a block that first appears now (its text came with the completion,
+    /// e.g. an answer the server held back and sent at the end) is revealed and faded instead of popping in.
+    /// </summary>
+    private bool JustFinished(string messageId, JsonElement message) => !IsLiveAnswer(message)
+        && S(message, "role") == "assistant" && _streamingSeenAt.TryGetValue(messageId, out var seen) && NativeTextFade.Now - seen < 1500;
+
     /// <summary>Identifies one text block across rebuilds and recycling, so shown text never animates twice.</summary>
     private static string RevealKey(string messageId, string blockKey) => messageId + "/" + blockKey;
 
@@ -292,7 +323,7 @@ public sealed partial class NativeAssistantPage
         object version = block.Kind switch
         {
             // The live flag is part of the version: completion must reach a paced block even without new text.
-            "text" => (block.Text, block.Start, block.SpeechStepId, IsLiveAnswer(message)),
+            "text" => (block.Text, block.Start, block.SpeechStepId, IsLiveAnswer(message), block.Muted),
             "steering" => block.Text,
             "tool" or "subagent" or "continuationReceipt" or "compactionReceipt" => block.Data,
             _ => MessageVersion(message),
@@ -316,11 +347,17 @@ public sealed partial class NativeAssistantPage
             case "text":
                 var anchor = new NativeSourceAnchor(id, block.Start, block.Text, block.SpeechStepId);
                 // Blocks realized with the message's first publication were written before the reader arrived.
-                var showInitial = !_virtualMessages.TryGetValue(id, out var owner) || owner.FirstPublishedAt is not { } published
-                    || NativeTextFade.Now - published < 300;
+                // A message that switches from the direct view to this one (it grew past 8,192 characters) was watched
+                // already: its blocks continue their reveal instead of showing everything at once.
+                var showInitial = !_renderedDirectly.Contains(id)
+                    && (!_virtualMessages.TryGetValue(id, out var owner) || owner.FirstPublishedAt is not { } published
+                        || NativeTextFade.Now - published < 300);
+                var finishing = JustFinished(id, message);
                 view = new ContentControl { Content = NativeVirtualizingTextView.CreateSourceBlock(block.Text, anchor, block.Prepared,
-                        RevealKey(id, block.Key), IsLiveAnswer(message), showInitial, block.Start),
+                        RevealKey(id, block.Key), IsLiveAnswer(message) || finishing, showInitial, block.Start),
                     Tag = anchor, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+                if (finishing && ((ContentControl)view).Content is NativeStreamingMarkdown finishingMarkdown) finishingMarkdown.IsLive = false;
+                if (((ContentControl)view).Content is NativeStreamingMarkdown createdMarkdown) createdMarkdown.Muted = block.Muted;
                 break;
             case "steering": view = CreateSteeringPromptView(id, message, block.Data); break;
             case "artifacts": view = new NativeArtifactLinks(block.Artifacts ?? [], Guid.TryParse(id, out var guid) ? guid : null); break;
@@ -364,6 +401,8 @@ public sealed partial class NativeAssistantPage
             default: throw new InvalidOperationException("Unbekannter virtueller Nachrichtenblock: " + block.Kind);
         }
         UpdateVirtualBlock(view, id, message, block);
+        if (_virtualMessages.TryGetValue(id, out var fading) && fading.FreshKeys.Remove(block.Key))
+            NativeStreamingMarkdown.RevealElement(id, view);
         return wrap && block.OwnsActivitySlot ? new ActivitySlotView { Content = view } : view;
     }
 
@@ -385,8 +424,13 @@ public sealed partial class NativeAssistantPage
                 var anchor = new NativeSourceAnchor(id, block.Start, block.Text, block.SpeechStepId);
                 text.Tag = anchor;
                 NativeVirtualizingTextView.UpdateSourceBlock(text, block.Text, anchor, block.Prepared,
-                    RevealKey(id, block.Key), IsLiveAnswer(message), block.Start);
-                if (text.Content is NativeStreamingMarkdown markdown) ApplyMessageSpeechHighlight(markdown);
+                    RevealKey(id, block.Key), IsLiveAnswer(message) || JustFinished(id, message), block.Start);
+                if (text.Content is NativeStreamingMarkdown markdown)
+                {
+                    markdown.IsLive = IsLiveAnswer(message);
+                    markdown.Muted = block.Muted;
+                    ApplyMessageSpeechHighlight(markdown);
+                }
                 break;
             case Border prompt when block.Kind == "steering": UpdateSteeringPromptView(prompt, id, message, block.Data); break;
             case ToolStepView tool:

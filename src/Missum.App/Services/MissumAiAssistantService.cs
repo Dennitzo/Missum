@@ -3859,7 +3859,8 @@ public sealed partial class MissumAiAssistantService(
                 ClientTools: codingClientTools,
                 ResearchOptions: researchOptions,
                 ContextProfileVersion: compactContext ? "compact-v1" : null,
-                UserProfile: WithRecall(userProfileSection, projectRecall));
+                UserProfile: WithRecall(userProfileSection, projectRecall),
+                IncludeReasoningText: CurrentSettings.IsReasoningVisible ? true : null);
         }
         var contextProfile = SessionContextProfile.General;
         var selectedModel = CurrentSettings.SelectedModel?.Trim();
@@ -3968,7 +3969,8 @@ public sealed partial class MissumAiAssistantService(
             ClientTools: generalClientTools,
             ResearchOptions: generalResearchOptions,
             ContextProfileVersion: compactContext ? "compact-v1" : null,
-            UserProfile: WithRecall(userProfileSection, generalRecall));
+            UserProfile: WithRecall(userProfileSection, generalRecall),
+            IncludeReasoningText: CurrentSettings.IsReasoningVisible ? true : null);
     }
 
     internal static string? ResolvePreferredModel(AppSettings current) =>

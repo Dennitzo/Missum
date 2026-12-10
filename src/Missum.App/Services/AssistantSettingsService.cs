@@ -57,6 +57,7 @@ public sealed class AssistantSettingsService : IDisposable
             {
                 missumAiServerUrl = current.MissumAiServerUrl,
                 isAutomaticSpeechEnabled = current.IsAutomaticSpeechEnabled,
+                isReasoningVisible = current.IsReasoningVisible,
                 liveCaptionLanguage = current.LiveCaptionLanguage,
                 theme = EnumText(current.Theme),
                 language = current.Language,
@@ -332,6 +333,7 @@ public sealed class AssistantSettingsService : IDisposable
         MissumAiServerUrl = patch.MissumAiServerUrl ?? current.MissumAiServerUrl,
         LocalAiModelDirectory = patch.NativeModelRoot ?? current.LocalAiModelDirectory,
         IsAutomaticSpeechEnabled = patch.IsAutomaticSpeechEnabled ?? current.IsAutomaticSpeechEnabled,
+        IsReasoningVisible = patch.IsReasoningVisible ?? current.IsReasoningVisible,
         LiveCaptionLanguage = patch.LiveCaptionLanguage ?? current.LiveCaptionLanguage,
         Theme = patch.Theme ?? current.Theme,
         Language = patch.Language ?? current.Language,
@@ -367,6 +369,7 @@ public sealed class AssistantSettingsService : IDisposable
             {
                 "missumAiServerUrl" => patch with { MissumAiServerUrl = StringValue(field.Value, field.Name) },
                 "isAutomaticSpeechEnabled" => patch with { IsAutomaticSpeechEnabled = BooleanValue(field.Value, field.Name) },
+                "isReasoningVisible" => patch with { IsReasoningVisible = BooleanValue(field.Value, field.Name) },
                 "liveCaptionLanguage" => patch with { LiveCaptionLanguage = StringValue(field.Value, field.Name) },
                 "theme" => patch with { Theme = Enum.TryParse<AppTheme>(StringValue(field.Value, field.Name), true, out var theme) && Enum.IsDefined(theme)
                     ? theme : throw new ArgumentException("Ungültiges Theme.") },
@@ -423,6 +426,7 @@ public sealed record AssistantSettingsPatch
     internal string? NativeModelRoot { get; init; }
     public string? MissumAiServerUrl { get; init; }
     public bool? IsAutomaticSpeechEnabled { get; init; }
+    public bool? IsReasoningVisible { get; init; }
     public string? LiveCaptionLanguage { get; init; }
     public AppTheme? Theme { get; init; }
     public string? Language { get; init; }

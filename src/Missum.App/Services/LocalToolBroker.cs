@@ -303,6 +303,8 @@ public sealed partial class LocalToolBroker(
 
         var runtime = await sandbox.PrepareRuntimeAsync(cancellationToken).ConfigureAwait(false);
         if (!runtime.IsReady) throw new InvalidOperationException(runtime.Detail ?? "Der Forschungsrunner ist derzeit nicht verfügbar.");
+        // Old audit copies and drafts of earlier checks would otherwise grow every run's measured work tree.
+        LeanWorkArtifacts.Prune((await sandbox.EnsureProjectAsync(projectId, cancellationToken).ConfigureAwait(false)).WorkPath);
         var timeout = proposal.Arguments.TryGetProperty("timeoutSeconds", out var timeoutElement) && timeoutElement.TryGetInt32(out var timeoutValue)
             ? Math.Clamp(timeoutValue, 1, 7200) : 600;
         var stem = "generated/proof-" + Guid.NewGuid().ToString("N");
@@ -335,7 +337,16 @@ public sealed partial class LocalToolBroker(
             }
             // Skill „Lean-Beweis“: the static honesty check runs before every check of a final file. A FEHLER withholds
             // formal acceptance like a compiler error and keeps the file unchecked for the stage.
-            honesty = await skillRunner.CheckFileAsync(projectId, workspaceRoot, projectRelative, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                honesty = await skillRunner.CheckFileAsync(projectId, workspaceRoot, projectRelative, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException
+                                              && !cancellationToken.IsCancellationRequested)
+            {
+                // The runner could not run the static check; the compiler check still runs and the receipt says so.
+                honesty = new System.Text.Json.Nodes.JsonObject { ["verfuegbar"] = false, ["grund"] = exception.Message };
+            }
             if (LeanSkillRunner.HasErrors(honesty))
                 return new System.Text.Json.Nodes.JsonObject
                 {

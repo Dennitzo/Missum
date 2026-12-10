@@ -375,7 +375,7 @@ public sealed class NativeModelRuntimeService : IDisposable
         // Use stable paths instead of the single-file extraction directory. The supervisor remains
         // identifiable for shutdown and across application updates.
         var supportDirectory = Path.Combine(stateDirectory, "support");
-        foreach (var relative in new[] { Path.Combine("windows", "manage-coding-llama.ps1"), Path.Combine("windows", "manage-llama-server.ps1"), Path.Combine("windows", "manage-python-runtime.ps1"), Path.Combine("workers", "coding", "session_cache.py"), Path.Combine("workers", "coding", "catalog.py") })
+        foreach (var relative in new[] { Path.Combine("windows", "manage-coding-llama.ps1"), Path.Combine("windows", "manage-llama-server.ps1"), Path.Combine("windows", "manage-python-runtime.ps1"), Path.Combine("workers", "coding", "session_cache.py"), Path.Combine("workers", "coding", "kv_measurements.py"), Path.Combine("workers", "coding", "catalog.py") })
         {
             var source = ApplicationAssets.ResolvePath("Assets", "NativeRuntime", relative);
             if (!File.Exists(source))

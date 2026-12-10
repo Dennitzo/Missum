@@ -7,9 +7,9 @@ namespace Missum.App.Pages;
 
 /// <summary>
 /// MISSUM_SMOKE_UI_MODELHUB=context: opens Qwen4-35B-A3B in the Model Hub, with the local Hugging Face cache as
-/// AI model folder and another download folder, and checks the "Max. Kontext" column: one value per
-/// quantization, the downloaded one checked by the supervisor (filled dot), the others estimated, and the
-/// column aligned under "Passt in VRAM". Writes native-modelhub-context-validation.json and modelhub-context.png.
+/// AI model folder and another download folder, and checks the "Max. Kontext" column: one estimated value per
+/// quantization that stays as it is (no later recalculation on the local files), and the column aligned under
+/// "Passt in VRAM". Writes native-modelhub-context-validation.json and modelhub-context.png.
 /// </summary>
 public sealed partial class NativeAssistantPage
 {
@@ -39,19 +39,17 @@ public sealed partial class NativeAssistantPage
         RenderHubQuantizations();
 
         Border[] Contexts() => Descendants(_hubQuantPanel!).OfType<Border>()
-            .Where(b => b.Tag is "hub-context-checked" or "hub-context-estimate").ToArray();
-        var local = _hubQuantizations.Where(q => HubGatewayChecks(_hubDetails!, q)).ToList();
-        checks["notInDownloadFolder"] = local.All(q => HubQuantizationStatus(_hubDetails!, q).State != LocalQuantizationState.Current);
+            .Where(b => b.Tag is "hub-context-estimate").ToArray();
         report["model"] = repo + " @ " + _hubDetails!.Commit[..8];
-        report["local"] = local.Select(q => q.Label).ToList();
-        if (local.Count > 0)
-        {
-            // The supervisor projects a few windows with llama-fit-params on the downloaded files.
-            try { await WaitForLongAsync(() => Contexts().Any(b => (string)b.Tag == "hub-context-checked"), 120, "Keine Prüfung vom Gateway"); }
-            catch (TimeoutException) { report["checkUnavailable"] = "Gateway oder native Runtime antwortet nicht; nur Schätzungen."; }
-        }
+        await WaitForLongAsync(() => _hubShapes.ContainsKey(_hubDetails!.Id + "@" + _hubDetails.Commit), 40, "GGUF-Kopf kam nicht");
+        RenderHubQuantizations();
         await Task.Delay(400);
+        string Shown(Border badge) => Descendants(badge).OfType<TextBlock>().LastOrDefault()?.Text ?? "";
+        var before = Contexts().Select(Shown).ToList();
+        // The gateway used to replace the estimate a few seconds later with its projection on the local files.
+        await Task.Delay(TimeSpan.FromSeconds(8));
         var contexts = Contexts();
+        checks["stable"] = before.SequenceEqual(contexts.Select(Shown));
         checks["contextPerRow"] = contexts.Length == _hubQuantizations.Count;
         checks["contextLabels"] = contexts.All(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) is { } name
             && name.StartsWith("Max. Kontext ", StringComparison.Ordinal));
@@ -65,14 +63,13 @@ public sealed partial class NativeAssistantPage
         report["widestContext"] = contexts.Length == 0 ? 0 : Math.Round(contexts.Max(b => b.DesiredSize.Width));
         report["rows"] = _hubQuantizations.Zip(contexts).Select(pair => pair.First.Label + " " + ModelHubFormat.Gigabytes(pair.First.TotalBytes)
             + " → " + Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(pair.Second).Replace('\n', ' ')
-            + ((string)pair.Second.Tag == "hub-context-checked" ? " [geprüft]" : " [geschätzt]")).ToList();
+            + " [geschätzt]").ToList();
         // One GPU first: UD-Q5_K_S exceeds a GPU by file size, but its window on one GPU is large.
         var q5 = _hubQuantizations.Zip(contexts).FirstOrDefault(pair => pair.First.Label.Equals("UD-Q5_K_S", StringComparison.OrdinalIgnoreCase));
         if (q5.First is not null)
             checks["oneGpuFirst"] = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(q5.Second) is { } q5Name
                 && !q5Name.Contains("2 GPUs", StringComparison.Ordinal) && !q5Name.Contains("Max. Kontext –", StringComparison.Ordinal);
         // The text shown in the badge (the automation name adds the tooltip).
-        string Shown(Border badge) => Descendants(badge).OfType<TextBlock>().LastOrDefault()?.Text ?? "";
         var firstLabels = contexts.Select(Shown).ToList();
         report["labels"] = firstLabels;
         // One heading per column, each starting where its column starts in the rows.

@@ -76,6 +76,7 @@ public sealed class SettingsCoordinator(ISettingsStore store) : IDisposable
         left.MissumAiServerUrl == right.MissumAiServerUrl
         && left.LocalAiModelDirectory == right.LocalAiModelDirectory
         && left.IsAutomaticSpeechEnabled == right.IsAutomaticSpeechEnabled
+        && left.IsReasoningVisible == right.IsReasoningVisible
         && left.LiveCaptionLanguage == right.LiveCaptionLanguage
         && left.Theme == right.Theme
         && left.AccentColor == right.AccentColor
