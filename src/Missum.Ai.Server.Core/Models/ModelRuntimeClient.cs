@@ -519,20 +519,6 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 TotalMilliseconds = turnClock.Elapsed.TotalMilliseconds,
             } };
         }
-        catch (ReasoningLoopDetectedException)
-        {
-            // Dispose/cancel only this inference request. Preserve its native
-            // prefix just as for a deliberate interruption, without replaying it.
-            var exactTail = inferenceIncomplete
-                ? await SaveInterruptedSessionCacheAsync(preparedInstanceId, sessionCacheKey, evaluatedPromptTokens).ConfigureAwait(false)
-                : null;
-            if (modelId.Contains("deepseek-v4", StringComparison.OrdinalIgnoreCase)
-                && exactTail is not null && nativeProgress is not null)
-                await nativeProgress(new ModelRuntimeProgress("interruptedNativeTail", ContentDelta: exactTail,
-                    ReasoningDelta: ResolveReasoningEffort(modelId, modelRole, reasoningEffort) == "none" ? "off" : "on"),
-                    CancellationToken.None).ConfigureAwait(false);
-            throw;
-        }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             var exactTail = inferenceIncomplete
@@ -1018,17 +1004,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
                     structuredToolOnly,
                     body.TryGetValue("parallel_tool_calls", out var parallelCalls) && parallelCalls is true
                         ? CodingRunBudget.MaximumNativeCallsPerTurn : 1,
-                    requestClock, cancellationToken,
-                    new ReasoningLoopGuard(TimeSpan.FromMinutes(Math.Clamp(_options.ReasoningOnlyTimeoutMinutes, 1, 1440)))).ConfigureAwait(false);
+                    requestClock, cancellationToken).ConfigureAwait(false);
                 return result with { Metrics = (result.Metrics ?? new ModelTurnMetrics()) with { TokenCountingMilliseconds = tokenCountingMilliseconds } };
-            }
-            catch (ReasoningLoopDetectedException exception)
-            {
-                if (nativeProgress is not null)
-                    await nativeProgress(new ModelRuntimeProgress("reasoningGuardStopped",
-                        FailureKind: exception.FailureKind, ContentCharacters: exception.ReasoningCharacters),
-                        CancellationToken.None).ConfigureAwait(false);
-                throw;
             }
             catch (Exception exception) when (
                 IsTransientInferenceFailure(exception)
@@ -1196,10 +1173,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
         bool structuredToolOnly,
         int maximumToolCalls,
         Stopwatch requestClock,
-        CancellationToken cancellationToken,
-        ReasoningLoopGuard? reasoningGuard = null)
+        CancellationToken cancellationToken)
     {
-        reasoningGuard ??= new ReasoningLoopGuard();
         var mediaType = response.Content.Headers.ContentType?.MediaType;
         if (!string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
         {
@@ -1216,7 +1191,6 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 {
                     if (nativeProgress is not null)
                         await nativeProgress(new ModelRuntimeProgress("reasoningDelta", ReasoningDelta: reasoning), cancellationToken).ConfigureAwait(false);
-                    reasoningGuard.ObserveReasoning(reasoning, requestClock.Elapsed);
                 }
                 return ParseChatResult(document.RootElement, transportToolNames, structuredToolOnly, maximumToolCalls);
             }
@@ -1229,8 +1203,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
             }
         }
 
-        using var reasoningDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var readToken = reasoningDeadline.Token;
+        var readToken = cancellationToken;
         await using var stream = await response.Content.ReadAsStreamAsync(readToken).ConfigureAwait(false);
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: false);
         var accumulator = new StreamingChatAccumulator(structuredToolOnly, maximumToolCalls, requestClock);
@@ -1263,14 +1236,9 @@ public sealed partial class ModelRuntimeClient : IDisposable
             }
             await ProcessEventAsync().ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && reasoningDeadline.IsCancellationRequested)
-        {
-            throw reasoningGuard.WatchdogFailure();
-        }
         catch (Exception exception) when (
             exception is not OperationCanceledException
             && exception is not OutOfMemoryException
-            && exception is not ReasoningLoopDetectedException
             && exception is not HttpRequestException
             && exception is not IncompleteStreamingChatException)
         {
@@ -1339,25 +1307,13 @@ public sealed partial class ModelRuntimeClient : IDisposable
             // Stop an oversized tool call at once: leaving this method disposes the response, which closes
             // the connection and makes llama.cpp cancel the generation instead of filling the context.
             if (accumulator.ToolOutputLimitFailure(transportToolNames) is { } limit) throw limit;
-            // The private channel stays internal for context/recovery and guards.
+            // The private channel stays internal for context and recovery.
             // Its consumer projects only phase changes to the client journal;
             // token-progress throttling must never discard either text channel.
             if (nativeProgress is not null && accumulator.LastReasoningDelta is { Length: > 0 } reasoningDelta)
             {
                 pendingReasoning.Append(reasoningDelta);
             }
-            if (accumulator.LastReasoningDelta is { Length: > 0 } observedReasoning)
-                reasoningGuard.ObserveReasoning(observedReasoning, requestClock.Elapsed);
-            reasoningGuard.ObserveResponseProgress(contentDelta);
-            reasoningGuard.ObserveResponseProgress(accumulator.LastToolDelta);
-            if (reasoningGuard.Remaining(requestClock.Elapsed) is { } remaining)
-            {
-                reasoningGuard.ThrowIfWatchdogExpired(requestClock.Elapsed);
-                // The timer interrupts a silent/blocked stream as well as an
-                // actively reasoning model. Empty events cannot extend it.
-                reasoningDeadline.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.FromMilliseconds(1));
-            }
-            else reasoningDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
             if (!reasoningReported || reasoningClock.Elapsed >= TimeSpan.FromMilliseconds(180)
                 || !string.IsNullOrEmpty(contentDelta) || !string.IsNullOrEmpty(accumulator.LastToolDelta)
                 || accumulator.FinishObserved)

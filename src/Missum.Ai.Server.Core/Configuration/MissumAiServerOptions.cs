@@ -60,9 +60,6 @@ public sealed class MissumAiServerOptions
 
     public int CodingMaximumToolCalls { get; set; }
 
-    /// <summary>Maximum uninterrupted reasoning-only phase of one native model request (1–1440 minutes).</summary>
-    public int ReasoningOnlyTimeoutMinutes { get; set; } = 30;
-
     /// <summary>
     /// Optional shared data root mounted into the media workers. This is normally
     /// identical to <see cref="DataDirectory"/> and is overridden only by isolated

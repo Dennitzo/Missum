@@ -991,53 +991,6 @@ public sealed class CodingWorkingStateIntegrationTests
     }
 
     [Fact]
-    public async Task ReasoningLoopSteersTheRunInsteadOfFailingAndPreservesInterruptedContext()
-    {
-        using var harness = new Harness();
-        var run = await harness.CreateAsync();
-        var reasoning = string.Concat(Enumerable.Repeat(ReasoningLoopGuardTests.NightPassage, 100));
-        harness.Handler.CompletionOverride = (attempt, _) => Task.FromResult(attempt == 1
-            ? new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("data: " + JsonSerializer.Serialize(new
-                {
-                    choices = new[] { new { delta = new { reasoning_content = reasoning } } },
-                }) + "\n\n", Encoding.UTF8, "text/event-stream"),
-            }
-            : harness.Handler.CompleteResponse());
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        using var subscription = harness.Notifier.Subscribe(run);
-        await harness.PrepareAsync(run);
-        await harness.Processor.StartAsync(deadline.Token);
-        try
-        {
-            while (!(await harness.Repository.GetEventsAfterAsync(run, 0, deadline.Token))
-                .Any(item => item.Type == RunEventTypes.RunCompleted))
-                await subscription.Reader.ReadAsync(deadline.Token);
-        }
-        finally { await harness.Processor.StopAsync(CancellationToken.None); }
-
-        Assert.Equal(2, harness.Handler.Requests.Count);
-        var snapshot = (await harness.Repository.GetAsync(run))!;
-        Assert.Equal(RunState.Completed, snapshot.State);
-        var events = await harness.Repository.GetEventsAfterAsync(run, 0);
-        var interruption = Assert.Single(events, item => item.Type == RunProcessor.InterruptedTurnEventType);
-        Assert.Contains("Bericht erstellen", interruption.Data.GetProperty("reasoningContent").GetString());
-        Assert.DoesNotContain(events, item => item.Type == RunEventTypes.ReasoningDelta);
-        Assert.Contains(events, item => item.Type == RunEventTypes.ModelGeneration
-            && item.Data.GetProperty("state").GetString() == "reasoningGuardStopped"
-            && item.Data.GetProperty("failureKind").GetString() == "reasoning_repetition");
-        var generationEvents = events.Where(item => item.Type == RunEventTypes.ModelGeneration).ToArray();
-        Assert.Equal(generationEvents.Count(item => item.Data.GetProperty("state").GetString() == "reasoningStarted"),
-            generationEvents.Count(item => item.Data.GetProperty("state").GetString() == "reasoningCompleted"));
-        Assert.Contains(events, item => item.Type == RunEventTypes.TextDelta
-            && item.Data.TryGetProperty("delta", out var delta)
-            && delta.GetString()!.Contains("klare Entscheidung"));
-        Assert.DoesNotContain(events, item => item.Type == RunEventTypes.RunFailed);
-        Assert.DoesNotContain(events, item => item.Type == "reasoning.guard_stopped");
-    }
-
-    [Fact]
     public async Task ValidToolCallResetsOnlyTheConsecutiveEmptyTurnCounter()
     {
         using var harness = new Harness();
