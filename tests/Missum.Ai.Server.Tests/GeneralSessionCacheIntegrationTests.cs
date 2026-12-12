@@ -60,7 +60,8 @@ public sealed class GeneralSessionCacheIntegrationTests
         var tools = RunProcessor.CreateModelToolDefinitions(available, null, directTools: true).Reverse().ToArray();
         var original = RunProcessor.CreateInitialMessages(request, "coding", available.Select(tool => tool.Name).ToArray());
         Assert.Contains(SubagentAgentPolicy.Manager, original[0].Content, StringComparison.Ordinal);
-        Assert.Contains(LeanAgentPolicy.Instructions, original[0].Content, StringComparison.Ordinal);
+        // Lean is a skill now: the run lists it in the skill index, its rules follow with the first call.
+        Assert.Contains(original, static message => message.Content?.Contains("- Lean-Beweis (math.formalProof): ", StringComparison.Ordinal) == true);
         original[0] = original[0] with { Content = original[0].Content!
             .Replace("\n\n" + SubagentAgentPolicy.Manager, string.Empty, StringComparison.Ordinal)
             + "\n\n" + SubagentAgentPolicy.Manager };

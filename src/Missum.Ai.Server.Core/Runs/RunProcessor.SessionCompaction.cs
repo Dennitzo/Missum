@@ -78,7 +78,8 @@ public sealed partial class RunProcessor
             if (!await _repository.TrySaveCompactedSessionAsync(source, replacement, cancellationToken).ConfigureAwait(false))
                 throw new InvalidOperationException("Der Sitzungskontext wurde während der Komprimierung geändert oder ein AI-Lauf gestartet. Der neuere Arbeitsstand bleibt erhalten; bitte nach Laufende erneut komprimieren.");
             return new(source.RunId, true, before, after, replacement.CompactionCount,
-                $"Kontext komprimiert: {plan.ArchivedMessages} ältere Modellnachrichten zusammengefasst. Auftrag, Arbeitsplan und offene Werkzeugaufrufe bleiben erhalten; der vollständige Chatverlauf bleibt unverändert.");
+                $"Kontext komprimiert: {plan.ArchivedMessages} ältere Modellnachrichten zusammengefasst. Auftrag, Arbeitsplan und offene Werkzeugaufrufe bleiben erhalten; der vollständige Chatverlauf bleibt unverändert.",
+                CodingContextCompactor.ExtractProjectState(condensed.Content));
         }
         finally
         {

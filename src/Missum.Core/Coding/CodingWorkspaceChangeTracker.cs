@@ -27,6 +27,8 @@ public sealed class CodingWorkspaceChangeTracker : IDisposable
         ".git", ".vs", ".venv", "venv", "node_modules", "bin", "obj", "__pycache__", ".next", "dist",
         ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", ".cache", "htmlcov", "unsloth-tmp", ".publication-renderer",
     };
+    /// <summary>Generated and dependency folders „Änderungen“ leaves out; company commits leave them out too.</summary>
+    public static IReadOnlyCollection<string> IgnoredDirectoryNames => Ignored;
     private readonly string _root;
     private readonly string _storage;
     private readonly TimeProvider _clock;

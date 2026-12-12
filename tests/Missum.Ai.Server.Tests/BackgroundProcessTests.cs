@@ -211,8 +211,12 @@ public sealed class BackgroundProcessTests
         using var harness = new Harness();
         var run = await harness.SeedAsync();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        // The first Lean call waits once until the text of the Lean skill is there; the model then repeats both calls.
+        harness.Handler.Responses.Enqueue(Harness.Calls(Train with { Id = "call-train-first" }, Proof with { Id = "call-proof-first" }));
         harness.Handler.Responses.Enqueue(Harness.Calls(Train, Proof));
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
+        Assert.Contains((await harness.Repository.GetCheckpointAsync(run))!.Messages, static message =>
+            message.Content?.Contains(Missum.Skills.SkillCatalog.Get("lean-beweis").Marker + "\n", StringComparison.Ordinal) == true);
         var train = (await harness.Repository.GetCheckpointAsync(run))!.PendingProposalId!;
 
         await harness.ExpireGracePeriodAsync(run);
@@ -238,11 +242,11 @@ public sealed class BackgroundProcessTests
         var events = await harness.Repository.GetEventsAfterAsync(run, 0);
         Assert.Contains(events, item => item.Type == BackgroundProcessPolicy.WaitingEventType);
         Assert.DoesNotContain(events, item => item.Type is RunEventTypes.RunCompleted or RunEventTypes.RunFailed);
-        Assert.Equal(2, harness.Handler.MainBodies.Count);
+        Assert.Equal(3, harness.Handler.MainBodies.Count);
 
         // A spurious resume (restart, sweep) neither calls the model nor completes.
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
-        Assert.Equal(2, harness.Handler.MainBodies.Count);
+        Assert.Equal(3, harness.Handler.MainBodies.Count);
         Assert.Empty(await harness.Repository.QueueDueBackgroundWorkAsync(DateTimeOffset.UtcNow));
         Assert.False((await harness.Repository.SaveClientToolProgressAsync(run, new(proof, 1, 40_000, "", "lake build", false))).StopRequested);
         Assert.False(await harness.Repository.TryQueueClientToolProgressAsync(run, proof));
@@ -268,7 +272,7 @@ public sealed class BackgroundProcessTests
         Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
         Assert.Contains(harness.Handler.MainBodies[^1].GetProperty("messages").EnumerateArray(), message =>
             message.GetProperty("content").GetString()?.Contains("Genauigkeit 0.97", StringComparison.Ordinal) == true);
-        Assert.Equal(4, harness.Handler.MainBodies.Count);
+        Assert.Equal(5, harness.Handler.MainBodies.Count);
     }
 
     [Fact]

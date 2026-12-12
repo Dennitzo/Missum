@@ -13,6 +13,12 @@ public sealed record NativeMathBitmap(byte[] Png, double Width, double Height, s
     public double Descent => Math.Max(0, Height - BaselineOffset);
 }
 
+/// <summary>The size a typeset formula takes, whatever the theme: a view whose image is not ready reserves it.</summary>
+public readonly record struct NativeMathMetrics(double Width, double Height, double BaselineOffset)
+{
+    public double Descent => Math.Max(0, Height - BaselineOffset);
+}
+
 /// <summary>Typesets LaTeX without a browser or a network dependency.</summary>
 public static class NativeMathRenderer
 {
@@ -35,6 +41,16 @@ public static class NativeMathRenderer
     private static readonly Lazy<HashSet<string>> KnownCommands = new(() =>
         LaTeXSettings.Commands.Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal));
     private static int _cachedBytes;
+    // Sizes outlive the images (a few numbers per formula): a section realized again is laid out at its final size
+    // even when its image left the image cache or was rendered for the other theme.
+    private const int MaximumMetricsEntries = 8192;
+    private static readonly Dictionary<MetricsKey, NativeMathMetrics> Metrics = [];
+    private static readonly Dictionary<MetricsKey, Task> Measuring = [];
+
+    private readonly record struct MetricsKey(string Latex, bool Display, double FontSize)
+    {
+        internal MetricsKey(CacheKey key) : this(key.Latex, key.Display, key.FontSize) { }
+    }
 
     static NativeMathRenderer()
     {
@@ -67,6 +83,63 @@ public static class NativeMathRenderer
     }
 
     private static readonly Dictionary<CacheKey, Task> Preparing = [];
+
+    /// <summary>The final size of a formula that was typeset or measured before; false for an unknown or failing one.</summary>
+    public static bool TryGetMetrics(string latex, bool display, double fontSize, out NativeMathMetrics metrics)
+    {
+        metrics = default;
+        if (!TryCreateKey(latex, display, fontSize, true, out var key, out _)) return false;
+        lock (Gate) return Metrics.TryGetValue(new MetricsKey(key), out metrics);
+    }
+
+    /// <summary>
+    /// Measures a formula in the background without rasterizing it, so that a view created for it later (a section
+    /// realized by scrolling or a jump) reserves its final size at once instead of growing when the image arrives.
+    /// </summary>
+    public static Task MeasureAsync(string latex, bool display, double fontSize)
+    {
+        if (!TryCreateKey(latex, display, fontSize, true, out var key, out _)) return Task.CompletedTask;
+        var metricsKey = new MetricsKey(key);
+        lock (Gate)
+        {
+            if (Metrics.ContainsKey(metricsKey)) return Task.CompletedTask;
+            if (Measuring.TryGetValue(metricsKey, out var running)) return running;
+            var task = MeasureCoreAsync(key, metricsKey);
+            if (!task.IsCompleted) Measuring[metricsKey] = task;
+            return task;
+        }
+    }
+
+    private static async Task MeasureCoreAsync(CacheKey key, MetricsKey metricsKey)
+    {
+        try
+        {
+            await RasterizationWorker.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                await Task.Run(() =>
+                {
+                    lock (RasterGate)
+                    {
+                        lock (Gate) if (Metrics.ContainsKey(metricsKey)) return;
+                        if (Typeset(key, out _) is { } metrics) Remember(metricsKey, metrics);
+                    }
+                }).ConfigureAwait(false);
+            }
+            finally { RasterizationWorker.Release(); }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { }
+        finally { lock (Gate) Measuring.Remove(metricsKey); }
+    }
+
+    private static void Remember(MetricsKey key, NativeMathMetrics metrics)
+    {
+        lock (Gate)
+        {
+            if (Metrics.Count >= MaximumMetricsEntries && !Metrics.ContainsKey(key)) Metrics.Clear();
+            Metrics[key] = metrics;
+        }
+    }
 
     /// <summary>
     /// Typesets a formula in the background so that the view created later finds its image in the cache.
@@ -120,6 +193,7 @@ public static class NativeMathRenderer
         {
             if (TryTakeCached(key, out cached)) return cached;
             var image = RenderCore(key);
+            if (image.Error is null) Remember(new MetricsKey(key), new(image.Width, image.Height, image.BaselineOffset));
             lock (Gate)
             {
                 var node = Recency.AddFirst(new CacheItem(key, image));
@@ -153,50 +227,72 @@ public static class NativeMathRenderer
         return false;
     }
 
+    /// <summary>Lays a formula out (no image): its size, or null with the reason it cannot be shown. Under RasterGate.</summary>
+    private static NativeMathMetrics? Typeset(CacheKey key, out string? failure, Action<NativeBoxedMathPainter, System.Drawing.RectangleF, double, double>? draw = null)
+    {
+        failure = null;
+        var painter = new NativeBoxedMathPainter
+        {
+            FontSize = (float)key.FontSize,
+            LineStyle = key.Display ? LineStyle.Display : LineStyle.Text,
+            TextColor = key.Dark ? new SKColor(242, 242, 246) : new SKColor(32, 32, 36),
+            DisplayErrorInline = false,
+            AntiAlias = true,
+            LaTeX = NormalizeCommandBoundaries(key.Latex)
+        };
+        if (!string.IsNullOrWhiteSpace(painter.ErrorMessage))
+        {
+            failure = "Formel konnte nicht dargestellt werden: " + ShortError(painter.ErrorMessage);
+            return null;
+        }
+        var bounds = painter.Measure();
+        var width = Math.Ceiling((bounds.Width + Padding * 2) * PixelScale);
+        var height = Math.Ceiling((bounds.Height + Padding * 2) * PixelScale);
+        if (!double.IsFinite(width) || !double.IsFinite(height) || bounds.Width <= 0 || bounds.Height <= 0)
+        {
+            failure = "Die Formel enthält keinen darstellbaren Inhalt.";
+            return null;
+        }
+        if (width > MaximumPixelWidth || height > MaximumPixelHeight || width * height > MaximumPixelCount)
+        {
+            failure = "Die Formel ist zu groß für die Vorschau.";
+            return null;
+        }
+        draw?.Invoke(painter, bounds, width, height);
+        return new NativeMathMetrics(width / PixelScale, height / PixelScale, Padding - bounds.Top);
+    }
+
     private static NativeMathBitmap RenderCore(CacheKey key)
     {
         try
         {
-            var painter = new NativeBoxedMathPainter
-            {
-                FontSize = (float)key.FontSize,
-                LineStyle = key.Display ? LineStyle.Display : LineStyle.Text,
-                TextColor = key.Dark ? new SKColor(242, 242, 246) : new SKColor(32, 32, 36),
-                DisplayErrorInline = false,
-                AntiAlias = true,
-                LaTeX = NormalizeCommandBoundaries(key.Latex)
-            };
-            if (!string.IsNullOrWhiteSpace(painter.ErrorMessage))
-                return Failure("Formel konnte nicht dargestellt werden: " + ShortError(painter.ErrorMessage));
-
-            var bounds = painter.Measure();
-            var width = Math.Ceiling((bounds.Width + Padding * 2) * PixelScale);
-            var height = Math.Ceiling((bounds.Height + Padding * 2) * PixelScale);
-            if (!double.IsFinite(width) || !double.IsFinite(height) || bounds.Width <= 0 || bounds.Height <= 0)
-                return Failure("Die Formel enthält keinen darstellbaren Inhalt.");
-            if (width > MaximumPixelWidth || height > MaximumPixelHeight || width * height > MaximumPixelCount)
-                return Failure("Die Formel ist zu groß für die Vorschau.");
-
-            using var surface = SKSurface.Create(new SKImageInfo((int)width, (int)height, SKColorType.Rgba8888, SKAlphaType.Premul));
-            if (surface is null) return Failure("Die Formelvorschau konnte nicht erstellt werden.");
-            var canvas = surface.Canvas;
-            canvas.Clear(SKColors.Transparent);
-            canvas.Scale(PixelScale);
-            // Measure reports a negative top because Draw(x, y) takes a baseline position.
-            painter.Draw(canvas, Padding - bounds.Left, Padding - bounds.Top);
-            using var snapshot = surface.Snapshot();
-            using var encoded = snapshot.Encode(SKEncodedImageFormat.Png, 100);
-            if (encoded is null) return Failure("Die Formelvorschau konnte nicht gespeichert werden.");
-            return new NativeMathBitmap(encoded.ToArray(), width / PixelScale, height / PixelScale, null)
-            {
-                BaselineOffset = Padding - bounds.Top
-            };
+            NativeMathBitmap? image = null;
+            Typeset(key, out var failure, (painter, bounds, width, height) => image = Rasterize(painter, bounds, width, height));
+            return image ?? Failure(failure ?? "Die Formelvorschau konnte nicht erstellt werden.");
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             // A malformed or unsupported expression must never break the surrounding conversation.
             return Failure("Formel konnte nicht dargestellt werden: " + ShortError(exception.Message));
         }
+    }
+
+    private static NativeMathBitmap Rasterize(NativeBoxedMathPainter painter, System.Drawing.RectangleF bounds, double width, double height)
+    {
+        using var surface = SKSurface.Create(new SKImageInfo((int)width, (int)height, SKColorType.Rgba8888, SKAlphaType.Premul));
+        if (surface is null) return Failure("Die Formelvorschau konnte nicht erstellt werden.");
+        var canvas = surface.Canvas;
+        canvas.Clear(SKColors.Transparent);
+        canvas.Scale(PixelScale);
+        // Measure reports a negative top because Draw(x, y) takes a baseline position.
+        painter.Draw(canvas, Padding - bounds.Left, Padding - bounds.Top);
+        using var snapshot = surface.Snapshot();
+        using var encoded = snapshot.Encode(SKEncodedImageFormat.Png, 100);
+        if (encoded is null) return Failure("Die Formelvorschau konnte nicht gespeichert werden.");
+        return new NativeMathBitmap(encoded.ToArray(), width / PixelScale, height / PixelScale, null)
+        {
+            BaselineOffset = Padding - bounds.Top
+        };
     }
 
     private static bool ExceedsNestingLimit(string latex)

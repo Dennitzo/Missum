@@ -56,8 +56,14 @@ internal sealed partial class WindowsProcessJob : IDisposable
     public void Assign(Process process)
     {
         ArgumentNullException.ThrowIfNull(process);
+        Assign(process.SafeHandle);
+    }
+
+    /// <summary>Assigns a process by its handle (an isolated process started suspended, for example).</summary>
+    public void Assign(SafeProcessHandle processHandle)
+    {
+        ArgumentNullException.ThrowIfNull(processHandle);
         ObjectDisposedException.ThrowIf(_handle.IsClosed, this);
-        var processHandle = process.SafeHandle;
         // A short Git probe can finish between Process.Start and assignment.
         // Check the original handle, never a PID that Windows could have reused;
         // the caller must still consume the actual exit code and output.

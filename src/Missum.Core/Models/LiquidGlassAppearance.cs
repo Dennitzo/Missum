@@ -116,39 +116,19 @@ public static class LiquidGlassAppearance
     public static uint SceneBase(uint windowArgb) => 0xFF000000 | (windowArgb & 0x00FFFFFF);
 
     /// <summary>
-    /// Soft light fields of the scene: the accent glows from the top left behind the left
-    /// sidebar and, mirrored, from the top right behind the right sidebar. Removed on request:
-    /// the white light in the header and the background-color light at the bottom right.
-    /// The chat center stays calm; the lights only color what the glass frosts.
-    /// A light darker than the window base is left out: it would not tint but darken, and its
-    /// shallow gradient shows as dark rounded bands in the chat (e.g. a near-black background).
+    /// Light fields of the scene behind the glass: none. The accent glows at the top left and top right were
+    /// replaced on request by a glow around each sidebar, built like the composer's (see <see cref="ComposerLights"/>).
     /// </summary>
-    public static IReadOnlyList<LiquidGlassLight> SceneLights(bool light, uint accentArgb, uint windowArgb)
-    {
-        var accent = accentArgb & 0x00FFFFFF;
-        // Both sidebar glows use this one color: halved, 25 % and then another 50 % weaker on request.
-        var accentGlow = ((light ? 0x13u : 0x1Bu) << 24) | accent;
-        LiquidGlassLight[] lights =
-        [
-            // Halved on request (intensity and reach), then 25 % weaker again: the accent stays behind
-            // the sidebars instead of shining into the chat text. The right glow mirrors the left one exactly.
-            new(0.04, 0.10, 0.30, 0.60, accentGlow),
-            new(1 - 0.04, 0.10, 0.30, 0.60, accentGlow),
-        ];
-        var baseLuma = Luma(windowArgb);
-        return [.. lights.Where(item => Luma(item.Color) >= baseLuma)];
-    }
+    public static IReadOnlyList<LiquidGlassLight> SceneLights(bool light, uint accentArgb, uint windowArgb) => [];
 
     /// <summary>Upper bound of <see cref="SceneLights"/>; the window creates this many light fields.</summary>
-    public const int MaximumSceneLights = 2;
-
-    private static double Luma(uint argb) =>
-        0.2126 * ((argb >> 16) & 0xFF) + 0.7152 * ((argb >> 8) & 0xFF) + 0.0722 * (argb & 0xFF);
+    public const int MaximumSceneLights = 0;
 
     /// <summary>
     /// Lights behind the floating composer: a lift shadow, an accent glow around the
     /// glass, an accent reflection near the send button and a white sheen along the top.
     /// The composer acrylic frosts the inner part, so the accent shows inside the glass.
+    /// The two sidebars use the same glow and sheen (without the send button's reflection).
     /// </summary>
     public static LiquidGlassComposerLights ComposerLights(bool light, uint accentArgb)
     {

@@ -25,6 +25,16 @@ public sealed partial class NativeAssistantPage
             await NavigateAsync("session.projectCreate", new { workspacePath = Path.GetFullPath(projectDirectory), chatMode = "coding" });
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPANY") is { Length: > 0 } companyDirectory)
+        {
+            await VerifyCompanySmokeAsync(companyDirectory);
+            return 0;
+        }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPANYPROJECTS") is { Length: > 0 } companyProjectsDirectory)
+        {
+            await VerifyCompanyProjectsSmokeAsync(companyProjectsDirectory);
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_BROWSERUSE") is { Length: > 0 } browserDirectory)
         {
             await VerifyBrowserUseSmokeAsync(browserDirectory);
@@ -148,6 +158,11 @@ public sealed partial class NativeAssistantPage
             await VerifyWorkingPlanSmokeAsync(_snapshot.Clone());
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "running-switch")
+        {
+            await VerifyRunningSessionSwitchSmokeAsync(_snapshot.Clone());
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "chat-tail")
         {
             var snapshot = _snapshot.Clone();
@@ -156,6 +171,11 @@ public sealed partial class NativeAssistantPage
             await VerifyTextBlockStabilitySmokeAsync(snapshot);
             await VerifyThinkingIndicatorSmokeAsync(snapshot);
             await VerifyConversationAutoScrollSmokeAsync(snapshot);
+            return 0;
+        }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "lazy-load")
+        {
+            await VerifyLazyLoadSmokeAsync(_snapshot.Clone());
             return 0;
         }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "slow-reveal")
@@ -371,7 +391,7 @@ public sealed partial class NativeAssistantPage
         if (_messageActionViews[activeId].Panel.Visibility != Microsoft.UI.Xaml.Visibility.Visible
             || !_messageActionViews[activeId].Copy.IsEnabled || !_messageActionViews[activeId].Read.IsEnabled)
             throw new InvalidOperationException("The streaming message footer must expose copy and read-aloud before completion.");
-        var header = _messageBlocks[activeId]["header"];
+        var header = MessageBlock(activeId, "header")!;
         UpdateMessageHeader(header, activeMessage);
         var label = (TextBlock)((StackPanel)header).Children[0];
         if (!label.Text.StartsWith("In Bearbeitung seit ", StringComparison.Ordinal) || label.Text.Contains("Token", StringComparison.Ordinal))
@@ -464,39 +484,77 @@ public sealed partial class NativeAssistantPage
         if (scienceReceipt.DesiredSize.Height > 80)
             throw new InvalidOperationException("A collapsed scientific code receipt is not compact.");
         body.Children.Remove(scienceReceipt);
-        await VerifyConversationSelectionSmokeAsync();
-        await VerifyComposerFooterSmokeAsync();
-        await VerifyMathRenderingSmokeAsync(body);
-        await VerifyMarkdownTableSmokeAsync(body);
-        await VerifyMarkdownHeadingSmokeAsync(original);
-        await VerifyLooseMathSmokeAsync(original);
-        await VerifyBoxedMathSmokeAsync(original);
-        await VerifyAnswerStreamingSmokeAsync(original);
-        await VerifyStreamingMessageFooterSmokeAsync(original);
-        await VerifySelectionClipboardSmokeAsync(original);
-        await VerifySelectionScrollSmokeAsync(original);
-        await VerifyThinkingIndicatorSmokeAsync(original);
-        await VerifyToolExpansionDefaultsSmokeAsync(original);
-        await VerifyDeepResearchSmokeAsync(original);
-        await VerifyToolIconColorsSmokeAsync();
-        await VerifyContinuationSmokeAsync(original);
-        await VerifySourcesSmokeAsync(original);
-        await VerifyTabRetentionSmokeAsync(original);
-        var callbackGuard = await VerifyUiCallbackGuardSmokeAsync();
-        await VerifyNoticeSelectionSmokeAsync();
-        await VerifyArtifactImageSmokeAsync();
-        await VerifyArtifactPositionSmokeAsync(original);
-        await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-ui-callback-validation.json"),
-            JsonSerializer.Serialize(callbackGuard));
-        await VerifyChangesReviewSmokeAsync();
-        await VerifyScienceViewsSmokeAsync();
-        await VerifySubagentSmokeAsync(original);
-        await VerifyPlanetPaletteSmokeAsync();
-        await VerifyResponsivenessSmokeAsync(original);
-        await VerifyPagingSmokeAsync(original);
+        // Every part runs even when an earlier one failed, so one smoke names all parts that no longer hold.
+        var failedParts = new List<string>();
+        // How long each part took: the report shows where the time of a smoke goes.
+        var partTimes = new List<object>();
+        var partsStarted = System.Diagnostics.Stopwatch.StartNew();
+        async Task Part(string name, Func<Task> part)
+        {
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var passed = true;
+            try { await part(); }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                passed = false;
+                failedParts.Add(name + ": " + exception.Message + SmokeFailureOrigin(exception));
+                _selectionInputSmokeActive = false;
+                ApplyEvent("state.snapshot", original); RenderMessagesNow(); UpdateLayout();
+            }
+            partTimes.Add(new { name, seconds = Math.Round(started.Elapsed.TotalSeconds, 1), passed });
+        }
+        await Part(nameof(VerifyConversationSelectionSmokeAsync), () => VerifyConversationSelectionSmokeAsync());
+        await Part(nameof(VerifyComposerFooterSmokeAsync), () => VerifyComposerFooterSmokeAsync());
+        await Part(nameof(VerifyMathRenderingSmokeAsync), () => VerifyMathRenderingSmokeAsync(body));
+        await Part(nameof(VerifyMarkdownTableSmokeAsync), () => VerifyMarkdownTableSmokeAsync(body));
+        await Part(nameof(VerifyMarkdownHeadingSmokeAsync), () => VerifyMarkdownHeadingSmokeAsync(original));
+        await Part(nameof(VerifyLooseMathSmokeAsync), () => VerifyLooseMathSmokeAsync(original));
+        await Part(nameof(VerifyBoxedMathSmokeAsync), () => VerifyBoxedMathSmokeAsync(original));
+        await Part(nameof(VerifyAnswerStreamingSmokeAsync), () => VerifyAnswerStreamingSmokeAsync(original));
+        await Part(nameof(VerifyStreamingMessageFooterSmokeAsync), () => VerifyStreamingMessageFooterSmokeAsync(original));
+        await Part(nameof(VerifySelectionClipboardSmokeAsync), () => VerifySelectionClipboardSmokeAsync(original));
+        // This part drives the real pointer and needs the foreground window: it fails on the user's own activity and
+        // takes their mouse, so it runs only when asked for (windows\smoke.ps1 -PhysicalInput).
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_PHYSICAL_INPUT") == "1")
+            await Part(nameof(VerifySelectionScrollSmokeAsync), () => VerifySelectionScrollSmokeAsync(original));
+        await Part(nameof(VerifyThinkingIndicatorSmokeAsync), () => VerifyThinkingIndicatorSmokeAsync(original));
+        await Part(nameof(VerifyToolExpansionDefaultsSmokeAsync), () => VerifyToolExpansionDefaultsSmokeAsync(original));
+        await Part(nameof(VerifyDeepResearchSmokeAsync), () => VerifyDeepResearchSmokeAsync(original));
+        await Part(nameof(VerifyToolIconColorsSmokeAsync), () => VerifyToolIconColorsSmokeAsync());
+        await Part(nameof(VerifyContinuationSmokeAsync), () => VerifyContinuationSmokeAsync(original));
+        await Part(nameof(VerifySourcesSmokeAsync), () => VerifySourcesSmokeAsync(original));
+        await Part(nameof(VerifyTabRetentionSmokeAsync), () => VerifyTabRetentionSmokeAsync(original));
+        object? callbackGuard = null;
+        await Part(nameof(VerifyUiCallbackGuardSmokeAsync), async () => callbackGuard = await VerifyUiCallbackGuardSmokeAsync());
+        await Part(nameof(VerifyNoticeSelectionSmokeAsync), () => VerifyNoticeSelectionSmokeAsync());
+        await Part(nameof(VerifyArtifactImageSmokeAsync), () => VerifyArtifactImageSmokeAsync());
+        await Part(nameof(VerifyArtifactPositionSmokeAsync), () => VerifyArtifactPositionSmokeAsync(original));
+        if (callbackGuard is not null)
+            await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-ui-callback-validation.json"),
+                JsonSerializer.Serialize(callbackGuard));
+        await Part(nameof(VerifyChangesReviewSmokeAsync), () => VerifyChangesReviewSmokeAsync());
+        await Part(nameof(VerifyScienceViewsSmokeAsync), () => VerifyScienceViewsSmokeAsync());
+        await Part(nameof(VerifySubagentSmokeAsync), () => VerifySubagentSmokeAsync(original));
+        await Part(nameof(VerifyPlanetPaletteSmokeAsync), () => VerifyPlanetPaletteSmokeAsync());
+        await Part(nameof(VerifyResponsivenessSmokeAsync), () => VerifyResponsivenessSmokeAsync(original));
+        await Part(nameof(VerifyPagingSmokeAsync), () => VerifyPagingSmokeAsync(original));
+        await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-ui-parts.json"), JsonSerializer.Serialize(new
+        {
+            processId = Environment.ProcessId, seconds = Math.Round(partsStarted.Elapsed.TotalSeconds, 1), parts = partTimes,
+        }));
+        if (failedParts.Count > 0)
+            throw new InvalidOperationException($"{failedParts.Count} Teilprüfung(en) des UI-Smokes fehlgeschlagen:\n- " + string.Join("\n- ", failedParts));
         ApplyEvent("state.snapshot", original);
         RenderMessagesNow();
         return visits;
+    }
+
+    /// <summary>Where a failed smoke part threw: its first frame in this page (file and line when known).</summary>
+    private static string SmokeFailureOrigin(Exception exception)
+    {
+        var frame = exception.StackTrace?.Split('\n').Select(static line => line.Trim())
+            .FirstOrDefault(static line => line.Contains("NativeAssistantPage", StringComparison.Ordinal));
+        return frame is null ? "" : " [" + (frame.Length > 220 ? frame[^220..] : frame) + "]";
     }
 
     private void VerifySharedSidebarSmoke()
@@ -633,7 +691,7 @@ public sealed partial class NativeAssistantPage
             ShowChatView(); UpdateLayout(); await Task.Delay(30);
             AssertChatCursorAbsent(ConversationContent);
             if (_messages.Values.All(message => S(message, "status") != "streaming")
-                || _messageBlocks.Values.Any(blocks => blocks.Values.OfType<Missum.App.Controls.NativeStreamingMarkdown>()
+                || _messageBlocks.Values.Any(blocks => blocks.Values.Select(BlockContent).OfType<Missum.App.Controls.NativeStreamingMarkdown>()
                     .Any(markdown => markdown.Children.Count == 0)))
                 throw new InvalidOperationException("Tab navigation lost the active run or introduced an empty streaming placeholder.");
         }
@@ -676,11 +734,12 @@ public sealed partial class NativeAssistantPage
                     step.SetExpanded(expanded);
                     // Button templates may not be loaded while an offscreen step
                     // is being prepared; inspect its actual content icon directly.
-                    var stepBody = (StackPanel)step.Children[0];
-                    var icon = ((Grid)((Button)stepBody.Children[0]).Content).Children.OfType<FontIcon>().First();
+                    var icon = step.HeaderIcon;
                     var expected = ToolGlyphColor(key, tool);
+                    // Tool families carry their own hue; the general role follows the accent, which may be neutral.
+                    var general = NativeIconPalette.RoleFor(key, tool) == "controls";
                     if (icon.Foreground is not Microsoft.UI.Xaml.Media.SolidColorBrush brush || brush.Color != expected
-                        || brush.Color.A != 255 || Math.Max(brush.Color.R, Math.Max(brush.Color.G, brush.Color.B))
+                        || brush.Color.A != 255 || !general && Math.Max(brush.Color.R, Math.Max(brush.Color.G, brush.Color.B))
                             - Math.Min(brush.Color.R, Math.Min(brush.Color.G, brush.Color.B)) < 30)
                         throw new InvalidOperationException("A tool-step icon lost its menu color during status or disclosure changes: " + tool);
                 }
@@ -1104,8 +1163,7 @@ public sealed partial class NativeAssistantPage
                 ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new { sessionId = session, messageId = id, content, updatedAt = DateTimeOffset.UtcNow }));
                 // Do not force a render: verify the production render timer and the live reveal, which
                 // trails the model by about half a second and shows a trailing word once the stream pauses.
-                bool Visible() => _messageBlocks.TryGetValue(id, out var blocks) && blocks.TryGetValue("source:0", out var view)
-                    && view is Missum.App.Controls.NativeStreamingMarkdown markdown && markdown.Children.OfType<TextBlock>()
+                bool Visible() => MessageBlock(id, "source:0") is Missum.App.Controls.NativeStreamingMarkdown markdown && markdown.Children.OfType<TextBlock>()
                         .SelectMany(text => text.Inlines).OfType<Microsoft.UI.Xaml.Documents.Run>().Any(run => run.Text == content);
                 for (var waited = 0; waited < 2_000 && !Visible(); waited += 20) await Task.Delay(20);
                 if (!Visible() || S(_messages[id], "status") != "streaming")

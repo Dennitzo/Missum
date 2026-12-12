@@ -59,6 +59,8 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     {
         InitializeComponent();
         ApplyLiquidGlassChrome();
+        ConversationScroll.Loaded += (_, _) => NativeFormulaView.ConversationDark = ConversationScroll.ActualTheme != ElementTheme.Light;
+        ConversationScroll.ActualThemeChanged += (_, _) => NativeFormulaView.ConversationDark = ConversationScroll.ActualTheme != ElementTheme.Light;
         Composer.Paste += OnComposerPaste;
         NativeNotice.Attach(ErrorBar);
         _conversationSelection = new NativeConversationSelection(ConversationContent, MessagesPanel, ConversationScroll)
@@ -102,6 +104,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             new Microsoft.UI.Xaml.Input.KeyEventHandler(OnConversationScrollKeyDown), true);
         OuterChatScrollBar.AddHandler(UIElement.PointerPressedEvent,
             new PointerEventHandler((_, _) => OnToolDisclosureInteraction()), true);
+        InitialiseInspectorScrollIndicator();
         _coordinator = App.Current.GetService<AssistantCoordinator>();
         _assistantHost = App.Current.GetService<AssistantHost>();
         _hostSubscription = _assistantHost.Subscribe("desktop", (type, payload, id) => EmitAsync(type, payload, id));
@@ -314,7 +317,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 _mode = newMode;
                 _running = _changeReceiptState.IsPromptPending(_session)
                     || (S(data, "isRunning") == "True" && !_finishedSessions.Contains(_session));
-                ModeLabel.Text = _mode switch { "coding" => "Codex", "claudescience" => "Claude Science", "claudemeetings" => "Claude Meetings", "modelhub" => NativeText.Get(ModelHubTitle), _ => "ChatGPT" };
+                ModeLabel.Text = _mode switch { "coding" => "Codex", "claudescience" => "Claude Science", "claudemeetings" => "Claude Meetings", "company" => NativeText.Get("Unternehmen"), "modelhub" => NativeText.Get(ModelHubTitle), _ => "ChatGPT" };
                 ChatStatus = _running && !S(data, "runStatus").StartsWith("Modell generiert", StringComparison.Ordinal) ? S(data, "runStatus") + "  " + S(data, "runDetail") : "";
                 _persistentAction = S(data, "selectedExtensionActionId");
                 if (_persistentAction == BuiltInActionIds.DeepResearch) _persistentAction = null;
@@ -330,6 +333,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                     "coding" => "Leg einfach los",
                     "claudescience" => "Stelle eine Forschungsfrage",
                     "claudemeetings" => "Nachricht an alle oder @Missum",
+                    "company" => "Neues Ziel oder Korrektur für das Unternehmen",
                     _ => "Frag etwas",
                 });
                 _rendering = true;
@@ -355,6 +359,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 SyncResearchSession();
                 SyncMeetingsSession();
                 SyncModelHubSession();
+                SyncCompanySession(changed);
                 // Closed tool details and older pages intentionally omit URLs.
                 // Load only the compact source index, independently of the tab.
                 if (!_selectionInputSmokeActive && (changed || type == "state.snapshot"))
@@ -365,6 +370,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         var eventSession = S(data, "sessionId", S(data, "activeSessionId"));
         if (eventSession.Length > 0 && !string.Equals(eventSession, _session.ToString(), StringComparison.OrdinalIgnoreCase)) return;
         if (type == "workingPlan.changed") { ObserveWorkingPlan(data); return; }
+        if (type == "company.resumed") { ObserveCompanyResumed(data); return; }
         if (type == "conversation.toolStepChanged") { ApplyNativeMessageDelta(data); ObserveThinkingProgress(data); return; }
         UpdateContext(data);
         ObserveThinkingProgress(data);
@@ -386,7 +392,9 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             {
                 var startedRun = Guid.TryParse(S(data, "changesRunId"), out var parsedRun) ? parsedRun : Guid.Empty;
                 if (!_changeReceiptState.ObserveStarted(_session, startedId, ReadConversationRevision(data), startedRun)) return;
-                ResetChangesSummary();
+                // A continued run keeps its run and its overview (published just before this event): only another run starts empty.
+                if (startedRun == Guid.Empty || !string.Equals(_changesSummaryRun, startedRun.ToString(), StringComparison.OrdinalIgnoreCase))
+                    ResetChangesSummary();
             }
             if (data.TryGetProperty("session", out var changedSession) && changedSession.ValueKind == JsonValueKind.Object)
                 UpdateSidebarSession(changedSession);
@@ -400,9 +408,16 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             }
         }
         if (type == "chat.delta") ApplyNativeMessageDelta(data);
-        if (type is "chat.started" or "chat.queued") { _finishedSessions.Remove(_session); _running = true; SetRunning(); }
+        if (type is "chat.started" or "chat.queued")
+        {
+            _finishedSessions.Remove(_session); _running = true; SetRunning();
+            if (IsCompanyMode) RenderCompanyView();
+        }
         if (type is "chat.completed" or "chat.cancelled" or "chat.failed")
         {
+            // A prompt that was removed from the queue or failed before its turn began is not pending any more.
+            if (type == "chat.failed" || type == "chat.cancelled" && S(data, "queued") == "True") _changeReceiptState.ClearPrompt(_session);
+            if (IsCompanyMode) _ = RefreshCompanyAsync();
             _finishedSessions.Add(_session); _running = false; SetRunning(); ChatStatus = "";
             ClearConversationThinkingState(); RefreshThinkingIndicators();
             _ = RefreshForExternalActivationAsync();
@@ -488,7 +503,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     private void ResetConversationViews()
     {
         // A conversation opened again shows its text at once; only text arriving while the reader watches reveals.
-        _renderedDirectly.Clear();
         _streamingSeenAt.Clear();
         _targetedPromptWindows.Clear();
         _promptTailRestoreRequests.Clear();
@@ -496,7 +510,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         ClearPlanModeTabs();
         CancelPromptTimelineNavigation();
         _autoScrollGesture.Reset();
-        _pendingConversationViewportAnchor = null;
+        ResetReadingPosition();
         _readingToolConversation = null;
         _conversationScrollIntent++;
         _toolDetailGeneration++;
@@ -505,7 +519,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         // menus belong to the same visual lifetime as their message bubbles.
         MessagesPanel.Children.Clear();
         _messageViews.Clear();
-        _messageStepStarts.Clear();
         _lastConversationOffset = 0;
         _renderedMessageSources.Clear();
         _sourceMessageSignatures.Clear();
@@ -522,6 +535,14 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     }
 
     private bool _scrollNewSessionToLatest;
+
+    /// <summary>Message bubbles that faded in when they were created (smokes).</summary>
+    internal static long MessagesFadedIn { get; private set; }
+
+    /// <summary>The answer's text column starts after its avatar (28 px) and the column spacing (12 px).</summary>
+    private const double AnswerTextStart = 28 + 12;
+    private const double UserPromptPadding = 16;
+    private const double UserPromptIndent = AnswerTextStart - UserPromptPadding;
     private bool _sessionScrollQueued;
 
     private void QueueSessionScrollToLatest()
@@ -553,9 +574,9 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             return;
         }
         RenderSources(_snapshot);
+        EnsureReadingPositionHold();
         var follow = ShouldFollowConversationTail;
         if (follow) _scrollNewSessionToLatest = true;
-        var viewportAnchor = follow ? null : CaptureConversationViewportAnchor();
         var index = 0;
         foreach (var stale in _messageViews.Keys.Where(id => !IsKnownConversationMessage(id)).ToArray())
         { MessagesPanel.Children.Remove(_messageViews[stale].View); _messageViews.Remove(stale); _renderedMessageSources.Remove(stale); _messageBlocks.Remove(stale); _messageActionViews.Remove(stale); _thinkingIndicators.Remove(stale); _thinkingStates.Remove(stale); }
@@ -589,11 +610,16 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             if (cached.View is not null && _conversationSelection?.PreserveSelectionWithin(cached.View) == true)
             { index++; continue; }
             var bubble = cached.View;
+            var created = bubble is null;
             if (bubble is null)
             {
                 var user = S(message, "role") == "user";
-                bubble = new Border { Child = new StackPanel { Spacing = 12 }, HorizontalAlignment = user ? HorizontalAlignment.Right : HorizontalAlignment.Stretch,
-                    Padding = user ? new Thickness(16, 12, 16, 12) : new Thickness(0),
+                // A prompt uses the answer's full width: its text starts where the answer's text starts (after the
+                // 28 px avatar column and 12 px spacing) and its card ends at the same right edge. A card as wide as its
+                // content changed width with every realized section of a long prompt and let the view jump.
+                bubble = new Border { Child = new StackPanel { Spacing = 12 }, HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Margin = user ? new Thickness(UserPromptIndent, 0, 0, 0) : new Thickness(0),
+                    Padding = user ? new Thickness(UserPromptPadding, 12, UserPromptPadding, 12) : new Thickness(0),
                     Background = user ? ThemeBrush("MissumLayerStrongBrush", 45) : new SolidColorBrush(Microsoft.UI.Colors.Transparent), CornerRadius = new(user ? 18 : 0) };
                 if (!user)
                 {
@@ -617,30 +643,37 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             if (MessagesPanel.Children.IndexOf(bubble) != index)
             { MessagesPanel.Children.Remove(bubble); MessagesPanel.Children.Insert(index, bubble); }
             UpdateMessageBlocks(id, message, MessageBody(bubble));
+            if (created)
+            {
+                // A card appears complete. A small message is laid out with it; a long one is prepared off the UI thread
+                // and its card waits, collapsed, until its sections are published (PublishMessageSections fades it in).
+                // Each card that appears fades in: a switched session, a new prompt, a new answer.
+                if (_virtualMessages.TryGetValue(id, out var sections) && sections.FirstPublishedAt is null)
+                    bubble.Visibility = Visibility.Collapsed;
+                else if (NativeTextFade.AnimationsEnabled) { NativeTextFade.FadeElement(bubble); MessagesFadedIn++; }
+            }
             _conversationSelection?.TrackSelectionWithin(bubble);
             _messageViews[id] = (signature, bubble); index++;
             _renderedMessageSources[id] = message;
             _renderedMessageVersions[id] = MessageVersion(message);
         }
-        if (deferLayout) QueueConversationLayoutProjection(follow, viewportAnchor);
+        // The reading position (ReadingPosition.cs) is kept after the layout pass: nothing is compensated here.
+        if (deferLayout) QueueConversationLayoutProjection(follow);
         else
         {
             ConversationContent.UpdateLayout();
             RenderPromptTimeline(layoutCurrent: true);
             if (follow) ScrollConversationToLatest();
-            else RestoreConversationViewportAnchor(viewportAnchor);
             QueueSessionScrollToLatest();
             SyncOuterScroll();
         }
     }
 
     private bool _conversationLayoutProjectionQueued;
-    private ConversationViewportAnchor? _pendingConversationViewportAnchor;
-    private void QueueConversationLayoutProjection(bool follow, ConversationViewportAnchor? viewportAnchor = null)
+    private void QueueConversationLayoutProjection(bool follow)
     {
         if (!IsConversationActiveView) return;
         if (follow) _scrollNewSessionToLatest = true;
-        _pendingConversationViewportAnchor ??= viewportAnchor;
         if (_conversationLayoutProjectionQueued) return;
         _conversationLayoutProjectionQueued = true;
         var owner = ConversationViewKey;
@@ -651,17 +684,14 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         {
             ConversationContent.LayoutUpdated -= Project;
             _conversationLayoutProjectionQueued = false;
-            var anchor = _pendingConversationViewportAnchor;
-            _pendingConversationViewportAnchor = null;
             if (_disposed || owner != ConversationViewKey || !IsConversationActiveView) return;
             RunUiCallback("Conversation.LayoutProjection", () =>
             {
                 RefreshVirtualConversationViewport();
                 RenderPromptTimeline(layoutCurrent: true);
                 if (ShouldFollowConversationTail && scrollIntent == _conversationScrollIntent
-                    && !_messageWindowLoading && _conversationSelection?.IsSelecting != true)
+                    && _conversationSelection?.IsSelecting != true)
                     ScrollConversationToLatest();
-                else RestoreConversationViewportAnchor(anchor);
                 QueueSessionScrollToLatest();
                 SyncOuterScroll();
             });
@@ -727,10 +757,13 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     private void OnComposerGotFocus(object sender, RoutedEventArgs e)
     {
         _conversationSelection?.Clear();
-        ComposerSurface.BorderBrush = ThemeBrush("MissumAccentBrush", 0xB0);
+        // Liquid Glass keeps its gradient rim: focus must not swap it for a plain color.
+        if (ComposerGlassRim() is null) ComposerSurface.BorderBrush = ThemeBrush("MissumAccentBrush", 0xB0);
     }
-    private void OnComposerLostFocus(object sender, RoutedEventArgs e) =>
-        ComposerSurface.BorderBrush = ThemeBrush("MissumStrokeBrush", 0x3D);
+    private void OnComposerLostFocus(object sender, RoutedEventArgs e)
+    {
+        if (ComposerGlassRim() is null) ComposerSurface.BorderBrush = ThemeBrush("MissumStrokeBrush", 0x3D);
+    }
     public void OnToggleSidebar(object sender, RoutedEventArgs e)
     {
         Sidebar.Visibility = Sidebar.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
@@ -801,8 +834,8 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     {
         RunUiCallback("Conversation.ViewChanged", () =>
         {
+            ObserveReadingPositionScroll(e.IsIntermediate);
             SyncOuterScroll();
-            RefreshVirtualConversationViewport();
             UpdatePromptTimelineSelection();
             if (_resumeTailOnManualScroll && ConversationScroll.ScrollableHeight - ConversationScroll.VerticalOffset <= 2
                 && _conversationSelection?.IsSelecting != true)
@@ -921,12 +954,14 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         UpdateComposerAttachmentControls();
         var hasText = !string.IsNullOrWhiteSpace(Composer.Text);
         var preparingContinuation = IsContinuationPreparing;
-        var stop = preparingContinuation || (!hasText && (_running || _speaking));
+        // „Unternehmen“: between two runs of the continuous operation the button stays a stop button, like the overview.
+        var stop = preparingContinuation || (!hasText && (_running || _speaking || IsCompanyActive));
 
         ModelButton.IsEnabled = ActiveSubagent is null;
         SendIcon.Glyph = stop ? "\uE71A" : "\uE74A";
         var label = ActiveSubagent?.IsDeepResearch == true ? "Deep Research · Steuerung im Hauptchat"
-            : preparingContinuation ? "Vorbereitung stoppen" : stop ? "Aktivität stoppen" : _running ? "Antwort umlenken" : "Nachricht senden";
+            : preparingContinuation ? "Vorbereitung stoppen" : stop && IsCompanyActive && !_speaking ? "Unternehmen anhalten"
+            : stop ? "Aktivität stoppen" : _running ? "Antwort umlenken" : "Nachricht senden";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SendButton, NativeText.Get(label));
         ToolTipService.SetToolTip(SendButton, NativeText.Get(label));
         UpdateSidebarActivity();
@@ -951,6 +986,12 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             return;
         }
         var prompt = planPrompt ?? Composer.Text.Trim();
+        // „Unternehmen“: the empty send button stops run and continuous operation, exactly as „Unternehmen anhalten“.
+        if (prompt.Length == 0 && IsCompanyActive && !_speaking)
+        {
+            await StopCompanyAsync();
+            return;
+        }
         if (_running)
         {
             if (prompt.Length == 0) { await CommandAsync("chat.cancel", new { sessionId = _session }); return; }
@@ -1084,6 +1125,8 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             var folder = await picker.PickSingleFolderAsync();
             if (folder is null) return;
             if (!Directory.Exists(folder.Path)) { ShowError("Der Projektordner existiert nicht."); return; }
+            // „Unternehmen“: a new project folder starts with the company's name and general goal.
+            if (IsCompanyMode && !await SetUpCompanyAsync(folder.Path)) return;
             await NavigateAsync("session.projectCreate", new { workspacePath = folder.Path, chatMode = _mode });
         }
         catch (Exception ex) { ShowError(ex.Message); }
@@ -1255,6 +1298,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         _hostSubscription.Dispose();
         _reasoningFlyout?.Hide(); _modelSelectionFlyout?.Hide();
         HideWorkingPlanView();
+        DisposeCompany();
         _disposed = true; _computerApprovals.Changed -= OnComputerApprovalsChanged; _settings.Changed -= OnReasoningVisibilityChanged; _draftTimer.Stop(); _renderTimer.Stop(); _processesClock?.Stop(); _microphone.TurnChanged -= OnTranscript; _lifetime.Cancel(); _lifetime.Dispose();
     }
 }

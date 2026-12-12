@@ -1,0 +1,13 @@
+{
+  "id": "unternehmen",
+  "title": "Unternehmen",
+  "description": "Ein Unternehmen als Orchestrator führen: Ziele setzen, Projekte in ChatGPT, Codex und Claude Science beauftragen, Ergebnisse prüfen und dokumentieren.",
+  "icon": "code",
+  "marker": "MISSUM_UNTERNEHMEN_SKILL_V4",
+  "entry": "SKILL.md",
+  "tools": ["company.*"],
+  "modes": ["unternehmen"],
+  "detect": [],
+  "preload": true,
+  "readable": []
+}

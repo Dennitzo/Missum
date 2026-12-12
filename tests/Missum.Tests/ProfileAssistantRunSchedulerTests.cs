@@ -208,6 +208,35 @@ public sealed class ProfileAssistantRunSchedulerTests
         Assert.Equal(3, await repeated.Completion.WaitAsync(timeout.Token));
     }
 
+    [Fact]
+    public async Task ARunEnqueuedAheadStartsBeforeEveryWaitingRunAndKeepsItsOwnOrder()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var scheduler = CreateScheduler();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var order = new List<string>();
+        Func<CancellationToken, Task<bool>> Record(string name) => _ => { lock (order) order.Add(name); return Task.FromResult(true); };
+        var active = scheduler.Enqueue(Guid.NewGuid(), "active", async token =>
+        {
+            started.SetResult();
+            await release.Task.WaitAsync(token);
+            return true;
+        }, timeout.Token);
+        await started.Task.WaitAsync(timeout.Token);
+        var waiting = scheduler.Enqueue(Guid.NewGuid(), "waiting", Record("waiting"), timeout.Token);
+        var first = scheduler.EnqueueAhead(Guid.NewGuid(), "first", Record("first"), timeout.Token);
+        var second = scheduler.EnqueueAhead(Guid.NewGuid(), "second", Record("second"), timeout.Token);
+
+        Assert.Equal(1, first.InitialPosition);
+        Assert.Equal(2, second.InitialPosition);
+        Assert.Equal(["first", "second", "waiting"], scheduler.Snapshot.Pending.Select(static run => run.RequestId));
+        release.SetResult();
+        await Task.WhenAll(active.Completion, waiting.Completion, first.Completion, second.Completion).WaitAsync(timeout.Token);
+        Assert.Equal(["first", "second", "waiting"], order);
+        Assert.True(scheduler.Snapshot.IsIdle);
+    }
+
     private static ProfileAssistantRunScheduler CreateScheduler() =>
         new(NullLogger<ProfileAssistantRunScheduler>.Instance);
 }

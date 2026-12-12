@@ -350,7 +350,7 @@ public sealed partial class NativeAssistantPage
             ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new { sessionId = owner, messageId,
                 toolStep = new { id = narrationId, tool = "assistant.narration", status = "completed", contentOffset = 0, detail = narration } }));
             RenderMessagesNow();
-            var narrationSource = _messageBlocks[id].Values.OfType<NativeStreamingMarkdown>().Single(markdown => markdown.Source == narration);
+            var narrationSource = MessageBlockContents(id).OfType<NativeStreamingMarkdown>().Single(markdown => markdown.Source == narration);
             currentPlayback = Guid.NewGuid();
             currentChunkPlayback = Guid.NewGuid();
             SpeechStatus(messageId, currentPlayback, true, true);
@@ -382,10 +382,22 @@ public sealed partial class NativeAssistantPage
             await WaitForPagingSmokeAsync(VirtualTailRealized,
                 "Das virtuelle Nachrichtenende wurde im Footer-Smoke nicht realisiert.");
             AssertStableFooter("virtualization-transition");
-            _scrollNewSessionToLatest = false;
+            // The reader leaves the live end the way the scrollbar and the keys do: following stops before the view moves.
+            OnToolDisclosureInteraction();
             ConversationScroll.ChangeView(null, 0, null, true); RefreshVirtualConversationViewport();
-            await WaitForPagingSmokeAsync(() => _messageBlocks[id].ContainsKey("header") && !VirtualTailRealized(),
-                "Das virtuelle Nachrichtenende wurde beim Hochscrollen nicht recycelt.");
+            try
+            {
+                await WaitForPagingSmokeAsync(() => _messageBlocks[id].ContainsKey("header") && !VirtualTailRealized(),
+                    "Das virtuelle Nachrichtenende wurde beim Hochscrollen nicht recycelt.");
+            }
+            catch (InvalidOperationException exception)
+            {
+                var section = _virtualMessages[id].Panel;
+                throw new InvalidOperationException($"{exception.Message} v={ConversationScroll.VerticalOffset:F0} s={_gestureShift:F0} "
+                    + $"drawn={DrawnViewportTop:F0} vp={section.Viewport?.Top:F0}/{section.Viewport?.Height:F0} w={section.Window.First}-{section.Window.Last}/{section.LogicalCount} "
+                    + $"r={section.RealizedCount} h={section.ActualHeight:F0} header={_messageBlocks[id].ContainsKey("header")} tail={VirtualTailRealized()} "
+                    + $"follow={FollowsConversationEnd} reading={ReadingPositionActive} pending={_pendingScrollTarget:F0}", exception);
+            }
             AssertStableFooter("virtual-content-head");
             _scrollNewSessionToLatest = true;
             OnScrollToBottom(this, new RoutedEventArgs()); RefreshVirtualConversationViewport();

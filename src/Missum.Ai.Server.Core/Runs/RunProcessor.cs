@@ -456,8 +456,8 @@ public sealed partial class RunProcessor : BackgroundService
             checkpoint = checkpoint with { PreserveSessionPromptPrefix = false };
         RetiredRepositoryInstructions.RemoveFrom(messages, originalUserTexts);
         if (ScienceSkill.Enabled(request)) ScienceSkill.RemoveRetiredStartupInstructions(messages, originalUserTexts);
-        // A continued chat gets every skill of the central catalog (Bild erstellen, Unreal Engine, Blender,
-        // Lean-Beweis, ...) once one of its tools is offered.
+        // A continued chat gets the index of the skills its tools bring (Bild erstellen, Unreal Engine, Blender,
+        // Lean-Beweis, ...); a full text follows with the first call of one of the skill's tools.
         SkillInjection.Ensure(messages, availableTools.Select(static tool => tool.Name));
         if (!ScienceSkill.Enabled(request) && !checkpoint.PreserveSessionPromptPrefix && !compactContext && isCoding && request.Subagent is null)
             CodingAgentPolicy.EnsureCurrentInstructions(messages);
@@ -953,8 +953,7 @@ public sealed partial class RunProcessor : BackgroundService
                                         .Select(static process => process.Call.Arguments.ValueKind == JsonValueKind.Object
                                             && process.Call.Arguments.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String
                                             ? path.GetString()! : string.Empty)
-                                        .Where(static path => path.Length > 0).ToArray(),
-                                        requireCounterChecks: request.CodingOptions?.RequireLeanCounterChecks != false);
+                                        .Where(static path => path.Length > 0).ToArray());
                                 workingState = candidatePlan;
                                 if (initialSciencePlan && workingState.Plan.Count > 0)
                                 {
@@ -1447,6 +1446,7 @@ public sealed partial class RunProcessor : BackgroundService
                 try
                 {
                     ScienceSkill.AppendModules(messages, workingState);
+                    SkillInjection.AppendCalled(messages, availableTools.Select(static tool => tool.Name));
                     var planningMessages = WithWorkingState(messages, workingState, workingStatePromptIncluded);
                     contextPlan = ContextPlanner.Prepare(
                         planningMessages,
@@ -1776,6 +1776,16 @@ public sealed partial class RunProcessor : BackgroundService
                     ReasoningContent: response.ReasoningContent));
                 await SaveCheckpointAsync().ConfigureAwait(false);
                 throw new AgentRunLimitException(codingBudget.FailureMessage(roundCount, toolCallCount));
+            }
+            if (response.ToolCalls.Count > 0 && SkillInjection.Unread(messages, response.ToolCalls, availableTools) is { Count: > 0 } unread)
+            {
+                // The first changing call of a skill waits for its text: no effect without the skill's rules. The
+                // text follows before the next turn (AppendCalled), and the model repeats the call.
+                messages.Add(new("assistant", response.Content, ToolCalls: response.ToolCalls, ReasoningContent: response.ReasoningContent));
+                var waiting = SkillInjection.NotExecuted(unread);
+                foreach (var call in response.ToolCalls) messages.Add(new("tool", waiting, ToolCallId: call.Id));
+                await SaveCheckpointAsync().ConfigureAwait(false);
+                continue;
             }
             if (initialSciencePlanRequired && !ScienceInitialPlanGuard.IsPlanOnly(response.ToolCalls))
             {
@@ -2275,7 +2285,7 @@ public sealed partial class RunProcessor : BackgroundService
                     reason + $"{compaction.ArchivedMessages} ältere Coding-Nachrichten wurden als fortsetzbarer Arbeitsstand gespeichert. "
                     + "Der ursprüngliche Auftrag und aktuelle Werkzeugbelege bleiben im Kontext; das vollständige Journal bleibt erhalten.",
                     InputTokenBudget: ContextPlanner.ComputeInputTokenBudget(loadedContextLength, maximumOutputTokens),
-                    CompactionPerformed: true), token).ConfigureAwait(false);
+                    CompactionPerformed: true, ProjectState: CodingContextCompactor.ExtractProjectState(condensed.Content)), token).ConfigureAwait(false);
         }
 
         async Task ApplyModelSelectionAsync()
@@ -2993,9 +3003,8 @@ public sealed partial class RunProcessor : BackgroundService
                     ? "\n\n" + SubagentAgentPolicy.Manager : "")),
         };
         if (ScienceSkill.Enabled(request)) messages.Add(new("system", ScienceSkill.Instructions));
+        // Skills in two stages: the index of the run's skills now, each full text with the first call of its tools.
         SkillInjection.Ensure(messages, effectiveTools);
-        if (effectiveTools.Contains(ClientToolNames.MathFormalProof, StringComparer.Ordinal))
-            messages[0] = messages[0] with { Content = messages[0].Content + "\n\n" + LeanAgentPolicy.Instructions };
         // Personal long term context is its own bounded section behind every fixed policy section,
         // so a profile change keeps the policy prefix. The user prompt keeps standing alone, so tools
         // such as deep research still read the real order instead of a merged instruction.

@@ -88,37 +88,4 @@ public sealed partial class NativeAssistantPage
         ConversationScroll.ChangeView(null, ConversationScroll.ScrollableHeight, null, true);
         SyncOuterScroll();
     }
-
-    private sealed record ConversationViewportAnchor(FrameworkElement View, double Y, string Owner, long Intent);
-
-    private ConversationViewportAnchor? CaptureConversationViewportAnchor()
-    {
-        if (ShouldFollowConversationTail || BodyGrid.Visibility != Visibility.Visible || IsPromptTimelineNavigationPending) return null;
-        foreach (var message in MessagesPanel.Children.OfType<Border>())
-        {
-            if (!message.IsLoaded) continue;
-            var messageY = message.TransformToVisual(ConversationScroll).TransformPoint(new()).Y;
-            if (messageY + message.ActualHeight <= 0 || messageY >= ConversationScroll.ViewportHeight) continue;
-            var candidates = MessageBody(message).Children.OfType<FrameworkElement>().SelectMany(child =>
-                child is NativeVirtualizingBlockPanel panel ? panel.RealizedViews : [child]);
-            foreach (var view in candidates)
-            {
-                if (!view.IsLoaded || view.Visibility != Visibility.Visible || view.ActualHeight <= 0) continue;
-                var y = view.TransformToVisual(ConversationScroll).TransformPoint(new()).Y;
-                if (y + view.ActualHeight <= 0 || y >= ConversationScroll.ViewportHeight) continue;
-                return new(view, y, ConversationViewKey, _conversationScrollIntent);
-            }
-        }
-        return null;
-    }
-
-    private void RestoreConversationViewportAnchor(ConversationViewportAnchor? anchor)
-    {
-        if (anchor is null || anchor.Owner != ConversationViewKey || anchor.Intent != _conversationScrollIntent
-            || !anchor.View.IsLoaded || ShouldFollowConversationTail || _conversationSelection?.IsSelecting == true) return;
-        var y = anchor.View.TransformToVisual(ConversationScroll).TransformPoint(new()).Y;
-        if (Math.Abs(y - anchor.Y) > .5)
-            ConversationScroll.ChangeView(null, Math.Clamp(ConversationScroll.VerticalOffset + y - anchor.Y,
-                0, ConversationScroll.ScrollableHeight), null, true);
-    }
 }

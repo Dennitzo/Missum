@@ -6,7 +6,7 @@ namespace Missum.Infrastructure.Memory;
 
 public sealed partial class SqliteProjectMemoryStore : IProjectMemoryStore, IUserMemoryStore, IAsyncDisposable
 {
-    private const int SchemaVersion = 4;
+    private const int SchemaVersion = 5;
     private readonly SemaphoreSlim _initializationGate = new(1, 1);
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private int _initialized;
@@ -60,7 +60,7 @@ public sealed partial class SqliteProjectMemoryStore : IProjectMemoryStore, IUse
                     id TEXT PRIMARY KEY,
                     project_key TEXT NOT NULL,
                     project_id TEXT NULL,
-                    kind TEXT NOT NULL CHECK(kind IN ('requirement','decision','milestone','error_resolution','verification','rejected_approach')),
+                    kind TEXT NOT NULL,
                     content TEXT NOT NULL,
                     source TEXT NOT NULL,
                     version INTEGER NOT NULL CHECK(version > 0),
@@ -139,6 +139,36 @@ public sealed partial class SqliteProjectMemoryStore : IProjectMemoryStore, IUse
                     FROM project_memory_entries;
                     DROP TABLE project_memory_entries;
                     ALTER TABLE project_memory_entries_v4 RENAME TO project_memory_entries;
+                    CREATE INDEX IF NOT EXISTS ix_project_memory_scope_updated
+                    ON project_memory_entries(project_key,is_pinned DESC,updated_at DESC);
+                    """;
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (storedVersion < 5)
+            {
+                // New kinds (project state, reasoning error, misconception): the kind is validated in code from now
+                // on, so the table is rebuilt once more without the CHECK and keeps every row, id and version.
+                command.CommandText = """
+                    CREATE TABLE project_memory_entries_v5(
+                        id TEXT PRIMARY KEY,
+                        project_key TEXT NOT NULL,
+                        project_id TEXT NULL,
+                        kind TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        version INTEGER NOT NULL CHECK(version > 0),
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        last_confirmed_at TEXT NULL,
+                        is_pinned INTEGER NOT NULL DEFAULT 0 CHECK(is_pinned IN (0,1))
+                    );
+                    INSERT INTO project_memory_entries_v5(
+                        id,project_key,project_id,kind,content,source,version,created_at,updated_at,last_confirmed_at,is_pinned)
+                    SELECT id,project_key,project_id,kind,content,source,version,created_at,updated_at,last_confirmed_at,is_pinned
+                    FROM project_memory_entries;
+                    DROP TABLE project_memory_entries;
+                    ALTER TABLE project_memory_entries_v5 RENAME TO project_memory_entries;
                     CREATE INDEX IF NOT EXISTS ix_project_memory_scope_updated
                     ON project_memory_entries(project_key,is_pinned DESC,updated_at DESC);
                     """;
@@ -255,6 +285,65 @@ public sealed partial class SqliteProjectMemoryStore : IProjectMemoryStore, IUse
             }
             var created = CreateEntry(validated);
             await InsertAsync(connection, transaction, created, token).ConfigureAwait(false);
+            return new ProjectMemoryNoteResult(created, true, false);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<ProjectMemoryNoteResult> SetStateAsync(ProjectMemoryDraft draft, int keep = 12, CancellationToken cancellationToken = default)
+    {
+        var validated = ValidateDraft(draft);
+        if (validated.Kind != ProjectMemoryKind.ProjectState) throw new ArgumentException("Nur ein Projektstand wird ersetzt.", nameof(draft));
+        ArgumentOutOfRangeException.ThrowIfLessThan(keep, 1);
+        return await WriteAsync(async (connection, transaction, token) =>
+        {
+            if (!await IsAutoCaptureEnabledAsync(connection, transaction, validated.Scope.ProjectKey, token).ConfigureAwait(false))
+                return new ProjectMemoryNoteResult(null, false, true);
+            string? existing;
+            await using (var find = connection.CreateCommand())
+            {
+                find.Transaction = transaction;
+                find.CommandText = """
+                    SELECT id FROM project_memory_entries
+                    WHERE project_key=$project_key AND kind='project_state' AND source=$source
+                    ORDER BY updated_at DESC LIMIT 1;
+                    """;
+                find.Parameters.AddWithValue("$project_key", validated.Scope.ProjectKey);
+                find.Parameters.AddWithValue("$source", validated.Source);
+                existing = await find.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
+            }
+            if (existing is not null)
+            {
+                var current = (await ReadEntryAsync(connection, transaction, Guid.Parse(existing), token).ConfigureAwait(false))!;
+                if (string.Equals(current.Content, validated.Content, StringComparison.Ordinal))
+                    return new ProjectMemoryNoteResult(current, false, false);
+                await using var update = connection.CreateCommand();
+                update.Transaction = transaction;
+                update.CommandText = """
+                    UPDATE project_memory_entries
+                    SET content=$content, version=version+1, updated_at=$updated, last_confirmed_at=$confirmed WHERE id=$id;
+                    """;
+                update.Parameters.AddWithValue("$content", validated.Content);
+                update.Parameters.AddWithValue("$updated", ToDb(DateTimeOffset.UtcNow));
+                update.Parameters.AddWithValue("$confirmed", ToDbValue(validated.LastConfirmedAt));
+                update.Parameters.AddWithValue("$id", existing);
+                await update.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                return new ProjectMemoryNoteResult(await ReadEntryAsync(connection, transaction, Guid.Parse(existing), token).ConfigureAwait(false), true, false);
+            }
+            var created = CreateEntry(validated);
+            await InsertAsync(connection, transaction, created, token).ConfigureAwait(false);
+            await using (var prune = connection.CreateCommand())
+            {
+                prune.Transaction = transaction;
+                prune.CommandText = """
+                    DELETE FROM project_memory_entries WHERE id IN (
+                        SELECT id FROM project_memory_entries
+                        WHERE project_key=$project_key AND kind='project_state' AND is_pinned=0
+                        ORDER BY updated_at DESC LIMIT -1 OFFSET $keep);
+                    """;
+                prune.Parameters.AddWithValue("$project_key", validated.Scope.ProjectKey);
+                prune.Parameters.AddWithValue("$keep", keep);
+                await prune.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            }
             return new ProjectMemoryNoteResult(created, true, false);
         }, cancellationToken).ConfigureAwait(false);
     }
@@ -656,6 +745,9 @@ public sealed partial class SqliteProjectMemoryStore : IProjectMemoryStore, IUse
         ProjectMemoryKind.ErrorResolution => "error_resolution",
         ProjectMemoryKind.Verification => "verification",
         ProjectMemoryKind.RejectedApproach => "rejected_approach",
+        ProjectMemoryKind.ProjectState => "project_state",
+        ProjectMemoryKind.ReasoningError => "reasoning_error",
+        ProjectMemoryKind.Misconception => "misconception",
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
@@ -667,6 +759,9 @@ public sealed partial class SqliteProjectMemoryStore : IProjectMemoryStore, IUse
         "error_resolution" => ProjectMemoryKind.ErrorResolution,
         "verification" => ProjectMemoryKind.Verification,
         "rejected_approach" => ProjectMemoryKind.RejectedApproach,
+        "project_state" => ProjectMemoryKind.ProjectState,
+        "reasoning_error" => ProjectMemoryKind.ReasoningError,
+        "misconception" => ProjectMemoryKind.Misconception,
         _ => throw new InvalidDataException($"Unbekannter Gedächtnistyp '{value}'."),
     };
 

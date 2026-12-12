@@ -128,6 +128,8 @@ public sealed partial class NativeAssistantPage
             project.Children.Add(projectChildren);
             ProjectsPanel.Children.Add(project);
         }
+        // „Unternehmen“: the company's projects in ChatGPT, Codex and Claude Science below its folders.
+        AppendCompanyProjectGroups(search);
         if (ProjectsPanel.Children.Count == 0 && Items(_snapshot, "sessionGroups").Length == 0)
             ProjectsPanel.Children.Add(new TextBlock { Text = NativeText.Get("Projekt hinzufügen"), Foreground = ThemeBrush("MissumMutedTextBrush", 110), FontSize = 13, Margin = new Thickness(10, 4, 0, 8) });
 

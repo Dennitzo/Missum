@@ -48,7 +48,9 @@ internal static class SelfImprovementApply
 
     internal sealed record Installation(
         string Executable, string InstallDirectory, string DataDirectory, string StackDataRoot, string EnvFile,
-        IReadOnlyList<string> ComposeFiles, string Project, string CurrentImageVersion);
+        IReadOnlyList<string> ComposeFiles, string Project, string CurrentImageVersion,
+        // Where the project memory lives: shared across profiles, outside the data directory.
+        string? SharedDataDirectory = null);
 
     /// <summary>Raised once per process when the broker waits for this app to exit.</summary>
     internal static Func<string, Task>? PlannedRestartHandler { get => Current.PlannedRestartHandler; set => Current.PlannedRestartHandler = value; }
@@ -327,9 +329,7 @@ internal static class SelfImprovementApply
         if (string.IsNullOrWhiteSpace(executable) || !string.Equals(Path.GetFileName(executable), "Missum Labs.exe", StringComparison.OrdinalIgnoreCase))
             return (null, "Missum läuft nicht aus einer Portable-Installation (Missum Labs.exe); eine Entwicklungsinstanz wird nicht ersetzt.");
         var installDirectory = Path.GetDirectoryName(Path.GetFullPath(executable))!;
-        var repository = Path.GetFullPath(SelfImprovementTool.Repository).TrimEnd('\\') + "\\";
-        if ((installDirectory + "\\").StartsWith(repository, StringComparison.OrdinalIgnoreCase))
-            return (null, "Missum läuft aus dem Quellrepository; nur eine separate Portable-Installation wird ersetzt.");
+        if (InstallDirectoryProblem(installDirectory, SelfImprovementTool.Repository) is { } inRepository) return (null, inRepository);
         try
         {
             var probe = Path.Combine(installDirectory, ".missum-write-probe-" + Guid.NewGuid().ToString("N"));
@@ -341,7 +341,8 @@ internal static class SelfImprovementApply
 
         var profile = AssistantRuntimeProfile.Resolve();
         // The install directory is replaced in place: data that lives inside it would be lost.
-        foreach (var data in new[] { profile.DataDirectory, profile.StackDataRoot, StateRoot })
+        var shared = Missum.Infrastructure.Memory.ProjectMemoryPathResolver.ResolveSharedDataDirectory();
+        foreach (var data in new[] { profile.DataDirectory, profile.StackDataRoot, StateRoot, shared })
             if ((Path.GetFullPath(data).TrimEnd('\\') + "\\").StartsWith(installDirectory.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
                 return (null, $"Das Datenverzeichnis {data} liegt im Installationsverzeichnis; die Übernahme würde es überschreiben.");
         var ids = (await DockerAsync(["ps", "-a", "-q", "--filter", "label=com.docker.compose.project=" + MissumAiStackLifecycleService.ComposeProject,
@@ -368,7 +369,23 @@ internal static class SelfImprovementApply
         var envFile = Path.Combine(profile.StackDataRoot, "stack.env");
         if (!File.Exists(envFile)) return (null, "Die Stack-Konfiguration (stack.env) fehlt.");
         return (new(Path.GetFullPath(executable), installDirectory, profile.DataDirectory, profile.StackDataRoot, envFile,
-            composeFiles, MissumAiStackLifecycleService.ComposeProject, version), null);
+            composeFiles, MissumAiStackLifecycleService.ComposeProject, version, shared), null);
+    }
+
+    /// <summary>
+    /// Why an install directory inside the repository is not replaced, or null when it may be. The portable build of
+    /// the repository (artifacts\portable\…, written by windows\build.ps1 and ignored by Git) is an installation
+    /// like one outside; a development instance (bin, obj) or anything else in the source tree is not.
+    /// </summary>
+    internal static string? InstallDirectoryProblem(string installDirectory, string repository)
+    {
+        var root = Path.GetFullPath(repository).TrimEnd('\\') + "\\";
+        var install = Path.GetFullPath(installDirectory).TrimEnd('\\') + "\\";
+        if (!install.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return null;
+        var portable = Path.Combine(root, "artifacts", "portable") + "\\";
+        return install.StartsWith(portable, StringComparison.OrdinalIgnoreCase) && install.Length > portable.Length
+            ? null
+            : "Missum läuft aus dem Quellbaum des Repositorys; ersetzt wird nur eine Portable-Installation (auch artifacts\\portable des Repositorys), keine Entwicklungsinstanz.";
     }
 
     private static async Task WriteOperationAsync(string directory, string opId, ToolProposal proposal, Guid sessionId, string candidateId,
@@ -395,6 +412,7 @@ internal static class SelfImprovementApply
             {
                 ["pid"] = appPid, ["startedAt"] = appStarted.ToString("O"),
                 ["executable"] = installation.Executable, ["installDir"] = installation.InstallDirectory, ["dataDir"] = installation.DataDirectory,
+                ["sharedDataDir"] = installation.SharedDataDirectory ?? installation.DataDirectory,
             },
             ["stack"] = new JsonObject
             {

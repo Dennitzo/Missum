@@ -136,6 +136,133 @@ public sealed class MemoryNotesToolTests
         Assert.False(ProjectMemoryNoteTool.Matches(entry, "a1b2"));
     }
 
+    [Fact]
+    public async Task CorrectedErrorsBecomeLessonsOfEveryProjectAndTheStateIsOnePerSession()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        await using var store = await StoreAsync(environment);
+        var chats = environment.Get<IChatRepository>();
+        var memory = new UserMemoryService(store, chats);
+        var broker = new LocalToolBroker(null!, null!, null!, chats, projectMemory: store, userMemory: memory);
+        var science = await ProjectSessionAsync(environment, chats, "De-Broglie-Bohm", ChatMode.ClaudeScience);
+        var coding = await ProjectSessionAsync(environment, chats, "Webseite", ChatMode.Coding);
+        var scienceScope = (await memory.KnowledgeScopeAsync((await chats.GetSessionAsync(science))!, CancellationToken.None))!.Value.Scope;
+
+        // A refuted assumption of the training and a corrected reasoning error hold everywhere.
+        var assumption = await RunAsync(broker, science, new { action = "create", kind = "false_assumption",
+            text = "Falsch: 0.1 + 0.2 == 0.3 in Gleitkomma. Richtig: mit Toleranz vergleichen (nachgerechnet)." });
+        Assert.True(assumption.GetProperty("changed").GetBoolean());
+        Assert.Equal("Gelerntes", assumption.GetProperty("scope").GetString());
+        await RunAsync(broker, science, new { action = "create", kind = "reasoning_error",
+            text = "Falsch: aus A → B auf B → A schließen. Richtig: die Umkehrung eigens beweisen (Lean lehnte ab)." });
+        Assert.Empty(await store.ListAsync(scienceScope));
+        Assert.Equal(2, (await store.ListAsync(ProjectMemoryLessons.Room)).Count);
+
+        // Another project in another mode sees and may correct them; scope=project keeps a lesson local.
+        var listed = await RunAsync(broker, coding, new { action = "list" });
+        Assert.Equal(["general", "general"], listed.GetProperty("entries").EnumerateArray().Select(static item => item.GetProperty("scope").GetString()));
+        var id = assumption.GetProperty("id").GetString()!;
+        Assert.True((await RunAsync(broker, coding, new { action = "update", id,
+            text = "Falsch: 0.1 + 0.2 == 0.3 in Gleitkomma. Richtig: |a - b| < eps vergleichen (nachgerechnet)." })).GetProperty("changed").GetBoolean());
+        var local = await RunAsync(broker, science, new { action = "create", kind = "reasoning_error", scope = "project",
+            text = "Falsch: Die Gowdy-Reduktion gilt hier ohne Symmetrieannahme. Richtig: nur mit T²-Symmetrie." });
+        Assert.NotEqual("Gelerntes", local.GetProperty("scope").GetString());
+        Assert.Equal(ProjectMemoryKind.ReasoningError, Assert.Single(await store.ListAsync(scienceScope)).Kind);
+        // A pitfall can be made general, too.
+        await RunAsync(broker, science, new { action = "create", kind = "pitfall", scope = "general",
+            text = "mut ist in Lean reserviert; Variablen in Lean-Dateien anders benennen." });
+        Assert.Equal(3, (await store.ListAsync(ProjectMemoryLessons.Room)).Count);
+
+        // The project state: one living entry per session, longer than a note, replaced by the next one.
+        var first = await RunAsync(broker, science, new { action = "create", kind = "project_state", text = new string('a', 900) + " Stand eins." });
+        var second = await RunAsync(broker, science, new { action = "create", kind = "project_state", text = "Satz 3 ist in Lean bewiesen; offen bleibt die Publikation." });
+        Assert.Equal(first.GetProperty("id").GetString(), second.GetProperty("id").GetString());
+        var state = Assert.Single(await store.ListAsync(scienceScope), static entry => entry.Kind == ProjectMemoryKind.ProjectState);
+        Assert.StartsWith("Satz 3", state.Content, StringComparison.Ordinal);
+        Assert.Equal(ProjectMemoryLessons.StateSource(science), state.Source);
+        Assert.Throws<InvalidDataException>(() => ProjectMemoryNoteTool.Parse(JsonSerializer.SerializeToElement(
+            new { action = "create", kind = "pitfall", text = new string('a', 401) })));
+    }
+
+    [Fact]
+    public void LessonsStatesAndCorrectionsShowInTheRecall()
+    {
+        var at = new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero);
+        var project = ProjectMemoryScope.FromProjectId("de-broglie-bohm");
+        ProjectMemoryEntry Entry(ProjectMemoryScope scope, ProjectMemoryKind kind, string text, int n) => new(
+            Guid.Parse($"a1b2c3d{n}-0000-0000-0000-000000000001"), scope.ProjectKey, scope.ProjectId, kind, text, "memory.notes", 1, at, at, at, false);
+        var lesson = Entry(ProjectMemoryLessons.Room, ProjectMemoryKind.Misconception, "Falsch: sqrt(a+b) = sqrt(a)+sqrt(b). Richtig: gilt nicht.", 1);
+        var state = Entry(project, ProjectMemoryKind.ProjectState, new string('s', 900), 2);
+        var recall = MissumAiAssistantService.FormatRecall([lesson, state])!;
+        Assert.Contains("Gelernt, gilt überall · Fehlannahme · id a1b2c3d1", recall, StringComparison.Ordinal);
+        Assert.Contains("Aus früherer Sitzung · Projektstand · id a1b2c3d2", recall, StringComparison.Ordinal);
+        Assert.Contains("…", recall, StringComparison.Ordinal);
+        Assert.True(ProjectMemoryNoteTool.IsRecallable(ProjectMemoryKind.ReasoningError));
+        Assert.False(ProjectMemoryNoteTool.IsRecallable(ProjectMemoryKind.ProjectState));
+
+        Assert.True(MissumAiAssistantService.LooksLikeCorrection("Das stimmt nicht, das Vorzeichen ist falsch."));
+        Assert.True(MissumAiAssistantService.LooksLikeCorrection("Du hast dich verrechnet: 17·23 ist 391."));
+        Assert.True(MissumAiAssistantService.LooksLikeCorrection("That's wrong, the lemma needs h : 0 < x."));
+        Assert.False(MissumAiAssistantService.LooksLikeCorrection("Baue eine Startseite für das Projekt."));
+        Assert.False(MissumAiAssistantService.LooksLikeCorrection(null));
+    }
+
+    [Fact]
+    public async Task ACompanysSessionsUseTheSameMemoryAsEveryOtherSessionOfTheFolder()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        await using var store = await StoreAsync(environment);
+        var chats = environment.Get<IChatRepository>();
+        var memory = new UserMemoryService(store, chats);
+        await using var companies = new CompanyService(environment.Get<Missum.Core.Company.ICompanyRepository>(), chats);
+        var broker = new LocalToolBroker(null!, null!, null!, chats, projectMemory: store, userMemory: memory, companies: companies);
+        var own = await ProjectSessionAsync(environment, chats, "Heizung", ChatMode.Coding);
+        var project = (await chats.GetSessionAsync(own))!.CodingWorkspacePath!;
+        var folder = Directory.CreateDirectory(Path.Combine(environment.Directory, "Firma")).FullName;
+        await companies.EnsureAsync(folder, "Labor", "Ziel");
+        await companies.SaveProjectChoicesAsync(folder, [(ChatMode.Coding, project, true)]);
+        var fixedSession = Assert.Single(await companies.ListProjectsForAsync(folder)).SessionId!.Value;
+        var orchestrator = await chats.CreateSessionAsync("Labor", ChatMode.Company);
+        await chats.SetCodingWorkspacePathAsync(orchestrator.Id, folder, activateCoding: false);
+
+        // The same project folder is the same memory, whoever started the session.
+        var ownScope = (await memory.KnowledgeScopeAsync((await chats.GetSessionAsync(own))!, CancellationToken.None))!.Value.Scope;
+        var companyScope = (await memory.KnowledgeScopeAsync((await chats.GetSessionAsync(fixedSession))!, CancellationToken.None))!.Value.Scope;
+        Assert.Equal(ownScope.ProjectKey, companyScope.ProjectKey);
+        await RunAsync(broker, own, new { action = "create", kind = "pitfall",
+            text = "Die Vorlauftemperatur steht in Zehntelgrad im Register; vor der Anzeige durch zehn teilen." }, "run-own");
+        var seen = await RunAsync(broker, fixedSession, new { action = "list", query = "Zehntelgrad" }, "run-company");
+        var pitfall = Assert.Single(seen.GetProperty("entries").EnumerateArray());
+        Assert.Equal("project", pitfall.GetProperty("scope").GetString());
+        // The company's session corrects the owner's entry and the owner's session reads the correction.
+        Assert.True((await RunAsync(broker, fixedSession, new { action = "update", id = pitfall.GetProperty("id").GetString(),
+            text = "Die Vorlauftemperatur steht in Zehntelgrad im Register 40011; vor der Anzeige durch zehn teilen." }, "run-company"))
+            .GetProperty("changed").GetBoolean());
+        Assert.Contains("40011", Assert.Single(await store.ListAsync(ownScope)).Content, StringComparison.Ordinal);
+
+        // Lessons hold everywhere: one a company's session learned reaches the owner's sessions and the orchestrator,
+        // and one the owner's session learned reaches the company.
+        var learned = await RunAsync(broker, fixedSession, new { action = "create", kind = "reasoning_error",
+            text = "Falsch: Mittelwert der Verhältnisse gleich Verhältnis der Mittelwerte. Richtig: getrennt berechnen." }, "run-company");
+        Assert.Equal("Gelerntes", learned.GetProperty("scope").GetString());
+        await RunAsync(broker, own, new { action = "create", kind = "false_assumption",
+            text = "Falsch: Modbus-Register beginnen bei null. Richtig: die Dokumentation zählt ab eins, das Protokoll ab null." }, "run-own");
+        Assert.Equal(2, (await store.ListAsync(ProjectMemoryLessons.Room)).Count);
+        foreach (var session in new[] { own, fixedSession, orchestrator.Id })
+        {
+            var general = (await RunAsync(broker, session, new { action = "list" }, "run-list-" + session.ToString("N")))
+                .GetProperty("entries").EnumerateArray().Where(static entry => entry.GetProperty("scope").GetString() == "general").ToArray();
+            Assert.Equal(2, general.Length);
+        }
+        // The orchestrator works in the company's folder: its notes are the memory of that folder.
+        var orchestratorNote = await RunAsync(broker, orchestrator.Id, new { action = "create", kind = "decision",
+            text = "Entscheidung: Die Heizungsauswertung läuft wöchentlich, weil die Zähler nur montags abgelesen werden." }, "run-orchestrator");
+        Assert.True(orchestratorNote.GetProperty("changed").GetBoolean());
+        var orchestratorScope = (await memory.KnowledgeScopeAsync((await chats.GetSessionAsync(orchestrator.Id))!, CancellationToken.None))!.Value.Scope;
+        Assert.NotEqual(ownScope.ProjectKey, orchestratorScope.ProjectKey);
+        Assert.Single(await store.ListAsync(orchestratorScope));
+    }
+
     private static async Task<JsonElement> RunAsync(LocalToolBroker broker, Guid sessionId, object arguments, string runId = "run-memory")
     {
         var proposal = new ToolProposal("memory-notes-" + Guid.NewGuid().ToString("N"), runId, MemoryNoteToolContract.Name,

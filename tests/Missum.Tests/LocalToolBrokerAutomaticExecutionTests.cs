@@ -9,11 +9,15 @@ namespace Missum.Tests;
 public sealed class LocalToolBrokerAutomaticExecutionTests : IAsyncLifetime
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "missum-auto-tools-" + Guid.NewGuid().ToString("N"));
-    // These tests exercise only Coding branches, with the production broker and no UI or authorization callback.
-    private readonly LocalToolBroker _broker = new(null!, null!, null!, null!);
+    // These tests exercise only Coding branches, with the production broker and no UI or authorization callback. The
+    // broker asks the chat repository whether a session belongs to a company (the Missum lock), so it gets a real one.
+    private TestEnvironment _environment = null!;
+    private LocalToolBroker _broker = null!;
 
     public async Task InitializeAsync()
     {
+        _environment = await TestEnvironment.CreateAsync();
+        _broker = new(null!, null!, null!, _environment.Get<Missum.Core.Contracts.IChatRepository>());
         Directory.CreateDirectory(_root);
         await File.WriteAllTextAsync(Path.Combine(_root, "probe.ps1"), """
             param([int]$ExitCode = 0)
@@ -153,8 +157,9 @@ public sealed class LocalToolBrokerAutomaticExecutionTests : IAsyncLifetime
         "proposal-auto-" + Guid.NewGuid().ToString("N"), "run-auto-test", name, JsonSerializer.SerializeToElement(arguments),
         riskClass, "Lokales Testwerkzeug automatisch ausführen", DateTimeOffset.UtcNow.AddMinutes(5));
 
-    public Task DisposeAsync()
+    public async Task DisposeAsync()
     {
+        await _environment.DisposeAsync();
         var root = Path.GetFullPath(_root);
         var expectedParent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
         if (!string.Equals(Path.GetDirectoryName(root), expectedParent, StringComparison.OrdinalIgnoreCase)
@@ -162,6 +167,5 @@ public sealed class LocalToolBrokerAutomaticExecutionTests : IAsyncLifetime
             || File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidOperationException("Invalid automatic-execution test cleanup path.");
         Directory.Delete(root, recursive: true);
-        return Task.CompletedTask;
     }
 }

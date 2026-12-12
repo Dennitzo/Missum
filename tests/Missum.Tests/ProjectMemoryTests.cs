@@ -205,6 +205,78 @@ public sealed class ProjectMemoryTests
         Assert.DoesNotContain(candidates, item => item.Content.Contains("Wie funktioniert", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task TheStateOfASourceIsReplacedAndOldStatesArePruned()
+    {
+        await using var fixture = new MemoryFixture();
+        await using var store = fixture.CreateStore();
+        await store.InitializeAsync();
+        var scope = ProjectMemoryScope.FromProjectId("stand");
+        ProjectMemoryDraft State(string source, string text) => new(scope, ProjectMemoryKind.ProjectState, text, source, DateTimeOffset.UtcNow);
+
+        var first = await store.SetStateAsync(State("Sitzung A", "Erster Stand der Sitzung A."));
+        var same = await store.SetStateAsync(State("Sitzung A", "Erster Stand der Sitzung A."));
+        var replaced = await store.SetStateAsync(State("Sitzung A", "Zweiter Stand der Sitzung A."));
+        Assert.True(first.Created);
+        Assert.False(same.Created);
+        Assert.Equal(first.Entry!.Id, replaced.Entry!.Id);
+        Assert.Equal(2, replaced.Entry.Version);
+        await store.SetStateAsync(State("Sitzung B", "Stand der Sitzung B."), keep: 2);
+        await Task.Delay(20);
+        await store.SetStateAsync(State("Sitzung C", "Stand der Sitzung C."), keep: 2);
+        var states = await store.ListAsync(scope);
+        Assert.Equal(2, states.Count);
+        Assert.DoesNotContain(states, static entry => entry.Source == "Sitzung A");
+
+        await store.SetAutoCaptureAsync(scope, false);
+        Assert.True((await store.SetStateAsync(State("Sitzung D", "Stand der Sitzung D."))).CaptureDisabled);
+        await Assert.ThrowsAsync<ArgumentException>(() => store.SetStateAsync(new(scope, ProjectMemoryKind.Decision, "Kein Stand, sondern eine Entscheidung.", "x")));
+    }
+
+    [Fact]
+    public async Task AVersionFourDatabaseKeepsItsEntriesAndTakesTheNewKinds()
+    {
+        await using var fixture = new MemoryFixture();
+        var scope = ProjectMemoryScope.FromProjectId("alt");
+        Guid id;
+        string path;
+        await using (var store = fixture.CreateStore())
+        {
+            await store.InitializeAsync();
+            id = (await store.CreateAsync(new(scope, ProjectMemoryKind.Decision, "SQLite bleibt der lokale Speicher.", "alt"))).Id;
+            path = store.DatabasePath;
+        }
+        // The table as version 4 had it: the kind restricted by a CHECK.
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                ALTER TABLE project_memory_entries RENAME TO old_entries;
+                CREATE TABLE project_memory_entries(
+                    id TEXT PRIMARY KEY, project_key TEXT NOT NULL, project_id TEXT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('requirement','decision','milestone','error_resolution','verification','rejected_approach')),
+                    content TEXT NOT NULL, source TEXT NOT NULL, version INTEGER NOT NULL CHECK(version > 0),
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_confirmed_at TEXT NULL,
+                    is_pinned INTEGER NOT NULL DEFAULT 0 CHECK(is_pinned IN (0,1)));
+                INSERT INTO project_memory_entries SELECT * FROM old_entries;
+                DROP TABLE old_entries;
+                UPDATE project_memory_metadata SET schema_version=4;
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+
+        await using var upgraded = fixture.CreateStore();
+        await upgraded.InitializeAsync();
+        Assert.Equal(id, Assert.Single(await upgraded.ListAsync(scope)).Id);
+        foreach (var kind in new[] { ProjectMemoryKind.ProjectState, ProjectMemoryKind.ReasoningError, ProjectMemoryKind.Misconception })
+            Assert.Equal(kind, (await upgraded.CreateAsync(new(scope, kind, $"Eintrag der neuen Art {kind}.", "neu"))).Kind);
+        Assert.Contains("Denkfehler", ProjectMemoryContextFormatter.Format(await upgraded.ListAsync(scope)), StringComparison.Ordinal);
+        Assert.True(await upgraded.CheckIntegrityAsync());
+    }
+
     private sealed class MemoryFixture : IAsyncDisposable
     {
         public MemoryFixture()

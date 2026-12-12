@@ -6,7 +6,10 @@ namespace Missum.Skills;
 
 /// <summary>
 /// One skill of Missum: a folder under skills/ in the Agent-Skills format (SKILL.md with name/description, optional
-/// further files) plus missum-skill.json, which says how Missum shows and loads it.
+/// further files) plus missum-skill.json, which says how Missum shows and loads it. A skill belongs to its tools:
+/// a run that offers one of them lists the skill in a short index, and the full text follows with the first call of
+/// one of its tools (see <see cref="SkillCatalog.Index"/>). Only skills marked „preload“ (the role of a mode) and
+/// skills of a workflow profile are complete from the start.
 /// </summary>
 /// <param name="Id">Folder name and stable key.</param>
 /// <param name="Title">Display name in the settings.</param>
@@ -14,8 +17,8 @@ namespace Missum.Skills;
 /// <param name="Icon">Icon role (see the app's icon palette).</param>
 /// <param name="Marker">Versioned marker that keeps a loaded skill from being added twice to a conversation.</param>
 /// <param name="Entry">Main file, normally SKILL.md.</param>
-/// <param name="Tools">Tools that load the skill when a run offers one of them.</param>
-/// <param name="ToolPrefixes">Tool name prefixes that load the skill.</param>
+/// <param name="Tools">Tools of the skill (exact names; „tools“ in the manifest).</param>
+/// <param name="ToolPrefixes">Tool name prefixes of the skill (entries such as „blender.*“ in „tools“).</param>
 /// <param name="WorkflowProfile">Workflow profile that loads the skill (with its own loading rules).</param>
 /// <param name="Readable">Folder prefixes the AI may read on demand with skill.read.</param>
 /// <param name="Files">All files of the skill, relative and with '/'.</param>
@@ -32,7 +35,41 @@ public sealed record MissumSkill(
     IReadOnlyList<string> Readable,
     IReadOnlyList<string> Files)
 {
-    /// <summary>True when a run with these tools loads the skill as a system message.</summary>
+    /// <summary>Modes in which the app offers the skill's tools by itself (see <see cref="SkillCatalog.ModeKeys"/>); empty: every mode.</summary>
+    public IReadOnlyList<string> Modes { get; init; } = [];
+
+    /// <summary>File patterns in the project folder (top level, such as „*.uproject“) that recommend the skill's tools.</summary>
+    public IReadOnlyList<string> Detect { get; init; } = [];
+
+    /// <summary>The full text belongs at the start of every run with the skill's tools (the role of a mode), not to the first call.</summary>
+    public bool Preload { get; init; }
+
+    /// <summary>The tools as the index names them: exact names and prefixes with „*“.</summary>
+    public string ToolList => string.Join(", ", Tools.Concat(ToolPrefixes.Select(static prefix => prefix + "*")));
+
+    /// <summary>Whether the app may offer the skill's tools by itself in this mode.</summary>
+    public bool AllowsMode(string mode) => Modes.Count == 0 || Modes.Contains(mode, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether the project folder shows that the skill fits: a file directly in the folder matches one of the
+    /// <see cref="Detect"/> patterns (no recursion, no links). Unreadable folders detect nothing.
+    /// </summary>
+    public bool Detects(string? folder)
+    {
+        if (Detect.Count == 0 || string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return false;
+        var options = new EnumerationOptions
+        {
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            MatchCasing = MatchCasing.CaseInsensitive,
+            MatchType = MatchType.Simple,
+            RecurseSubdirectories = false,
+            IgnoreInaccessible = true,
+        };
+        try { return Detect.Any(pattern => Directory.EnumerateFiles(folder, pattern, options).Any()); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+
+    /// <summary>True when a run with these tools has the skill (in the index or, preloaded, as its own system message).</summary>
     public bool AppliesTo(IEnumerable<string> toolNames)
     {
         ArgumentNullException.ThrowIfNull(toolNames);
@@ -93,6 +130,28 @@ public static class SkillCatalog
         return All.Where(skill => skill.WorkflowProfile is null && skill.AppliesTo(names));
     }
 
+    /// <summary>The modes a manifest may name in „modes“: ChatGPT, Codex, Claude Science, Claude Meetings, Unternehmen.</summary>
+    public static IReadOnlyList<string> ModeKeys { get; } = ["chatgpt", "codex", "claude-science", "claude-meetings", "unternehmen"];
+
+    /// <summary>Marker of the skill index; it never contains the marker of a skill.</summary>
+    public const string IndexMarker = "MISSUM_SKILL_INDEX_V1";
+
+    /// <summary>
+    /// The first stage: one line per skill (title, tools, purpose). The full text of a skill follows by itself with
+    /// the first call of one of its tools; a changing first call waits once until the text is there. Null without skills.
+    /// </summary>
+    public static string? Index(IEnumerable<MissumSkill> skills)
+    {
+        var listed = skills.Where(static skill => skill.WorkflowProfile is null && !skill.Preload).ToList();
+        if (listed.Count == 0) return null;
+        var text = new StringBuilder(IndexMarker).Append('\n')
+            .Append("Skills dieses Laufs. Die vollständige Anleitung eines Skills folgt automatisch mit dem ersten Aufruf eines seiner Werkzeuge; ")
+            .Append("ein ändernder erster Aufruf wird dafür einmal zurückgestellt und danach wiederholt.");
+        foreach (var skill in listed)
+            text.Append("\n- ").Append(skill.Title).Append(" (").Append(skill.ToolList).Append("): ").Append(skill.Description);
+        return text.ToString();
+    }
+
     /// <summary>A skill file without its YAML header (name/description).</summary>
     public static string WithoutFrontMatter(string text)
     {
@@ -128,7 +187,15 @@ public static class SkillCatalog
             var root = document.RootElement;
             if (root.GetProperty("id").GetString() != id)
                 throw new InvalidDataException("missum-skill.json von „" + id + "“ nennt eine andere id.");
+            // „tools“ names the skill's tools (an entry ending in „*“ is a prefix); „activation“ is the earlier form.
             var activation = root.TryGetProperty("activation", out var value) ? value : default;
+            string[] tools = [.. List(root, "tools"), .. List(activation, "tools"), .. List(activation, "toolPrefixes").Select(static prefix => prefix + "*")];
+            var modes = List(root, "modes");
+            if (modes.FirstOrDefault(mode => !ModeKeys.Contains(mode, StringComparer.Ordinal)) is { } unknown)
+                throw new InvalidDataException("missum-skill.json von „" + id + "“ nennt den unbekannten Modus „" + unknown + "“.");
+            var detect = List(root, "detect");
+            if (detect.Any(static pattern => pattern.Length == 0 || pattern.IndexOfAny(['/', '\\', ':']) >= 0 || pattern == "*" || pattern == "*.*"))
+                throw new InvalidDataException("missum-skill.json von „" + id + "“ hat ein ungültiges Erkennungsmuster in detect.");
             var files = Resources.Value.Keys.Where(key => key.StartsWith(id + "/", StringComparison.Ordinal))
                 .Select(key => key[(id.Length + 1)..])
                 .Where(static path => path != ManifestName)
@@ -139,8 +206,13 @@ public static class SkillCatalog
                 throw new InvalidDataException("Dem Skill „" + id + "“ fehlt " + entry + ".");
             skills.Add(new MissumSkill(id, Text(root, "title") ?? id, Text(root, "description") ?? string.Empty,
                 Text(root, "icon") ?? "document", Text(root, "marker") ?? throw new InvalidDataException("Dem Skill „" + id + "“ fehlt der Marker."),
-                entry, List(activation, "tools"), List(activation, "toolPrefixes"), Text(activation, "workflowProfile"),
-                List(root, "readable"), files));
+                entry, [.. tools.Where(static tool => !tool.EndsWith('*'))], [.. tools.Where(static tool => tool.EndsWith('*')).Select(static tool => tool[..^1])],
+                Text(root, "workflowProfile") ?? Text(activation, "workflowProfile"), List(root, "readable"), files)
+            {
+                Modes = modes,
+                Detect = detect,
+                Preload = root.TryGetProperty("preload", out var preload) && preload.ValueKind == JsonValueKind.True,
+            });
         }
         return [.. skills.OrderBy(static skill => skill.Title, StringComparer.CurrentCultureIgnoreCase)];
     }

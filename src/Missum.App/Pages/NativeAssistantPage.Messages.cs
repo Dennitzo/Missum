@@ -58,316 +58,55 @@ public sealed partial class NativeAssistantPage
         var messageActions = MessageActionsFor(messageId, message);
         if (!panel.Children.Contains(messageActions)) panel.Children.Add(messageActions);
         if (IsLiveAnswer(message)) _streamingSeenAt[messageId] = NativeTextFade.Now;
-        if (UpdateVirtualMessageBlocks(messageId, message, panel, messageActions))
-        {
-            UpdatePlanInteraction(messageId, message, panel, messageActions);
-            return;
-        }
-        // Text that exists when a message first renders (session opened mid-answer) was written before the
-        // reader arrived: show it at once. Only text that appears while the reader watches is paced.
-        var firstRender = !_messageBlocks.ContainsKey(messageId);
-        if (!_messageBlocks.TryGetValue(messageId, out var blocks)) _messageBlocks[messageId] = blocks = new(StringComparer.Ordinal);
-        // Seen in this view: when the message later switches to the virtual view, its blocks continue their reveal.
-        _renderedDirectly.Add(messageId);
-        var desired = new List<FrameworkElement>();
-        var content = PlanDisplayContent(message);
-        var assistant = S(message, "role") == "assistant";
-        if (assistant)
-        {
-            if (!blocks.TryGetValue("header", out var header))
-            {
-                var row = new StackPanel { Spacing = 9 };
-                row.Children.Add(new TextBlock { FontSize = 13, Foreground = ThemeBrush("MissumMutedTextBrush", 160), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
-                blocks["header"] = header = row;
-            }
-            // Streaming deltas must not overwrite the once-per-second status header.
-            if (((TextBlock)((StackPanel)header).Children[0]).Text.Length == 0 || S(message, "status") is not ("streaming" or "pending"))
-                UpdateMessageHeader(header, message);
-            desired.Add(header);
-        }
-        else
-        {
-            if (!blocks.TryGetValue("userText", out var userText)) blocks["userText"] = userText = new NativeStreamingMarkdown(content);
-            else ((NativeStreamingMarkdown)userText).UpdateText(content);
-            UpdateMessageSpeechSource((NativeStreamingMarkdown)userText, messageId, 0, content);
-            desired.Add(userText);
-            content = "";
-        }
-        var offset = 0;
-        var sequence = 0;
-        var toolNumber = 0;
-        var live = IsLiveAnswer(message);
-        var justFinished = JustFinished(messageId, message);
-        // Whatever appears while the reader watches the answer run fades in: text through its reveal, every other
-        // block (tool step, receipt, files, thinking row) as one element once the text before it is shown.
-        _fadeNewBlocks = (live || justFinished) && !firstRender ? messageId : null;
-        void Text(string key, string value, int sourceStart = -1, bool activitySlot = false, string? replacesKey = null, string? speechStepId = null,
-            bool muted = false)
-        {
-            if (string.IsNullOrWhiteSpace(value)) return;
-            if (!blocks.TryGetValue(key, out var element) || element is not NativeStreamingMarkdown)
-                // A live block reveals at reading pace and parses its own prefixes: no full parse per delta here.
-                // A finished block that was just being revealed under the same key drains the rest instead of popping in.
-            {
-                // A block whose first text arrived together with the completion still reveals and fades: it is built
-                // live and drains its text quickly instead of appearing at once.
-                blocks[key] = element = new NativeStreamingMarkdown(value, RevealKey(messageId, key), live || justFinished,
-                    live || justFinished ? null : NativeStreamingMarkdown.PrepareSource(value), showInitial: live && firstRender);
-                if (!live) ((NativeStreamingMarkdown)element).IsLive = false;
-            }
-            else
-            {
-                var markdown = (NativeStreamingMarkdown)element;
-                // A continued run ("Lauf fortsetzen") turns a finished block live again: live first, so that its very
-                // first new text is paced and fades in instead of being shown at once.
-                if (live) markdown.IsLive = true;
-                if (markdown.Source != value)
-                {
-                    if (live || markdown.IsLive) markdown.UpdateText(value);
-                    else markdown.UpdatePreparedSource(NativeStreamingMarkdown.PrepareSource(value));
-                }
-                // After the text: a completed answer then drains its remaining backlog quickly, still fading in.
-                markdown.IsLive = live;
-            }
-            ((NativeStreamingMarkdown)element).Muted = muted;
-            UpdateMessageSpeechSource((NativeStreamingMarkdown)element, messageId, sourceStart, value, speechStepId);
-            desired.Add(activitySlot ? ActivityContainer(messageId, key, element, replacesKey) : element);
-        }
-        var messageSteps = MessageSteps(message);
-        var artifacts = VisibleNativeMessageArtifacts(Items(message, "artifacts"));
-        var stepIds = messageSteps.Select(step => S(step, "id")).Where(id => id.Length > 0).ToHashSet(StringComparer.Ordinal);
-        var stepArtifacts = artifacts.Where(artifact => stepIds.Contains(S(artifact, "stepId")))
-            .GroupBy(artifact => S(artifact, "stepId"), StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.Ordinal);
-        var renderedArtifactSteps = new HashSet<string>(StringComparer.Ordinal);
-        void ArtifactLinks(string key, JsonElement[] items)
-        {
-            if (items.Length == 0) return;
-            if (!blocks.TryGetValue(key, out var links))
-                blocks[key] = links = new NativeArtifactLinks(items, Guid.TryParse(messageId, out var parsed) ? parsed : null);
-            else ((NativeArtifactLinks)links).UpdateArtifacts(items);
-            desired.Add(links);
-        }
-        void ArtifactsAfterStep(string id)
-        {
-            // The durable step, not the evolving answer length or file arrival
-            // time, owns this position. Original recovery updates this same
-            // container when a legacy thumbnail is replaced by its original.
-            if (renderedArtifactSteps.Add(id) && stepArtifacts.TryGetValue(id, out var items))
-                ArtifactLinks("artifacts:step:" + id, items);
-        }
-        var subagentReceipts = messageSteps.Where(step => S(step, "tool") is "subagent" or "subagent.completed").ToArray();
-        var positionedSteps = messageSteps;
-        var firstStep = MessageStepStart(messageId, positionedSteps);
-        if (firstStep > 0)
-        {
-            if (!blocks.TryGetValue("earlierBlocks", out var earlier))
-            {
-                var button = new Button { HorizontalAlignment = HorizontalAlignment.Left };
-                button.Click += (_, _) => QueueEarlierMessageBlocks(messageId);
-                blocks["earlierBlocks"] = earlier = button;
-            }
-            var label = $"Frühere Abschnitte laden · {firstStep:N0} Werkzeugschritte";
-            if (!Equals(((Button)earlier).Content, label)) ((Button)earlier).Content = label;
-            desired.Add(earlier);
-            if (firstStep < positionedSteps.Length && TryNativeStepOffset(positionedSteps[firstStep], out var startOffset))
-                offset = Math.Clamp(startOffset, 0, content.Length);
-        }
-        var eligible = ComputerStepBundling.Bundle(positionedSteps.Skip(firstStep).Where(step => !IsDeepResearchReceipt(step)
-            && !IsAcceptedSubagentManagementStep(step, subagentReceipts)
-            && (S(step, "tool") != "assistant.continuation" || S(step, "status") == "completed")), content);
-        var projected = assistant ? NativeActivityProjection.Build(eligible, S(message, "status") is "streaming" or "pending", content.Length,
-            WaitingForModel(messageId, message), ShowsReasoning) : [];
-        foreach (var activity in projected)
-        {
-            var step = activity.Step;
-            var next = activity.Offset is { } n ? Math.Clamp(n, offset, content.Length) : offset;
-            Text("text:" + offset, content[offset..next], offset); offset = next;
-            var id = S(step, "id", "step:" + sequence++);
-            var tool = S(step, "tool");
-            if (tool == "assistant.answer")
-            {
-                var end = Math.Clamp(activity.EndOffset ?? offset, offset, content.Length);
-                Text(activity.Key, content[offset..end], offset, activitySlot: true, activity.ReplacesKey);
-                offset = end;
-                continue;
-            }
-            if (IsDeepResearchReceipt(step)) { ArtifactsAfterStep(id); continue; }
-            // The persisted child receipt owns its lifecycle row. Keep rejected
-            // manager calls visible, and coalesce only calls for an accepted child.
-            if (IsAcceptedSubagentManagementStep(step, subagentReceipts))
-            { ArtifactsAfterStep(id); continue; }
-            if (tool is "subagent" or "subagent.completed")
-            {
-                var lifecycleKey = activity.Key;
-                if (!blocks.TryGetValue(lifecycleKey, out var lifecycle) || lifecycle is not SubagentLifecycleView)
-                {
-                    var view = new SubagentLifecycleView(PlanetIdentities.GetOrAssign);
-                    view.SubagentRequested += async agentId =>
-                    {
-                        if (_subagents.TryGetValue(agentId, out var child)) await ActivateSubagentTabAsync(child);
-                    };
-                    blocks[lifecycleKey] = lifecycle = view;
-                }
-                ((SubagentLifecycleView)lifecycle).Update(step, FindSubagentForStep(step));
-                desired.Add(ActivityContainer(messageId, lifecycleKey, lifecycle, activity.ReplacesKey));
-                ArtifactsAfterStep(id);
-                continue;
-            }
-            var detail = S(step, "detail", S(step, "explanation"));
-            if (tool == "assistant.steering")
-            {
-                if (string.IsNullOrWhiteSpace(detail)) { ArtifactsAfterStep(id); continue; }
-                var steeringKey = "steering:" + id;
-                if (!blocks.TryGetValue(steeringKey, out var steeringView))
-                    blocks[steeringKey] = steeringView = CreateSteeringPromptView(messageId, message, step);
-                UpdateSteeringPromptView((Border)steeringView, messageId, message, step);
-                desired.Add(steeringView);
-                ArtifactsAfterStep(id);
-                continue;
-            }
-            if (tool == "assistant.narration")
-            {
-                Text(activity.Key, detail, 0, activitySlot: true, activity.ReplacesKey, speechStepId: id);
-                ArtifactsAfterStep(id);
-                continue;
-            }
-            if (tool == "assistant.reasoning" && activity.Key.StartsWith("reasoning:", StringComparison.Ordinal))
-            {
-                // "Denkprozess anzeigen": the reasoning streams like an answer, in the muted text color.
-                Text(activity.Key, S(step, "detail"), 0, activitySlot: true, activity.ReplacesKey, speechStepId: id, muted: true);
-                continue;
-            }
-            // The preparation receipt stores an idempotent request before the
-            // server accepts it. Only an accepted continuation is a visible step.
-            if (tool == "assistant.continuation" && S(step, "status") != "completed") { ArtifactsAfterStep(id); continue; }
-            var key = activity.Key;
-            if (tool == "assistant.continuation")
-            {
-                if (!blocks.TryGetValue(key, out var receipt) || receipt is not ContinuationReceiptView)
-                    blocks[key] = receipt = new ContinuationReceiptView();
-                ((ContinuationReceiptView)receipt).Update(step);
-                desired.Add(ActivityContainer(messageId, key, receipt, activity.ReplacesKey));
-                continue;
-            }
-            if (tool == "context.compact")
-            {
-                if (!blocks.TryGetValue(key, out var receipt) || receipt is not CompactionReceiptView)
-                    blocks[key] = receipt = new CompactionReceiptView();
-                ((CompactionReceiptView)receipt).Update(step);
-                desired.Add(ActivityContainer(messageId, key, receipt, activity.ReplacesKey));
-                continue;
-            }
-            if (!blocks.TryGetValue(key, out var element) || element is not ToolStepView)
-            {
-                var view = new ToolStepView()
-                {
-                    ScrollOwner = ConversationScroll, PinSelection = () => _conversationSelection?.IsSelecting == true,
-                    Project = projection => RunUiCallback("ToolStep.LargeReasoning", projection),
-                    DisclosureInvoked = OnToolDisclosureInteraction,
-                };
-                view.LoadDetails = () => LoadToolStepDetailsAsync(messageId, id);
-                view.OpenResearch = () => OpenDeepResearchTabAsync(messageId, id);
-                view.CanOpenResearch = () => FindDeepResearchView(messageId, id) is not null;
-                view.SubagentRequested += async agentId =>
-                {
-                    if (_subagents.TryGetValue(agentId, out var child)) await ActivateSubagentTabAsync(child);
-                };
-                blocks[key] = element = view;
-            }
-            var toolView = (ToolStepView)element;
-            toolView.LoadDetails = () => LoadToolStepDetailsAsync(messageId, id);
-            toolView.OpenResearch = () => OpenDeepResearchTabAsync(messageId, id);
-            toolView.CanOpenResearch = () => FindDeepResearchView(messageId, id) is not null;
-            toolView.ResearchHeader = step => ResearchStepHeader(messageId, step);
-            toolView.DefaultExpanded = false;
-            toolView.OpenDetails = () => OpenToolTabAsync(messageId, id);
-            toolView.Update(step, tool == "assistant.activity" ? toolNumber : ++toolNumber);
-            if (toolView.IsActivity) toolView.SetThinkingLabel(ThinkingLabelFor(messageId));
-            desired.Add(ActivityContainer(messageId, key, element, activity.ReplacesKey));
-            ArtifactsAfterStep(id);
-            // The comments between bundled computer steps are shown inside the receipt.
-            if (tool == ComputerStepBundling.GroupTool && ComputerStepBundling.ContentEnd(step) is { } groupEnd)
-                offset = Math.Clamp(groupEnd, offset, content.Length);
-        }
-        Text("text:" + offset, content[offset..], offset);
-        if (S(message, "error") is { Length: > 0 } error && error != content) Text("error", error);
-        // Unassociated files keep their existing footer placement. In
-        // particular, anchored images are never repeated in that collection.
-        ArtifactLinks("artifacts", artifacts.Where(artifact => !stepArtifacts.ContainsKey(S(artifact, "stepId"))).ToArray());
-        if (assistant && IsResumableAssistantStatus(message))
-        {
-            if (!blocks.TryGetValue("continuation", out var continuation))
-            {
-                var step = new ContinuationToolStepView();
-                step.ContinueButton.Click += async (_, _) => await ContinueAssistantMessageAsync(messageId);
-                blocks["continuation"] = continuation = step;
-            }
-            UpdateContinuationStep(messageId, message, (ContinuationToolStepView)continuation);
-            desired.Add(continuation);
-        }
-        _thinkingIndicators.Remove(messageId);
-        _thinkingStates.Remove(messageId);
-        _modelPhases.Remove(messageId);
-        var desiredSet = desired.ToHashSet();
-        foreach (var slot in desired.OfType<ActivitySlotView>()) if (slot.Content is FrameworkElement inner) desiredSet.Add(inner);
-        foreach (var old in panel.Children.OfType<FrameworkElement>()
-            .Where(child => !ReferenceEquals(child, messageActions) && child.Name != PlanCardName && !desiredSet.Contains(child)).ToArray()) panel.Children.Remove(old);
-        for (var i = 0; i < desired.Count; i++)
-        {
-            if (i < panel.Children.Count && ReferenceEquals(panel.Children[i], desired[i])) continue;
-            var added = !panel.Children.Remove(desired[i]);
-            panel.Children.Insert(i, desired[i]);
-            // A slot fades its content when it receives it (ActivityContainer).
-            if (added && desired[i] is not ActivitySlotView) FadeInNewBlock(desired[i]);
-        }
-        _fadeNewBlocks = null;
-        foreach (var stale in blocks.Where(pair => !desiredSet.Contains(pair.Value)).Select(pair => pair.Key).ToArray())
-        {
-            ReleaseSteeringPromptActions(messageId, blocks[stale]);
-            blocks.Remove(stale);
-        }
-        RefreshThinkingIndicators();
+        // Every message, short or long, is one list of sections: it never switches between two presentations.
+        UpdateMessageSections(messageId, message, panel, messageActions);
         UpdatePlanInteraction(messageId, message, panel, messageActions);
     }
 
     private sealed class ActivitySlotView : ContentControl
     {
-        public ActivitySlotView() { HorizontalContentAlignment = HorizontalAlignment.Stretch; MinHeight = 32; }
+        /// <summary>The height of an activity row: its place never gets shorter while it changes.</summary>
+        internal const double RowHeight = 32;
+
+        public ActivitySlotView() { HorizontalContentAlignment = HorizontalAlignment.Stretch; MinHeight = RowHeight; }
     }
 
-    private ActivitySlotView ActivityContainer(string messageId, string key, FrameworkElement content, string? replacesKey = null)
+    /// <summary>
+    /// What a realized section shows: the row without its activity slot (the place a live activity, tool or answer
+    /// keeps) and without the plain host of a text section.
+    /// </summary>
+    private static FrameworkElement BlockContent(FrameworkElement view)
     {
-        var containerKey = "slot:" + key;
-        var blocks = _messageBlocks[messageId];
-        if (!blocks.TryGetValue(containerKey, out var existing) || existing is not ActivitySlotView)
-        {
-            if (replacesKey is not null && blocks.Remove("slot:" + replacesKey, out var pending) && pending is ActivitySlotView)
-            {
-                blocks.Remove(replacesKey);
-                blocks[containerKey] = existing = pending;
-            }
-            else blocks[containerKey] = existing = new ActivitySlotView();
-        }
-        var slot = (ActivitySlotView)existing;
-        if (!ReferenceEquals(slot.Content, content))
-        {
-            slot.Content = content;
-            FadeInNewBlock(content);
-        }
-        return slot;
+        if (view is ActivitySlotView { Content: FrameworkElement slotted }) view = slotted;
+        return view.GetType() == typeof(ContentControl) && ((ContentControl)view).Content is FrameworkElement hosted ? hosted : view;
     }
 
-    /// <summary>The message whose new blocks fade in during the current block update; null for history.</summary>
-    private string? _fadeNewBlocks;
+    /// <summary>The content of a message's realized section, or null while it is not realized.</summary>
+    private FrameworkElement? MessageBlock(string messageId, string key) =>
+        _messageBlocks.TryGetValue(messageId, out var blocks) && blocks.TryGetValue(key, out var view) ? BlockContent(view) : null;
 
-    /// <summary>A block that is not streamed text appears through the message's reveal (see RevealElement).</summary>
-    private void FadeInNewBlock(FrameworkElement block)
+    /// <summary>
+    /// The place of a realized section among the realized sections of its message, in reading order; -1 while it is
+    /// not realized (smokes).
+    /// </summary>
+    private int MessageBlockIndex(string messageId, string key)
     {
-        if (_fadeNewBlocks is not { } messageId || block is NativeStreamingMarkdown
-            || block is ContentControl { Content: NativeStreamingMarkdown }) return;
-        NativeStreamingMarkdown.RevealElement(messageId, block);
+        if (!_virtualMessages.TryGetValue(messageId, out var state)
+            || !_messageBlocks.TryGetValue(messageId, out var blocks) || !blocks.TryGetValue(key, out var view)) return -1;
+        var realized = state.Panel.RealizedViews;
+        for (var index = 0; index < realized.Count; index++)
+            if (ReferenceEquals(realized[index], view)) return index;
+        return -1;
     }
+
+    /// <summary>The keys of a message's realized sections in reading order (smoke diagnostics).</summary>
+    private string MessageBlockKeys(string messageId) => !_virtualMessages.TryGetValue(messageId, out var state) ? ""
+        : string.Join(" | ", state.Panel.RealizedViews.Select(view => state.Panel.KeyOf(view) ?? "?"))
+            + $" ({state.Panel.RealizedCount}/{state.Panel.LogicalCount})";
+
+    /// <summary>The contents of all realized sections of a message.</summary>
+    private FrameworkElement[] MessageBlockContents(string messageId) =>
+        _messageBlocks.TryGetValue(messageId, out var blocks) ? blocks.Values.Select(BlockContent).ToArray() : [];
 
     private static JsonElement[] VisibleNativeMessageArtifacts(JsonElement[] artifacts)
     {
@@ -469,6 +208,8 @@ public sealed partial class NativeAssistantPage
         internal bool IsActivity => _activity;
         internal string ActivityLabel => _thinkingLabel.Text;
         internal bool HasActivityDisclosure => _toggle.Visibility == Visibility.Visible;
+        /// <summary>The icon the step shows: that of its activity row, or of its header row (smokes).</summary>
+        internal FontIcon HeaderIcon => _activity ? _activityHeader.Children.OfType<FontIcon>().First() : _compactIcon;
         private readonly TextBlock _thinkingLabel = new() { Text = NativeText.Get(NativeChatActivityState.DefaultThinkingLabel), FontSize = 14,
             Foreground = ThemeBrush("MissumMutedTextBrush", 160), VerticalAlignment = VerticalAlignment.Center };
         internal void SetThinkingLabel(string label)

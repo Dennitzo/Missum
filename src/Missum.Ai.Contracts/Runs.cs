@@ -182,10 +182,7 @@ public sealed record CodingRunOptions(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WorkspacePath = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ContinueSessionContext = false,
     // "Fortsetzen" of a stopped or failed run: the stored working plan of that run stays valid as it is.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ResumeWorkingPlan = false,
-    // Skill „Lean-Beweis“: null (default) = Science stages require a counter check of every new or changed Lean file;
-    // false = switched off in the settings. Only false is sent, so older gateways keep accepting the request.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? RequireLeanCounterChecks = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ResumeWorkingPlan = false);
 
 public sealed record DocumentContextDescriptor(
     DocumentContextMode Mode,
@@ -382,7 +379,9 @@ public sealed record ContextChangedEvent(
     int? InputTokenBudget = null,
     // WasCompacted also describes already prepared input. This flag identifies a
     // new operation in this event; null preserves historical journal semantics.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? CompactionPerformed = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? CompactionPerformed = null,
+    // What a summarizing compaction left as lasting project knowledge; the client keeps it in its project memory.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ProjectState = null);
 
 public sealed record QueueChangedEvent(int Position, int Waiting, string Lane = "gpu");
 

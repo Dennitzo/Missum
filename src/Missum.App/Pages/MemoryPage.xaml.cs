@@ -63,6 +63,8 @@ public sealed partial class MemoryPage : Page
     internal static string ProjectKeyOf(ProjectMemorySection section) =>
         ProjectPrefix + (section.Scope.ProjectKey ?? section.Scope.Label ?? string.Empty);
 
+    private static bool IsLessons(ProjectMemorySection section) => section.Scope.ProjectKey == ProjectMemoryLessons.Room.ProjectKey;
+
     private static string ProjectTitle(ProjectMemorySection section) => section.Scope.Label ?? section.Scope.ProjectKey ?? NativeText.Get("Projekt");
 
     private async Task ReloadAsync()
@@ -95,14 +97,22 @@ public sealed partial class MemoryPage : Page
         ContentPanel.Children.Add(SectionTitle("Profil"));
         ContentPanel.Children.Add(NativeOpenCard.Create("\uE77B", "controls", NativeText.Get("Für alle Modi"),
             CountText(overview.Global.Count, 0), () => Open(ProfileKey)));
+        // What the AI learned from its own mistakes holds everywhere, so it stands apart from the projects.
+        if (overview.Projects.FirstOrDefault(IsLessons) is { } lessons)
+        {
+            ContentPanel.Children.Add(SectionTitle(ProjectMemoryLessons.RoomLabel));
+            var lessonsKey = ProjectKeyOf(lessons);
+            ContentPanel.Children.Add(NativeOpenCard.Create("\uE82F", "plan", NativeText.Get("Für alle Projekte"),
+                CountText(lessons.Knowledge.Count, 0), () => Open(lessonsKey)));
+        }
         ContentPanel.Children.Add(SectionTitle("Projekte"));
-        foreach (var section in overview.Projects)
+        foreach (var section in overview.Projects.Where(static section => !IsLessons(section)))
         {
             var key = ProjectKeyOf(section);
             ContentPanel.Children.Add(NativeOpenCard.Create("\uE8B7", "project", ProjectTitle(section),
                 CountText(section.Rules.Count + section.Knowledge.Count, section.Suggestions.Count), () => Open(key)));
         }
-        if (overview.Projects.Count == 0)
+        if (!overview.Projects.Any(static section => !IsLessons(section)))
             ContentPanel.Children.Add(Empty("Noch nichts für ein Projekt festgehalten. Sag in einem Projektchat etwa „In diesem Projekt schreiben wir Tests mit xUnit.“ – und die KI notiert Fallstricke, verworfene Ansätze, Entscheidungen und geprüfte Ergebnisse selbst, sobald sie sie lernt."));
         if (suggestions.Count > 0)
         {
@@ -140,7 +150,10 @@ public sealed partial class MemoryPage : Page
             ContentPanel.Children.Add(Empty("Für dieses Projekt ist nichts mehr festgehalten."));
             return;
         }
-        SetHeading(ProjectTitle(project), "Regeln von dir und Wissen der KI für dieses Projekt. Chats und Läufe des Projekts bekommen beides.");
+        if (IsLessons(project))
+            SetHeading(ProjectMemoryLessons.RoomLabel, "Korrigierte Denkfehler und widerlegte Annahmen der KI. Sie gelten in jedem Projekt und Modus, damit derselbe Fehler nicht wieder vorkommt.");
+        else
+            SetHeading(ProjectTitle(project), "Regeln von dir und Wissen der KI für dieses Projekt. Chats und Läufe des Projekts bekommen beides.");
         var entries = project.Rules.Select(entry => (entry.UpdatedAt, Row: EntryItem(entry, "Von dir")))
             .Concat(project.Knowledge.Select(entry => (entry.UpdatedAt, Row: KnowledgeItem(entry))))
             .OrderByDescending(static item => item.UpdatedAt)
@@ -205,7 +218,7 @@ public sealed partial class MemoryPage : Page
             Text = entry.Content,
             TextWrapping = TextWrapping.Wrap,
             AcceptsReturn = false,
-            MaxLength = ProjectMemoryNoteTool.MaximumCharacters,
+            MaxLength = entry.Kind == ProjectMemoryKind.ProjectState ? ProjectMemoryNoteTool.MaximumStateCharacters : ProjectMemoryNoteTool.MaximumCharacters,
             MinWidth = 420,
         };
         var dialog = new ContentDialog

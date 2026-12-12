@@ -14,7 +14,7 @@ public sealed class ComputerToolBoundaryTests
     [Fact]
     public async Task ComputerProposalsAreRejectedUnlessTheRunExplicitlyEnabledThem()
     {
-        var broker = new LocalToolBroker(null!, null!, null!, null!);
+        var broker = new LocalToolBroker(null!, null!, null!, EmptyChatRepository.Create());
         var result = await broker.ExecuteForAgentAsync(Proposal("computer.observe", new { }, ToolRiskClass.ReadOnly),
             Guid.NewGuid(), null, runAction: PromptTriggerAction.Coding);
         Assert.Equal("failed", result.Status);
@@ -36,7 +36,7 @@ public sealed class ComputerToolBoundaryTests
     {
         // Computer-Use is not an isolated area: other local tools are not refused because desktop
         // control is active (this proposal fails later only for its own missing test services).
-        var broker = new LocalToolBroker(null!, null!, null!, null!);
+        var broker = new LocalToolBroker(null!, null!, null!, EmptyChatRepository.Create());
         var result = await broker.ExecuteForAgentAsync(Proposal("coding.command", new { command = "ignored" }, ToolRiskClass.Process),
             Guid.NewGuid(), null, runAction: PromptTriggerAction.Coding, computerUseEnabled: true);
         Assert.DoesNotContain("gesperrt", result.Message ?? "");
@@ -45,7 +45,7 @@ public sealed class ComputerToolBoundaryTests
     [Fact]
     public async Task ComputerToolsWorkOutsideCodexRunsWhenTheRunSelectedThem()
     {
-        var broker = new LocalToolBroker(null!, null!, null!, null!);
+        var broker = new LocalToolBroker(null!, null!, null!, EmptyChatRepository.Create());
         var result = await broker.ExecuteForAgentAsync(Proposal("computer.observe", new { }, ToolRiskClass.ReadOnly),
             Guid.NewGuid(), null, runAction: PromptTriggerAction.Extension, computerUseEnabled: true);
         // No mode refusal; it only fails here because the test broker has no desktop service.

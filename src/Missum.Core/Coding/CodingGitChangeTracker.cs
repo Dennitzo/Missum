@@ -13,6 +13,7 @@ public sealed class CodingGitChangeTracker : IDisposable
     public const int MaximumDiffLineCharacters = 4096;
     private const int MaximumCommandOutputCharacters = 16 * 1024 * 1024;
     private const int MaximumErrorCharacters = 64 * 1024;
+    private const int MaximumNestedRepositoryFiles = 20_000;
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> RepositoryGates = new(
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private readonly string _workspace;
@@ -41,49 +42,70 @@ public sealed class CodingGitChangeTracker : IDisposable
     }
 
     public Task<CodingWorkspaceChangesSnapshot> InitializeAsync(CancellationToken cancellationToken = default) => StartAsync(false, cancellationToken);
-    public Task<CodingWorkspaceChangesSnapshot> LoadExistingAsync(CancellationToken cancellationToken = default) => StartAsync(true, cancellationToken);
+    /// <summary>The stored baseline of a run, as it is: a finished run's history never gets a new one (throws without it).</summary>
+    public Task<CodingWorkspaceChangesSnapshot> LoadExistingAsync(CancellationToken cancellationToken = default) => StartAsync(true, cancellationToken, strict: true);
+    /// <summary>A run that goes on: its stored baseline, or one taken now when it has none it can use (see <see cref="LateBaselineNotice"/>).</summary>
+    public Task<CodingWorkspaceChangesSnapshot> ContinueAsync(CancellationToken cancellationToken = default) => StartAsync(true, cancellationToken);
 
-    private async Task<CodingWorkspaceChangesSnapshot> StartAsync(bool resume, CancellationToken cancellationToken)
+    private async Task<CodingWorkspaceChangesSnapshot> StartAsync(bool resume, CancellationToken cancellationToken, bool strict = false)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             await _repositoryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try { return await StartCoreAsync(resume, cancellationToken).ConfigureAwait(false); }
+            try { return await StartCoreAsync(resume, strict, cancellationToken).ConfigureAwait(false); }
             finally { _repositoryGate.Release(); }
         }
         finally { _gate.Release(); }
     }
 
-    private async Task<CodingWorkspaceChangesSnapshot> StartCoreAsync(bool resume, CancellationToken cancellationToken)
+    private async Task<CodingWorkspaceChangesSnapshot> StartCoreAsync(bool resume, bool strict, CancellationToken cancellationToken)
     {
         var manifest = Path.Combine(_storage, "git-baseline.json");
+        var usable = false;
         if (File.Exists(manifest))
         {
-            var saved = JsonSerializer.Deserialize<GitBaseline>(await File.ReadAllTextAsync(manifest, cancellationToken).ConfigureAwait(false))
-                ?? throw new IOException("Der Git-Ausgangsstand ist nicht lesbar.");
-            if (!string.Equals(saved.Workspace, _workspace, StringComparison.OrdinalIgnoreCase)
-                || string.IsNullOrEmpty(saved.Tree) || saved.Tree.Length is not (40 or 64) || !saved.Tree.All(char.IsAsciiHexDigit)) throw new IOException("Ungültiger Git-Ausgangsstand.");
-            _baseline = saved.Tree;
-            await GitAsync(["cat-file", "-e", _baseline + "^{tree}"], cancellationToken).ConfigureAwait(false);
-            await CodingWorkspaceGit.EnsureRepositoryAsync(_workspace, cancellationToken).ConfigureAwait(false);
+            // A baseline that cannot be read any more (a damaged file, a tree that is gone) is taken again below like a
+            // missing one: the overview goes on from now instead of failing for every continuation of the run.
+            try
+            {
+                var saved = JsonSerializer.Deserialize<GitBaseline>(await File.ReadAllTextAsync(manifest, cancellationToken).ConfigureAwait(false));
+                if (saved is not null && string.Equals(saved.Workspace, _workspace, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrEmpty(saved.Tree) && saved.Tree.Length is 40 or 64 && saved.Tree.All(char.IsAsciiHexDigit))
+                {
+                    await GitAsync(["cat-file", "-e", saved.Tree + "^{tree}"], cancellationToken).ConfigureAwait(false);
+                    _baseline = saved.Tree;
+                    _late = saved.Late;
+                    usable = true;
+                }
+            }
+            catch (Exception exception) when (!strict && exception is IOException or JsonException) { }
+            if (!usable && strict) throw new IOException("Ungültiger Git-Ausgangsstand.");
+            if (!usable) resume = true;
         }
+        else if (strict)
+            throw new IOException("Für diesen älteren oder unterbrochenen Lauf fehlt der Git-Ausgangsstand. Ein neuer Lauf erfasst einen vollständigen Git-Vergleich.");
+        if (usable) await CodingWorkspaceGit.EnsureRepositoryAsync(_workspace, cancellationToken).ConfigureAwait(false);
         else
         {
-            if (resume || File.Exists(Path.Combine(_storage, "git-capture-started")))
-                throw new IOException("Für diesen älteren oder unterbrochenen Lauf fehlt der Git-Ausgangsstand. Ein neuer Lauf erfasst einen vollständigen Git-Vergleich.");
+            // The run has no baseline although it began before: its first capture was interrupted or failed (the run
+            // was stopped while its files were taken, the app closed, an older version could not capture the project).
+            // An overview that stays empty for every continuation helps nobody: the baseline is taken now, and the
+            // overview says that it shows the changes since then.
+            _late = resume || File.Exists(Path.Combine(_storage, "git-capture-started"));
             await CodingWorkspaceGit.EnsureRepositoryAsync(_workspace, cancellationToken).ConfigureAwait(false);
             Directory.CreateDirectory(_storage);
+            if (_late) RemoveUnfinishedCapture();
             await File.WriteAllTextAsync(Path.Combine(_storage, "git-capture-started"), _workspace, cancellationToken).ConfigureAwait(false);
             await GitAsync(["init", "--bare", "--quiet", _repository], cancellationToken, isolated: false).ConfigureAwait(false);
             _baseline = await CaptureTreeAsync(cancellationToken).ConfigureAwait(false);
             // A private ref keeps the original tree reachable, independently of user commits/GC.
             await GitAsync(["update-ref", "refs/missum/baseline", _baseline], cancellationToken).ConfigureAwait(false);
             var temporary = manifest + ".tmp";
-            await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(new GitBaseline(_workspace, _baseline)), cancellationToken).ConfigureAwait(false);
-            File.Move(temporary, manifest, overwrite: false);
+            await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(new GitBaseline(_workspace, _baseline, _late)), cancellationToken).ConfigureAwait(false);
+            File.Move(temporary, manifest, overwrite: true);
             _lastTree = _baseline;
-            return _last = new([], false, null, 0, DateTimeOffset.UtcNow);
+            return _last = new([], false, _late ? LateBaselineNotice : null, 0, DateTimeOffset.UtcNow);
         }
         return await RefreshCoreAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -126,14 +148,26 @@ public sealed class CodingGitChangeTracker : IDisposable
                     File.Delete(index);
                 }
             }
-            if (File.Exists(index) && _generated.ExcludedPaths.Count > 0)
+            // A repository of its own inside the workspace is captured as the folder of files it is. Left to
+            // "git add", one with commits becomes a single link that hides its changes, and one without a commit
+            // fails the whole capture.
+            var nested = CodingWorkspaceGit.NestedRepositories(_workspace, cancellationToken);
+            string[] outside = [.. _generated.ExcludedPaths, .. nested];
+            if (File.Exists(index) && outside.Length > 0)
                 await GitAsync(["rm", "--cached", "--force", "-r", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                    cancellationToken, input: string.Join('\0', _generated.ExcludedPaths) + "\0", index: index).ConfigureAwait(false);
+                    cancellationToken, input: string.Join('\0', outside) + "\0", index: index).ConfigureAwait(false);
             // Git applies .gitignore; unlike a normal git diff, this also captures new files.
             var capture = new List<string> { "." };
-            capture.AddRange(_generated.ExcludedPaths.Select(path => ":(top,exclude,literal)" + path));
+            // "git add" fails when an excluded path is ignored as well (a Lean ".lake" folder, a vendored repository):
+            // what the user's ignore rules already leave out is not named again.
+            var ignoredOutside = outside.Length == 0 ? [] : (await GitCaptureAsync(["check-ignore", "-z", "--stdin", "--no-index"],
+                cancellationToken, input: string.Join('\0', outside) + "\0", index: index, literalPathspecs: false, acceptedExitCode: 1).ConfigureAwait(false))
+                .Text.Split('\0', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+            capture.AddRange(outside.Where(path => !ignoredOutside.Contains(path)).Select(path => ":(top,exclude,literal)" + path));
             await GitAsync(["add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"], cancellationToken,
                 input: string.Join('\0', capture) + "\0", index: index, literalPathspecs: false).ConfigureAwait(false);
+            // A repository the user's rules ignore (the packages of a Lean ".lake" folder) is not hashed either.
+            await AddNestedRepositoriesAsync([.. nested.Where(path => !ignoredOutside.Contains(path))], index, cancellationToken).ConfigureAwait(false);
             // Files already tracked by the user remain tracked even if subsequently ignored.
             var tracked = await GitAsync(["ls-files", "-z", "--cached", "--", "."], cancellationToken, isolated: false).ConfigureAwait(false);
             var existing = tracked.Split('\0', StringSplitOptions.RemoveEmptyEntries)
@@ -166,6 +200,42 @@ public sealed class CodingGitChangeTracker : IDisposable
         }
     }
 
+    /// <summary>
+    /// Enters the files of nested repositories into the private index: what each of them tracks or would track under
+    /// its own ignore rules. Their content is hashed directly, because Git does not stage across a repository boundary.
+    /// </summary>
+    private async Task AddNestedRepositoriesAsync(IReadOnlyList<string> nested, string index, CancellationToken cancellationToken)
+    {
+        var files = new List<string>();
+        foreach (var repository in nested)
+        {
+            string listed;
+            try
+            {
+                listed = await GitAsync(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], cancellationToken, isolated: false,
+                    directory: Path.Combine(_workspace, repository)).ConfigureAwait(false);
+            }
+            catch (IOException) { continue; } // A broken inner repository does not take the overview of the rest with it.
+            foreach (var entry in listed.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            {
+                // A deeper repository shows up here as a folder or link; its files come from its own turn.
+                var path = repository + "/" + entry;
+                if (entry.EndsWith('/') || path.Contains('\n', StringComparison.Ordinal) || _generated.IsExcluded(path)
+                    || !File.Exists(Path.Combine(_workspace, path))) continue;
+                if (files.Count >= MaximumNestedRepositoryFiles) break;
+                files.Add(path);
+            }
+        }
+        if (files.Count == 0) return;
+        var hashes = (await GitAsync(["hash-object", "-w", "--no-filters", "--stdin-paths"], cancellationToken,
+            input: string.Join('\n', files) + "\n", index: index).ConfigureAwait(false)).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (hashes.Length != files.Count) throw new IOException("Git hat die Dateien eines eingebetteten Repositorys nicht vollständig erfasst.");
+        var entries = new StringBuilder();
+        for (var position = 0; position < files.Count; position++)
+            entries.Append("100644 ").Append(hashes[position]).Append('\t').Append(files[position]).Append('\0');
+        await GitAsync(["update-index", "-z", "--add", "--index-info"], cancellationToken, input: entries.ToString(), index: index).ConfigureAwait(false);
+    }
+
     private async Task<CodingWorkspaceChangesSnapshot> RefreshCoreAsync(CancellationToken cancellationToken)
     {
         if (_baseline is null) throw new IOException("Der Git-Ausgangsstand fehlt.");
@@ -182,6 +252,7 @@ public sealed class CodingGitChangeTracker : IDisposable
         var pathCharacters = 0;
         var partial = false;
         var notices = new HashSet<string>(StringComparer.Ordinal);
+        if (_late) notices.Add(LateBaselineNotice);
         foreach (var stat in stats.Split('\0', StringSplitOptions.RemoveEmptyEntries))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -221,16 +292,18 @@ public sealed class CodingGitChangeTracker : IDisposable
     }
 
     private async Task<string> GitAsync(string[] arguments, CancellationToken cancellationToken, bool isolated = true, string? input = null, string? index = null,
-        bool literalPathspecs = true) => (await GitCaptureAsync(arguments, cancellationToken, isolated, input, index, literalPathspecs).ConfigureAwait(false)).Text;
+        bool literalPathspecs = true, string? directory = null) =>
+        (await GitCaptureAsync(arguments, cancellationToken, isolated, input, index, literalPathspecs, directory: directory).ConfigureAwait(false)).Text;
 
     private async Task<CapturedOutput> GitCaptureAsync(string[] arguments, CancellationToken cancellationToken, bool isolated = true,
         string? input = null, string? index = null, bool literalPathspecs = true,
-        int maximumOutputCharacters = MaximumCommandOutputCharacters, int? maximumLineCharacters = null, bool allowTruncated = false)
+        int maximumOutputCharacters = MaximumCommandOutputCharacters, int? maximumLineCharacters = null, bool allowTruncated = false,
+        string? directory = null, int acceptedExitCode = 0)
     {
         var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Git", "cmd", "git.exe");
         var start = new ProcessStartInfo(OperatingSystem.IsWindows() && File.Exists(installed) ? installed : "git")
         {
-            WorkingDirectory = _workspace, UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = directory ?? _workspace, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = input is not null,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
@@ -290,10 +363,11 @@ public sealed class CodingGitChangeTracker : IDisposable
         var result = await stdout.ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (error.Truncated) throw new IOException("Git-Dateivergleich lieferte eine zu große Fehlerausgabe: " + error.Text.Trim());
-        if (process.ExitCode != 0 && !stoppedForLimit) throw new IOException("Git-Dateivergleich fehlgeschlagen: " + error.Text.Trim());
+        var failed = process.ExitCode != 0 && process.ExitCode != acceptedExitCode;
+        if (failed && !stoppedForLimit) throw new IOException("Git-Dateivergleich fehlgeschlagen: " + error.Text.Trim());
         if (result.Truncated && allowTruncated) return result;
         if (result.Truncated) throw new IOException("Die Git-Ausgabe überschreitet das sichere Verarbeitungslimit; die Änderungsübersicht ist unvollständig.");
-        if (process.ExitCode != 0) throw new IOException("Git-Dateivergleich fehlgeschlagen: " + error.Text.Trim());
+        if (failed) throw new IOException("Git-Dateivergleich fehlgeschlagen: " + error.Text.Trim());
         return result;
 
         async Task StopProcessAsync()
@@ -342,5 +416,25 @@ public sealed class CodingGitChangeTracker : IDisposable
     }
 
     public void Dispose() => _gate.Dispose();
-    private sealed record GitBaseline(string Workspace, string Tree);
+    private sealed record GitBaseline(string Workspace, string Tree, bool Late = false);
+
+    /// <summary>Shown with an overview whose baseline could only be taken when the run was continued.</summary>
+    public const string LateBaselineNotice =
+        "Der Ausgangsstand dieses Laufs konnte erst beim Fortsetzen erfasst werden. Angezeigt werden die Änderungen seit diesem Zeitpunkt.";
+
+    private bool _late;
+
+    /// <summary>What an interrupted first capture left: its half-written comparison repository and index files.</summary>
+    private void RemoveUnfinishedCapture()
+    {
+        if (Directory.Exists(_repository))
+        {
+            foreach (var file in Directory.EnumerateFiles(_repository, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, File.GetAttributes(file) & ~FileAttributes.ReadOnly);
+            Directory.Delete(_repository, recursive: true);
+        }
+        foreach (var file in Directory.EnumerateFiles(_storage, "*.index").Concat(Directory.EnumerateFiles(_storage, ".git-index-*"))
+            .Concat(Directory.EnumerateFiles(_storage, "git-baseline.json.tmp")))
+            File.Delete(file);
+    }
 }

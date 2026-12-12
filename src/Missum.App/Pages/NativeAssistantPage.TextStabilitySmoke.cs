@@ -33,16 +33,20 @@ public sealed partial class NativeAssistantPage
         {
             ApplyEvent("session.changed", JsonSerializer.SerializeToElement(snapshot));
             RenderMessagesNow();
-            var text = (NativeStreamingMarkdown)_messageBlocks[id]["source:0"];
-            var narration = (NativeStreamingMarkdown)_messageBlocks[id]["narration:narration"];
+            var text = (NativeStreamingMarkdown)MessageBlock(id, "source:0")!;
+            if (MessageBlock(id, "narration:narration") is not NativeStreamingMarkdown)
+                throw new InvalidOperationException("Die AI-Meldung wurde nicht als Abschnitt angezeigt.");
             await WaitForPagingSmokeAsync(() => !text.IsPreparing, "Der Text wurde nicht fertig aufgebaut.");
             ConversationContent.UpdateLayout();
             OnScrollToBottom(this, new Microsoft.UI.Xaml.RoutedEventArgs());
             await Task.Delay(150, _lifetime.Token);
             var revision = text.RenderRevision;
+            // Every section that stays realized keeps its view (sections far outside the viewport may be released).
+            var realized = _messageBlocks[id].Where(pair => !pair.Key.StartsWith("activity:", StringComparison.Ordinal))
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
             var footer = _messageActionViews[id].Panel;
             var footerParent = footer.Parent;
-            var thinkingSlot = _messageBlocks[id]["slot:activity:after:text:0"];
+            var thinkingSlot = MessageBlock(id, "activity:after:text:0")!;
             var height = ConversationScroll.ScrollableHeight;
             var offset = ConversationScroll.VerticalOffset;
             var maximumHeightDrift = 0d;
@@ -57,10 +61,13 @@ public sealed partial class NativeAssistantPage
                 }));
                 RenderMessagesNow(deferLayout: true);
                 await Task.Delay(25, _lifetime.Token);
-                if (!ReferenceEquals(text, _messageBlocks[id]["source:0"])
-                    || !ReferenceEquals(narration, _messageBlocks[id]["narration:narration"])
+                var replaced = realized.Where(pair => _messageBlocks[id].TryGetValue(pair.Key, out var now) && !ReferenceEquals(now, pair.Value))
+                    .Select(pair => pair.Key).ToArray();
+                if (!ReferenceEquals(text, MessageBlock(id, "source:0")) || replaced.Length > 0
                     || text.RenderRevision != revision || text.IsPreparing)
-                    throw new InvalidOperationException("Ein unveränderter Chatabsatz wurde während des Denkprozesses neu erstellt oder geparst.");
+                    throw new InvalidOperationException("Ein unveränderter Chatabsatz wurde während des Denkprozesses neu erstellt oder geparst: "
+                        + $"text={ReferenceEquals(text, MessageBlock(id, "source:0"))} replaced=[{string.Join(",", replaced)}] "
+                        + $"revision={revision}->{text.RenderRevision} preparing={text.IsPreparing} update={index}");
                 maximumHeightDrift = Math.Max(maximumHeightDrift, Math.Abs(ConversationScroll.ScrollableHeight - height));
                 maximumOffsetDrift = Math.Max(maximumOffsetDrift, Math.Abs(ConversationScroll.VerticalOffset - offset));
             }
@@ -70,10 +77,13 @@ public sealed partial class NativeAssistantPage
             ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new { sessionId = owner, messageId = id,
                 contentAppend = "\n\nNeues fachliches Ergebnis.", updatedAt = now.AddSeconds(2) }));
             RenderMessagesNow();
-            await WaitForPagingSmokeAsync(() => _messageBlocks[id].GetValueOrDefault("source:0") is NativeStreamingMarkdown next
+            // The answer is a list of text sections: the new paragraph is at the end of its last one.
+            await WaitForPagingSmokeAsync(() => MessageBlockContents(id).OfType<NativeStreamingMarkdown>()
+                    .Where(block => block.Tag is NativeSourceAnchor { StepId: null })
+                    .MaxBy(block => ((NativeSourceAnchor)block.Tag).Start) is { } next
                 && next.Source.EndsWith("Neues fachliches Ergebnis.", StringComparison.Ordinal) && !next.IsPreparing,
                 "Die sichtbare Antwort ersetzt die Denkzeile nicht.");
-            if (!ReferenceEquals(text, _messageBlocks[id]["source:0"]))
+            if (!ReferenceEquals(text, MessageBlock(id, "source:0")!))
                 throw new InvalidOperationException("Streaming ersetzt statt aktualisiert den vorhandenen Textblock.");
             if (MessageBody(_messageViews[id].View).Children.Contains(thinkingSlot)
                 || Descendants(_messageViews[id].View).OfType<ToolStepView>().Any(step => step.IsActivity))

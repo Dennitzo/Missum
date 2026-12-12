@@ -134,7 +134,7 @@ internal static class ScienceStagePolicy
     /// the skill then requires the statement to stay explicitly unproven, which is not enforced here.
     /// </summary>
     internal static void ThrowIfUncheckedLean(CodingWorkingState before, CodingWorkingState updated,
-        IReadOnlyCollection<string>? runningChecks = null, bool requireCounterChecks = true)
+        IReadOnlyCollection<string>? runningChecks = null)
     {
         if (updated.Science is null) return;
         var completing = updated.Plan.Where(step => step.Status == "completed"
@@ -144,7 +144,7 @@ internal static class ScienceStagePolicy
         var openFiles = UncheckedLeanFiles(updated);
         if (openFiles.Count == 0)
         {
-            if (requireCounterChecks) ThrowIfMissingCounterChecks(updated, completing);
+            ThrowIfMissingCounterChecks(updated, completing);
             return;
         }
         var issues = completing.Select(id => new PlanValidationIssue("lean_unchecked", "steps.status", id, Kind: "lean", Paths: openFiles)).ToArray();
@@ -158,7 +158,7 @@ internal static class ScienceStagePolicy
     }
 
     /// <summary>
-    /// Skill „Lean-Beweis“ (switch „Gegenprobe für jede Lean-Datei verlangen“, on by default): every Lean file written
+    /// Skill „Lean-Beweis“ (always on, no switch): every Lean file written
     /// or changed in this working state needs a valid counter check after its last change before a stage completes.
     /// </summary>
     private static void ThrowIfMissingCounterChecks(CodingWorkingState state, string[] completing)

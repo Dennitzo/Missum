@@ -87,7 +87,7 @@ internal static partial class SessionMemorySearchTool
     }
 
     internal static async Task<object> ExecuteAsync(IChatRepository chats, Guid currentSessionId, JsonElement arguments,
-        CancellationToken cancellationToken)
+        IReadOnlySet<Guid>? allowedSessions, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(chats);
         var (query, limit) = Parse(arguments);
@@ -97,7 +97,7 @@ internal static partial class SessionMemorySearchTool
                 note = "Die Suchanfrage enthält keine verwertbaren Suchbegriffe." };
 
         var sessions = (await chats.ListSessionsAsync(search: null, cancellationToken).ConfigureAwait(false))
-            .Where(session => session.Id != currentSessionId)
+            .Where(session => session.Id != currentSessionId && (allowedSessions is null || allowedSessions.Contains(session.Id)))
             .ToDictionary(static session => session.Id);
         var groups = (await chats.ListSessionGroupsAsync(cancellationToken).ConfigureAwait(false))
             .ToDictionary(static group => group.Id);
@@ -166,6 +166,7 @@ internal static partial class SessionMemorySearchTool
         ChatMode.ClaudeScience => "Claude Science",
         ChatMode.ClaudeMeetings => "Claude Meetings",
         ChatMode.ModelHub => "Modell Hub",
+        ChatMode.Company => "Unternehmen",
         _ => mode.ToString(),
     };
 

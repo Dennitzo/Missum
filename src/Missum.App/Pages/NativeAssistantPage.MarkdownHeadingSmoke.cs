@@ -35,19 +35,21 @@ public sealed partial class NativeAssistantPage
             _finishedSessions.Remove(owner);
             ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot));
             RenderMessagesNow(); RefreshThinkingIndicators();
-            var answer = _messageBlocks[answerId].Values.OfType<NativeStreamingMarkdown>().Single();
-            await WaitForNativeMathPreparationAsync(answer);
-            var headingBefore = answer.Children[1];
+            // The answer is a list of text sections (one per paragraph or heading), in source order.
+            NativeStreamingMarkdown[] Sections() => MessageBlockContents(answerId).OfType<NativeStreamingMarkdown>()
+                .OrderBy(block => block.Tag is NativeSourceAnchor anchor ? anchor.Start : 0).ToArray();
+            await WaitForNativeMathPreparationAsync(MessageBody(_messageViews[answerId].View));
+            var answer = Sections().First(section => section.Children.OfType<TextBlock>().Any(text => Title(text).StartsWith("Entropische", StringComparison.Ordinal)));
+            var headingBefore = answer.Children.OfType<TextBlock>().First(text => Title(text).StartsWith("Entropische", StringComparison.Ordinal));
             ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new
             {
                 sessionId = owner, messageId = answerId, content = source,
             }));
             RenderMessagesNow(); RefreshThinkingIndicators();
-            if (!ReferenceEquals(answer, _messageBlocks[answerId].Values.OfType<NativeStreamingMarkdown>().Single())
-                || !ReferenceEquals(headingBefore, answer.Children[1]))
+            if (!Sections().Contains(answer) || !answer.Children.Contains(headingBefore))
                 throw new InvalidOperationException("Streaming an indented heading rebuilt the unchanged answer heading.");
-            await WaitForNativeMathPreparationAsync(answer);
-            VerifyHeadings(answer);
+            await WaitForNativeMathPreparationAsync(MessageBody(_messageViews[answerId].View));
+            VerifyHeadings(Sections());
             AssertChatCursorAbsent(LayoutRoot);
             await SaveMathPreviewAsync(LayoutRoot, "native-markdown-headings-preview.png");
             await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-markdown-headings-validation.json"),
@@ -56,13 +58,18 @@ public sealed partial class NativeAssistantPage
         }
         finally { ApplyEvent("state.snapshot", original); RenderMessagesNow(); }
 
-        static void VerifyHeadings(NativeStreamingMarkdown markdown)
+        static string Title(TextBlock text) => string.Concat(text.Inlines.OfType<Run>().Select(run => run.Text));
+
+        static void VerifyHeadings(IReadOnlyList<NativeStreamingMarkdown> sections)
         {
-            if (markdown.Children.Count != 6 || markdown.Children[1] is not TextBlock heading || markdown.Children[2] is not TextBlock subsection
-                || markdown.Children[4] is not NativeMathParagraph mathHeading)
-                throw new InvalidOperationException("Scientific headings did not become separate native text/formula sections.");
-            var title = string.Concat(heading.Inlines.OfType<Run>().Select(run => run.Text));
-            var subtitle = string.Concat(subsection.Inlines.OfType<Run>().Select(run => run.Text));
+            // The same elements as one document: the answer's sections in order.
+            var children = sections.SelectMany(section => section.Children).ToArray();
+            if (children.Length != 6 || children[1] is not TextBlock heading || children[2] is not TextBlock subsection
+                || children[4] is not NativeMathParagraph mathHeading)
+                throw new InvalidOperationException("Scientific headings did not become separate native text/formula sections: "
+                    + string.Join(", ", sections.Select(section => section.Children.Count)));
+            var title = Title(heading);
+            var subtitle = Title(subsection);
             if (title != "Entropische Planck-Gravitation (EPT): Eine überprüfbare Theorie" || subtitle != "Ausgangspunkt"
                 || heading.FontSize != NativeStreamingMarkdown.SectionFontSize(2) || subsection.FontSize != NativeStreamingMarkdown.SectionFontSize(3)
                 || mathHeading.FontSize != NativeStreamingMarkdown.SectionFontSize(4)

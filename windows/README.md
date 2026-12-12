@@ -13,6 +13,12 @@ Run tests with `windows/test.ps1`, `windows/test-agent-context.ps1`, or
 `windows/smoke.ps1`. The build script has no test calls or test options.
 Publishing creates the manifest and verifies the SHA-256 hash of `Missum Labs.exe`.
 
+A single UI smoke runs with `windows/smoke-part.ps1 -Scenario <name>` (or `-Variable NAME=value`; without either,
+the whole UI smoke). It starts the Debug build (`-Build` builds it first) in an isolated instance under
+`%TEMP%\Missum-Smoke`, leaves the running Missum, its data and the AI stack untouched, copies reports and previews
+to `artifacts/validation/smoke-part/<name>` and exits with 1 on failure. The scenarios are listed in
+`skills/selbstverbesserung/referenzen/smokes.md`.
+
 Full portable tool validation uses an existing published `Missum Labs.exe`
 verified against its manifest and SHA-256 hash. It runs the native contract
 checks and the live gateway, media, speech, document, Coding, and Claude Science
@@ -129,12 +135,13 @@ Use `-ProbeModelRoot` to choose the model directory for the check and
 Missum uses Unsloth's prebuilt llama.cpp releases (`unslothai/llama.cpp`);
 self-built llama.cpp binaries are not supported.
 
-The production stack uses `%USERPROFILE%\.cache\huggingface` or its `hub`
-subdirectory. It rejects legacy `-NativeModelRoot` overrides and ignores old
-model-directory values in `stack.env`. In stack scripts, `-ModelRoot` still
+The production stack uses `%USERPROFILE%\.cache\huggingface\hub` by default.
+`-NativeModelRoot` names another Hugging Face cache (the folder or its `hub`
+subdirectory, e.g. on another drive); it is saved in `stack.env` and used from
+then on while the folder exists. In stack scripts, `-ModelRoot` still
 refers to the separate worker models. A directly launched native manager
-accepts `-ModelRoot` for isolated checks. Normal stack and app startup use the
-fixed cache path.
+accepts `-ModelRoot` for isolated checks. The app starts it with the AI model
+folder of its settings.
 
 The native manager retains the name `manage-coding-llama.ps1` for compatibility
 and manages all four model roles. The **General AI Model** (`General AI Modell`)

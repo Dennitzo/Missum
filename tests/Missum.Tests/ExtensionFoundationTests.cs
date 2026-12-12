@@ -46,7 +46,7 @@ public sealed class ExtensionFoundationTests : IDisposable
         Assert.Equal("builtin.documents/export-chat-pdf", BuiltInActionIds.ExportChatPdf);
         var planMode = Assert.Single(BuiltInExtensionCatalog.Actions, action =>
             action.ActionId == BuiltInActionIds.PlanMode);
-        Assert.Equal([ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience], planMode.SupportedChatModes);
+        Assert.Equal([ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.Company], planMode.SupportedChatModes);
         Assert.Equal(ExtensionActionKind.SelectableTool, planMode.ActionKind);
         var publicCatalog = JsonSerializer.Serialize(BuiltInExtensionCatalog.Actions, ManifestJson);
         Assert.DoesNotContain("Missum", publicCatalog, StringComparison.OrdinalIgnoreCase);
@@ -354,7 +354,7 @@ public sealed class ExtensionFoundationTests : IDisposable
         var runtime = new RecordingExtensionRuntime();
         var workspace = Path.Combine(_root, "broker-workspace");
         Directory.CreateDirectory(workspace);
-        var broker = new LocalToolBroker(null!, null!, null!, null!, catalog, runtime);
+        var broker = new LocalToolBroker(null!, null!, null!, EmptyChatRepository.Create(), catalog, runtime);
         var proposal = new ToolProposal(
             "proposal-1",
             "run-1",

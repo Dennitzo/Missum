@@ -40,9 +40,12 @@ public sealed partial class NativeStreamingMarkdown : StackPanel
     internal IReadOnlyList<Grid> RenderedTables => _sections.Where(section => section.Specification.Kind == SectionKind.Table)
         .Select(section => section.Table!.Grid).ToArray();
 
+    /// <summary>The gap between the paragraphs, lists, formulas, tables and code of one text.</summary>
+    internal const double BlockSpacing = 9;
+
     private NativeStreamingMarkdown()
     {
-        Spacing = 9;
+        Spacing = BlockSpacing;
         // Discard pending publications on unload, including a prefix that would
         // otherwise still match. A retained control restarts only its latest work.
         Unloaded += (_, _) =>

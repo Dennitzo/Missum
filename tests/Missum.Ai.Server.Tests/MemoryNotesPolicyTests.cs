@@ -17,10 +17,28 @@ public sealed class MemoryNotesPolicyTests
     public void TheRulesFollowTheOfferedTool(RunMode mode)
     {
         var offered = CompactAgentContextPolicy.Build(Request(mode), [MemoryNoteToolContract.Name]);
-        Assert.Contains("Projektgedächtnis (memory.notes)", offered, StringComparison.Ordinal);
+        Assert.Contains("Gedächtnis (memory.notes)", offered, StringComparison.Ordinal);
+        Assert.Contains("kind=reasoning_error", offered, StringComparison.Ordinal);
+        Assert.Contains("kind=false_assumption", offered, StringComparison.Ordinal);
+        Assert.Contains("kind=project_state", offered, StringComparison.Ordinal);
         Assert.Contains("in Lean reservierter Name wie mut", offered, StringComparison.Ordinal);
         Assert.Contains("action=update", offered, StringComparison.Ordinal);
         Assert.Contains("action=delete", offered, StringComparison.Ordinal);
         Assert.DoesNotContain("memory.notes", CompactAgentContextPolicy.Build(Request(mode), []), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ASummaryEndsWithTheProjectStateTheClientKeeps()
+    {
+        Assert.Contains("PROJEKTSTAND:", Missum.Ai.Server.Core.Coding.CodingContextCompactor.SummaryInstruction, StringComparison.Ordinal);
+        var state = Missum.Ai.Server.Core.Coding.CodingContextCompactor.ExtractProjectState(
+            "Auftrag: Beweis ergänzen.\nGeändert: Satz3.lean\n\n**PROJEKTSTAND:**\n- Satz 3 ist in Lean bewiesen und geprüft.\n- Offen: Abschnitt 4 der Publikation.\n");
+        Assert.Equal("Satz 3 ist in Lean bewiesen und geprüft. Offen: Abschnitt 4 der Publikation.", state);
+        Assert.Equal("Satz 3 ist in Lean bewiesen; offen bleibt die Publikation.", Missum.Ai.Server.Core.Coding.CodingContextCompactor.ExtractProjectState(
+            "Zusammenfassung …\nProjektstand: Satz 3 ist in Lean bewiesen; offen bleibt die Publikation."));
+        Assert.Null(Missum.Ai.Server.Core.Coding.CodingContextCompactor.ExtractProjectState("Nur eine Arbeitszusammenfassung ohne den Abschnitt."));
+        Assert.Null(Missum.Ai.Server.Core.Coding.CodingContextCompactor.ExtractProjectState("PROJEKTSTAND:\nzu kurz"));
+        var bounded = Missum.Ai.Server.Core.Coding.CodingContextCompactor.ExtractProjectState("PROJEKTSTAND:\n" + new string('x', 5000))!;
+        Assert.Equal(Missum.Ai.Server.Core.Coding.CodingContextCompactor.MaximumProjectStateCharacters, bounded.Length);
     }
 }

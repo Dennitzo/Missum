@@ -130,20 +130,18 @@ public sealed class ScienceToolGuardTests
     public void ACheckAfterTheLastChangeReleasesTheStage(bool kernelAccepted)
     {
         var (before, completed) = CompleteAfter(Write("w1", "work/lean/GowdyAlgebra.lean"),
-            Check("p1", "work/lean/GowdyAlgebra.lean", kernelAccepted));
-        ScienceStagePolicy.ThrowIfUncheckedLean(before, completed, requireCounterChecks: false);
+            Check("p1", "work/lean/GowdyAlgebra.lean", kernelAccepted), CounterCheck("c1", "work/lean/GowdyAlgebra.lean", valid: true));
+        ScienceStagePolicy.ThrowIfUncheckedLean(before, completed);
     }
 
     [Fact]
-    public void EveryChangedLeanFileNeedsAValidCounterCheckWhileTheSwitchIsOn()
+    public void EveryChangedLeanFileNeedsAValidCounterCheck()
     {
         const string file = "work/lean/GowdyAlgebra.lean";
         var (before, completed) = CompleteAfter(Write("w1", file), Check("p1", file, true));
         var missing = Assert.Throws<PlanValidationException>(() => ScienceStagePolicy.ThrowIfUncheckedLean(before, completed));
         Assert.Equal("lean_counter_check_missing", Assert.Single(missing.Issues).Code);
         Assert.Contains("operation=counterCheck", missing.Message, StringComparison.Ordinal);
-        // Switched off in the settings, the check alone releases the stage.
-        ScienceStagePolicy.ThrowIfUncheckedLean(before, completed, requireCounterChecks: false);
 
         // A valid counter check after the last change releases it, also with a surviving variant (a reported finding).
         (before, completed) = CompleteAfter(Write("w1", file), Check("p1", file, true), CounterCheck("c1", file, valid: true));

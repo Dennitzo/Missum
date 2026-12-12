@@ -104,6 +104,51 @@ public sealed class SelfImprovementApplyResumeTests
         Assert.False(string.IsNullOrWhiteSpace(problem));
     }
 
+    [Fact]
+    public void ThePortableBuildOfTheRepositoryIsAnInstallationButItsSourceTreeIsNot()
+    {
+        var repository = Path.Combine(Path.GetTempPath(), "msi-repo-" + Guid.NewGuid().ToString("N"));
+        // windows\build.ps1 writes the portable app into the repository; that is where Missum normally runs from.
+        Assert.Null(SelfImprovementApply.InstallDirectoryProblem(Path.Combine(repository, "artifacts", "portable", "win-x64"), repository));
+        Assert.Null(SelfImprovementApply.InstallDirectoryProblem(Path.Combine(Path.GetTempPath(), "Missum-Portable"), repository));
+        // A folder that only starts with the repository's name is outside of it.
+        Assert.Null(SelfImprovementApply.InstallDirectoryProblem(repository + "-Portable", repository));
+        foreach (var inside in new[]
+                 {
+                     repository,
+                     Path.Combine(repository, "src", "Missum.App", "bin", "x64", "Debug", "net10.0-windows10.0.19041.0", "win-x64"),
+                     Path.Combine(repository, "artifacts"),
+                     Path.Combine(repository, "artifacts", "portable"),
+                     Path.Combine(repository, "artifacts", "portable", "..", "..", "src"),
+                 })
+            Assert.False(string.IsNullOrWhiteSpace(SelfImprovementApply.InstallDirectoryProblem(inside, repository)));
+    }
+
+    [Fact]
+    public void TheBuildRequestCarriesTheModelFolderOfTheSettingsOnlyWhileItExists()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "msi-models-" + Guid.NewGuid().ToString("N"))).FullName;
+        var previous = SelfImprovementTool.ModelRootProvider;
+        try
+        {
+            SelfImprovementTool.ModelRootProvider = () => folder;
+            Assert.Equal(folder, SelfImprovementTool.ModelRoot());
+            SelfImprovementTool.ModelRootProvider = () => Path.Combine(folder, "fehlt");
+            Assert.Null(SelfImprovementTool.ModelRoot());
+            SelfImprovementTool.ModelRootProvider = () => "relativ";
+            Assert.Null(SelfImprovementTool.ModelRoot());
+            SelfImprovementTool.ModelRootProvider = () => null;
+            Assert.Null(SelfImprovementTool.ModelRoot());
+            SelfImprovementTool.ModelRootProvider = null;
+            Assert.Null(SelfImprovementTool.ModelRoot());
+        }
+        finally
+        {
+            SelfImprovementTool.ModelRootProvider = previous;
+            Directory.Delete(folder);
+        }
+    }
+
     private static async Task<(ChatSession Session, ChatMessage Message)> SeedAsync(TestEnvironment environment, bool writeOperation = true)
     {
         var chats = environment.Get<IChatRepository>();

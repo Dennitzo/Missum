@@ -12,7 +12,7 @@ namespace Missum.App.Pages;
 
 public sealed partial class NativeAssistantPage
 {
-    // SQLite -> compact snapshot -> native dispatcher -> both message renderers.
+    // SQLite -> compact snapshot -> native dispatcher -> message sections (a short and a long message).
     // This path only writes to the disposable profile used by the portable smoke.
     private async Task VerifySteeringPromptSmokeAsync(JsonElement original)
     {
@@ -65,8 +65,9 @@ public sealed partial class NativeAssistantPage
                 if (!_promptTimelineMarkers.ContainsKey(promptId) || _promptTimelineMarkers.Count != 1
                     || _messages.Keys.Any(id => id.StartsWith("pending:", StringComparison.Ordinal)))
                     throw new InvalidOperationException("Stored steering did not produce exactly one stable timeline marker.");
-                if (_virtualMessages.ContainsKey(assistant.Id.ToString()) != large)
-                    throw new InvalidOperationException("Steering smoke did not exercise both message renderers.");
+                // Short and long messages share one renderer (sections in a virtualizing panel).
+                if (!_virtualMessages.ContainsKey(assistant.Id.ToString()))
+                    throw new InvalidOperationException("Steering smoke did not use the message sections.");
                 await CommandAsync("session.open", new { sessionId = Guid.Parse(S(original, "activeSessionId")) });
                 await CommandAsync("session.open", new { sessionId = session.Id });
                 RenderMessagesNow();

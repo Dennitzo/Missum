@@ -205,6 +205,9 @@ public sealed partial class NativeAssistantPage
 
     private async Task<ToolStepView> PagingSmokeToolInViewportAsync(string messageId, string stepId)
     {
+        // Near the end the view follows the conversation's tail and returns there after a bare offset change. Looking
+        // at a step is reading at this position, as when the reader opens it.
+        if (CanFollowConversationTail) OnToolDisclosureInteraction();
         _scrollNewSessionToLatest = false;
         var stable = 0;
         double? scrollTarget = null;
@@ -215,7 +218,7 @@ public sealed partial class NativeAssistantPage
                 _scrollNewSessionToLatest = false;
                 LayoutRoot.UpdateLayout();
                 var bubble = _messageViews[messageId].View;
-                var tool = _messageBlocks.GetValueOrDefault(messageId)?.GetValueOrDefault("tool:" + stepId) as ToolStepView;
+                var tool = MessageBlock(messageId, "tool:" + stepId) as ToolStepView;
                 // A BringIntoView request can run before the pending block plan
                 // replaces estimated heights. Re-resolve the current row and
                 // target its actual content coordinate after each layout.
@@ -242,7 +245,7 @@ public sealed partial class NativeAssistantPage
         catch (InvalidOperationException exception)
         {
             var bubble = _messageViews.GetValueOrDefault(messageId).View;
-            var tool = _messageBlocks.GetValueOrDefault(messageId)?.GetValueOrDefault("tool:" + stepId) as ToolStepView;
+            var tool = MessageBlock(messageId, "tool:" + stepId) as ToolStepView;
             var virtualized = _virtualMessages.GetValueOrDefault(messageId);
             throw new InvalidOperationException(exception.Message + " " + JsonSerializer.Serialize(new
             {
@@ -259,7 +262,7 @@ public sealed partial class NativeAssistantPage
                 realized = virtualized?.Panel.RealizedCount, logical = virtualized?.Panel.LogicalCount,
             }), exception);
         }
-        return (ToolStepView)_messageBlocks[messageId]["tool:" + stepId];
+        return (ToolStepView)MessageBlock(messageId, "tool:" + stepId)!;
 
         static double? Top(FrameworkElement? view, UIElement relative)
         {

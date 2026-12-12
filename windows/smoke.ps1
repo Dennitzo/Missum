@@ -7,7 +7,11 @@ param(
     [string] $ManifestPath,
 
     [ValidateSet('Folder', 'SingleFile')]
-    [string] $Mode = 'Folder'
+    [string] $Mode = 'Folder',
+
+    # Also runs the checks that drive the real mouse pointer. They need the foreground window and an idle desk, so
+    # they are not part of the default smoke (a build may run while the PC is in use).
+    [switch] $PhysicalInput
 )
 
 Set-StrictMode -Version 2.0
@@ -114,6 +118,7 @@ $smokeEnvironment = @{
     ASSISTANT_DISABLE_RUNTIME_AUTOSTART = '1'
     MISSUM_DATA_DIRECTORY = $smokeData
     MISSUM_SMOKE_INSTANCE_KEY = $smokeInstance
+    MISSUM_SMOKE_PHYSICAL_INPUT = $(if ($PhysicalInput) { '1' } else { '0' })
     DOTNET_BUNDLE_EXTRACT_BASE_DIR = (Join-Path $smokeRoot 'Bundle')
 }
 $previousEnvironment = @{}
@@ -131,7 +136,8 @@ try {
     )
     $nativeReady = Join-Path $smokeData 'native-ui-ready.json'
     $nativeState = $null
-    $deadline = [DateTime]::UtcNow.AddSeconds(120)
+    # The full smoke runs every part even after a failure; the wait ends as soon as it reports.
+    $deadline = [DateTime]::UtcNow.AddSeconds(360)
     while ([DateTime]::UtcNow -lt $deadline -and -not $process.HasExited) {
         if (Test-Path -LiteralPath $nativeReady -PathType Leaf) {
             # The writer may still be flushing its first JSON document.
@@ -196,14 +202,26 @@ try {
         throw 'Native chat did not render incremental answer text without a decorative cursor before completion.'
     }
     Copy-Item -LiteralPath $chatStreamingPath -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.chat-streaming-validation.json')) -Force
-    foreach ($chatPreviewName in @('native-table-math-preview', 'native-table-narrow-preview', 'native-thinking-expanded-preview', 'native-thinking-processing-preview')) {
+    foreach ($chatPreviewName in @('native-table-math-preview', 'native-table-narrow-preview', 'native-static-thinking-preview')) {
         $chatPreview = Join-Path $smokeData ($chatPreviewName + '.png')
         if (-not (Test-Path -LiteralPath $chatPreview -PathType Leaf) -or (Get-Item -LiteralPath $chatPreview).Length -lt 100) {
             throw "Missing native chat rendering preview: $chatPreviewName"
         }
         Copy-Item -LiteralPath $chatPreview -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.' + $chatPreviewName + '.png')) -Force
     }
-    Write-Host 'Native tables, matching formula sizes, answer streaming and reasoning disclosure verified.'
+    # The activity row is one stable place ("Denke nach"): it is reused by the next tool, message and answer.
+    $thinkingPath = Join-Path $smokeData 'native-static-thinking-validation.json'
+    if (-not (Test-Path -LiteralPath $thinkingPath -PathType Leaf) -or
+        (Get-Item -LiteralPath $thinkingPath).LastWriteTimeUtc -lt $startedAt.AddSeconds(-1)) {
+        throw 'Native thinking-row smoke did not produce fresh evidence.'
+    }
+    $thinking = Get-Content -LiteralPath $thinkingPath -Raw | ConvertFrom-Json
+    foreach ($thinkingCheck in @('passed', 'stableRow', 'hiddenReasoning', 'nextToolReusesRow', 'nextMessageReusesRow', 'answerReusesRow', 'noHistoricalThinkingRows')) {
+        if ($thinking.PSObject.Properties.Name -notcontains $thinkingCheck -or $thinking.$thinkingCheck -ne $true) {
+            throw "Native thinking-row smoke failed: $thinkingCheck"
+        }
+    }
+    Write-Host 'Native tables, matching formula sizes, answer streaming and the stable activity row verified.'
     $headingValidationPath = Join-Path $smokeData 'native-markdown-headings-validation.json'
     if (-not (Test-Path -LiteralPath $headingValidationPath -PathType Leaf) -or
         (Get-Item -LiteralPath $headingValidationPath).LastWriteTimeUtc -lt $startedAt.AddSeconds(-1)) {
@@ -352,7 +370,7 @@ try {
     if ($subagentValidation.renderer -ne 'WinUI3') {
         throw 'Native subagent validation did not use the real WinUI renderer.'
     }
-    foreach ($subagentCheck in @('passed', 'parentStable', 'childUsesNativeRenderer', 'overlayAboveSources', 'closableAndReopenable', 'parentDraftPreserved', 'parentRunRemainedActive', 'chatCursorAbsent', 'childModelIdentityPreserved', 'compactLifecycleRow', 'lifecycleStartEntryPreserved', 'lifecycleCompletionPostedOnce', 'lifecycleCompletionWaitsForDelivery', 'lifecycleClickOpensChild', 'lifecycleKeyboardAccessible', 'acceptedManagerStepsCoalesced', 'compactSubagentSummary', 'activeInactiveCountsCorrect', 'summaryControlsStable', 'summaryClickOpensOverview', 'noSubagentAllLink', 'completeSubagentOverview', 'overviewSessionIsolated', 'uniquePlanetIcons', 'planetIdentityConsistent', 'historicalTabsStayClosed', 'closedRunningTabSurvivesRehydration')) {
+    foreach ($subagentCheck in @('passed', 'parentStable', 'childUsesNativeRenderer', 'closableAndReopenable', 'parentDraftPreserved', 'parentRunRemainedActive', 'chatCursorAbsent', 'childModelIdentityPreserved', 'compactLifecycleRow', 'lifecycleStartEntryPreserved', 'lifecycleCompletionPostedOnce', 'lifecycleCompletionWaitsForDelivery', 'lifecycleClickOpensChild', 'lifecycleKeyboardAccessible', 'acceptedManagerStepsCoalesced', 'compactSubagentSummary', 'activeInactiveCountsCorrect', 'summaryControlsStable', 'summaryClickOpensOverview', 'noSubagentAllLink', 'completeSubagentOverview', 'overviewSessionIsolated', 'uniquePlanetIcons', 'planetIdentityConsistent', 'historicalTabsStayClosed', 'closedRunningTabSurvivesRehydration')) {
         if ($subagentValidation.PSObject.Properties.Name -notcontains $subagentCheck -or $subagentValidation.$subagentCheck -ne $true) {
             throw "Native subagent smoke failed its required check: $subagentCheck"
         }
@@ -476,23 +494,28 @@ try {
     Copy-Item -LiteralPath $chatSelectionPath -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.native-selection-clipboard-validation.json')) -Force
     Copy-Item -LiteralPath (Join-Path $smokeData 'native-selection-streaming-preview.png') -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.native-selection-streaming-preview.png')) -Force
     Write-Host 'Native partial-text selection, 100 streaming updates and locked-clipboard recovery verified.'
-    $scrollSelectionPath = Join-Path $smokeData 'native-selection-scroll-validation.json'
-    if (-not (Test-Path -LiteralPath $scrollSelectionPath -PathType Leaf) -or
-        (Get-Item -LiteralPath $scrollSelectionPath).LastWriteTimeUtc -lt $startedAt.AddSeconds(-1)) {
-        throw 'Native mouse/wheel selection smoke did not produce fresh evidence.'
-    }
-    $scrollSelection = Get-Content -LiteralPath $scrollSelectionPath -Raw | ConvertFrom-Json
-    if ($scrollSelection.processId -ne $process.Id -or $scrollSelection.wheels -lt 8 -or $scrollSelection.autoScrollSteps -lt 2) {
-        throw 'Native scroll selection smoke did not exercise real mouse, wheel and autoscroll events.'
-    }
-    foreach ($scrollCheck in @('passed', 'realMouseInput', 'realWheelInput', 'partialWordDrag', 'releasedWheelSelectionStable', 'scrollbarSelectionStable', 'heldWheelSelectionStable', 'heldSingleBlockWheelStable', 'dragAfterWheelHitsVisibleCharacter', 'unchangedEndpointRetainsProjection', 'releaseAfterWheelStable', 'crossBlockAnchorStable', 'edgeAutoScrollMonotonic', 'captureLossStopsGesture', 'copyAfterScrollingExact', 'modelUnchanged')) {
-        if ($scrollSelection.PSObject.Properties.Name -notcontains $scrollCheck -or $scrollSelection.$scrollCheck -ne $true) {
-            throw "Native mouse/wheel selection smoke failed: $scrollCheck"
+    if ($PhysicalInput) {
+        $scrollSelectionPath = Join-Path $smokeData 'native-selection-scroll-validation.json'
+        if (-not (Test-Path -LiteralPath $scrollSelectionPath -PathType Leaf) -or
+            (Get-Item -LiteralPath $scrollSelectionPath).LastWriteTimeUtc -lt $startedAt.AddSeconds(-1)) {
+            throw 'Native mouse/wheel selection smoke did not produce fresh evidence.'
         }
+        $scrollSelection = Get-Content -LiteralPath $scrollSelectionPath -Raw | ConvertFrom-Json
+        if ($scrollSelection.processId -ne $process.Id -or $scrollSelection.wheels -lt 8 -or $scrollSelection.autoScrollSteps -lt 2) {
+            throw 'Native scroll selection smoke did not exercise real mouse, wheel and autoscroll events.'
+        }
+        foreach ($scrollCheck in @('passed', 'realMouseInput', 'realWheelInput', 'partialWordDrag', 'releasedWheelSelectionStable', 'scrollbarSelectionStable', 'heldWheelSelectionStable', 'heldSingleBlockWheelStable', 'dragAfterWheelHitsVisibleCharacter', 'unchangedEndpointRetainsProjection', 'releaseAfterWheelStable', 'crossBlockAnchorStable', 'edgeAutoScrollMonotonic', 'captureLossStopsGesture', 'copyAfterScrollingExact', 'modelUnchanged')) {
+            if ($scrollSelection.PSObject.Properties.Name -notcontains $scrollCheck -or $scrollSelection.$scrollCheck -ne $true) {
+                throw "Native mouse/wheel selection smoke failed: $scrollCheck"
+            }
+        }
+        Copy-Item -LiteralPath $scrollSelectionPath -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.native-selection-scroll-validation.json')) -Force
+        Copy-Item -LiteralPath (Join-Path $smokeData 'native-selection-scroll-preview.png') -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.native-selection-scroll-preview.png')) -Force
+        Write-Host 'Real mouse/wheel input, scrollbar dragging, cross-block autoscroll and capture-loss recovery verified.'
     }
-    Copy-Item -LiteralPath $scrollSelectionPath -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.native-selection-scroll-validation.json')) -Force
-    Copy-Item -LiteralPath (Join-Path $smokeData 'native-selection-scroll-preview.png') -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.native-selection-scroll-preview.png')) -Force
-    Write-Host 'Real mouse/wheel input, scrollbar dragging, cross-block autoscroll and capture-loss recovery verified.'
+    else {
+        Write-Host 'Real mouse/wheel selection checks skipped (run with -PhysicalInput on an idle desk).'
+    }
     if (-not [string]::IsNullOrWhiteSpace($env:MISSUM_SCIENCE_PDF_SMOKE_PATH)) {
         $publicationLayoutPath = Join-Path $smokeData 'native-publication-layout-validation.json'
         if (-not (Test-Path -LiteralPath $publicationLayoutPath -PathType Leaf) -or
@@ -578,38 +601,38 @@ try {
         $paging.afterFirstPage -ne 48 -or $paging.totalMessages -ne 60 -or $paging.scrollAnchorErrorPixels -gt 4) {
         throw 'Native paging did not retain its bounded batches and visible scroll anchor.'
     }
-    foreach ($check in @('initialDetailsDeferred','toolDetailsLoadedOnExpand','subagentTranscriptLoadedOnOpen',
-        'subagentToolDetailsLoadedOnExpand','disclosureResetOnNavigation','durableMessagesUnchanged',
+    foreach ($check in @('initialDetailsDeferred','toolDetailsLoadedOnOpen','subagentTranscriptLoadedOnOpen',
+        'subagentToolDetailsLoadedOnOpen','disclosureResetOnNavigation','durableMessagesUnchanged',
         'conversationRevisionUnchanged','contextPreparationUnchanged')) {
-        if ($paging.$check -ne $true) { throw "Native paging failed: $check" }
+        if ($paging.PSObject.Properties.Name -notcontains $check -or $paging.$check -ne $true) { throw "Native paging failed: $check" }
     }
     Copy-Item -LiteralPath $pagingReport -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.native-paging-validation.json')) -Force
     Copy-Item -LiteralPath (Join-Path $smokeData 'native-paging-preview.png') -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.native-paging-preview.png')) -Force
     Write-Host 'Native SQLite paging, scroll anchor, lazy tool/subagent details and unchanged context preparation verified.'
 
-    $expansionReport = Join-Path $smokeData 'native-tool-expansion-validation.json'
-    if (-not (Test-Path -LiteralPath $expansionReport -PathType Leaf)) { throw 'Native tool expansion evidence is missing.' }
-    $expansion = Get-Content -LiteralPath $expansionReport -Raw | ConvertFrom-Json
-    foreach ($check in @('passed', 'historicalAndLiveReasoningFollowSetting', 'explicitSettingUpdatesRetainedControls',
-        'manualChoiceSurvivesStreaming', 'manualChoiceSurvivesVirtualizationAndRecycling',
-        'parentChildNavigationRestoresDefault', 'sessionNavigationRestoresDefault')) {
-        if ($expansion.$check -ne $true) { throw "Native tool expansion failed: $check" }
+    # Tool steps stay compact in the conversation; their details open in a tab of their own.
+    $toolTabsReport = Join-Path $smokeData 'native-tool-tabs-validation.json'
+    if (-not (Test-Path -LiteralPath $toolTabsReport -PathType Leaf) -or
+        (Get-Item -LiteralPath $toolTabsReport).LastWriteTimeUtc -lt $startedAt.AddSeconds(-1)) {
+        throw 'Native tool tab evidence is missing.'
     }
-    if ($expansion.cases -ne 6 -or $expansion.modes -ne 3 -or $expansion.defaults -ne 2 -or
-        $expansion.modelRequests -ne 0 -or $expansion.userDataModified -ne $false) {
-        throw 'Native tool expansion did not validate both defaults in all modes in isolation.'
+    $toolTabs = Get-Content -LiteralPath $toolTabsReport -Raw | ConvertFrom-Json
+    foreach ($check in @('passed', 'permanentlyCompact', 'detailsLoadedOnlyOnOpen', 'fullReceiptPreserved', 'sameTabReopened',
+        'singleNativeScroll', 'detailsUseAvailableWidth', 'wrappedDiffLines', 'outerScrollReachesPageEnd', 'historyUnchanged')) {
+        if ($toolTabs.PSObject.Properties.Name -notcontains $check -or $toolTabs.$check -ne $true) { throw "Native tool tabs failed: $check" }
     }
-    Copy-Item -LiteralPath $expansionReport -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.native-tool-expansion-validation.json')) -Force
-    Write-Host 'Native automatic tool/reasoning expansion, explicit settings changes and manual fold state verified.'
+    if ($toolTabs.modelRequests -ne 0) { throw 'Native tool tabs smoke was not isolated from the model.' }
+    Copy-Item -LiteralPath $toolTabsReport -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.native-tool-tabs-validation.json')) -Force
+    Write-Host 'Native compact tool steps and their detail tabs verified.'
 
     $deepResearchReport = Join-Path $smokeData 'native-deep-research-validation.json'
     if (-not (Test-Path -LiteralPath $deepResearchReport -PathType Leaf)) { throw 'Native Deep Research evidence is missing.' }
     $deepResearch = Get-Content -LiteralPath $deepResearchReport -Raw | ConvertFrom-Json
     foreach ($check in @('passed', 'headerOpensMatchingResearch', 'sharedTranscriptAndToolRenderer', 'sharedCopyReadFooter',
         'readonlyParentControlsPreserved', 'companionReceiptHiddenInBothRenderers', 'standaloneClosableTab',
-        'excludedFromSubagentOverview', 'researchToolHeaderPreserved', 'researchUsesSearchIcon', 'legacyResearchRemainsReadable',
+        'includedInSubagentOverview', 'researchToolHeaderUsesPlanetAndTask', 'researchUsesStablePlanetIdentity', 'legacyResearchRemainsReadable',
         'liveSnapshotsRetainExpandedDetails', 'tokenOnlySnapshotsRetainHydratedDetails', 'transcriptRevisionStillUpdates')) {
-        if ($deepResearch.$check -ne $true) { throw "Native Deep Research failed: $check" }
+        if ($deepResearch.PSObject.Properties.Name -notcontains $check -or $deepResearch.$check -ne $true) { throw "Native Deep Research failed: $check" }
     }
     Copy-Item -LiteralPath $deepResearchReport -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.native-deep-research-validation.json')) -Force
     foreach ($previewName in @('native-deep-research-overview-preview.png', 'native-deep-research-preview.png', 'native-deep-research-live-disclosure-preview.png')) {
@@ -639,7 +662,7 @@ try {
     }
 }
 finally {
-    foreach ($name in @('native-ui-failure.json', 'native-long-session-validation.json', 'native-responsiveness-validation.json', 'native-tool-expansion-validation.json', 'native-deep-research-validation.json')) {
+    foreach ($name in @('native-ui-failure.json', 'native-long-session-validation.json', 'native-responsiveness-validation.json', 'native-tool-tabs-validation.json', 'native-deep-research-validation.json')) {
         $report = Join-Path $smokeData $name
         if (Test-Path -LiteralPath $report -PathType Leaf) {
             Copy-Item -LiteralPath $report -Destination (Assert-MissumArtifactPath -Path ($PublishDirectory + '.' + $name)) -Force

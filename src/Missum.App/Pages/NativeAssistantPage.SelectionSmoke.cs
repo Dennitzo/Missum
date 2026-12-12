@@ -37,7 +37,7 @@ public sealed partial class NativeAssistantPage
         {
             ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot)); RenderMessagesNow(); UpdateLayout();
             var bubble = _messageViews[id].View;
-            var markdown = MessageBody(bubble).Children.OfType<NativeStreamingMarkdown>().First();
+            var markdown = Descendants(MessageBody(bubble)).OfType<NativeStreamingMarkdown>().First();
             var paragraph = markdown.Children.OfType<TextBlock>().Single();
             var run = paragraph.Inlines.OfType<Run>().Single();
             var start = initial.IndexOf("physikalisches", StringComparison.Ordinal) + 3;
@@ -94,16 +94,19 @@ public sealed partial class NativeAssistantPage
             selection.Clear();
             await Task.Delay(100, _lifetime.Token); RenderMessagesNow(); UpdateLayout();
             await WaitForNativeMathPreparationAsync(bubble);
-            var displayed = MessageBody(bubble).Children.OfType<NativeStreamingMarkdown>().First();
+            // An answer is rendered in sections (one per block of the text); together they hold the newest state.
+            static string Dense(string text) => string.Concat(text.Where(static character => !char.IsWhiteSpace(character)));
+            var displayedSource = string.Concat(Descendants(MessageBody(bubble)).OfType<NativeStreamingMarkdown>().Select(static section => section.Source));
+            var sourceCurrent = Dense(displayedSource) == Dense(latest);
             var formulas = Descendants(bubble).OfType<NativeFormulaView>().ToArray();
-            if (selection.HasSelection || displayed.Source != latest
+            if (selection.HasSelection || !sourceCurrent
                 || _renderedMessageVersions.GetValueOrDefault(id) != MessageVersion(_messages[id])
                 || formulas.Length != 1 || formulas.Any(formula => !formula.IsTypeset) || !_running)
                 throw new InvalidOperationException("Nach Aufhebung der Auswahl wird der neueste Antwortstand nicht einschließlich des Parserwechsels gerendert: "
-                    + JsonSerializer.Serialize(new { selection.HasSelection, sourceCurrent = displayed.Source == latest,
+                    + JsonSerializer.Serialize(new { selection.HasSelection, sourceCurrent,
                         renderedVersion = _renderedMessageVersions.GetValueOrDefault(id), sourceVersion = MessageVersion(_messages[id]),
                         formulas = formulas.Length, allTypeset = formulas.All(formula => formula.IsTypeset), _running }));
-            var currentParagraph = MessageBody(bubble).Children.OfType<NativeStreamingMarkdown>().First().Children.OfType<TextBlock>().First();
+            var currentParagraph = Descendants(MessageBody(bubble)).OfType<NativeStreamingMarkdown>().First().Children.OfType<TextBlock>().First();
             var currentRun = currentParagraph.Inlines.OfType<Run>().First();
             currentParagraph.Select(currentRun.ContentStart.GetPositionAtOffset(4, LogicalDirection.Forward),
                 currentRun.ContentStart.GetPositionAtOffset(11, LogicalDirection.Forward));

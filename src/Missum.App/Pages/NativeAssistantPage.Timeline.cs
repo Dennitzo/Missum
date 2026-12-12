@@ -374,7 +374,6 @@ public sealed partial class NativeAssistantPage
         }
         if (_disposed || !ReferenceEquals(_promptNavigation, target) || !target.IsCurrent(ConversationViewKey, _conversationScrollIntent)) return;
         if (!DisplayMessages.ContainsKey(prompt.MessageId)) { CancelPromptTimelineNavigation(); return; }
-        if (prompt.StepId is not null) _messageStepStarts[prompt.MessageId] = 0;
         RenderMessagesNow();
         RefreshVirtualConversationViewport();
         QueuePromptTimelineTargetProjection();

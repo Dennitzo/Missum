@@ -202,7 +202,8 @@ public sealed partial class NativeAssistantPage
         if (report.faded < expected * 0.95) failures.Add($"nur {report.faded} von {expected} Zeichen eingeblendet");
         if (report.fadedElements < 1) failures.Add("Werkzeugschritt erschien ohne Einblendung");
         if (stillRevealing) failures.Add("Anzeige wurde nicht fertig");
-        if ((earlierCharacters > 0) != report.virtualView) failures.Add("falsche Ansicht");
+        // Short and long answers share one renderer (sections in a virtualizing panel).
+        if (!report.virtualView) failures.Add("falsche Ansicht");
         return (report, failures);
     }
 }

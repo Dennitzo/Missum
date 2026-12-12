@@ -127,14 +127,14 @@ public sealed partial class NativeAssistantPage
                 VerifyOwnerTabInfrastructure();
                 if (!_running || !DisplayRunning || ActiveSubagent is not null || !IsConversationMessageRunning(parentMessage)
                     || ModelLabel.Text != "gpt-oss-120b" || ReasoningLabel.Text != expectedParentEffort || !ModelButton.IsEnabled
-                    || !MessageBody(parentBubble).Children.OfType<NativeStreamingMarkdown>().Any(markdown => markdown.Children.Count > 0))
+                    || !Descendants(MessageBody(parentBubble)).OfType<NativeStreamingMarkdown>().Any(markdown => markdown.Children.Count > 0))
                     throw new InvalidOperationException("The active parent run or its native streamed text was lost during child navigation or completion.");
                 AssertChatCursorAbsent(MessageBody(parentBubble));
             }
             VerifyParentStillStreaming();
             ApplyEvent("subagent.snapshot", child); UpdateLayout();
             var childState = _subagents[agentId];
-            var lifecycle = _messageBlocks[parentMessage]["tool:parent-delegate"] as SubagentLifecycleView
+            var lifecycle = MessageBlock(parentMessage, "tool:parent-delegate") as SubagentLifecycleView
                 ?? throw new InvalidOperationException("The parent delegation receipt is not a compact lifecycle button.");
             void VerifyLifecycle(SubagentLifecycleView view, NativeSubagentState state, string suffix)
             {
@@ -183,7 +183,7 @@ public sealed partial class NativeAssistantPage
             if (WebSourceActions().Any(action => action.Id == "foreign-source"))
                 throw new InvalidOperationException("The owner's source overlay includes a child from another session.");
             if (_messageBlocks[parentMessage].ContainsKey("tool:parent-spawn") || _messageBlocks[parentMessage].ContainsKey("tool:parent-wait")
-                || MessageBody(parentBubble).Children.OfType<SubagentLifecycleView>().Count() != 1)
+                || MessageBlockContents(parentMessage).OfType<SubagentLifecycleView>().Count() != 1)
                 throw new InvalidOperationException("Accepted spawn/wait calls must share the child's single lifecycle row.");
             var failedManager = JsonSerializer.SerializeToElement(new { tool = "subagent.wait", status = "failed", inputJson = JsonSerializer.Serialize(new { runId = childRun }) });
             if (IsAcceptedSubagentManagementStep(failedManager, MessageSteps(_messages[parentMessage]).Where(step => S(step, "tool") == "subagent").ToArray()))
@@ -271,7 +271,7 @@ public sealed partial class NativeAssistantPage
             VerifyOwnerTabInfrastructure(childState);
             if (DisplayMessages.Count != 2 || MessagesPanel.Children.Count != 2 || _messages.Count != 2
                 || !_running || !DisplayRunning
-                || !Composer.IsReadOnly || _messageBlocks[childMessage]["header"] is not StackPanel
+                || !Composer.IsReadOnly || MessageBlock(childMessage, "header") is not StackPanel
                 || !_messageBlocks[childMessage].ContainsKey("tool:child-read")
                 || PromptTimeline.Visibility != Visibility.Visible || _promptTimelineMarkers.Count != 1)
                 throw new InvalidOperationException("The child tab did not reuse the native message, tool and timeline renderer.");
@@ -297,7 +297,7 @@ public sealed partial class NativeAssistantPage
             VerifyChildModel("Ohne");
             var childBubble = _messageViews[childMessage].View;
             var childBody = MessageBody(childBubble);
-            if (!childBody.Children.OfType<NativeStreamingMarkdown>().SelectMany(markdown => markdown.Children)
+            if (!Descendants(childBody).OfType<NativeStreamingMarkdown>().SelectMany(markdown => markdown.Children)
                     .OfType<NativeMathParagraph>().Any()
                 || _messageActionViews[childMessage].Panel.Visibility != Visibility.Visible
                 || !_messageActionViews[childMessage].Copy.IsEnabled || !_messageActionViews[childMessage].Read.IsEnabled)
@@ -320,14 +320,14 @@ public sealed partial class NativeAssistantPage
             completed["messages"] = JsonSerializer.SerializeToElement(finalMessages);
             ApplyEvent("subagent.snapshot", JsonSerializer.SerializeToElement(completed));
             VerifySubagentSummarySmoke("1 fertig");
-            if (!ReferenceEquals(lifecycle, _messageBlocks[parentMessage]["tool:parent-delegate"]))
+            if (!ReferenceEquals(lifecycle, MessageBlock(parentMessage, "tool:parent-delegate")!))
                 throw new InvalidOperationException("Child completion replaced the cached lifecycle row.");
             VerifyLifecycle(lifecycle, childState, "hat die Arbeit begonnen");
-            if (MessageBody(parentBubble).Children.OfType<SubagentLifecycleView>().Count() != 1)
+            if (MessageBlockContents(parentMessage).OfType<SubagentLifecycleView>().Count() != 1)
                 throw new InvalidOperationException("A completed child must not post an end notification before result delivery.");
             completed["resultDelivered"] = JsonSerializer.SerializeToElement(true);
             ApplyEvent("subagent.snapshot", JsonSerializer.SerializeToElement(completed));
-            if (!ReferenceEquals(lifecycle, _messageBlocks[parentMessage]["tool:parent-delegate"]))
+            if (!ReferenceEquals(lifecycle, MessageBlock(parentMessage, "tool:parent-delegate")!))
                 throw new InvalidOperationException("Result delivery replaced the cached lifecycle row.");
             VerifyLifecycle(lifecycle, childState, "hat die Arbeit begonnen");
             var parentWithCompletion = _messages[parentMessage].Deserialize<Dictionary<string, JsonElement>>(JsonOptions)!;
@@ -342,15 +342,15 @@ public sealed partial class NativeAssistantPage
             parentWithCompletion["toolSteps"] = JsonSerializer.SerializeToElement(MessageSteps(_messages[parentMessage]).Append(completionStep));
             _messages[parentMessage] = JsonSerializer.SerializeToElement(parentWithCompletion, JsonOptions);
             RenderMessagesNow(); UpdateLayout();
-            var completionLifecycle = _messageBlocks[parentMessage]["tool:parent-delegate-completed"] as SubagentLifecycleView
+            var completionLifecycle = MessageBlock(parentMessage, "tool:parent-delegate-completed") as SubagentLifecycleView
                 ?? throw new InvalidOperationException("Successful delivery did not create its separate clickable end notification.");
             VerifyLifecycle(lifecycle, childState, "hat die Arbeit begonnen");
             VerifyLifecycle(completionLifecycle, childState, "hat die Arbeit beendet");
             RenderMessagesNow();
-            if (!ReferenceEquals(lifecycle, _messageBlocks[parentMessage]["tool:parent-delegate"])
-                || !ReferenceEquals(completionLifecycle, _messageBlocks[parentMessage]["tool:parent-delegate-completed"])
-                || MessageBody(parentBubble).Children.OfType<SubagentLifecycleView>().Count() != 2
-                || MessageBody(parentBubble).Children.IndexOf(lifecycle) >= MessageBody(parentBubble).Children.IndexOf(completionLifecycle))
+            if (!ReferenceEquals(lifecycle, MessageBlock(parentMessage, "tool:parent-delegate")!)
+                || !ReferenceEquals(completionLifecycle, MessageBlock(parentMessage, "tool:parent-delegate-completed")!)
+                || MessageBlockContents(parentMessage).OfType<SubagentLifecycleView>().Count() != 2
+                || MessageBlockIndex(parentMessage, "tool:parent-delegate") >= MessageBlockIndex(parentMessage, "tool:parent-delegate-completed"))
                 throw new InvalidOperationException("Start/end notifications must stay ordered, separate and idempotent across rendering replays.");
             Inspector.Visibility = Visibility.Collapsed; UpdateLayout();
             await SaveMathPreviewAsync(LayoutRoot, "native-subagent-lifecycle-preview.png");
@@ -410,7 +410,7 @@ public sealed partial class NativeAssistantPage
                 owner["toolSteps"] = JsonSerializer.SerializeToElement(liveSteps);
                 _messages[parentMessage] = JsonSerializer.SerializeToElement(owner, JsonOptions);
                 RenderMessagesNow(); UpdateLayout();
-                var liveLifecycle = _messageBlocks[parentMessage]["tool:live-parent-delegate"] as SubagentLifecycleView
+                var liveLifecycle = MessageBlock(parentMessage, "tool:live-parent-delegate") as SubagentLifecycleView
                     ?? throw new InvalidOperationException("The real-model child has no parent lifecycle button.");
                 var liveDelivered = liveChild.TryGetProperty("resultDelivered", out var delivered) && delivered.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? delivered.GetBoolean() : (bool?)null;
@@ -431,7 +431,7 @@ public sealed partial class NativeAssistantPage
                 if (liveDelivered is true)
                 {
                     ShowParentConversation(); UpdateLayout();
-                    var liveCompletion = _messageBlocks[parentMessage]["tool:live-parent-completed"] as SubagentLifecycleView
+                    var liveCompletion = MessageBlock(parentMessage, "tool:live-parent-completed") as SubagentLifecycleView
                         ?? throw new InvalidOperationException("The real delivered child has no separate end notification.");
                     VerifyLifecycle(liveCompletion, _subagents[liveId], "hat die Arbeit beendet");
                     await InvokeLifecycleAsync(liveCompletion, liveId); UpdateLayout();

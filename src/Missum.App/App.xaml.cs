@@ -92,6 +92,9 @@ public partial class App : Application
 
         RuntimeProfile = AssistantRuntimeProfile.Resolve();
         DataDirectory = RuntimeProfile.DataDirectory;
+        // The Missum lock for everything a company starts: besides the program folder and the repository, the data folders.
+        // The runtime state itself, not its parent: an overridden state folder may sit in any folder (a smoke root, a drive).
+        Missum.Core.Security.HarnessGuard.Configure(RuntimeProfile.DataDirectory, RuntimeProfile.NativeStateDirectory, RuntimeProfile.StackDataRoot);
         _host = Host.CreateDefaultBuilder()
             .ConfigureLogging(logging =>
             {
@@ -151,7 +154,8 @@ public partial class App : Application
                         provider.GetRequiredService<IProjectMemoryStore>(),
                         provider.GetRequiredService<IAssistantRunScheduler>(),
                         publicationService: provider.GetRequiredService<ScientificPublicationService>(),
-                        presentation: provider.GetRequiredService<ScientificPresentationCoordinator>());
+                        presentation: provider.GetRequiredService<ScientificPresentationCoordinator>(),
+                        companies: provider.GetRequiredService<CompanyService>());
                 });
                 services.AddSingleton<LogsViewModel>();
                 services.AddSingleton<SettingsViewModel>();
@@ -169,6 +173,7 @@ public partial class App : Application
                 services.AddSingleton<PublicationSectionPreviewService>();
                 services.AddSingleton<SciencePublicationBuildService>();
                 services.AddSingleton<LocalDocumentToolService>();
+                services.AddSingleton<CompanyService>();
                 services.AddSingleton<LocalToolBroker>();
                 services.AddSingleton<MissumAiAssistantService>();
                 services.AddSingleton<MeetingHostService>();
@@ -306,10 +311,8 @@ public partial class App : Application
             // "Gedächtnis verwenden" applies to the very next request after saving.
             UserMemoryService.ApplySettings(settings.Current);
             settings.Changed += static (_, args) => UserMemoryService.ApplySettings(args.Current);
-            LeanSkillRunner.ApplySettings(settings.Current);
             AssistantCoordinator.ApplySettings(settings.Current);
             settings.Changed += static (_, args) => AssistantCoordinator.ApplySettings(args.Current);
-            settings.Changed += static (_, args) => LeanSkillRunner.ApplySettings(args.Current);
             await MaintainUserMemoryAsync();
             await settings.UpdateAsync(current => ApplyRuntimeProfile(current, RuntimeProfile));
             _lifecycleGateway = Uri.TryCreate(settings.Current.MissumAiServerUrl, UriKind.Absolute, out var gateway)
@@ -320,6 +323,7 @@ public partial class App : Application
             await GetService<MissumAiAssistantService>().PreparePersistedRunsAtStartupAsync();
             MissumAiClient.RunCreationHold = SelfImprovementApply.HoldReason;
             SelfImprovementApply.PlannedRestartHandler = BeginPlannedRestartAsync;
+            SelfImprovementTool.ModelRootProvider = () => settings.Current.LocalAiModelDirectory;
             SelfImprovementApply.ResumeSnapshotProvider = GetService<MissumAiAssistantService>().CaptureSelfImprovementResumeAsync;
             // An unfinished self-improvement apply resumes its broker and reopens its chat for reattach.
             var activeApply = SelfImprovementApply.ActiveOperation();

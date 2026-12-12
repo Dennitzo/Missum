@@ -99,7 +99,7 @@ public sealed class SelfImprovementApplyStackTests
         var foreign = Path.Combine(rig.Root, "foreign-stack");
         Directory.CreateDirectory(Path.Combine(foreign, "data"));
         SelfImprovementApply.InstallationOverride = (_, _) => Task.FromResult<(SelfImprovementApply.Installation?, string?)>(
-            (new(rig.Executable, rig.Install, rig.Data, foreign, rig.EnvFile, rig.ComposeFiles, rig.Project, rig.CurrentImageVersion), null));
+            (new(rig.Executable, rig.Install, rig.Data, foreign, rig.EnvFile, rig.ComposeFiles, rig.Project, rig.CurrentImageVersion, rig.Shared), null));
         var result = await rig.ApplyAsync("apply-1", newAppResumes: false);
 
         Assert.Equal("rejected", result.Status);

@@ -121,8 +121,6 @@ public sealed partial class SettingsPage : Page
                 string.Equals(color.Value, ViewModel.BackgroundColor, StringComparison.OrdinalIgnoreCase));
             LiquidGlassToggle.IsOn = ViewModel.IsLiquidGlassEnabled;
             MemoryToggle.IsOn = ViewModel.IsMemoryEnabled;
-            LeanCounterCheckToggle.IsOn = ViewModel.RequireLeanCounterChecks;
-            LeanStyleWarningsToggle.IsOn = ViewModel.AllowLeanStyleWarnings;
         }
         finally
         {
@@ -243,20 +241,6 @@ public sealed partial class SettingsPage : Page
     {
         if (_synchronizing) return;
         ViewModel.IsMemoryEnabled = MemoryToggle.IsOn;
-    }
-
-    /// <summary>Skill „Lean-Beweis“: whether Science stages require a counter check of every new Lean file.</summary>
-    private void OnLeanCounterCheckToggled(object sender, RoutedEventArgs e)
-    {
-        if (_synchronizing) return;
-        ViewModel.RequireLeanCounterChecks = LeanCounterCheckToggle.IsOn;
-    }
-
-    /// <summary>Lean check: whether pure style warnings come back as hints instead of errors.</summary>
-    private void OnLeanStyleWarningsToggled(object sender, RoutedEventArgs e)
-    {
-        if (_synchronizing) return;
-        ViewModel.AllowLeanStyleWarnings = LeanStyleWarningsToggle.IsOn;
     }
 
     private async void OnCreateBackup(object sender, RoutedEventArgs e)

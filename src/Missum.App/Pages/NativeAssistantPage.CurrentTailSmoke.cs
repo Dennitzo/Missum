@@ -63,9 +63,9 @@ public sealed partial class NativeAssistantPage
             if (state.Blocks.Any(block => block.Kind == "text" && string.IsNullOrWhiteSpace(block.Text)))
                 throw new InvalidOperationException("Leerzeilen erzeugen weiterhin unsichtbare virtuelle Zeilen.");
             var receiptKey = "tool:" + S(continuation, "id");
-            var receipt = _messageBlocks[id][receiptKey];
+            var receipt = MessageBlock(id, receiptKey)!;
             var textBlock = state.Blocks.First(block => block.Kind == "text" && block.Start >= tailStart);
-            var tail = _messageBlocks[id][textBlock.Key];
+            var tail = MessageBlock(id, textBlock.Key)!;
             var gap = tail.TransformToVisual(ConversationContent).TransformPoint(new()).Y
                 - receipt.TransformToVisual(ConversationContent).TransformPoint(new()).Y - receipt.ActualHeight;
             if (receipt.ActualHeight > 44 || gap > 18 || gap < -1)

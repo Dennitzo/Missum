@@ -10,16 +10,23 @@ using Microsoft.Extensions.Logging;
 namespace Missum.App.Services;
 
 /// <summary>
-/// Project knowledge of agent runs. Codex and Science runs record rejected hypotheses with
+/// Knowledge of agent runs. Codex and Science runs record rejected hypotheses with
 /// coding.updatePlan; they used to vanish with the chat. They are kept per project now, once per
 /// run, and a later run in the same project gets the matching ones at the end of its context, so it
-/// does not walk the same dead end again. No model run is involved on either side.
+/// does not walk the same dead end again. Three things join them there: the lessons of every
+/// project (corrected reasoning errors, refuted assumptions of the model's training), the project
+/// knowledge that fits the task, and the state earlier sessions of the project left, which a
+/// summarizing context compaction writes by itself. No extra model run is involved on either side.
 /// </summary>
 public sealed partial class MissumAiAssistantService
 {
     internal const int MaximumHarvestPerRun = 12;
     internal const int MaximumRecalledApproaches = 5;
     internal const int MaximumRecallBytes = 1_500;
+    internal const int MaximumRecalledLessons = 6;
+    internal const int MaximumLessonBytes = 1_800;
+    internal const int MaximumRecalledStates = 2;
+    private const int RecalledStateCharacters = 700;
     private const int MinimumApproachCharacters = 30;
     private const int RecalledCharacters = 320;
     private static readonly Action<ILogger, Exception?> ProjectMemorySkipped = LoggerMessage.Define(
@@ -136,17 +143,29 @@ public sealed partial class MissumAiAssistantService
         try
         {
             if (await userMemory.KnowledgeScopeAsync(session, cancellationToken).ConfigureAwait(false) is not { } target) return null;
-            var entries = (await projectMemory.ListAsync(target.Scope, cancellationToken: cancellationToken).ConfigureAwait(false))
-                .Where(static entry => ProjectMemoryNoteTool.IsRecallable(entry.Kind)).ToArray();
-            if (entries.Length == 0) return null;
+            var all = await projectMemory.ListAsync(target.Scope, cancellationToken: cancellationToken).ConfigureAwait(false);
+            // Memory follows the project folder and the mode, whoever started the session: a company's sessions recall
+            // the same lessons and project knowledge as the owner's own sessions of that folder.
+            var lessons = await projectMemory.ListAsync(ProjectMemoryLessons.Room, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var ownState = ProjectMemoryLessons.StateSource(session.Id);
+            var query = task + "\n" + session.Title;
             var shown = _recalledBySession.GetOrAdd(session.Id, static _ => []);
-            IReadOnlyList<ProjectMemoryEntry> selected;
+            List<ProjectMemoryEntry> selected;
             lock (shown)
             {
-                selected = SelectRecall(entries.Where(entry => !shown.Contains(entry.Id)).ToArray(), task + "\n" + session.Title);
+                bool Fresh(ProjectMemoryEntry entry) => !shown.Contains(entry.Id);
+                selected =
+                [
+                    .. SelectRecall(lessons.Where(Fresh).ToArray(), query, MaximumRecalledLessons, MaximumLessonBytes),
+                    .. SelectRecall(all.Where(entry => ProjectMemoryNoteTool.IsRecallable(entry.Kind) && Fresh(entry)).ToArray(), query),
+                    // What earlier sessions of the project know; this session's own state is in its context already.
+                    .. all.Where(entry => entry.Kind == ProjectMemoryKind.ProjectState && entry.Source != ownState && Fresh(entry))
+                        .OrderByDescending(static entry => entry.IsPinned).ThenByDescending(static entry => entry.UpdatedAt).Take(MaximumRecalledStates),
+                ];
                 foreach (var entry in selected) shown.Add(entry.Id);
             }
-            return FormatRecall(selected);
+            var recall = FormatRecall(selected);
+            return LooksLikeCorrection(task) ? CorrectionHint + (recall is null ? string.Empty : "\n" + recall) : recall;
         }
         catch (OperationCanceledException)
         {
@@ -159,7 +178,51 @@ public sealed partial class MissumAiAssistantService
         }
     }
 
-    internal static IReadOnlyList<ProjectMemoryEntry> SelectRecall(IReadOnlyList<ProjectMemoryEntry> entries, string query)
+    /// <summary>What the model learns when a prompt reads like a correction: a recommendation, never a restriction.</summary>
+    internal const string CorrectionHint =
+        "- [Hinweis der Gedächtniserkennung] Diese Nachricht korrigiert vermutlich eine frühere Aussage oder Rechnung. "
+        + "Bestätigt sich der Fehler, halte ihn mit memory.notes fest (kind=reasoning_error oder false_assumption), damit er nicht wieder vorkommt.";
+
+    private static readonly System.Text.RegularExpressions.Regex CorrectionPattern = new(
+        @"\b(das\s+(ist|stimmt|war)\s+(so\s+)?(nicht|falsch)|stimmt\s+nicht|ist\s+falsch|falsch\s+(gerechnet|berechnet|angenommen|formuliert|bewiesen)|"
+        + @"(dein|ein|der|einen)\s+(denk|rechen|vorzeichen|beweis)?fehler|du\s+hast\s+(dich\s+)?(verrechnet|geirrt|falsch)|nicht\s+korrekt|inkorrekt|"
+        + @"korrigiere|that('s| is)\s+(wrong|incorrect|not\s+(right|correct))|you('re| are)\s+wrong|you\s+made\s+a\s+mistake)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant
+        | System.Text.RegularExpressions.RegexOptions.Compiled, TimeSpan.FromMilliseconds(200));
+
+    /// <summary>Whether a prompt reads like the user correcting an earlier statement (only the start of long prompts counts).</summary>
+    internal static bool LooksLikeCorrection(string? prompt)
+    {
+        if (string.IsNullOrWhiteSpace(prompt)) return false;
+        try { return CorrectionPattern.IsMatch(prompt.Length <= 600 ? prompt : prompt[..600]); }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return false; }
+    }
+
+    /// <summary>
+    /// Keeps the lasting knowledge a summarizing compaction left as the state of this session in its project
+    /// (ChatGPT: in its room). A company's session keeps it in the memory of its project folder like any other.
+    /// </summary>
+    internal async Task StoreProjectStateAsync(Guid sessionId, string? state)
+    {
+        if (projectMemory is null || userMemory is null || UserMemoryService.Disabled || string.IsNullOrWhiteSpace(state)) return;
+        try
+        {
+            var text = string.Join(' ', state.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            if (text.Length < ProjectMemoryNoteTool.MinimumCharacters || UserMemoryPermissionGuard.SoundsLikePermission(text)) return;
+            if (text.Length > ProjectMemoryNoteTool.MaximumStateCharacters) text = text[..(ProjectMemoryNoteTool.MaximumStateCharacters - 1)].TrimEnd() + "…";
+            var session = await GetExecutionSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+            if (session is null || await userMemory.KnowledgeScopeAsync(session, CancellationToken.None).ConfigureAwait(false) is not { } target) return;
+            await projectMemory.SetStateAsync(new ProjectMemoryDraft(target.Scope, ProjectMemoryKind.ProjectState, text,
+                ProjectMemoryLessons.StateSource(sessionId), DateTimeOffset.UtcNow), cancellationToken: CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            ProjectMemorySkipped(logger, exception);
+        }
+    }
+
+    internal static IReadOnlyList<ProjectMemoryEntry> SelectRecall(IReadOnlyList<ProjectMemoryEntry> entries, string query,
+        int maximumEntries = MaximumRecalledApproaches, int maximumBytes = MaximumRecallBytes)
     {
         if (entries.Count == 0) return [];
         var terms = RecallTerms(query);
@@ -179,10 +242,10 @@ public sealed partial class MissumAiAssistantService
         foreach (var entry in pool)
         {
             var cost = Encoding.UTF8.GetByteCount(RecallLine(entry)) + 1;
-            if (bytes + cost > MaximumRecallBytes) continue;
+            if (bytes + cost > maximumBytes) continue;
             result.Add(entry);
             bytes += cost;
-            if (result.Count == MaximumRecalledApproaches) break;
+            if (result.Count == maximumEntries) break;
         }
         return result;
     }
@@ -192,10 +255,11 @@ public sealed partial class MissumAiAssistantService
 
     private static string RecallLine(ProjectMemoryEntry entry)
     {
-        var text = entry.Content.Length <= RecalledCharacters ? entry.Content : entry.Content[..(RecalledCharacters - 1)].TrimEnd() + "…";
+        var limit = entry.Kind == ProjectMemoryKind.ProjectState ? RecalledStateCharacters : RecalledCharacters;
+        var text = entry.Content.Length <= limit ? entry.Content : entry.Content[..(limit - 1)].TrimEnd() + "…";
         // The id lets the model correct or delete an outdated entry with memory.notes.
         return string.Create(CultureInfo.InvariantCulture,
-            $"- [{ProjectMemoryNoteTool.KindLabel(entry.Kind)} · id {ProjectMemoryNoteTool.ShortId(entry.Id)} · {entry.UpdatedAt.ToLocalTime():dd.MM.yyyy}] {text}");
+            $"- [{(entry.ProjectKey == ProjectMemoryLessons.Room.ProjectKey ? "Gelernt, gilt überall · " : entry.Kind == ProjectMemoryKind.ProjectState ? "Aus früherer Sitzung · " : string.Empty)}{ProjectMemoryNoteTool.KindLabel(entry.Kind)} · id {ProjectMemoryNoteTool.ShortId(entry.Id)} · {entry.UpdatedAt.ToLocalTime():dd.MM.yyyy}] {text}");
     }
 
     /// <summary>Distinct words of at least four letters, without filler words.</summary>

@@ -92,9 +92,14 @@ public sealed partial class SkillsPage : Page
     {
         var loads = skill.WorkflowProfile is not null
             ? NativeText.Get("lädt mit Claude Science")
-            : NativeText.Get("lädt bei") + " " + string.Join(", ", skill.Tools.Concat(skill.ToolPrefixes.Select(static prefix => prefix + "*")));
+            : skill.Preload
+                ? NativeText.Select("lädt vollständig bei", "loads in full with") + " " + skill.ToolList
+                : NativeText.Select("lädt beim ersten Aufruf von", "loads with the first call of") + " " + skill.ToolList;
         var files = skill.Files.Count == 1 ? NativeText.Get("1 Datei") : NativeText.Format("{0} Dateien", "{0} files", skill.Files.Count);
-        return string.Join(" · ", skill.Description, loads, files);
+        var parts = new List<string> { skill.Description, loads };
+        if (skill.Detect.Count > 0) parts.Add(NativeText.Select("erkennt", "detects") + " " + string.Join(", ", skill.Detect));
+        parts.Add(files);
+        return string.Join(" · ", parts);
     }
 
     private static string FileDetails(string path) => Path.GetExtension(path).ToLowerInvariant() switch

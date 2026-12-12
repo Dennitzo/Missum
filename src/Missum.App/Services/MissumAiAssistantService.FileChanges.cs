@@ -62,6 +62,16 @@ public sealed partial class MissumAiAssistantService
         // Never recapture a finished run against today's workspace. Legacy
         // message-wide baselines cannot separate repeated continuation attempts.
         if (summary is null)
+        {
+            var directory = CodingChangesMonitor.RunStorageDirectory(settings.DataDirectory, sessionId, message.Id, run.Id);
+            // A run that never tracked changes (no folder) has no overview. One whose files are being captured right now
+            // says so; it is not an old run.
+            if (!Directory.Exists(directory)) return null;
+            if (File.Exists(Path.Combine(directory, "git-capture-started")) && !File.Exists(Path.Combine(directory, "git-baseline.json")))
+                return new(sessionId, message.Id, run.Id, run.WorkspacePath, 0, run.UpdatedAt, [], false,
+                    "Die Projektdateien werden für die Änderungsübersicht erfasst.", "git-v1");
+        }
+        if (summary is null)
             return new(sessionId, message.Id, run.Id, run.WorkspacePath, 0, run.UpdatedAt, [], true,
                 "Für diesen älteren Lauf fehlt ein eindeutig laufbezogener Ausgangsstand. Ab dem nächsten AI-Lauf werden ausschließlich dessen Änderungen erfasst.", "git-v1");
         return summary.ComparisonKind == "git-v1" && summary.SessionId == sessionId
@@ -91,7 +101,12 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
     private CancellationTokenRegistration _runCancellation;
     private Task _loop = Task.CompletedTask;
     private CodingChangesSummary? _latest;
+    private CodingChangesSummary? _lastGood;
     private bool _canRefresh;
+    // The tracker delivered at least one overview: a later failure keeps it and only adds its notice.
+    private bool _delivered;
+    private bool _resume;
+    private TimeSpan _lastRefresh;
     private FileSystemWatcher? _watcher;
     private long _workspaceRevision;
     private int _disposed;
@@ -193,21 +208,15 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
         if (_latest is not null && (_latest.ComparisonKind != "git-v1" || _latest.SessionId != _sessionId || _latest.MessageId != _messageId || _latest.RunId != _runId)) _latest = null;
         // Complete the durable initial baseline before the caller creates the server
         // run or replays pending tool proposals. Resume must never invent a baseline.
-        try
-        {
-            if (_initializationError is not null) throw _initializationError;
-            var snapshot = await Task.Run(() => resume
-                ? _tracker!.LoadExistingAsync(cancellationToken)
-                : _tracker!.InitializeAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
-            _canRefresh = true;
-            await PublishAsync(snapshot, force: true, cancellationToken).ConfigureAwait(false);
-        }
+        _resume = resume;
+        try { await BeginAsync(cancellationToken).ConfigureAwait(false); }
         catch (Exception exception) when (IsStorageError(exception))
         {
             _diagnostic(exception);
             await PublishUnavailableAsync("Die Änderungsübersicht ist nicht verfügbar, weil der ursprüngliche Dateistand nicht gespeichert oder geladen werden konnte: " + exception.Message,
                 cancellationToken).ConfigureAwait(false);
-            return; // No periodic retries against an uninitialized tracker.
+            // The poll loop tries again (a locked file, Git that was busy): the run must not stay without an overview.
+            if (_initializationError is not null) return;
         }
         try
         {
@@ -224,6 +233,17 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
         { _watcher?.Dispose(); _watcher = null; _diagnostic(exception); }
         _runCancellation = cancellationToken.Register(static state => ((CodingChangesMonitor)state!).Cancel(), this);
         _loop = PollAsync(_stop.Token);
+    }
+
+    /// <summary>Takes or loads the run's baseline and publishes the first overview.</summary>
+    private async Task BeginAsync(CancellationToken cancellationToken)
+    {
+        if (_initializationError is not null) throw _initializationError;
+        var snapshot = await Task.Run(() => _resume
+            ? _tracker!.ContinueAsync(cancellationToken)
+            : _tracker!.InitializeAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
+        _canRefresh = true;
+        await PublishAsync(snapshot, force: true, cancellationToken).ConfigureAwait(false);
     }
 
     private void WorkspaceChanged(object sender, FileSystemEventArgs args)
@@ -252,6 +272,13 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
                 var revision = Interlocked.Read(ref _workspaceRevision);
+                if (!_canRefresh)
+                {
+                    // The baseline failed when the run began: try again instead of leaving the run without an overview.
+                    try { await BeginAsync(cancellationToken).ConfigureAwait(false); }
+                    catch (Exception exception) when (IsStorageError(exception)) { _diagnostic(exception); }
+                    continue;
+                }
                 if (_watcher is not null && revision == observedRevision && lastScan.Elapsed < TimeSpan.FromMinutes(1)) continue;
                 await RefreshAsync(cancellationToken).ConfigureAwait(false);
                 observedRevision = revision;
@@ -267,8 +294,10 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
         if (!_canRefresh) return;
         try
         {
-            await PublishAsync(await Task.Run(() => _tracker!.RefreshAsync(cancellationToken), cancellationToken).ConfigureAwait(false),
-                force: false, cancellationToken).ConfigureAwait(false);
+            var started = Stopwatch.GetTimestamp();
+            var snapshot = await Task.Run(() => _tracker!.RefreshAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
+            _lastRefresh = Stopwatch.GetElapsedTime(started);
+            await PublishAsync(snapshot, force: false, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -286,6 +315,8 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
         var revision = Math.Max((_latest?.Revision ?? 0) + 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var summary = new CodingChangesSummary(_sessionId, _messageId, _runId, _workspace, revision,
             snapshot.UpdatedAt, snapshot.Files, snapshot.IsPartial, snapshot.Notice, "git-v1");
+        _delivered = true;
+        _lastGood = summary;
         await StoreAndPublishAsync(summary, cancellationToken).ConfigureAwait(false);
     }
 
@@ -293,7 +324,9 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
     {
         var summary = new CodingChangesSummary(_sessionId, _messageId, _runId, _workspace,
             Math.Max((_latest?.Revision ?? 0) + 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
-            DateTimeOffset.UtcNow, _latest?.Files ?? [], true, notice, "git-v1");
+            // The last overview the tracker delivered stays as it is (its files and counts); only without one the
+            // overview is marked as incomplete, which the sidebar shows without numbers.
+            DateTimeOffset.UtcNow, _lastGood?.Files ?? _latest?.Files ?? [], _lastGood?.IsPartial ?? !_delivered, notice, "git-v1");
         return StoreAndPublishAsync(summary, cancellationToken);
     }
 
@@ -425,7 +458,9 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
             await _loop.ConfigureAwait(false);
             // An explicit stop still records already completed file writes. This
             // scan has its own bounded cancellation rather than the cancelled run.
-            using var finalScan = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            // A large project needs longer than a small one: the budget follows the last scan (at least 15 s, at most 3 min).
+            var budget = TimeSpan.FromSeconds(Math.Clamp(_lastRefresh.TotalSeconds * 3, 15, 180));
+            using var finalScan = new CancellationTokenSource(budget);
             try { await RefreshAsync(finalScan.Token).ConfigureAwait(false); }
             catch (OperationCanceledException)
             {

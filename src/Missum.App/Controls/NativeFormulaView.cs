@@ -21,6 +21,13 @@ public sealed class NativeFormulaView : Button, IDisposable
     internal bool IsTypeset { get; private set; }
     internal bool IsRendering { get; private set; }
     internal double RenderedHeight { get; private set; }
+
+    /// <summary>
+    /// The conversation's theme, for formulas created outside the tree (a section realized while scrolling): the
+    /// prepared bitmap is then taken in the constructor and the paragraph is laid out once at its final line height,
+    /// instead of rendering for the wrong theme first and growing a frame later.
+    /// </summary>
+    internal static bool? ConversationDark { get; set; }
     internal double RenderedBaselineOffset { get; private set; }
 
     /// <param name="darkHint">The owner's theme while this view is not in the tree yet: a formula prepared ahead
@@ -77,7 +84,7 @@ public sealed class NativeFormulaView : Button, IDisposable
 
     private void Render()
     {
-        var dark = IsLoaded || _darkHint is null ? ActualTheme != ElementTheme.Light : _darkHint.Value;
+        var dark = IsLoaded ? ActualTheme != ElementTheme.Light : _darkHint ?? ConversationDark ?? ActualTheme != ElementTheme.Light;
         if (_renderedDark == dark) return;
         _renderedDark = dark;
         var latex = LatexFor(_source, _renderLatex);
@@ -93,11 +100,23 @@ public sealed class NativeFormulaView : Button, IDisposable
             catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException) { }
         }
         _renderCancellation = new CancellationTokenSource();
-        RenderedHeight = Math.Max(RenderedHeight, _fontSize + 4);
-        // Preserve a native layout slot while the first bitmap is prepared.
-        // RenderedHeight alone informs the paragraph baseline but does not
-        // give a display-formula ScrollViewer a measurable child yet.
-        if (Content is null) { MinWidth = _fontSize; MinHeight = _fontSize + 4; }
+        if (Content is null && NativeMathRenderer.TryGetMetrics(latex, _display, _fontSize, out var metrics))
+        {
+            // The formula was typeset or measured before: its slot takes the image's final size (and baseline), so the
+            // paragraph is laid out once and does not grow when the image arrives.
+            MinWidth = metrics.Width; MinHeight = metrics.Height;
+            RenderedHeight = metrics.Height;
+            RenderedBaselineOffset = metrics.BaselineOffset;
+            Margin = _display ? new Thickness(0) : new Thickness(0, 0, 0, -metrics.Descent);
+        }
+        else
+        {
+            RenderedHeight = Math.Max(RenderedHeight, _fontSize + 4);
+            // Preserve a native layout slot while the first bitmap is prepared.
+            // RenderedHeight alone informs the paragraph baseline but does not
+            // give a display-formula ScrollViewer a measurable child yet.
+            if (Content is null) { MinWidth = _fontSize; MinHeight = _fontSize + 4; }
+        }
         IsRendering = true;
         _ = RenderAsync(latex, dark, generation, _renderCancellation.Token);
     }

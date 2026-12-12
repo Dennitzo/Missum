@@ -60,18 +60,22 @@ public sealed partial class NativeAssistantPage
                 { sessionId = owner, messageId = answerId, content = streamedSource }));
                 // Exercise the same incremental render timer as a local-model delta.
                 await Task.Delay(180); await WaitForNativeMathPreparationAsync(LayoutRoot);
-                if (!_messageBlocks.TryGetValue(answerId, out var blocks) || !blocks.Values.OfType<NativeStreamingMarkdown>().Any())
+                // The answer is a list of text sections.
+                var sections = MessageBlockContents(answerId).OfType<NativeStreamingMarkdown>().ToArray();
+                if (sections.Length == 0)
                     throw new InvalidOperationException("Scientific math did not become visible before answer completion.");
-                VerifyNoDanglingFormula(blocks.Values.OfType<NativeStreamingMarkdown>().Single());
+                VerifyNoDanglingFormula(sections);
                 AssertChatCursorAbsent(MessageBody(_messageViews[answerId].View));
             }
-            var answer = _messageBlocks[answerId].Values.OfType<NativeStreamingMarkdown>().Single();
+            var answer = MessageBlockContents(answerId).OfType<NativeStreamingMarkdown>()
+                .OrderBy(block => block.Tag is NativeSourceAnchor anchor ? anchor.Start : 0).ToArray();
             VerifyLooseMath(answer);
-            var answerFormula = Descendants(answer).OfType<NativeFormulaView>().Last();
+            var answerFormula = answer.SelectMany(block => Descendants(block).OfType<NativeFormulaView>()).Last();
             ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new
             { sessionId = owner, messageId = answerId, content = LooseMathSmokeSource + " Die Herleitung wird fortgesetzt." }));
             await Task.Delay(180); await WaitForNativeMathPreparationAsync(LayoutRoot);
-            if (!Descendants(answer).OfType<NativeFormulaView>().Any(formula => ReferenceEquals(formula, answerFormula)))
+            if (!MessageBlockContents(answerId).OfType<NativeStreamingMarkdown>().SelectMany(block => Descendants(block).OfType<NativeFormulaView>())
+                    .Any(formula => ReferenceEquals(formula, answerFormula)))
                 throw new InvalidOperationException("Appending prose rebuilt an unchanged loose formula in the answer.");
             await SaveMathPreviewAsync(LayoutRoot, "native-loose-math-answer-preview.png");
 
@@ -84,16 +88,16 @@ public sealed partial class NativeAssistantPage
         }
         finally { ApplyEvent("state.snapshot", original); RenderMessagesNow(); }
 
-        static void VerifyLooseMath(NativeStreamingMarkdown markdown)
+        static void VerifyLooseMath(IReadOnlyList<NativeStreamingMarkdown> sections)
         {
-            var formulas = Descendants(markdown).OfType<NativeFormulaView>().ToArray();
+            var formulas = sections.SelectMany(markdown => Descendants(markdown).OfType<NativeFormulaView>()).ToArray();
             if (formulas.Length != LooseMathSmokeFormulaFragments.Length)
                 throw new InvalidOperationException("Scientific prose or protected source text was incorrectly promoted into an extra formula.");
             foreach (var fragment in LooseMathSmokeFormulaFragments)
                 if (!formulas.Any(formula => formula.IsTypeset && AutomationProperties.GetName(formula).Contains(fragment, StringComparison.Ordinal)))
                     throw new InvalidOperationException("Scientific formula remained literal or failed native typesetting: " + fragment);
             if (formulas.Any(formula => !formula.IsTypeset || formula.FontSize != NativeStreamingMarkdown.BodyFontSize)
-                || markdown.Children.OfType<NativeMathParagraph>().Any(paragraph => paragraph.FontSize != NativeStreamingMarkdown.BodyFontSize))
+                || sections.SelectMany(markdown => markdown.Children.OfType<NativeMathParagraph>()).Any(paragraph => paragraph.FontSize != NativeStreamingMarkdown.BodyFontSize))
                 throw new InvalidOperationException("Loose formulas and surrounding scientific prose use inconsistent font sizes.");
             foreach (var source in LooseMathSmokeProtectedSources)
             {
@@ -103,9 +107,9 @@ public sealed partial class NativeAssistantPage
             }
         }
 
-        static void VerifyNoDanglingFormula(NativeStreamingMarkdown markdown)
+        static void VerifyNoDanglingFormula(IReadOnlyList<NativeStreamingMarkdown> sections)
         {
-            if (Descendants(markdown).OfType<NativeFormulaView>().Any(formula => !formula.IsTypeset
+            if (sections.SelectMany(markdown => Descendants(markdown).OfType<NativeFormulaView>()).Any(formula => !formula.IsTypeset
                 || AutomationProperties.GetName(formula).TrimEnd().EndsWith('=')
                 || AutomationProperties.GetName(formula).TrimEnd().EndsWith('^')))
                 throw new InvalidOperationException("An incomplete streamed mathematical operator was prematurely rendered as a formula.");

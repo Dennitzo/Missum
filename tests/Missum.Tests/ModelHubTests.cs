@@ -682,7 +682,7 @@ public sealed class ModelHubModeTests
     [Fact]
     public async Task ModelHubIsAModeWithItsOwnPlaceholderSessionAndMigration()
     {
-        await using var environment = await TestEnvironment.CreateAsync();
+        await using var environment = await TestEnvironment.CreateFreshAsync();
         var chats = environment.Get<Missum.Core.Contracts.IChatRepository>();
         var hub = await chats.CreateSessionAsync("Model Hub", Missum.Core.Models.ChatMode.ModelHub);
         Assert.Equal([hub.Id], (await chats.ListSessionsAsync(Missum.Core.Models.ChatMode.ModelHub)).Select(item => item.Id));

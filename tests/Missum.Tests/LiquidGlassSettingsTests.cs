@@ -137,42 +137,16 @@ public sealed class LiquidGlassSettingsTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void SceneIsOpaqueAndLitOnlyByTheAccent(bool light)
+    public void SceneIsOpaqueAndHasNoLightFieldsOfItsOwn(bool light)
     {
         Assert.Equal(0xFF2A2342u, LiquidGlassAppearance.SceneBase(0x002A2342));
-        var lights = LiquidGlassAppearance.SceneLights(light, 0xA970FF, 0x1A1A1A);
-        // Only the accent lights remain (no background light at the bottom right).
-        Assert.All(lights, item => Assert.Equal(0xA970FFu, item.Color & 0x00FFFFFF));
-        Assert.DoesNotContain(lights, item => item.CenterY > 0.6);
-        Assert.All(lights, item =>
-        {
-            Assert.InRange(item.Color >> 24, 0x10u, 0xB0u);
-            Assert.InRange(item.RadiusX, 0.1, 1.0);
-        });
-        // No white glow in the header.
-        Assert.DoesNotContain(lights, item => (item.Color & 0x00FFFFFF) == 0xFFFFFF);
-        // The chat center stays calm: no light field is centered in the middle of the window.
-        Assert.DoesNotContain(lights, item => Math.Abs(item.CenterX - 0.5) < 0.15 && Math.Abs(item.CenterY - 0.5) < 0.15);
-        // The accent lights stay behind the sidebars and are subtle, so chat text stays readable:
-        // one at the top left and its exact mirror at the top right.
-        var accentLights = lights.Where(item => (item.Color & 0x00FFFFFF) == 0xA970FF).OrderBy(item => item.CenterX).ToArray();
-        Assert.Equal(2, accentLights.Length);
-        var (left, right) = (accentLights[0], accentLights[1]);
-        Assert.True(left.CenterX + left.RadiusX <= 0.4);
-        Assert.True(left.Color >> 24 <= 0x50);
-        Assert.Equal(1 - left.CenterX, right.CenterX, 6);
-        Assert.Equal((left.CenterY, left.RadiusX, left.RadiusY, left.Color), (right.CenterY, right.RadiusX, right.RadiusY, right.Color));
-    }
-
-    [Fact]
-    public void ADarkBackgroundNeverDarkensTheSceneIntoStreaks()
-    {
-        // An accent darker than the window base would only draw dark rounded bands. It is left out.
-        const uint window = 0x1F1F1F;
-        Assert.Empty(LiquidGlassAppearance.SceneLights(false, 0x181818, window));
-        var lights = LiquidGlassAppearance.SceneLights(false, 0xD95BA8, window);
-        Assert.Equal(2, lights.Count(item => (item.Color & 0x00FFFFFF) == 0xD95BA8));
-        Assert.InRange(lights.Count, 1, LiquidGlassAppearance.MaximumSceneLights);
+        // The glows at the top left and top right are gone: the sidebars glow from within, like the composer.
+        Assert.Empty(LiquidGlassAppearance.SceneLights(light, 0xA970FF, 0x1A1A1A));
+        Assert.Equal(0, LiquidGlassAppearance.MaximumSceneLights);
+        var glow = LiquidGlassAppearance.ComposerLights(light, 0xA970FF);
+        Assert.Equal(0xA970FFu, glow.AccentGlowColor & 0x00FFFFFF);
+        Assert.InRange(glow.AccentGlowColor >> 24, 0x08u, 0x50u);
+        Assert.True(glow.AccentGlowSpread > 0 && glow.AccentGlowRise > 0);
     }
 
     [Theory]

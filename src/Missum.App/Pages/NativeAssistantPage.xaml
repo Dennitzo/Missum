@@ -48,6 +48,8 @@
  </Page.Resources>
  <Grid x:Name="LayoutRoot" Margin="0" ColumnSpacing="0">
   <Grid.ColumnDefinitions><ColumnDefinition x:Name="SidebarColumn" Width="288"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+  <!-- Liquid Glass only: the accent glow behind the left sidebar. -->
+  <Grid x:Name="SidebarLightHost" IsHitTestVisible="False"/>
   <Border x:Name="Sidebar" Background="{ThemeResource MissumLayerBrush}" BorderBrush="{ThemeResource MissumStrokeBrush}" BorderThickness="0,1,1,0" CornerRadius="0" Padding="11,11,11,7">
    <Grid RowSpacing="4">
     <Grid.RowDefinitions><RowDefinition Height="36"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -81,15 +83,15 @@
     <Grid Padding="20,0,20,16">
      <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <ScrollViewer x:Name="ConversationScroll" SizeChanged="OnConversationSizeChanged" ViewChanged="OnConversationViewChanged" HorizontalContentAlignment="Stretch" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" Padding="42,20,42,24">
-      <Grid x:Name="ConversationContent" HorizontalAlignment="Stretch">
+      <controls:NativeConversationContent x:Name="ConversationContent" HorizontalAlignment="Stretch">
        <StackPanel Spacing="12">
-        <StackPanel x:Name="MessagesPanel" Spacing="24"/>
+        <controls:NativeMessagesPanel x:Name="MessagesPanel" Spacing="24"/>
         <StackPanel x:Name="ComputerControlHost" Visibility="Collapsed" Spacing="10" AutomationProperties.Name="Computer-Use"/>
         <TextBlock x:Name="StatusText" Visibility="Collapsed" TextWrapping="Wrap" Foreground="{ThemeResource MissumMutedTextBrush}" FontSize="14"/>
         <InfoBar x:Name="ErrorBar" IsOpen="False" IsClosable="True" Severity="Error" Closed="OnChatErrorClosed"/>
        </StackPanel>
        <StackPanel x:Name="WelcomePanel" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="16" Margin="0,130,0,90"><TextBlock Text="{StaticResource UiHowCanIHelp}" FontSize="29" FontWeight="SemiBold" HorizontalAlignment="Center"/><TextBlock Text="{StaticResource UiWriteExploreBuild}" Foreground="{ThemeResource MissumMutedTextBrush}" HorizontalAlignment="Center"/></StackPanel>
-      </Grid>
+      </controls:NativeConversationContent>
      </ScrollViewer>
      <Canvas x:Name="PromptTimeline" Width="32" Margin="0,20,0,24" HorizontalAlignment="Left" VerticalAlignment="Stretch" Visibility="Collapsed" SizeChanged="OnPromptTimelineSizeChanged" Canvas.ZIndex="4" AutomationProperties.Name="{StaticResource UiPromptTimeline}"/>
      <Button x:Name="ScrollToBottomButton" Style="{StaticResource RoundIconButtonStyle}" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,12" Background="{ThemeResource MissumLayerStrongBrush}" BorderBrush="{ThemeResource MissumStrokeBrush}" Click="OnScrollToBottom" ToolTipService.ToolTip="{StaticResource UiGoToLatestMessage}" AutomationProperties.Name="{StaticResource UiGoToLatestMessage}">
@@ -161,6 +163,8 @@
     <ContentControl x:Name="MeetingsContent" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
     <ContentControl x:Name="MeetingsOverlayHost" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,18,0" IsTabStop="False" Canvas.ZIndex="10"/>
    </Grid>
+    <!-- Liquid Glass only: the accent glow behind the right sidebar. -->
+    <Grid x:Name="InspectorLightHost" Grid.Column="1" IsHitTestVisible="False"/>
     <Border x:Name="Inspector" Grid.Column="1" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Width="288" Background="{ThemeResource MissumLayerBrush}" BorderBrush="{ThemeResource MissumStrokeBrush}" BorderThickness="1,0,0,0" CornerRadius="0" Padding="16,12,16,16" AutomationProperties.Name="{StaticResource UiOutputsSidebar}">
      <Border.Resources>
       <StaticResource x:Key="ScrollBarButtonArrowForeground" ResourceKey="MissumTextBrush"/>
@@ -170,7 +174,7 @@
      </Border.Resources>
      <Grid>
      <ContentControl x:Name="MeetingChatHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" AutomationProperties.Name="{StaticResource UiMeetingChat}"/>
-     <ScrollViewer x:Name="InspectorScroll" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto" HorizontalContentAlignment="Stretch">
+     <ScrollViewer x:Name="InspectorScroll" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Hidden" HorizontalContentAlignment="Stretch">
       <StackPanel x:Name="InspectorSections" Spacing="2" Margin="0,0,20,0">
        <Button x:Name="InspectorProjectRow" Click="OnInspectorWorkspaceClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" CornerRadius="4" Padding="0,6" MinHeight="32" AutomationProperties.Name="{StaticResource UiOpenWorkspaceInFileExplorer}">
         <Grid ColumnSpacing="10"><Grid.ColumnDefinitions><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE8B7;" FontSize="16" Width="16" Height="16" VerticalAlignment="Center" Foreground="{ThemeResource MissumTextBrush}"/><TextBlock Grid.Column="1" x:Name="WorkspaceText" Text="{StaticResource UiNoProjectSelected}" Foreground="{ThemeResource MissumTextBrush}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/></Grid>

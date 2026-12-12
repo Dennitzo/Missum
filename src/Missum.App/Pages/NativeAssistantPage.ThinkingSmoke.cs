@@ -61,7 +61,7 @@ public sealed partial class NativeAssistantPage
                 } });
                 ApplyEvent("session.changed", JsonSerializer.SerializeToElement(snapshot));
                 RenderMessagesNow(); UpdateLayout();
-                var slot = (ActivitySlotView)_messageBlocks[id]["slot:activity:start"];
+                var slot = (ActivitySlotView)_messageBlocks[id]["activity:start"];
                 var view = (ToolStepView)slot.Content;
                 var height = slot.ActualHeight;
                 if (view.HasActivityDisclosure || view.ActivityLabel != "Denke nach" || view.IsExpanded)
@@ -99,7 +99,7 @@ public sealed partial class NativeAssistantPage
                         toolStep = new { id = tool, tool, status = "running", detail = "PRIVATE REASONING", contentOffset = 0, updatedAt = at },
                     }));
                     RenderMessagesNow(); UpdateLayout();
-                    if (!ReferenceEquals(slot, _messageBlocks[id]["slot:activity:start"]) || Math.Abs(slot.ActualHeight - height) > 1)
+                    if (!ReferenceEquals(slot, _messageBlocks[id]["activity:start"]) || Math.Abs(slot.ActualHeight - height) > 1)
                         throw new InvalidOperationException("Prefill/reasoning changed the activity slot.");
                 }
                 if (Descendants(_messageViews[id].View).OfType<TextBlock>().Any(text => text.Text.Contains("PRIVATE REASONING", StringComparison.Ordinal)))
@@ -111,7 +111,7 @@ public sealed partial class NativeAssistantPage
                         inputJson = "{\"path\":\"example.py\"}", updatedAt = at },
                 }));
                 RenderMessagesNow(); UpdateLayout();
-                if (!ReferenceEquals(slot, _messageBlocks[id]["slot:tool:read"])
+                if (!ReferenceEquals(slot, _messageBlocks[id]["tool:read"])
                     || slot.Content is not ToolStepView { IsActivity: false, IsExpanded: false })
                     throw new InvalidOperationException("The next tool did not replace the existing activity row.");
                 void Step(string stepId, string tool, string detail = "")
@@ -124,18 +124,18 @@ public sealed partial class NativeAssistantPage
                     RenderMessagesNow(); UpdateLayout();
                 }
                 Step("after-read", "assistant.reasoning", "Interne Überlegung.");
-                var messageSlot = (ActivitySlotView)_messageBlocks[id]["slot:activity:after:read"];
+                var messageSlot = (ActivitySlotView)_messageBlocks[id]["activity:after:read"];
                 Step("message", "assistant.narration", "Ich prüfe jetzt den nächsten Zusammenhang.");
-                if (!ReferenceEquals(messageSlot, _messageBlocks[id]["slot:narration:message"])
-                    || messageSlot.Content is not NativeStreamingMarkdown)
+                if (!ReferenceEquals(messageSlot, _messageBlocks[id]["narration:message"])
+                    || BlockContent(messageSlot) is not NativeStreamingMarkdown)
                     throw new InvalidOperationException("Eine AI-Meldung hat nicht denselben Denkplatz übernommen.");
                 Step("answer-thinking", "assistant.reasoning", "Weitere interne Überlegung.");
-                var answerSlot = (ActivitySlotView)_messageBlocks[id]["slot:activity:after:message"];
+                var answerSlot = (ActivitySlotView)_messageBlocks[id]["activity:after:message"];
                 ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new { sessionId = owner, messageId = id,
                     contentAppend = "Das Ergebnis folgt aus der überprüften Gleichung.", updatedAt = DateTimeOffset.UtcNow }));
                 RenderMessagesNow(); UpdateLayout();
-                if (!ReferenceEquals(answerSlot, _messageBlocks[id]["slot:source:0"])
-                    || answerSlot.Content is not NativeStreamingMarkdown
+                if (!ReferenceEquals(answerSlot, _messageBlocks[id]["source:0"])
+                    || BlockContent(answerSlot) is not NativeStreamingMarkdown
                     || Descendants(_messageViews[id].View).OfType<ToolStepView>().Any(tool => tool.IsActivity))
                     throw new InvalidOperationException("Antworttext muss den Denkplatz übernehmen; ältere Denkzeilen dürfen nicht stehen bleiben.");
             }

@@ -289,7 +289,7 @@ public sealed partial class NativeAssistantPage
 
     private void RefreshSubagentLifecycleRows(NativeSubagentState child)
     {
-        foreach (var view in _messageBlocks.Values.SelectMany(blocks => blocks.Values).OfType<SubagentLifecycleView>())
+        foreach (var view in _messageBlocks.Values.SelectMany(blocks => blocks.Values).Select(BlockContent).OfType<SubagentLifecycleView>().ToArray())
             if (view.AgentId == child.AgentId && child.SessionId == _session) view.UpdateState(child);
     }
 
@@ -568,7 +568,7 @@ public sealed partial class NativeAssistantPage
         SaveConversationOffset(); _activeSubagentId = null;
         _rendering = true;
         Composer.Text = _parentComposerDraft ?? S(_snapshot, "draft");
-        Composer.PlaceholderText = _parentComposerPlaceholder ?? NativeText.Get(_mode is "coding" ? "Leg einfach los" : "Frag etwas");
+        Composer.PlaceholderText = _parentComposerPlaceholder ?? NativeText.Get(_mode is "coding" ? "Leg einfach los" : _mode is "company" ? "Neues Ziel oder Korrektur für das Unternehmen" : "Frag etwas");
         _rendering = false;
         _parentComposerDraft = _parentComposerPlaceholder = null;
         RefreshConversationTab();

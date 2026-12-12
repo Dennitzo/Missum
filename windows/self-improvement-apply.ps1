@@ -12,6 +12,11 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# docker compose prefers the environment over the env file. The stack's env file alone decides which images run,
+# also when this broker was started from a process that carries stack variables (a candidate build, a shell).
+foreach ($name in @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object { $_ -like 'MISSUM_AI_*' })) {
+    [Environment]::SetEnvironmentVariable([string]$name, $null, 'Process')
+}
 $opPath = [IO.Path]::GetFullPath($OperationPath)
 $opDir = [IO.Path]::GetDirectoryName($opPath)
 $statePath = Join-Path $opDir 'state.json'
@@ -245,7 +250,12 @@ function Set-DirectoryContents([string] $From, [string] $To) {
 
 function Get-DatabaseSets {
     $sets = @()
-    foreach ($name in @('Missum.db', 'project-memory.db')) { $sets += [pscustomobject]@{ key = 'app-' + $name; path = (Join-Path $op.app.dataDir $name) } }
+    $sets += [pscustomobject]@{ key = 'app-Missum.db'; path = (Join-Path $op.app.dataDir 'Missum.db') }
+    # The project memory is shared across profiles and lives outside the data directory. A candidate may migrate its
+    # schema, which the previous app refuses; without this backup a rollback would leave it unreadable.
+    $shared = $op.app.PSObject.Properties['sharedDataDir']
+    $memoryDir = if ($null -ne $shared -and -not [string]::IsNullOrWhiteSpace([string]$shared.Value)) { [string]$shared.Value } else { $op.app.dataDir }
+    $sets += [pscustomobject]@{ key = 'app-project-memory.db'; path = (Join-Path $memoryDir 'project-memory.db') }
     if ($state.changeStack) { $sets += [pscustomobject]@{ key = 'gateway'; path = (Join-Path $op.stack.dataRoot 'data\database\missum-ai-server.db') } }
     return $sets
 }
@@ -337,6 +347,22 @@ function Invoke-Phase([string] $Phase) {
             if (Test-ProcessIdentity $op.app.pid $op.app.startedAt) {
                 Add-History 'app-exit-timeout' "Missum (PID $($op.app.pid)) wird beendet."
                 Stop-Tree $op.app.pid $op.app.startedAt
+            }
+            # Helpers of the installation (its ExtensionHost) keep its files open. They end with the app; what still
+            # runs from the installation after a grace period is stopped, otherwise the swap would fail half-way.
+            $installPrefix = [IO.Path]::GetFullPath($op.app.installDir).TrimEnd('\') + '\'
+            $helpers = @()
+            $helperDeadline = [DateTime]::UtcNow.AddSeconds([int](Get-Setting 'helperExitSeconds' 20))
+            do {
+                $helpers = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+                    $_.ExecutablePath -and $_.ExecutablePath.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) })
+                if ($helpers.Count -eq 0) { break }
+                Assert-NotAborted
+                Start-Sleep -Milliseconds 500
+            } while ([DateTime]::UtcNow -lt $helperDeadline)
+            foreach ($helper in $helpers) {
+                Add-History 'helper-stopped' "$($helper.Name) (PID $($helper.ProcessId)) lief noch aus der Installation und wird beendet."
+                try { Stop-Process -Id ([int]$helper.ProcessId) -Force -ErrorAction Stop } catch { }
             }
             $state.appStopped = $true
         }

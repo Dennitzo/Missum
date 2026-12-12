@@ -73,22 +73,21 @@ public sealed partial class NativeAssistantPage
             }
             void Show(JsonElement snapshot) { ApplyEvent("state.snapshot", snapshot); RenderMessagesNow(); UpdateLayout(); }
             Show(Snapshot(initialContent, "streaming", steps, [thumbnail, second, document]));
-            var firstContainer = (NativeArtifactLinks)_messageBlocks[key]["artifacts:step:" + firstStep];
-            var secondContainer = (NativeArtifactLinks)_messageBlocks[key]["artifacts:step:" + secondStep];
+            var firstContainer = (NativeArtifactLinks)MessageBlock(key, "artifacts:step:" + firstStep)!;
+            var secondContainer = (NativeArtifactLinks)MessageBlock(key, "artifacts:step:" + secondStep)!;
             void AssertOrder(bool hasTail)
             {
-                var body = MessageBody(_messageViews[key].View);
+                // The sections of a message are rows of its virtualizing panel: their order is the reading order.
                 var blocks = _messageBlocks[key];
-                var firstImage = blocks["artifacts:step:" + firstStep];
-                var secondImage = blocks["artifacts:step:" + secondStep];
-                if (body.Children.IndexOf(firstImage) != body.Children.IndexOf(blocks["tool:" + firstStep]) + 1
-                    || body.Children.IndexOf(secondImage) != body.Children.IndexOf(blocks["tool:" + secondStep]) + 1
-                    || body.Children.IndexOf(blocks["text:" + firstText.Length]) <= body.Children.IndexOf(firstImage)
-                    || body.Children.IndexOf(blocks["text:" + firstText.Length]) >= body.Children.IndexOf(secondImage)
-                    || body.Children.IndexOf(blocks["artifacts"]) <= body.Children.IndexOf(secondImage)
-                    || body.Children.OfType<NativeArtifactLinks>().Count() != 3)
-                    throw new InvalidOperationException("Die beiden Bildkarten sind nicht einmalig an ihren gespeicherten Werkzeugpositionen verankert.");
-                if (hasTail && body.Children.IndexOf(blocks["text:" + initialContent.Length]) <= body.Children.IndexOf(secondImage))
+                if (MessageBlockIndex(key, "artifacts:step:" + firstStep) != MessageBlockIndex(key, "tool:" + firstStep) + 1
+                    || MessageBlockIndex(key, "artifacts:step:" + secondStep) != MessageBlockIndex(key, "tool:" + secondStep) + 1
+                    || MessageBlockIndex(key, "source:" + firstText.Length) <= MessageBlockIndex(key, "artifacts:step:" + firstStep)
+                    || MessageBlockIndex(key, "source:" + firstText.Length) >= MessageBlockIndex(key, "artifacts:step:" + secondStep)
+                    || MessageBlockIndex(key, "artifacts") <= MessageBlockIndex(key, "artifacts:step:" + secondStep)
+                    || MessageBlockContents(key).OfType<NativeArtifactLinks>().Count() != 3
+                    || MessageBlockIndex(key, "tool:" + firstStep) < 0 || MessageBlockIndex(key, "tool:" + secondStep) < 0)
+                    throw new InvalidOperationException("Die beiden Bildkarten sind nicht einmalig an ihren gespeicherten Werkzeugpositionen verankert: " + MessageBlockKeys(key));
+                if (hasTail && MessageBlockIndex(key, "source:" + initialContent.Length) <= MessageBlockIndex(key, "artifacts:step:" + secondStep))
                     throw new InvalidOperationException("Späterer Antworttext wurde vor die bereits erstellten Bildkarten geschoben.");
                 var footerIds = Descendants(blocks["artifacts"]).OfType<Button>().Select(AutomationProperties.GetAutomationId).ToArray();
                 if (footerIds.Contains("artifact-" + thumbnail.Id.ToString("N"))
@@ -110,16 +109,15 @@ public sealed partial class NativeAssistantPage
             var tied = new AssistantToolStep("image-position-tie", "web.search", "completed", "Gleiche Position", ContentOffset: firstText.Length);
             Show(Snapshot(initialContent, "streaming", [steps[1], unknown, earlierLiveStep, tied], [thumbnail, second, document]));
             AssertOrder(false);
-            var positionBlocks = _messageBlocks[key];
-            var positionBody = MessageBody(_messageViews[key].View);
-            if (positionBody.Children.IndexOf(positionBlocks["tool:" + firstStep])
-                    >= positionBody.Children.IndexOf(positionBlocks["tool:image-position-unknown"])
-                || positionBody.Children.IndexOf(positionBlocks["tool:image-position-unknown"])
-                    >= positionBody.Children.IndexOf(positionBlocks["tool:image-position-tie"])
-                || positionBody.Children.IndexOf(positionBlocks["tool:image-position-tie"])
-                    >= positionBody.Children.IndexOf(positionBlocks["tool:" + secondStep])
-                || !ReferenceEquals(firstContainer, positionBlocks["artifacts:step:" + firstStep])
-                || !ReferenceEquals(secondContainer, positionBlocks["artifacts:step:" + secondStep]))
+            // A progress note without a position has no row of its own (it only shows as the live activity); it must
+            // not move the positioned receipts around it. Equal offsets keep their incoming order.
+            if (MessageBlockIndex(key, "tool:" + firstStep) < 0
+                || MessageBlockIndex(key, "tool:" + firstStep)
+                    >= MessageBlockIndex(key, "tool:image-position-tie")
+                || MessageBlockIndex(key, "tool:image-position-tie")
+                    >= MessageBlockIndex(key, "tool:" + secondStep)
+                || !ReferenceEquals(firstContainer, MessageBlock(key, "artifacts:step:" + firstStep))
+                || !ReferenceEquals(secondContainer, MessageBlock(key, "artifacts:step:" + secondStep)))
                 throw new InvalidOperationException("Unpositionierte Werkzeugschritte oder gleiche Offsets wurden beim Bildanker-Sortieren instabil verschoben.");
             // Restore ordinary receipts before testing the subsequent text
             // stream; the image containers themselves remain unchanged.
@@ -131,8 +129,8 @@ public sealed partial class NativeAssistantPage
                 { sessionId = session.Id, messageId = message.Id, content = initialContent + appended }));
                 await Task.Delay(180, _lifetime.Token);
                 AssertOrder(true);
-                if (!ReferenceEquals(firstContainer, _messageBlocks[key]["artifacts:step:" + firstStep])
-                    || !ReferenceEquals(secondContainer, _messageBlocks[key]["artifacts:step:" + secondStep]))
+                if (!ReferenceEquals(firstContainer, MessageBlock(key, "artifacts:step:" + firstStep)!)
+                    || !ReferenceEquals(secondContainer, MessageBlock(key, "artifacts:step:" + secondStep)!))
                     throw new InvalidOperationException("Ein Markdown-Delta hat einen bestehenden Bildanker neu aufgebaut.");
             }
             var completedContent = initialContent + tail + "Ein zusätzlicher Absatz.\n\nNoch mehr Antworttext.";
@@ -140,8 +138,8 @@ public sealed partial class NativeAssistantPage
             // including a duplicate thumbnail notification in the same update.
             Show(Snapshot(completedContent, "completed", steps, [thumbnail, recovered, second, document, second]));
             AssertOrder(true);
-            if (!ReferenceEquals(firstContainer, _messageBlocks[key]["artifacts:step:" + firstStep])
-                || !ReferenceEquals(secondContainer, _messageBlocks[key]["artifacts:step:" + secondStep]))
+            if (!ReferenceEquals(firstContainer, MessageBlock(key, "artifacts:step:" + firstStep)!)
+                || !ReferenceEquals(secondContainer, MessageBlock(key, "artifacts:step:" + secondStep)!))
                 throw new InvalidOperationException("Originalwiederherstellung hat die Bildkarte an das Nachrichtenende versetzt.");
             await WaitArtifactImageSmokeAsync(() => Descendants(firstContainer).OfType<Button>()
                 .Any(button => AutomationProperties.GetAutomationId(button) == "artifact-" + recovered.Id.ToString("N"))
@@ -159,12 +157,12 @@ public sealed partial class NativeAssistantPage
                 await artifacts.ListForMessageAsync(message.Id, _lifetime.Token), persisted.ToolSteps);
             // Drop this fixture's native caches to exercise cold reconstruction,
             // using only its persisted message, step offsets and artifact IDs.
-            MessagesPanel.Children.Remove(_messageViews[key].View);
-            _messageViews.Remove(key); _messageBlocks.Remove(key); _messageActionViews.Remove(key);
+            // The app's own release of a message's views (its card, its sections and their panel).
+            ReleaseMessageProjection(key);
             Show(Snapshot(persisted.Content, "completed", persisted.ToolSteps ?? [], persistedArtifacts.ToArray()));
             AssertOrder(true);
-            if (ReferenceEquals(firstContainer, _messageBlocks[key]["artifacts:step:" + firstStep])
-                || ReferenceEquals(secondContainer, _messageBlocks[key]["artifacts:step:" + secondStep]))
+            if (ReferenceEquals(firstContainer, MessageBlock(key, "artifacts:step:" + firstStep)!)
+                || ReferenceEquals(secondContainer, MessageBlock(key, "artifacts:step:" + secondStep)!))
                 throw new InvalidOperationException("Der Reload-Test hat vorhandene UI-Bildanker wiederverwendet.");
             await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-artifact-position-validation.json"),
                 JsonSerializer.Serialize(new

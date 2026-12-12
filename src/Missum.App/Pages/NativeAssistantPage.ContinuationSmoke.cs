@@ -39,11 +39,11 @@ public sealed partial class NativeAssistantPage
         {
             ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot));
             RenderMessagesNow();
-            var step = (ContinuationToolStepView)_messageBlocks[key]["continuation"];
+            var step = (ContinuationToolStepView)MessageBlock(key, "continuation")!;
             if (step.Visibility != Visibility.Visible || !step.ContinueButton.IsEnabled || !step.ContinueButton.IsTabStop
                 || AutomationProperties.GetName(step.ContinueButton) != "AI-Antwort fortsetzen")
                 throw new InvalidOperationException("The latest interrupted answer lacks an accessible continuation tool step.");
-            var previous = (ContinuationToolStepView)_messageBlocks[previousAssistant.ToString()]["continuation"];
+            var previous = (ContinuationToolStepView)MessageBlock(previousAssistant.ToString(), "continuation")!;
             if (previous.Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("An older stopped answer must not offer continuation after a newer prompt.");
             var icon = ((Grid)step.ContinueButton.Content).Children.OfType<FontIcon>().Single();
@@ -218,10 +218,22 @@ public sealed partial class NativeAssistantPage
             ApplyEvent("conversation.messageCommitted", JsonSerializer.SerializeToElement(new { sessionId = session, message = retry }));
             if (S(_messages[key], "status") != "streaming" || MessageContent(_messages[key]) != "Ein neuer Fortsetzungsversuch.")
                 throw new InvalidOperationException("A newer retry was blocked by the completed answer's snapshot guard.");
-            // The prior completion must not then overwrite the new attempt.
+            // A live copy counts stream events on top of the durable revision, so a durable result usually arrives
+            // with the lower number. It still ends the run in the view (NativeMessageSnapshotPolicy); a streaming
+            // snapshot with a lower number does not replace the attempt.
+            var staleStream = new Dictionary<string, JsonElement>(retry)
+            {
+                ["content"] = JsonSerializer.SerializeToElement("Ein älterer Zwischenstand."),
+                ["updatedAt"] = JsonSerializer.SerializeToElement(now),
+                ["revision"] = JsonSerializer.SerializeToElement(29L),
+            };
+            ApplyEvent("conversation.messageCommitted", JsonSerializer.SerializeToElement(new { sessionId = session, message = staleStream }));
+            if (S(_messages[key], "status") != "streaming" || MessageContent(_messages[key]) != "Ein neuer Fortsetzungsversuch."
+                || ReadConversationRevision(_messages[key], "revision") != 31)
+                throw new InvalidOperationException("An older streaming snapshot replaced a newer retry.");
             ApplyEvent("conversation.messageCommitted", JsonSerializer.SerializeToElement(new { sessionId = session, message = completed }));
-            if (S(_messages[key], "status") != "streaming" || ReadConversationRevision(_messages[key], "revision") != 31)
-                throw new InvalidOperationException("An older terminal event replaced a newer retry.");
+            if (S(_messages[key], "status") != "completed")
+                throw new InvalidOperationException("A durable result with a lower revision than the live copy did not end the run in the view.");
             completed["updatedAt"] = JsonSerializer.SerializeToElement(now.AddSeconds(2));
             completed["revision"] = JsonSerializer.SerializeToElement(32L);
             ApplyEvent("conversation.messageCommitted", JsonSerializer.SerializeToElement(new { sessionId = session, message = completed }));
@@ -300,7 +312,7 @@ public sealed partial class NativeAssistantPage
                 },
             }));
             _finishedSessions.Add(session); _running = false; SetRunning(); RenderMessagesNow();
-            var step = (ContinuationToolStepView)_messageBlocks[messageId]["continuation"];
+            var step = (ContinuationToolStepView)MessageBlock(messageId, "continuation")!;
             if (step.Visibility != Visibility.Visible || step.ContinueButton.IsEnabled)
                 throw new InvalidOperationException("A paged stopped answer must offer continuation while awaiting queue release.");
             ApplyEvent("queue.changed", JsonSerializer.SerializeToElement(new { runQueue = new { active = (object?)null } }));

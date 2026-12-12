@@ -85,16 +85,6 @@ public sealed partial class NativeAssistantPage
         }
         if (type is "conversation.page" or "conversation.promptPage")
         {
-            // Anchor the actual visible control, so late image/math layout does not jump the viewport.
-            FrameworkElement? anchor = null;
-            double oldY = 0;
-            foreach (var element in MessagesPanel.Children.OfType<FrameworkElement>().Where(_ => !HasPromptTimelineTarget))
-            {
-                var y = element.TransformToVisual(ConversationContent).TransformPoint(new Windows.Foundation.Point()).Y;
-                if (y + element.ActualHeight >= ConversationScroll.VerticalOffset)
-                { anchor = element; oldY = y; break; }
-            }
-            var offset = ConversationScroll.VerticalOffset;
             var incomingPage = Items(data, "messages").ToArray();
             var targetParent = type == "conversation.promptPage" ? S(data, "parentMessageId") : "";
             var previousOldest = _messages.Values.Select(PromptMessageCursor).Where(cursor => cursor is not null).Cast<Missum.Core.Models.ConversationCursor>()
@@ -126,12 +116,8 @@ public sealed partial class NativeAssistantPage
             }
             foreach (var child in Items(data, "subagents")) ObserveSubagentSnapshot(child);
             _scrollNewSessionToLatest = false;
+            // The page is inserted above the reader: the reading position stays put by itself (ReadingPosition.cs).
             RenderMessagesNow();
-            if (anchor is not null && MessagesPanel.Children.Contains(anchor))
-            {
-                var newY = anchor.TransformToVisual(ConversationContent).TransformPoint(new Windows.Foundation.Point()).Y;
-                ConversationScroll.ChangeView(null, offset + newY - oldY, null, true);
-            }
             return true;
         }
         var messageId = S(data, "messageId");

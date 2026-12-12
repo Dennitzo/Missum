@@ -99,6 +99,10 @@ public static class UserMemoryPresentation
             var room = await projectMemory.ListAsync(UserMemoryService.ChatGptRoom, cancellationToken: cancellationToken).ConfigureAwait(false);
             if (room.Count > 0)
                 projects.Add(new ProjectMemorySection(new UserMemoryScopeContext(UserMemoryService.ChatGptRoom.ProjectKey, null, "ChatGPT"), [], room.ToList(), []));
+            // What every project and mode recalls: corrected reasoning errors and refuted assumptions.
+            var lessons = await projectMemory.ListAsync(ProjectMemoryLessons.Room, cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (lessons.Count > 0)
+                projects.Add(new ProjectMemorySection(new UserMemoryScopeContext(ProjectMemoryLessons.Room.ProjectKey, null, ProjectMemoryLessons.RoomLabel), [], lessons.ToList(), []));
         }
         // One memory per project name: entries recorded under another key of the same project (e.g. before its chats
         // were deleted or the folder moved) join it. The section of a project with chats keeps its scope and label.
@@ -115,7 +119,7 @@ public static class UserMemoryPresentation
                     sections.SelectMany(static p => p.Suggestions).OrderByDescending(static e => e.UpdatedAt).ToList());
             });
         return new UserMemoryOverview(global,
-            merged.OrderBy(static p => p.Scope.ProjectKey == UserMemoryService.ChatGptRoom.ProjectKey ? 0 : 1)
+            merged.OrderBy(static p => p.Scope.ProjectKey == ProjectMemoryLessons.Room.ProjectKey ? 0 : p.Scope.ProjectKey == UserMemoryService.ChatGptRoom.ProjectKey ? 1 : 2)
                 .ThenBy(static p => p.Scope.Label ?? p.Scope.ProjectKey, StringComparer.CurrentCultureIgnoreCase).ToList(),
             suggestions.OrderByDescending(static s => s.Entry.UpdatedAt).ToList());
     }

@@ -10,6 +10,32 @@ nur eines: **Der geschriebene Schluss folgt aus den geschriebenen Voraussetzunge
 im Text behauptet wird, prüft der Kernel nicht. Die gefährlichsten Fehler sind deshalb Sätze, die kompilieren, aber
 nichts oder weniger aussagen als behauptet. Dieser Skill verhindert das.
 
+## Lean im Lauf
+
+- **Selbstständig nutzen:** math.formalProof (Lean 4 mit vorinstalliertem Mathlib) ist für formal ausdrückbare
+  mathematische Teilbehauptungen, Identitäten und Folgerungen aus klaren Voraussetzungen gedacht. Lean ist empfohlen,
+  aber keine allgemeine Abschlussvoraussetzung. Hoher Aufwand ist ausdrücklich erwünscht und kein Grund, einen
+  fachlich sinnvollen Beweis nicht anzufangen; es gibt keinen künstlichen Zeitdruck. Aufwand allein ist keine Blockade.
+- **Operationen:** operation=initialize bereitet nur die Umgebung vor; operation=check prüft source (Entwurf, nie
+  Beleg) oder einen relativen .lean-path (endgültiger Satz); operation=counterCheck führt die Gegenproben einer Datei
+  aus. Die Compilerausgabe kommt auch bei Erfolg zurück (compilerMessages, etwa „Try this“ von exact?).
+- **Fehler lesen:** Die Fehlerliste nennt Zeile, Quellzeile, Satz und Meldung mit Zielzustand. Korrigiere gezielt
+  den ersten Fehler zuerst; wiederhole keinen unveränderten Fehler. Bei wiederholt gleicher Blockade Strategie,
+  Zerlegung oder Hilfslemma wechseln, statt denselben Gedankengang zu wiederholen.
+- **Keine Abkürzungen:** Annahmen als Parameter oder Hypothesen; keine neuen Axiome, keine sorry/admit-Lücken, keine
+  Metaprogramme.
+- **Bleibt Lean blockiert:** die genaue offene Formalisierung dokumentieren und mit unabhängigen analytischen
+  Herleitungen, Quellenvergleich oder passenden numerischen Prüfungen weiterarbeiten. Diese nie einen Lean-Beweis
+  nennen; ohne Kernel-Beleg keine formale Verifikation behaupten.
+- **Beleg:** Nur formalVerification=KernelAccepted mit bestandenem axiomAudit ist ein formaler Beleg. Speichere seine
+  Quellen- und Prüfbindung bei der erläuterten Aussage in der Projektdatei. Der Kernel bestätigt den geschriebenen Satz
+  unter seinen Voraussetzungen; physikalische Modellannahmen und empirische Übereinstimmung brauchen eigene Belege.
+- **In Texten und Publikationen:** geprüfte Beweise wie in einer Mathematikvorlesung ausarbeiten: Voraussetzungen und
+  Satz, ein nachvollziehbarer Beweis mit erläuterten Gleichungen und Zwischenschritten, dann die Folgerung.
+  Mathematischer Fließtext mit LaTeX, keine Lean-Syntax, Taktiken oder umformatierter Quellcode. Knapp auf die
+  separate Lean-Datei und das tatsächliche Prüfergebnis verweisen. Die Darstellung gibt genau die geprüfte Aussage
+  und ihre Voraussetzungen wieder; ihr Geltungsbereich wird nicht erweitert.
+
 ## Ablauf je Satz
 
 1. **Aussage zuerst, Lean danach.** Schreibe in einem Satz auf, was gezeigt wird: Objekte, Voraussetzungen, Schluss.

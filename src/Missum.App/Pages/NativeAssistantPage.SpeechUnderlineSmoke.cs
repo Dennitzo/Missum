@@ -30,12 +30,17 @@ public sealed partial class NativeAssistantPage
             ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(state)); RenderMessagesNow();
             await Task.Delay(200, _lifetime.Token); await WaitForNativeMathPreparationAsync(LayoutRoot); UpdateLayout();
             var view = _messageViews[messageId.ToString()].View;
-            var markdown = Descendants(view).OfType<NativeStreamingMarkdown>().First();
+            // Every paragraph is its own section: the read-aloud mark is set where the paragraph lives.
+            var sections = Descendants(view).OfType<NativeStreamingMarkdown>().ToArray();
+            NativeStreamingMarkdown Section(int at) => sections.Last(section => section.Tag is NativeSourceAnchor anchor && anchor.Start <= at);
+            int Local(int at) => at - ((NativeSourceAnchor)Section(at).Tag).Start;
+            var markdown = Section(0);
             var accent = NativeThemeBrushes.ReadableAccent.Color;
             foreach (var (start, length, kind) in new[] { (0, mathSource.Length, "Formelabsatz"),
                 (mathSource.Length + 2, plainSource.Length, "Textabsatz") })
             {
-                markdown.SetSpeechHighlight(start, length);
+                foreach (var section in sections) section.ClearSpeechHighlight();
+                Section(start).SetSpeechHighlight(Local(start), length);
                 await Task.Delay(120, _lifetime.Token); UpdateLayout(); await Task.Delay(60, _lifetime.Token);
                 var underlined = Descendants(view).OfType<Microsoft.UI.Xaml.FrameworkElement>()
                     .Where(static element => element is TextBlock or RichTextBlock)
@@ -59,10 +64,11 @@ public sealed partial class NativeAssistantPage
                 if (lines.Max(static line => line.Offset.X + line.Size.X) > underlined[0].Element.ActualWidth + 16)
                     throw new InvalidOperationException($"Vorlesen im {kind}: Die Unterstreichung reicht über den Text hinaus.");
             }
+            foreach (var section in sections) section.ClearSpeechHighlight();
             markdown.SetSpeechHighlight(0, mathSource.Length);
             await Task.Delay(120, _lifetime.Token); UpdateLayout();
             await SaveMathPreviewAsync(ConversationScroll, "native-speech-underline-math.png");
-            markdown.ClearSpeechHighlight();
+            foreach (var section in sections) section.ClearSpeechHighlight();
             await Task.Delay(60, _lifetime.Token);
             if (Descendants(view).OfType<Microsoft.UI.Xaml.FrameworkElement>()
                 .Any(static element => ElementCompositionPreview.GetElementChildVisual(element) is ContainerVisual { Children.Count: > 0 }

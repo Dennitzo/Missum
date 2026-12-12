@@ -79,6 +79,7 @@ public sealed class CapabilityService
             ClientToolNames.DocumentsSearch,
             ClientToolNames.DocumentsReadPages,
             ClientToolNames.SciencePublicationBuild,
+            .. CompanyToolContracts.All.Select(static tool => tool.Name),
         ],
         new Dictionary<string, long>(StringComparer.Ordinal)
         {

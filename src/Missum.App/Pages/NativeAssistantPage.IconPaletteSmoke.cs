@@ -107,7 +107,7 @@ public sealed partial class NativeAssistantPage
             Inspector.Visibility = Visibility.Visible;
             SelectedToolChip.SetTool("Planmodus", "\uEA80", NativeIconPalette.BrushFor("plan"));
             SelectedToolChip.Visibility = Visibility.Visible;
-            var tool = (ToolStepView)_messageBlocks[answerId]["tool:palette-read"];
+            var tool = (ToolStepView)MessageBlock(answerId, "tool:palette-read")!;
             tool.SetExpanded(false);
             string ToolTitle() => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(Descendants(tool).OfType<Button>().First())
                 .Replace(", eingeklappt", "", StringComparison.Ordinal).Replace(", ausgeklappt", "", StringComparison.Ordinal);

@@ -23,6 +23,9 @@ internal static partial class CodingContextCompactor
         belegte Erkenntnisse mit Dateipfaden, tatsächlich angewendete Änderungen, Ergebnisse ausgeführter Tests/Prozesse,
         Fehler, offene Aufgaben und den konkreten nächsten Schritt. Trenne Absichten strikt von bestätigten Werkzeugergebnissen.
         Bewahre wichtige frühere Zusammenfassungen. Vermeide unveränderte Dateiinhalte, ausführliche Logs und Wiederholungen.
+        Beende die Zusammenfassung mit einer eigenen Zeile "PROJEKTSTAND:" und darunter höchstens sechs Sätzen dauerhaftem
+        Wissen für spätere Sitzungen desselben Projekts: erreichter Stand, Entscheidungen mit Grund, geprüfte Ergebnisse,
+        erkannte Irrtümer und offene Punkte. Keine Laufdetails, keine Vermutungen.
         Antworte nur mit der Arbeitszusammenfassung, möglichst unter 6000 Zeichen. Führe keine Werkzeuge aus.
         """ + "\n\n" + CodingAgentPolicy.ResponseLanguagePrompt;
 
@@ -150,6 +153,29 @@ internal static partial class CodingContextCompactor
             plan.CurrentRequest, .. plan.RecentMessages];
     }
 
+    internal const int MaximumProjectStateCharacters = 1_200;
+
+    /// <summary>
+    /// The lasting knowledge a summary ends with (its section „PROJEKTSTAND:“), for the project memory of the client;
+    /// null when the model wrote none. The section stays part of the summary as well.
+    /// </summary>
+    internal static string? ExtractProjectState(string? summary)
+    {
+        if (string.IsNullOrWhiteSpace(summary)) return null;
+        var lines = summary.Replace("\r", string.Empty, StringComparison.Ordinal).Split('\n');
+        for (var index = lines.Length - 1; index >= 0; index--)
+        {
+            var heading = lines[index].Trim().TrimStart('#', '*', '_', ' ').TrimEnd('*', '_', ' ');
+            if (!heading.StartsWith("PROJEKTSTAND", StringComparison.OrdinalIgnoreCase)) continue;
+            var rest = heading["PROJEKTSTAND".Length..].TrimStart(':', ' ', '*');
+            var body = string.Join(' ', lines.Skip(index + 1).Prepend(rest)
+                .Select(static line => line.Trim().TrimStart('-', '*', '•').Trim()).Where(static line => line.Length > 0));
+            if (body.Length < 40) return null;
+            return body.Length <= MaximumProjectStateCharacters ? body : body[..(MaximumProjectStateCharacters - 1)].TrimEnd() + "…";
+        }
+        return null;
+    }
+
     private static string? InstructionIdentity(LmChatMessage message)
     {
         const string nativePrefix = "Missum-Laufanweisung:\n";
@@ -165,6 +191,8 @@ internal static partial class CodingContextCompactor
         if (content?.StartsWith(CommandMonitoringPolicy.ObservationMarker, StringComparison.Ordinal) == true) return CommandMonitoringPolicy.ObservationMarker;
         if (content?.StartsWith(CommandMonitoringPolicy.InstructionMarker, StringComparison.Ordinal) == true) return CommandMonitoringPolicy.InstructionMarker;
         if (content?.StartsWith(CodingRunBudget.PromptMarker, StringComparison.Ordinal) == true) return CodingRunBudget.PromptMarker;
+        // Skill texts that followed a tool call, and a later index, stay in force after compaction.
+        if (SkillInjection.Identity(content) is { } skill) return skill;
         if (content == CodingCompletionGuard.RepairPrompt) return nameof(CodingCompletionGuard);
         if (content == RunProcessor.EmptyResponseRepairPrompt) return nameof(RunProcessor.EmptyResponseRepairPrompt);
         return null;

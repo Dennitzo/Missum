@@ -40,6 +40,9 @@ public sealed partial class NativeAssistantPage
         void RecordScroll(object? sender, ScrollViewerViewChangedEventArgs args) => scrollOffsets.Add(ConversationScroll.VerticalOffset);
         async Task AtOffset(double offset)
         {
+            // While the answer streams the view follows its tail, and a bare offset change does not end that (a layout
+            // correction must not). The reader's own scrolling does: three lines up pause following.
+            if (CanFollowConversationTail) TryHandleFollowingWheel(NativeAutoScrollGesture.MinimumDistance);
             for (var attempt = 0; attempt < 100; attempt++)
             {
                 ConversationScroll.ChangeView(null, offset, null, true);
@@ -75,8 +78,9 @@ public sealed partial class NativeAssistantPage
             ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot)); RenderMessagesNow(); UpdateLayout();
             await AtOffset(0);
             var bubble = _messageViews[messageId.ToString()].View;
-            var blocks = MessageBody(bubble).Children.OfType<NativeStreamingMarkdown>().SelectMany(markdown => markdown.Children.OfType<TextBlock>()).ToArray();
-            if (blocks.Length != paragraphs.Length || ConversationScroll.ScrollableHeight < ConversationScroll.ViewportHeight * 2)
+            var blocks = Descendants(MessageBody(bubble)).OfType<NativeStreamingMarkdown>().SelectMany(markdown => markdown.Children.OfType<TextBlock>()).ToArray();
+            // Only the sections near the viewport are realized; the checks below use the first four paragraphs.
+            if (blocks.Length < 4 || !blocks.Take(4).Select(block => block.Text).SequenceEqual(paragraphs.Take(4)) || ConversationScroll.ScrollableHeight < ConversationScroll.ViewportHeight * 2)
                 throw new InvalidOperationException("Die echte Scroll-Auswahlprüfung besitzt keine ausreichend lange Unterhaltung.");
             var start = paragraphs[0].IndexOf("physikalisches", StringComparison.Ordinal) + 3;
             var expected = paragraphs[0].Substring(start, 4);

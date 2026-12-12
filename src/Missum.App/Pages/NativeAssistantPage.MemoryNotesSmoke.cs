@@ -36,30 +36,45 @@ public sealed partial class NativeAssistantPage
         const string roomEntry = "Der Nutzer schreibt eine Publikation zur De-Broglie-Bohm-Theorie.";
         await store.NoteAsync(new(project, ProjectMemoryKind.ErrorResolution, pitfall, "memory.notes · Lauf smoke", DateTimeOffset.UtcNow));
         await store.NoteAsync(new(UserMemoryService.ChatGptRoom, ProjectMemoryKind.Verification, roomEntry, "memory.notes · Lauf smoke", DateTimeOffset.UtcNow));
+        // What the AI learned for every project, and the state a session left for the next one.
+        const string lesson = "Falsch: sqrt(a+b) = sqrt(a)+sqrt(b). Richtig: gilt nur, wenn a oder b null ist (nachgerechnet).";
+        const string state = "Satz 3 ist in Lean bewiesen und geprüft; offen bleibt Abschnitt 4 der Publikation.";
+        await store.NoteAsync(new(ProjectMemoryLessons.Room, ProjectMemoryKind.Misconception, lesson, "memory.notes · Lauf smoke", DateTimeOffset.UtcNow));
+        await store.SetStateAsync(new(project, ProjectMemoryKind.ProjectState, state, ProjectMemoryLessons.StateSource(session.Id), DateTimeOffset.UtcNow));
         // A rule of the owner in the same project: it belongs to the same project memory as the AI's knowledge.
         const string rule = "In diesem Projekt schreiben wir Formeln in LaTeX.";
         var scope = UserMemoryScopeResolver.Resolve(workspace, null, null);
         await app.GetService<IUserMemoryStore>().SaveAsync(new UserMemoryDraft(UserMemoryKind.ProjectRule, UserMemoryScopeKind.Project, rule, "chat",
             UserMemoryStatus.Active, scope.ProjectKey, scope.ProjectId), CancellationToken.None);
 
-        Frame.Navigate(typeof(MemoryPage));
-        var page = Frame.Content as MemoryPage ?? throw new InvalidOperationException("Die Gedächtnisseite wurde nicht geöffnet.");
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
-        string[] texts = [];
-        while (DateTimeOffset.UtcNow < deadline)
+        // Each memory is a page of its own behind a card of the overview.
+        async Task<(MemoryPage Page, string[] Texts)> OpenAsync(string? key, params string[] expected)
         {
-            await Task.Delay(200, _lifetime.Token);
-            page.UpdateLayout();
-            texts = Descendants(page).OfType<TextBlock>().Select(static block => block.Text).ToArray();
-            if (texts.Contains(pitfall) && texts.Contains(roomEntry) && texts.Contains(rule)) break;
+            Frame.Navigate(typeof(MemoryPage), key);
+            var opened = Frame.Content as MemoryPage ?? throw new InvalidOperationException("Die Gedächtnisseite wurde nicht geöffnet.");
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+            string[] found = [];
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(200, _lifetime.Token);
+                opened.UpdateLayout();
+                found = Descendants(opened).OfType<TextBlock>().Select(static block => block.Text).ToArray();
+                if (expected.All(text => found.Any(shown => shown.Contains(text, StringComparison.Ordinal)))) return (opened, found);
+            }
+            throw new InvalidOperationException($"Die Gedächtnisseite „{key ?? "Übersicht"}“ zeigt nicht: {string.Join(" | ", expected.Where(text => !found.Any(shown => shown.Contains(text, StringComparison.Ordinal))))}");
         }
-        if (!texts.Contains(pitfall) || !texts.Contains(roomEntry) || !texts.Contains(rule))
-            throw new InvalidOperationException("Die Gedächtnisseite zeigt Regel oder von der KI festgehaltenes Wissen nicht.");
-        // A table: column headers, and kind and origin as cells of their own.
-        if (!texts.Contains("Eintrag") || !texts.Contains("Art") || !texts.Contains("Herkunft") || !texts.Contains("Festgehalten")
-            || !texts.Contains("Fallstrick") || !texts.Contains("Von der KI") || !texts.Contains("Projektregel") || !texts.Contains("Von dir")
-            || !texts.Contains("ChatGPT") || texts.Contains("Projektwissen"))
-            throw new InvalidOperationException("Das Projektgedächtnis zeigt keine Tabelle mit Art und Herkunft oder den ChatGPT-Bereich nicht (oder noch eine getrennte Karte Projektwissen).");
+        // The overview: what the AI learned stands apart from the projects.
+        var (overview, _) = await OpenAsync(null, "Profil", ProjectMemoryLessons.RoomLabel, "Für alle Projekte", "Projekte", "ChatGPT", "De-Broglie-Bohm");
+        await SaveMathPreviewAsync(overview, "native-memory-notes-overview.png");
+        // Lessons: the refuted assumption with its kind.
+        var (lessons, _) = await OpenAsync(MemoryPage.ProjectPrefix + ProjectMemoryLessons.Room.ProjectKey, ProjectMemoryLessons.RoomLabel, lesson, "Fehlannahme · Von der KI");
+        await SaveMathPreviewAsync(lessons, "native-memory-notes-lessons.png");
+        await OpenAsync(MemoryPage.ProjectPrefix + UserMemoryService.ChatGptRoom.ProjectKey, roomEntry);
+        // The project: the owner's rule, the AI's pitfall and the state of the session in one table.
+        var (page, texts) = await OpenAsync(MemoryPage.ProjectPrefix + project.ProjectKey, pitfall, rule, state,
+            "Einträge", "Projektstand · Von der KI", "Fallstrick · Von der KI", "Projektregel · Von dir");
+        if (texts.Contains(lesson) || texts.Contains(roomEntry) || texts.Contains("Projektwissen"))
+            throw new InvalidOperationException("Das Projektgedächtnis zeigt fremde Einträge oder noch eine getrennte Karte Projektwissen.");
         // „Bearbeiten“ and „Vergessen“ appear only while a row is hovered.
         var hiddenUntilHover = Descendants(page).OfType<Button>().Where(static button => button.Content as string is "Bearbeiten" or "Vergessen")
             .All(static button => VisualTreeHelper.GetParent(button) is StackPanel { Opacity: 0, IsHitTestVisible: false });
@@ -84,7 +99,7 @@ public sealed partial class NativeAssistantPage
         await SaveMathPreviewAsync(page, "native-memory-notes-page.png");
         await File.WriteAllTextAsync(Path.Combine(app.DataDirectory, "native-memory-notes-validation.json"), JsonSerializer.Serialize(new
         {
-            passed = true, projectPitfallShown = true, chatGptRoomShown = true, kindAndOriginShown = true, actionsShown = true, rulesAndKnowledgeTogether = true, tableWithActionsOnHover = true,
+            passed = true, liquidGlass = App.Current.IsLiquidGlassEnabled, lessonsShown = true, projectStateShown = true, projectPitfallShown = true, chatGptRoomShown = true, kindAndOriginShown = true, actionsShown = true, rulesAndKnowledgeTogether = true, tableWithActionsOnHover = true,
         }), _lifetime.Token);
         return 0;
     }

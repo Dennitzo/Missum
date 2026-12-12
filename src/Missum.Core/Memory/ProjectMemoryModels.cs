@@ -11,6 +11,12 @@ public enum ProjectMemoryKind
     Verification,
     /// <summary>An approach an agent run tried and rejected, with its reason; spares later runs the same dead end.</summary>
     RejectedApproach,
+    /// <summary>What a session knows about its project: state, results, open points. One living entry per session.</summary>
+    ProjectState,
+    /// <summary>A mistake of reasoning, proof or formulation that was corrected, as a rule that avoids it.</summary>
+    ReasoningError,
+    /// <summary>A wrong assumption of the model (its training) that a calculation, a check or the user refuted.</summary>
+    Misconception,
 }
 
 public sealed record ProjectMemoryScope(string ProjectKey, string? ProjectId)
@@ -149,6 +155,20 @@ public sealed record ProjectMemoryUpdate(
     string Content,
     string Source,
     DateTimeOffset? LastConfirmedAt);
+
+/// <summary>The knowledge kinds that are lessons: valid beyond one project unless the model says otherwise.</summary>
+public static class ProjectMemoryLessons
+{
+    /// <summary>The room of lessons that hold in every project and mode.</summary>
+    public static readonly ProjectMemoryScope Room = ProjectMemoryScope.Parse("room:lessons");
+
+    public const string RoomLabel = "Gelerntes";
+
+    public static bool IsLesson(ProjectMemoryKind kind) => kind is ProjectMemoryKind.ReasoningError or ProjectMemoryKind.Misconception;
+
+    /// <summary>The source of the living state entry of one session; a later state of the same session replaces it.</summary>
+    public static string StateSource(Guid sessionId) => $"Projektstand · Sitzung {sessionId:D}";
+}
 
 /// <summary>Outcome of one model note: the stored or the already existing entry.</summary>
 public sealed record ProjectMemoryNoteResult(ProjectMemoryEntry? Entry, bool Created, bool CaptureDisabled);

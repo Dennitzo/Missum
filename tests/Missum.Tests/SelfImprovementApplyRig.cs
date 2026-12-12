@@ -37,6 +37,8 @@ internal sealed class SelfImprovementApplyRig : IAsyncDisposable
     internal string Portable => Path.Combine(Root, "candidate", "portable");
     internal string PortableManifest => Path.Combine(Root, "candidate", "portable-files.json");
     internal string Data => Path.Combine(Root, "data");
+    // The project memory is shared across profiles: it lives outside the data directory of the installation.
+    internal string Shared => Path.Combine(Root, "shared");
     internal string Stack => Path.Combine(Root, "stack");
     internal string EnvFile => Path.Combine(Stack, "stack.env");
     internal string StateRoot => Path.Combine(Root, "state");
@@ -80,7 +82,7 @@ internal sealed class SelfImprovementApplyRig : IAsyncDisposable
             ["appExitSeconds"] = 30, ["drainSeconds"] = 3, ["gatewaySeconds"] = 20, ["reattachSeconds"] = 45,
         };
         SelfImprovementApply.InstallationOverride = (_, _) => Task.FromResult<(SelfImprovementApply.Installation?, string?)>(
-            (new(rig.Executable, rig.Install, rig.Data, rig.Stack, rig.EnvFile, rig.ComposeFiles, rig.Project, rig.CurrentImageVersion), null));
+            (new(rig.Executable, rig.Install, rig.Data, rig.Stack, rig.EnvFile, rig.ComposeFiles, rig.Project, rig.CurrentImageVersion, rig.Shared), null));
         SelfImprovementApply.AppIdentityOverride = () => (rig._oldApp!.Id, rig._oldApp.StartTime.ToUniversalTime());
         SelfImprovementApply.PlannedRestartHandler = opId =>
         {
@@ -105,6 +107,9 @@ internal sealed class SelfImprovementApplyRig : IAsyncDisposable
             if ($mode -eq 'migrate-exit') {
                 [IO.File]::WriteAllText((Join-Path $Root 'data\Missum.db'), 'half-migrated')
                 Remove-Item -LiteralPath (Join-Path $Root 'data\Missum.db-wal') -ErrorAction SilentlyContinue
+                # The candidate also migrated the shared project memory to a schema the previous app refuses.
+                [IO.File]::WriteAllText((Join-Path $Root 'shared\project-memory.db'), 'half-migrated')
+                Remove-Item -LiteralPath (Join-Path $Root 'shared\project-memory.db-wal') -ErrorAction SilentlyContinue
                 exit 1
             }
             $deadline = (Get-Date).AddSeconds(240)
@@ -120,7 +125,8 @@ internal sealed class SelfImprovementApplyRig : IAsyncDisposable
 
         Directory.CreateDirectory(Data);
         SeedWalDatabase(Path.Combine(Data, "Missum.db"), "chat");
-        SeedWalDatabase(Path.Combine(Data, "project-memory.db"), "memory");
+        Directory.CreateDirectory(Shared);
+        SeedWalDatabase(Path.Combine(Shared, "project-memory.db"), "memory");
         Directory.CreateDirectory(Path.Combine(Stack, "data", "database"));
         File.WriteAllText(EnvFile, "MISSUM_AI_IMAGE_VERSION=" + CurrentImageVersion + "\nMISSUM_AI_OTHER=kept\n");
     }
@@ -193,6 +199,9 @@ internal sealed class SelfImprovementApplyRig : IAsyncDisposable
             RedirectStandardInput = input is not null,
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        // The rig's env file decides the images; stack variables of the surrounding process (a candidate build) do not.
+        foreach (var name in start.Environment.Keys.Where(static key => key.StartsWith("MISSUM_AI_", StringComparison.OrdinalIgnoreCase)).ToArray())
+            start.Environment.Remove(name);
         using var process = Process.Start(start)!;
         if (input is not null)
         {
@@ -384,7 +393,8 @@ internal sealed class SelfImprovementApplyRig : IAsyncDisposable
     internal void AssertDataPreserved()
     {
         Assert.Equal(["chat-0", "chat-1", "chat-2", "chat-3", "chat-4"], ReadRows(Path.Combine(Data, "Missum.db")));
-        Assert.Equal(5, ReadRows(Path.Combine(Data, "project-memory.db")).Length);
+        Assert.Equal(5, ReadRows(Path.Combine(Shared, "project-memory.db")).Length);
+        Assert.False(File.Exists(Path.Combine(Data, "project-memory.db")));
     }
 
     internal string Status(string proposalId) => State(proposalId) is { ValueKind: JsonValueKind.Object } state

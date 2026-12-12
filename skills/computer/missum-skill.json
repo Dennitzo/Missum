@@ -1,0 +1,12 @@
+{
+  "id": "computer",
+  "title": "Computer-Use",
+  "description": "Den Windows-Desktop sehen und bedienen: beobachten, Bedienelemente gezielt ansteuern, Programme starten und jedes Ergebnis prüfen.",
+  "icon": "computer",
+  "marker": "MISSUM_COMPUTER_SKILL_V1",
+  "entry": "SKILL.md",
+  "tools": ["computer.observe", "computer.act"],
+  "modes": ["codex", "claude-science", "claude-meetings"],
+  "detect": [],
+  "readable": []
+}

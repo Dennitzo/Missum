@@ -8,7 +8,7 @@ namespace Missum.Infrastructure.Storage;
 
 public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
 {
-    public const int CurrentSchemaVersion = 67;
+    public const int CurrentSchemaVersion = 69;
     private static readonly Action<ILogger, string, Exception?> DatabaseInitialized = LoggerMessage.Define<string>(
         LogLevel.Information, new EventId(1000, nameof(DatabaseInitialized)), "SQLite-Datenbank {DatabasePath} wurde initialisiert.");
     private static readonly Action<ILogger, string?, Exception?> IntegrityCheckFailed = LoggerMessage.Define<string?>(
@@ -129,6 +129,9 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
             await BackupBeforeMigrationAsync(connection, 66, cancellationToken).ConfigureAwait(false);
             await ApplyMigrationSixtySixAsync(connection, cancellationToken).ConfigureAwait(false);
             await ApplyMigrationSixtySevenAsync(connection, cancellationToken).ConfigureAwait(false);
+            await BackupBeforeMigrationAsync(connection, 68, cancellationToken).ConfigureAwait(false);
+            await ApplyMigrationSixtyEightAsync(connection, cancellationToken).ConfigureAwait(false);
+            await ApplyMigrationSixtyNineAsync(connection, cancellationToken).ConfigureAwait(false);
             // A full scan belongs to migrations/recovery and explicit diagnostics, not every ordinary launch.
             if (previousVersion != CurrentSchemaVersion
                 || previousSchema != await ReadSchemaCookieAsync(connection, cancellationToken).ConfigureAwait(false))
@@ -1232,6 +1235,21 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
                     INSERT INTO schema_migrations(version,applied_at) VALUES(52,$now);
                     """;
                 command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                // The first migration creates its tables on every start (IF NOT EXISTS), the retired workflow tables
+                // included. A database that already passed this migration loses them again here, so they exist only
+                // between two steps of one start and never in an initialized database.
+                command.CommandText = """
+                    DROP TRIGGER IF EXISTS workflows_search_insert;
+                    DROP TRIGGER IF EXISTS workflows_search_delete;
+                    DROP TRIGGER IF EXISTS workflows_search_update;
+                    DROP TABLE IF EXISTS workflow_search;
+                    DROP TABLE IF EXISTS workflow_tags;
+                    DROP TABLE IF EXISTS workflows;
+                    """;
                 await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -2831,6 +2849,125 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
             pragma.CommandText = "PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;";
             await pragma.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// The mode „Unternehmen“ ('company'): the local AI runs a company inside one project folder. The mode joins the
+    /// CHECK constraint (widened like migration 61). A company belongs to its folder; the process log keeps what was
+    /// done, when, why and the git diff of the change.
+    /// </summary>
+    private static async Task ApplyMigrationSixtyEightAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        const string oldCheck = "CHECK(chat_mode IN ('general','coding','claudescience','claudemeetings','webdesign','modelhub'))";
+        const string newCheck = "CHECK(chat_mode IN ('general','coding','claudescience','claudemeetings','webdesign','modelhub','company'))";
+        await using (var pragma = connection.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;";
+            await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version=68;";
+            if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) == 0)
+            {
+                await RebuildModeTableAsync(connection, transaction, "chat_session_groups", oldCheck, newCheck, cancellationToken, "_company_v68").ConfigureAwait(false);
+                await RebuildModeTableAsync(connection, transaction, "chat_sessions", oldCheck, newCheck, cancellationToken, "_company_v68").ConfigureAwait(false);
+                command.CommandText = """
+                    CREATE TABLE IF NOT EXISTS companies(
+                        id TEXT PRIMARY KEY,
+                        workspace_path TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                        name TEXT NOT NULL,
+                        goal TEXT NOT NULL,
+                        is_running INTEGER NOT NULL DEFAULT 0 CHECK(is_running IN (0,1)),
+                        overview_json TEXT NOT NULL DEFAULT '',
+                        goals_json TEXT NOT NULL DEFAULT '',
+                        folder_snapshot TEXT NOT NULL DEFAULT '',
+                        folder_checked_at TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    ) STRICT;
+                    CREATE TABLE IF NOT EXISTS company_process_entries(
+                        id TEXT PRIMARY KEY,
+                        company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                        sequence INTEGER NOT NULL,
+                        created_at TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        changed_files TEXT NOT NULL DEFAULT '',
+                        diff TEXT NOT NULL DEFAULT '',
+                        commit_id TEXT,
+                        UNIQUE(company_id, sequence)
+                    ) STRICT;
+                    CREATE INDEX IF NOT EXISTS ix_company_process_entries_company ON company_process_entries(company_id, sequence DESC);
+                    INSERT INTO schema_migrations(version,applied_at) VALUES(68,$now);
+                    """;
+                command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await using var pragma = connection.CreateCommand();
+            pragma.CommandText = "PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;";
+            await pragma.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// „Unternehmen“ steers the other modes: company_projects holds the projects of a company (released ones of the
+    /// user and its own), each with its one fixed session; company_tasks holds its orders to those sessions.
+    /// </summary>
+    private static async Task ApplyMigrationSixtyNineAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version=69;";
+        if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) == 0)
+        {
+            command.CommandText = """
+                CREATE TABLE IF NOT EXISTS company_projects(
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    chat_mode TEXT NOT NULL CHECK(chat_mode IN ('general','coding','claudescience')),
+                    workspace_path TEXT NOT NULL COLLATE NOCASE,
+                    name TEXT NOT NULL,
+                    is_approved INTEGER NOT NULL DEFAULT 1 CHECK(is_approved IN (0,1)),
+                    is_owned INTEGER NOT NULL DEFAULT 0 CHECK(is_owned IN (0,1)),
+                    session_id TEXT,
+                    goal TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(company_id, chat_mode, workspace_path)
+                ) STRICT;
+                CREATE INDEX IF NOT EXISTS ix_company_projects_session ON company_projects(session_id);
+                CREATE TABLE IF NOT EXISTS company_tasks(
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    project_id TEXT REFERENCES company_projects(id) ON DELETE SET NULL,
+                    session_id TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed','interrupted','cancelled','discarded')),
+                    final_answer TEXT NOT NULL DEFAULT '',
+                    request_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    finished_at TEXT
+                ) STRICT;
+                CREATE INDEX IF NOT EXISTS ix_company_tasks_company ON company_tasks(company_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS ix_company_tasks_session ON company_tasks(session_id, created_at DESC);
+                INSERT INTO schema_migrations(version,applied_at) VALUES(69,$now);
+                """;
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task ApplyMigrationSixtyOneAsync(SqliteConnection connection, CancellationToken cancellationToken)

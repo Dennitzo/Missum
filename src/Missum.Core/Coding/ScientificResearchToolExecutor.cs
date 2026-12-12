@@ -13,12 +13,15 @@ namespace Missum.Core.Coding;
 public sealed class ScientificResearchToolExecutor(
     string workspaceRoot,
     Func<CodingCommandProgress, Task>? commandProgress = null,
-    CodingRunEvidenceStore.CodingEvidenceCapture? evidence = null)
+    CodingRunEvidenceStore.CodingEvidenceCapture? evidence = null,
+    CodingIsolation? isolation = null)
 {
     private static readonly CodingProcessLimits ScientificProcessLimits = new(4UL * 1024 * 1024 * 1024, 32);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly string _workspace = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
-    private readonly LocalCodingToolExecutor _coding = new(workspaceRoot, commandProgress, evidence, ScientificProcessLimits);
+    // In a company session every path a tool call names passes the Missum lock.
+    private readonly LocalCodingToolExecutor _coding = new(workspaceRoot, commandProgress, evidence, ScientificProcessLimits, isolation);
+    private readonly CodingIsolation? _isolation = isolation;
 
     public static void ValidateArguments(string toolName, JsonElement arguments)
     {
@@ -104,6 +107,8 @@ public sealed class ScientificResearchToolExecutor(
         var projectId = Identifier(arguments, "projectId");
         var projectRelative = Path.Combine(".assistant", "research", projectId);
         var projectRoot = WorkspaceFilePath.Resolve(_workspace, projectRelative);
+        // A link below the project must not lead the research files out of it (into Missum, for example).
+        _isolation?.Guard.Demand(projectRoot);
         Directory.CreateDirectory(projectRoot);
 
         return toolName switch

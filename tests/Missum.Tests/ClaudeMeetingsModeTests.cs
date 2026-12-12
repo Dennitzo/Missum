@@ -9,7 +9,7 @@ public sealed class ClaudeMeetingsModeTests
     [Fact]
     public async Task MeetingsModeHasItsOwnSessionsAndProjectGroups()
     {
-        await using var environment = await TestEnvironment.CreateAsync();
+        await using var environment = await TestEnvironment.CreateFreshAsync();
         var chats = environment.Get<IChatRepository>();
         var science = await chats.CreateSessionAsync("Science session", ChatMode.ClaudeScience);
         var meeting = await chats.CreateSessionAsync("Kundenveranstaltung", ChatMode.ClaudeMeetings);

@@ -33,6 +33,7 @@ public static class DependencyInjection
         services.AddSingleton<IAssistantAttachmentRepository, SqliteAssistantAttachmentRepository>();
         services.AddSingleton<IChatArtifactRepository, SqliteChatArtifactRepository>();
         services.AddSingleton<IGeneratedDocumentRepository, SqliteGeneratedDocumentRepository>();
+        services.AddSingleton<Missum.Core.Company.ICompanyRepository, SqliteCompanyRepository>();
         services.AddSingleton<IMissumAiRunRepository, SqliteMissumAiRunRepository>();
         services.AddSingleton<IClientToolExecutionRepository, SqliteClientToolExecutionRepository>();
         services.AddSingleton<IScientificResearchRepository, SqliteScientificResearchRepository>();

@@ -39,6 +39,67 @@ Tests oder Builds gelaufen ist.
    ursprüngliche Run-ID übermittelt. Ein verlorenes Ack führt zu einer byte-identischen Wiederholung derselben
    Quittung (das Gateway dedupliziert per Proposal-ID); spätere Starts übermitteln nichts mehr.
 
+## Bauweg des Kandidaten (Stand 2026-12-12)
+
+`selfimprovement.build` schreibt `request.json` und startet `windows/self-improvement-broker.ps1`. Der Broker baut
+aus einem Schnappschuss des Arbeitsbaums (`git ls-files`, ohne `.git`) diese Schritte:
+
+| Schritt | Was läuft | Bemerkung |
+|---|---|---|
+| `portable` | `windows\build.ps1 -PortableOutputDirectory …\candidate` | SingleFile-Publish mit Manifest |
+| `portable-smoke` | `windows\smoke.ps1 -Mode SingleFile` | großer UI-Smoke im isolierten Profil, ohne echte Mauseingabe |
+| `ai-stack` | `windows\build-ai-stack.ps1` mit eigenem `-DataRoot`, `-ImageVersion candidate-<id>` | inkl. Servertests; der Live-Stack bleibt unberührt |
+| `app-tests` | `dotnet test tests\Missum.Tests -c Release` (ganze Suite) | bricht einen hängenden Test nach 20 min ab und nennt ihn |
+| `gateway-smoke` | Kandidaten-Gateway als Container, `/v1/health/live`, Protokoll 1.0 | erst wenn alles andere bestanden ist |
+
+Ablauf (Stand 2026-12-12, ein ganzer Lauf rund 7 statt 22 Minuten, jede Prüfung läuft weiterhin vollständig):
+
+1. `portable`, danach wird einmal und nacheinander kompiliert (Tests der App, Tests des Servers); zwei Builds
+   zugleich würden dieselben Zwischendateien schreiben.
+2. Nebeneinander: `ai-stack`, `portable-smoke` und die Übernahme-Tests (`SelfImprovementApply*`, je Klasse ein
+   Prozess; sie warten überwiegend auf Docker und gestartete Prozesse).
+3. Sobald der UI-Smoke fertig ist, startet der Rest der Testsuite (er nutzt alle Kerne; die Wartezeiten des Smokes
+   setzen einen reaktionsfähigen Rechner voraus).
+4. `gateway-smoke`.
+
+Jeder Schritt steht mit `seconds` im Bericht; `phase` nennt alle laufenden Schritte. Die Protokolle sind UTF-8;
+`app-tests` hat je Prozess einen Abschnitt und ist vollständig, sobald alle Prozesse fertig sind.
+
+Die Testsuite selbst wurde entbremst: `TestEnvironment.CreateAsync()` kopiert eine Datenbank, die einmal je
+Testprozess alle Migrationen durchlaufen hat. Vorher fuhr jeder Test alle Migrationen neu; bei 64 Tests zugleich
+dauerte ein Test von einer halben Sekunde eine Minute (Suite ohne Übernahme-Tests: 42 s statt rund 11 min). Tests
+über das Verhalten einer ganz neuen Datenbank nutzen `CreateFreshAsync()`.
+
+Regeln, die dabei gelten:
+
+- **Quelle.** Das Repository ist das, aus dem die laufende App gebaut wurde (der Quellordner mit
+  `.git` oberhalb der Programmdatei), sonst `Dokumente\GitHub\Missum`; `ASSISTANT_SELF_IMPROVEMENT_REPOSITORY`
+  übersteuert beides. Die Portable-Ausgabe von `windows\build.ps1` (`artifacts\portable\<name>`) ist eine gültige
+  Installation für die Übernahme; der Quellbaum selbst, `artifacts` und `artifacts\portable` sind es nicht.
+- **Modellordner.** Der Build übergibt den AI-Modellordner aus den Missum-Einstellungen (`modelRoot` in
+  `request.json` → `-NativeModelRoot`). Fehlt der Ordner, gilt der im Stack gespeicherte bzw. der Profil-Cache.
+- **Fehlerbericht.** `diagnostics` eines fehlgeschlagenen Schritts nennt zuerst die fehlgeschlagenen Tests und
+  Compilerfehler, dann das Protokollende. Der UI-Smoke fährt alle Teilprüfungen zu Ende und nennt jede
+  fehlgeschlagene mit Ort; das ganze Protokoll ist mit `logStep`/`lineOffset` lesbar.
+- **Kein Zugriff auf den Schreibtisch.** Der Standard-Smoke bewegt die Maus nicht und braucht kein
+  Vordergrundfenster (ein Build darf laufen, während am PC gearbeitet wird). Die Prüfungen mit echter Maus- und
+  Radeingabe laufen nur mit `windows\smoke.ps1 -PhysicalInput`.
+- **Isolation der Tests.** Die Umgebungsvariablen des Brokers (`ASSISTANT_DISABLE_RUNTIME_AUTOSTART`, eigene
+  Daten-, Stack- und Laufzeitordner) gelten für die App des Kandidaten, nicht für die Unit-Tests: Tests, die die
+  native Laufzeit prüfen, geben ihren Autostart-Schalter selbst vor.
+- **Projektgedächtnis.** `project-memory.db` liegt im geteilten Ordner (`sharedDataDir` der Operation) und wird
+  dort gesichert und bei einem Rollback zurückgespielt, zusammen mit `Missum.db` aus dem Datenordner.
+- **Unternehmen.** Im Modus „Unternehmen“ und in den festen Sitzungen seiner Projekte gibt es die
+  Selbstverbesserung nicht: sie steht nicht im Werkzeugmenü, lässt sich nicht einschalten, wird dem Modell nicht
+  angeboten und jeder Aufruf (`selfimprovement.*`/`selfImprovement.*`) wird vor jeder Wirkung abgelehnt.
+- **Keine Stack-Variablen in der Umgebung.** Der Broker gibt Version und Ordner des Kandidaten-Stacks nur als
+  Argumente weiter. `docker compose` zieht Umgebungsvariablen der env-Datei vor; gesetzte `MISSUM_AI_*` ließen
+  die Übernahme-Tests das Kandidaten-Image statt ihres eigenen starten. Das Übernahme-Skript löscht `MISSUM_AI_*`
+  aus seiner Umgebung, damit allein die `stack.env` entscheidet.
+- **Wer baut was.** Den Schnappschuss baut der Broker der *installierten* App; die Skripte *im* Schnappschuss
+  (`build.ps1`, `smoke.ps1`, `build-ai-stack.ps1`) kommen aus dem Kandidaten. Eine Änderung am Broker selbst wirkt
+  erst nach einer erfolgreichen Übernahme (oder einem `windows\build.ps1` von Hand).
+
 ## Bestandene Szenarien
 
 Alle Tests laufen isoliert: eigene State-Root, App-Daten, SQLite-DBs, Test-Installation, Ports (Fake-Gateway auf
@@ -116,6 +177,15 @@ Alle am 2026-11-22 auf Windows 11 mit Docker Desktop ausgeführt, ohne überspru
 | `SelfImprovementApplyResumeTests` (nach Ergänzung der Op-ID- und Loopback-Tests) | 4/4 bestanden |
 | `windows/build.ps1` (Release, SingleFile-Publish, Manifest-Hash geprüft) | erfolgreich |
 | `windows/build-ai-stack.ps1` mit isolierter `-DataRoot`, `-ImageVersion sitest-build` | erfolgreich, inkl. `Missum.Ai.Server.Tests` 1804/1804 |
+
+Läufe am 2026-12-12 (Windows 11, Docker Desktop), nach dem Umbau des Bauwegs:
+
+| Lauf | Ergebnis |
+|---|---|
+| Vollständiger Lauf des Build-Brokers gegen den Arbeitsbaum (`windows\self-improvement-broker.ps1`) | `verified` nach 6 m 31 s: `portable` 107 s, `portable-smoke` 79 s, `ai-stack` 152 s (Servertests 1958/1958), `app-tests` 273 s (2956/2956 in vier Prozessen), `gateway-smoke` bestanden |
+| Derselbe Lauf vor dem Umbau | rund 22 min, davon `app-tests` 16 min |
+| `SelfImprovementApply*` mit absichtlich falsch gesetztem `MISSUM_AI_IMAGE_VERSION` | 45/45 bestanden |
+| `windows\smoke-part.ps1` (`memory-notes`, `TOOLMENU=1`, ganzer UI-Smoke) | bestanden; ganzer UI-Smoke 80 s |
 
 Nach den Läufen waren keine `sitest`-Container, Test-Images oder `msi-`-Temp-Verzeichnisse übrig; die Images
 des isolierten Stack-Builds wurden entfernt. Der Live-Stack unter `ProgramData\Missum-AI-Stack` wurde nicht

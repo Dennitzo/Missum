@@ -29,14 +29,20 @@ public sealed partial class LocalToolBroker
         if (await userMemory.KnowledgeScopeAsync(session, cancellationToken).ConfigureAwait(false) is not { } target)
             return Result(proposal, "completed", new { changed = false, note = "Nichts geändert: Dieser Chat gehört zu keinem Projekt." });
 
+        // Lessons hold everywhere, in a company's sessions as well: memory follows the project folder and the mode,
+        // not who started the session.
+
         if (request.Action == Action.List)
         {
-            var listed = (await projectMemory.ListAsync(target.Scope, request.Query, cancellationToken).ConfigureAwait(false))
+            var own = await projectMemory.ListAsync(target.Scope, request.Query, cancellationToken).ConfigureAwait(false);
+            var learned = await projectMemory.ListAsync(ProjectMemoryLessons.Room, request.Query, cancellationToken).ConfigureAwait(false);
+            var listed = learned.Concat(own)
                 .Take(ProjectMemoryNoteTool.MaximumListed)
                 .Select(static entry => new
                 {
                     id = ProjectMemoryNoteTool.ShortId(entry.Id),
                     kind = ProjectMemoryNoteTool.KindLabel(entry.Kind),
+                    scope = entry.ProjectKey == ProjectMemoryLessons.Room.ProjectKey ? "general" : "project",
                     text = entry.Content,
                     date = entry.UpdatedAt.ToLocalTime().ToString("dd.MM.yyyy", CultureInfo.InvariantCulture),
                     pinned = entry.IsPinned,
@@ -55,24 +61,33 @@ public sealed partial class LocalToolBroker
 
         if (request.Action == Action.Create)
         {
-            var outcome = await projectMemory.NoteAsync(new ProjectMemoryDraft(target.Scope, request.Kind!.Value, request.Text!, source,
-                DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false);
+            var general = request.IsGeneral;
+            var scope = general ? ProjectMemoryLessons.Room : target.Scope;
+            // The project state is one living entry per session; a later one replaces it.
+            var outcome = request.Kind == ProjectMemoryKind.ProjectState
+                ? await projectMemory.SetStateAsync(new ProjectMemoryDraft(scope, ProjectMemoryKind.ProjectState, request.Text!,
+                    ProjectMemoryLessons.StateSource(sessionId), DateTimeOffset.UtcNow), cancellationToken: cancellationToken).ConfigureAwait(false)
+                : await projectMemory.NoteAsync(new ProjectMemoryDraft(scope, request.Kind!.Value, request.Text!, source,
+                    DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false);
             if (outcome.CaptureDisabled)
                 return Result(proposal, "completed", new { changed = false, note = "Nichts geändert: Das automatische Festhalten ist für dieses Projekt ausgeschaltet." });
             return Result(proposal, "completed", new
             {
                 changed = outcome.Created,
                 id = outcome.Entry is { } entry ? ProjectMemoryNoteTool.ShortId(entry.Id) : null,
-                kind = ProjectMemoryNoteTool.KindLabel(request.Kind.Value),
-                scope = target.Label,
-                note = outcome.Created ? "Festgehalten. Spätere Läufe bekommen diese Erkenntnis passend mit."
-                    : "Diese Erkenntnis war bereits festgehalten; nichts geändert.",
+                kind = ProjectMemoryNoteTool.KindLabel(request.Kind!.Value),
+                scope = general ? ProjectMemoryLessons.RoomLabel : target.Label,
+                note = !outcome.Created ? "Das war bereits festgehalten; nichts geändert."
+                    : request.Kind == ProjectMemoryKind.ProjectState ? "Projektstand festgehalten. Neue Sitzungen dieses Projekts bekommen ihn mit."
+                    : general ? "Festgehalten. Das gilt ab jetzt in allen Projekten und Modi."
+                    : "Festgehalten. Spätere Läufe bekommen diese Erkenntnis passend mit.",
             });
         }
 
-        // Update and delete reach only entries of this chat's own project or room.
-        var matches = (await projectMemory.ListAsync(target.Scope, cancellationToken: cancellationToken).ConfigureAwait(false))
-            .Where(entry => ProjectMemoryNoteTool.Matches(entry, request.Id!)).ToArray();
+        // Update and delete reach only entries of this chat's own project or room, and the lessons.
+        var reachable = await projectMemory.ListAsync(target.Scope, cancellationToken: cancellationToken).ConfigureAwait(false);
+        reachable = [.. reachable, .. await projectMemory.ListAsync(ProjectMemoryLessons.Room, cancellationToken: cancellationToken).ConfigureAwait(false)];
+        var matches = reachable.Where(entry => ProjectMemoryNoteTool.Matches(entry, request.Id!)).ToArray();
         if (matches.Length != 1)
             return Result(proposal, "completed", new { changed = false,
                 note = matches.Length == 0 ? "Kein Eintrag mit dieser id in diesem Projekt. Nutze action=list." : "Die id ist nicht eindeutig; nutze die längere id aus list." });
@@ -86,7 +101,10 @@ public sealed partial class LocalToolBroker
                     note = "Eintrag gelöscht. Spätere Läufe bekommen ihn nicht mehr." });
             }
             var updated = await projectMemory.UpdateAsync(current.Id, current.Version, new ProjectMemoryUpdate(
-                request.Kind ?? current.Kind, request.Text ?? current.Content, source, DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false);
+                request.Kind ?? current.Kind, request.Text ?? current.Content,
+                // A state keeps its source: it names the session the entry belongs to.
+                current.Kind == ProjectMemoryKind.ProjectState && (request.Kind ?? current.Kind) == ProjectMemoryKind.ProjectState ? current.Source : source,
+                DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false);
             return Result(proposal, "completed", new { changed = true, id = ProjectMemoryNoteTool.ShortId(updated.Id),
                 kind = ProjectMemoryNoteTool.KindLabel(updated.Kind), note = "Eintrag korrigiert." });
         }

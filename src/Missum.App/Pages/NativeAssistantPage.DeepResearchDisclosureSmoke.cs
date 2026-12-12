@@ -52,7 +52,7 @@ public sealed partial class NativeAssistantPage
         await Task.Delay(800);
         // Tool details use the same native, independently scrolling tab as
         // ordinary chat tools. Research progress must not replace its controls.
-        var tool = (ToolStepView)_messageBlocks[id]["tool:source-live"];
+        var tool = (ToolStepView)MessageBlock(id, "tool:source-live")!;
         if (tool.IsExpanded) throw new InvalidOperationException("Werkzeugdetails werden wieder innerhalb des Rechercheverlaufs ausgeklappt.");
         await OpenToolTabAsync(id, "source-live"); UpdateLayout();
         var tab = _activeToolTab ?? throw new InvalidOperationException("Recherche-Werkzeugdetails öffnen keinen nativen Tab.");

@@ -1,0 +1,13 @@
+{
+  "id": "selbstverbesserung",
+  "title": "Selbstverbesserung",
+  "description": "Missum selbst ändern: klein und geprüft arbeiten, Smokes mit der Funktion pflegen, einen Kandidaten bauen, den Bericht lesen und erst einen vollständig geprüften Stand übernehmen.",
+  "icon": "code",
+  "marker": "MISSUM_SELBSTVERBESSERUNG_SKILL_V1",
+  "entry": "SKILL.md",
+  "tools": ["selfimprovement.*", "selfImprovement.*"],
+  "modes": ["codex"],
+  "detect": [],
+  "preload": true,
+  "readable": ["referenzen/"]
+}

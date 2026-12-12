@@ -4,9 +4,9 @@ public enum ChatRole { System, User, Assistant }
 public enum MessageStatus { Pending, Streaming, Completed, Cancelled, Failed, Interrupted }
 /// <summary>
 /// Chat modes. The numbers are stored (settings, client state); 4 belonged to the removed Claude Design mode and
-/// stays unused so ModelHub keeps its value.
+/// stays unused so ModelHub keeps its value; 6 belonged to the removed management mode.
 /// </summary>
-public enum ChatMode { General = 0, Coding = 1, ClaudeScience = 2, ClaudeMeetings = 3, ModelHub = 5 }
+public enum ChatMode { General = 0, Coding = 1, ClaudeScience = 2, ClaudeMeetings = 3, ModelHub = 5, Company = 7 }
 // Stored profiles; 'audiobook' belonged to the removed audiobook tool (migration 64 converts it to 'general').
 public enum MessageContentProfile { General }
 public enum SessionContextProfile { General }
@@ -333,10 +333,6 @@ public sealed record AppSettings
     public bool IsLiquidGlassEnabled { get; init; }
     /// <summary>Long term memory: profile, recall, recognition and the ChatGPT chat search. Off stores and loads nothing.</summary>
     public bool IsMemoryEnabled { get; init; } = true;
-    /// <summary>Skill „Lean-Beweis“: a Science stage needs a counter check of every Lean file written since its last one.</summary>
-    public bool RequireLeanCounterChecks { get; init; } = true;
-    /// <summary>Lean check: warnings of pure style linters (unused simp argument, <c>&lt;;&gt;</c>, deprecated name) are hints, not errors.</summary>
-    public bool AllowLeanStyleWarnings { get; init; } = true;
     public string Language { get; init; } = DefaultLanguage;
     public WindowPlacement Window { get; init; } = new();
     public double NavigationPaneWidth { get; init; } = 320;
@@ -349,6 +345,7 @@ public sealed record AppSettings
     public Guid? ActiveClaudeScienceSessionId { get; init; }
     public Guid? ActiveClaudeMeetingsSessionId { get; init; }
     public Guid? ActiveModelHubSessionId { get; init; }
+    public Guid? ActiveCompanySessionId { get; init; }
     /// <summary>Model Hub download folder; null means %USERPROFILE%\.cache\huggingface.</summary>
     public string? ModelHubDownloadDirectory { get; init; }
     public string? MeetingDisplayName { get; init; }

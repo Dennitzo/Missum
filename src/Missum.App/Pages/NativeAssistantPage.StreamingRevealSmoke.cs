@@ -69,6 +69,9 @@ public sealed partial class NativeAssistantPage
             var received = 0;
             var nextDelta = 0d;
             NativeStreamingMarkdown? markdown = null;
+            // The answer is a list of text sections: together they are what the reader sees.
+            NativeStreamingMarkdown[] AnswerBlocks() => MessageBlockContents(id).OfType<NativeStreamingMarkdown>()
+                .OrderBy(block => block.Tag is NativeSourceAnchor anchor ? anchor.Start : 0).ToArray();
             while (true)
             {
                 var now = clock.Elapsed.TotalMilliseconds;
@@ -83,9 +86,10 @@ public sealed partial class NativeAssistantPage
                     lastDeltaAt = now;
                 }
                 await Task.Delay(16, _lifetime.Token);
-                markdown ??= _messageBlocks.TryGetValue(id, out var blocks) ? blocks.Values.OfType<NativeStreamingMarkdown>().FirstOrDefault() : null;
+                var answer = AnswerBlocks();
+                markdown = answer.LastOrDefault();
                 if (markdown is null) continue;
-                var revealed = markdown.RevealedLength;
+                var revealed = answer.Sum(block => block.RevealedLength);
                 if (revealed < previousRevealed) leaks.Add($"Rückschritt der Anzeige: {previousRevealed} → {revealed}");
                 if (revealed > previousRevealed) changes.Add(now);
                 if (received < source.Length && markdown.RevealChannel is { } channel && channel.Backlog(NativeTextFade.Now) > 0) paces.Add((now, channel.Rate));
@@ -93,15 +97,15 @@ public sealed partial class NativeAssistantPage
                 revealedLengths.Add(revealed);
                 if (received < source.Length) maximumLag = Math.Max(maximumLag, received - revealed);
                 fadesSeen |= NativeTextFade.ActiveCount > 0;
-                foreach (var visible in StreamingRevealVisibleTexts(markdown))
+                foreach (var visible in answer.SelectMany(StreamingRevealVisibleTexts))
                 {
                     if (visible.Contains('$') || visible.Contains("\\frac", StringComparison.Ordinal) || visible.Contains("**", StringComparison.Ordinal))
                         leaks.Add("Halbe Formel oder Markierung sichtbar: " + visible);
                     if (visible.TrimStart().StartsWith('|')) leaks.Add("Tabellenzeile als Fließtext sichtbar: " + visible);
                     if (visible.Trim() is "•" or "-" or "#" or "##") leaks.Add("Nackter Markdown-Marker sichtbar: " + visible);
                 }
-                foreach (var formula in Descendants(markdown).OfType<NativeFormulaView>()
-                    .Concat(markdown.Children.OfType<NativeMathParagraph>().SelectMany(paragraph => paragraph.FormulaViews)))
+                foreach (var formula in answer.SelectMany(block => Descendants(block).OfType<NativeFormulaView>()
+                    .Concat(block.Children.OfType<NativeMathParagraph>().SelectMany(paragraph => paragraph.FormulaViews))))
                     if (seenFormulas.Add(formula) && !formula.IsTypeset) formulasShownUntypeset++;
                 if (!midstreamPreview && revealed > source.Length / 2 && NativeTextFade.ActiveCount > 0)
                 {
@@ -113,9 +117,9 @@ public sealed partial class NativeAssistantPage
                         await Task.Delay(160, _lifetime.Token);
                     }
                 }
-                if (received == source.Length && !markdown.IsRevealing) break;
+                if (received == source.Length && !answer.Any(block => block.IsRevealing)) break;
             }
-            var streamed = markdown!;
+            var streamed = AnswerBlocks();
             ApplyEvent("conversation.messageCommitted", JsonSerializer.SerializeToElement(new { sessionId = session, message = Envelope(source, "completed") }));
             RenderMessagesNow();
             await WaitForNativeMathPreparationAsync(MessageBody(_messageViews[id].View));
@@ -153,8 +157,12 @@ public sealed partial class NativeAssistantPage
                 fadesSeen,
                 remainingFades,
                 activePhrases = NativeTextFade.ActiveCount,
-                displayed = streamed.DisplayedSource == source,
-                tables = streamed.RenderedTables.Count,
+                // Every section shows its whole source, and the sections together are the answer (blank lines between
+                // them are not sections of their own).
+                displayed = streamed.All(block => block.DisplayedSource == block.Source)
+                    && string.Concat(streamed.Select(block => block.Source)).Where(character => !char.IsWhiteSpace(character))
+                        .SequenceEqual(source.Where(character => !char.IsWhiteSpace(character))),
+                tables = streamed.Sum(block => block.RenderedTables.Count),
                 finalFormulas = finalFormulas.Length,
                 finalFormulasTypeset = finalFormulas.All(formula => formula.IsTypeset),
                 leaks,
@@ -176,7 +184,7 @@ public sealed partial class NativeAssistantPage
                 content = written, status = "streaming", createdAt = at, updatedAt = DateTimeOffset.UtcNow } });
             ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot));
             RenderMessagesNow();
-            var opened = _messageBlocks[openedId].Values.OfType<NativeStreamingMarkdown>().Single();
+            var opened = MessageBlockContents(openedId).OfType<NativeStreamingMarkdown>().Single();
             if (opened.DisplayedSource != written || opened.IsRevealing)
                 throw new InvalidOperationException("Beim Öffnen einer laufenden Antwort wurde bereits geschriebener Text erneut animiert.");
 
@@ -191,7 +199,7 @@ public sealed partial class NativeAssistantPage
             ApplyEvent("conversation.messageCommitted", JsonSerializer.SerializeToElement(new { sessionId = session, message = new { id = burstId,
                 sessionId = session, role = "assistant", content = burst, status = "completed", createdAt = at, updatedAt = DateTimeOffset.UtcNow } }));
             RenderMessagesNow();
-            var burstBlock = _messageBlocks[burstId].Values.OfType<NativeStreamingMarkdown>().Single();
+            var burstBlock = MessageBlockContents(burstId).OfType<NativeStreamingMarkdown>().Single();
             var burstRevealing = burstBlock.IsRevealing;
             var burstFadesBefore = NativeTextFade.CreatedHighlighters;
             for (var wait = 0; wait < 100 && burstBlock.IsRevealing; wait++) await Task.Delay(50, _lifetime.Token);
@@ -268,7 +276,7 @@ public sealed partial class NativeAssistantPage
                     faded = NativeStreamingMarkdown.FadedCharacters, unfaded = NativeStreamingMarkdown.UnfadedCharacters,
                     reasons = NativeStreamingMarkdown.UnfadedReasons.ToArray() };
                 continued.Add(result);
-                if (result.unfaded > 0 || result.faded < addition.Length * 0.9 || result.virtualView != longAnswer)
+                if (result.unfaded > 0 || result.faded < addition.Length * 0.9 || !result.virtualView)
                     throw new InvalidOperationException("Der Text eines fortgesetzten Laufs erschien ohne Einblendung: " + JsonSerializer.Serialize(continued));
                 if (!longAnswer) continue;
                 // The reader scrolls back in the running long answer: sections written long ago are realized again. They are
@@ -301,8 +309,69 @@ public sealed partial class NativeAssistantPage
                 }
             }
 
+            // A long own prompt (virtual view, right-aligned bubble whose width follows its realized sections) above an
+            // answer that is still thinking: following the end must hold one position, not jump between two.
+            var prompt = new System.Text.StringBuilder();
+            // Long paragraphs at the start, only short lines at the end: the bubble is wide while the start is realized
+            // and narrow at the end.
+            for (var index = 0; index < 50; index++)
+                prompt.Append($"Absatz {index}: " + string.Concat(Enumerable.Repeat("Ein längerer Satz über die Bewegung der Teilchen. ", 4 + index % 5)) + "\n\n");
+            for (var index = 0; index < 160; index++) prompt.Append(index % 9 == 0 ? $"## Teil {index}\n\n" : $"- Punkt {index}\n\n");
+            prompt.Append("Kurz.");
+            var promptId = Guid.NewGuid().ToString();
+            var thinkingId = Guid.NewGuid().ToString();
+            snapshot["isRunning"] = JsonSerializer.SerializeToElement(true);
+            snapshot["runMessageId"] = JsonSerializer.SerializeToElement(thinkingId);
+            snapshot["activeRunSessionId"] = JsonSerializer.SerializeToElement(session);
+            snapshot["messages"] = JsonSerializer.SerializeToElement(new object[]
+            {
+                new { id = promptId, sessionId = session, role = "user", content = prompt.ToString(), status = "completed", createdAt = at, updatedAt = at },
+                new { id = thinkingId, sessionId = session, role = "assistant", content = "", status = "streaming", createdAt = at.AddSeconds(1), updatedAt = DateTimeOffset.UtcNow },
+            });
+            _scrollNewSessionToLatest = true;
+            ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot));
+            RenderMessagesNow();
+            await Task.Delay(1_500, _lifetime.Token);
+            var tailPositions = new HashSet<int>();
+            var tailWidths = new HashSet<int>();
+            for (var frame = 0; frame < 120; frame++)
+            {
+                await Task.Delay(25, _lifetime.Token);
+                // The running answer's header ticks every second.
+                if (frame % 40 == 0) RenderMessagesNow();
+                tailPositions.Add((int)Math.Round(ConversationScroll.VerticalOffset));
+                if (_virtualMessages.TryGetValue(promptId, out var promptView)) tailWidths.Add((int)Math.Round(promptView.Panel.ActualWidth));
+            }
+            // Reading the prompt from its start back to the end realizes wide and narrow sections in turn.
+            var resetsBefore = _virtualMessages.TryGetValue(promptId, out var read) ? read.Panel.HeightResets : -1;
+            _scrollNewSessionToLatest = false;
+            for (var step = 0; step <= 10; step++)
+            {
+                ConversationScroll.ChangeView(null, ConversationScroll.ScrollableHeight * step / 10, null, true);
+                await Task.Delay(120, _lifetime.Token);
+                if (_virtualMessages.TryGetValue(promptId, out var promptView)) tailWidths.Add((int)Math.Round(promptView.Panel.ActualWidth));
+            }
+            var heightResets = (read?.Panel.HeightResets ?? 0) - resetsBefore;
+            // Prompt and answer share one width: the prompt's text starts at the answer's text column, both end at the same edge.
+            ConversationScroll.ChangeView(null, ConversationScroll.ScrollableHeight, null, true);
+            await Task.Delay(400, _lifetime.Token);
+            var promptBubble = _messageViews[promptId].View;
+            var answerBubble = _messageViews[thinkingId].View;
+            double Left(FrameworkElement element) => element.TransformToVisual(ConversationContent).TransformPoint(new Windows.Foundation.Point()).X;
+            var promptText = Left(MessageBody(promptBubble)) ;
+            var answerText = Left(MessageBody(answerBubble));
+            var promptRight = Left(promptBubble) + promptBubble.ActualWidth;
+            var answerRight = Left(answerBubble) + answerBubble.ActualWidth;
+            var sameWidth = Math.Abs(promptText - answerText) < 1.5 && Math.Abs(promptRight - answerRight) < 1.5;
+            await SaveStreamingRevealFrameAsync(MessagesPanel, "native-streaming-reveal-prompt-width.png");
+            var followTail = new { virtualPrompt = _virtualMessages.ContainsKey(promptId), positions = tailPositions.Count, widths = tailWidths.Count,
+                heightResets, sameWidth, promptText, answerText, promptRight, answerRight, offsets = string.Join(",", tailPositions.Take(8)), panelWidths = string.Join(",", tailWidths.Take(8)) };
+            if (!followTail.virtualPrompt || followTail.positions > 1 || heightResets > 0 || !sameWidth)
+                throw new InvalidOperationException("Am Ende eines laufenden Chats unter einer langen eigenen Nachricht springt die Ansicht: "
+                    + JsonSerializer.Serialize(followTail));
+
             await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-streaming-reveal-validation.json"),
-                JsonSerializer.Serialize(new { passed = true, metrics, openedMidAnswerShowsWrittenText = true, continued, scrolledBack,
+                JsonSerializer.Serialize(new { passed = true, metrics, openedMidAnswerShowsWrittenText = true, continued, scrolledBack, followTail,
                     burstWithCompletionReveals = true, virtualSwitchContinuesReveal = true,
                     modelRequests = 0, userDataModified = false }), _lifetime.Token);
         }

@@ -1,10 +1,12 @@
 {
   "id": "unreal",
   "title": "Unreal Engine",
-  "description": "Einen laufenden Unreal Editor steuern: Sicherheitsregeln, Blueprint-Graphen, Editor-Toolsets und Bildprüfung.",
+  "description": "Einen laufenden Unreal Editor steuern: Projekt öffnen, Sicherheitsregeln, Blueprint-Graphen, Editor-Toolsets, Python und Bildprüfung.",
   "icon": "code",
-  "marker": "MISSUM_UNREAL_SKILL_V1",
+  "marker": "MISSUM_UNREAL_SKILL_V2",
   "entry": "SKILL.md",
-  "activation": { "toolPrefixes": ["unreal."] },
+  "tools": ["unreal.*"],
+  "modes": ["codex"],
+  "detect": ["*.uproject"],
   "readable": []
 }

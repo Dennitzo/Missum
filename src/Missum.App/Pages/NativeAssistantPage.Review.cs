@@ -152,6 +152,7 @@ public sealed partial class NativeAssistantPage
     private void ShowReviewTab(ChangesReviewTab tab)
     {
         HideWorkingPlanView();
+        HideCompanyView();
         HidePlanModeTab();
         HideToolView();
         HideSubagentOverview();
@@ -168,6 +169,7 @@ public sealed partial class NativeAssistantPage
     private void ShowChatView()
     {
         HideWorkingPlanView();
+        HideCompanyView();
         HidePlanModeTab();
         HideToolView();
         HideSubagentOverview();

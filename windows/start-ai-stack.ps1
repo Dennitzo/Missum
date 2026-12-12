@@ -79,8 +79,11 @@ Write-MissumAiStackEnvironment -Paths $paths -ServerIp $ServerIp -ImageVersion $
     -NativeBinaryPath $NativeBinaryPath -NativeStateDirectory $NativeStateDirectory
 [IO.File]::WriteAllText($resolvedBinaryFile, $NativeBinaryPath + "`n", [Text.UTF8Encoding]::new($false))
 Invoke-MissumAiCompose -Paths $paths -Arguments @('config', '--quiet')
+# The native manager and the app name the cache folder, not its hub subdirectory; the same name keeps a running
+# runtime from being restarted for a folder that only looks different.
+$nativeCacheRoot = if ([IO.Path]::GetFileName($paths.NativeModelRoot) -ieq 'hub') { [IO.Path]::GetDirectoryName($paths.NativeModelRoot) } else { $paths.NativeModelRoot }
 & (Join-Path $PSScriptRoot 'manage-coding-llama.ps1') -Action Start `
-    -ModelRoot (Join-Path $env:USERPROFILE '.cache\huggingface') -BinaryPath $NativeBinaryPath -StateDirectory $NativeStateDirectory
+    -ModelRoot $nativeCacheRoot -BinaryPath $NativeBinaryPath -StateDirectory $NativeStateDirectory
 # Missum images are built locally; only the pinned upstream images (Caddy, SearXNG) may be pulled once.
 Invoke-MissumAiCompose -Paths $paths -Arguments @('up', '-d', '--no-build', '--pull', 'missing')
 $publicUrl = (Read-MissumAiStackEnvironment -Path $paths.EnvironmentFile)['MISSUM_AI_PUBLIC_URL']

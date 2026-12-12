@@ -311,6 +311,25 @@ public sealed partial class NativeStreamingMarkdown
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () => _driver?.Wake());
     }
 
+    /// <summary>
+    /// Measures a text's formulas in the background (no images), at the sizes its views will use: a section realized
+    /// later — by scrolling or a jump — is then laid out at its final height at once.
+    /// </summary>
+    internal static void MeasureFormulas(string text)
+    {
+        var offset = 0;
+        foreach (var segment in NativeMathSyntax.SplitForRendering(text))
+        {
+            if (segment.IsMath)
+            {
+                var formula = new NativeRevealFormula(offset, offset + segment.Text.Length, segment.Text, segment.Display, segment.RenderLatex);
+                _ = NativeMathRenderer.MeasureAsync(NativeFormulaView.LatexFor(formula.Text, formula.RenderLatex), formula.Display,
+                    FormulaFontSize(text, formula));
+            }
+            offset += segment.Text.Length;
+        }
+    }
+
     /// <summary>The size the renderer will use: display formulas and table cells at body size, inline ones at their line's size.</summary>
     private static double FormulaFontSize(string text, NativeRevealFormula formula)
     {

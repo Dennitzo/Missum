@@ -15,29 +15,15 @@ namespace Missum.App.Services;
 internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
 {
     internal const string SkillId = "lean-beweis";
-    private static volatile bool s_requireCounterChecks = true;
-    private static volatile bool s_allowStyleWarnings = true;
 
-    /// <summary>The settings switch „Gegenprobe für jede Lean-Datei verlangen“; applied at start and after every save.</summary>
-    public static void ApplySettings(Missum.Core.Models.AppSettings settings)
-    {
-        ArgumentNullException.ThrowIfNull(settings);
-        s_requireCounterChecks = settings.RequireLeanCounterChecks;
-        s_allowStyleWarnings = settings.AllowLeanStyleWarnings;
-    }
-
-    /// <summary>The settings switch „Stil-Hinweise des Lean-Linters blockieren nicht“.</summary>
-    public static bool AllowStyleWarnings => s_allowStyleWarnings;
-
-    /// <summary>The style linters whose warnings are hints while <see cref="AllowStyleWarnings"/> is on (as in the check harness).</summary>
+    /// <summary>The style linters whose warnings are hints, never errors (as in the check harness). Not configurable.</summary>
     internal static readonly string[] StyleLinters = ["linter.unusedSimpArgs", "linter.unnecessarySeqFocus", "linter.unusedTactic",
         "linter.unreachableTactic", "linter.unnecessarySimpa", "linter.deprecated"];
 
     /// <summary>Counter checks compile with the same strictness as the check: a file accepted with style hints must pass as the original.</summary>
     internal static string CheckCommand => "lean -DwarningAsError=true"
-        + (s_allowStyleWarnings ? string.Concat(StyleLinters.Select(static linter => " -Dweak." + linter + "=false")) : "");
+        + string.Concat(StyleLinters.Select(static linter => " -Dweak." + linter + "=false"));
 
-    public static bool RequireCounterChecks => s_requireCounterChecks;
     internal const string ScriptFolder = "generated/skills/lean-beweis/scripts";
     private const string CopyFolder = "generated/skills/lean-beweis/pruefung";
 

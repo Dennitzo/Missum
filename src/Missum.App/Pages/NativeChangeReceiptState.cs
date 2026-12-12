@@ -18,6 +18,9 @@ internal sealed class NativeChangeReceiptState
         if (state.Epoch == epoch) state.Pending = false;
     }
 
+    /// <summary>The waiting prompt produced no turn (removed from the queue, refused): the shown turn's receipts count again.</summary>
+    public void ClearPrompt(Guid sessionId) => Get(sessionId).Pending = false;
+
     public bool IsPromptPending(Guid sessionId) => Get(sessionId).Pending;
 
     public bool ObserveConversation(Guid sessionId, Guid latestAssistantMessageId, long revision)

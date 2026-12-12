@@ -115,7 +115,8 @@ public sealed partial class NativeAssistantPage
                 await StartMessageSpeechAsync(action, start with { Text = currentText });
             };
             menu.Items.Add(read);
-            if (!_virtualMessages.ContainsKey(anchor.MessageId))
+            // Copying a whole message from its context menu is offered for messages that are not long documents.
+            if (DisplayMessages.TryGetValue(anchor.MessageId, out var copied) && PlanDisplayContent(copied).Length <= 8192)
             {
                 read.Icon = new FontIcon { Glyph = "\uE767", Foreground = NativeIconPalette.BrushFor("speech") };
                 var copy = new MenuFlyoutItem { Text = "Nachricht kopieren", Icon = new FontIcon { Glyph = "\uE8C8", Foreground = NativeIconPalette.BrushFor("link") } };

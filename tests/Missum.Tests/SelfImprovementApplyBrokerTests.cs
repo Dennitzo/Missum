@@ -31,6 +31,9 @@ public sealed class SelfImprovementApplyBrokerTests
         var backup = Path.Combine(rig.OpDirectory("apply-1"), "backup");
         Assert.Equal("core v1", File.ReadAllText(Path.Combine(backup, "app", "lib", "core.txt")));
         Assert.True(File.Exists(Path.Combine(backup, "db", "app-Missum.db-wal")));
+        // The project memory is backed up from where it really lives (shared across profiles), with its WAL.
+        Assert.True(File.Exists(Path.Combine(backup, "db", "app-project-memory.db")));
+        Assert.True(File.Exists(Path.Combine(backup, "db", "app-project-memory.db-wal")));
         rig.AssertDataPreserved();
         using var reattach = JsonDocument.Parse(File.ReadAllText(Path.Combine(rig.OpDirectory("apply-1"), "reattach.json")));
         Assert.Equal(rig.ServerRunId, reattach.RootElement.GetProperty("serverRunId").GetString());

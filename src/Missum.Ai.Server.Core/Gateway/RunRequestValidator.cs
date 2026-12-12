@@ -25,6 +25,8 @@ public static class RunRequestValidator
         "math.lean",
         "research.deliverables",
         "subagents",
+        // The company mode: its tools are fixed server-side definitions the client carries out.
+        Missum.Ai.Contracts.CompanyToolContracts.Capability,
     };
     private static readonly HashSet<string> ServerTools = new(StringComparer.Ordinal)
     {

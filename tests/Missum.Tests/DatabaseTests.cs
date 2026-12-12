@@ -15,7 +15,7 @@ public sealed class DatabaseTests
     [Fact]
     public async Task FreshDatabaseHasNoWorkflowSchemaAndInitializesIdempotently()
     {
-        await using var environment = await TestEnvironment.CreateAsync();
+        await using var environment = await TestEnvironment.CreateFreshAsync();
         var database = environment.Get<IMissumDatabase>();
         await database.InitializeAsync();
         await database.InitializeAsync();
@@ -120,6 +120,24 @@ public sealed class DatabaseTests
         Assert.DoesNotContain("persistent_tool_variant", columns, StringComparison.Ordinal);
         verify.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version IN (42,44,46);";
         Assert.Equal(3L, (long)(await verify.ExecuteScalarAsync() ?? 0L));
+    }
+
+    [Fact]
+    public async Task ReopeningAnInitializedDatabaseLeavesNoWorkflowSchema()
+    {
+        // The environment starts from a database that already passed every migration, like every start of the app
+        // after the first one. The first migration creates its tables again on each start; the retired ones must
+        // not stay.
+        await using var environment = await TestEnvironment.CreateAsync();
+        var database = environment.Get<IMissumDatabase>();
+        await using var connection = new SqliteConnection($"Data Source={database.DatabasePath}");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'workflow%';";
+        Assert.Equal(0L, (long)(await command.ExecuteScalarAsync() ?? -1L));
+        command.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version=52;";
+        Assert.Equal(1L, (long)(await command.ExecuteScalarAsync() ?? -1L));
+        Assert.True(await database.CheckIntegrityAsync());
     }
 
     [Fact]

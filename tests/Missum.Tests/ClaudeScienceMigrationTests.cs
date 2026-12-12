@@ -12,7 +12,7 @@ public sealed class ClaudeScienceMigrationTests
     [Fact]
     public async Task MigrationFortyNinePreservesSessionSearchRowIdsAcrossDeletedRowGap()
     {
-        await using var environment = await TestEnvironment.CreateAsync();
+        await using var environment = await TestEnvironment.CreateFreshAsync();
         var sourceDatabase = environment.Get<IMissumDatabase>();
         var preMigrationBackup = Assert.Single(Directory.EnumerateFiles(
             Path.Combine(environment.Directory, "DatabaseBackups"),

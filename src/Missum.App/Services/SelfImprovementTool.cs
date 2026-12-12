@@ -12,8 +12,42 @@ internal static class SelfImprovementTool
     private static readonly SemaphoreSlim Submission = new(1, 1);
     private static readonly JsonSerializerOptions Json = MissumAiProtocol.CreateJsonOptions();
 
-    internal static string Repository => Environment.GetEnvironmentVariable("ASSISTANT_SELF_IMPROVEMENT_REPOSITORY")
-        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "GitHub", "Missum");
+    /// <summary>
+    /// The Missum repository this app improves: the configured one, else the repository this build runs from (the
+    /// portable build lives in its artifacts folder, a development build in its source tree), else the usual clone.
+    /// </summary>
+    internal static string Repository => Environment.GetEnvironmentVariable("ASSISTANT_SELF_IMPROVEMENT_REPOSITORY") is { Length: > 0 } configured
+        ? configured
+        : RepositoryAroundBuild.Value
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "GitHub", "Missum");
+
+    private static readonly Lazy<string?> RepositoryAroundBuild = new(static () =>
+    {
+        // The single-file build runs from its extraction folder; only the folder of the executable is in the repository.
+        foreach (var start in new[] { Path.GetDirectoryName(Environment.ProcessPath), AppContext.BaseDirectory })
+        {
+            if (string.IsNullOrWhiteSpace(start)) continue;
+            if (Missum.Core.Security.HarnessGuard.FindSourceUpwards(start) is { } repository
+                && (Directory.Exists(Path.Combine(repository, ".git")) || File.Exists(Path.Combine(repository, ".git")))) return repository;
+        }
+        return null;
+    });
+
+    /// <summary>
+    /// The AI model folder of the Missum settings (null: the default Hugging Face cache). The candidate's stack is
+    /// built for the folder the installed app really uses, not for a default that may no longer exist.
+    /// </summary>
+    internal static Func<string?>? ModelRootProvider { get; set; }
+
+    internal static string? ModelRoot()
+    {
+        try
+        {
+            return ModelRootProvider?.Invoke() is { Length: > 0 } folder && Path.IsPathFullyQualified(folder) && Directory.Exists(folder)
+                ? Path.GetFullPath(folder) : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+    }
 
     // Tests substitute Docker image inspection with recorded digests.
     internal static Func<string, CancellationToken, Task<string?>>? ImageDigestOverride { get; set; }
@@ -54,7 +88,7 @@ internal static class SelfImprovementTool
                 Directory.CreateDirectory(directory);
                 if (!File.Exists(requestPath))
                 {
-                    var request = JsonSerializer.Serialize(new { candidateId, workspace, repository = Repository, sessionId }, Json);
+                    var request = JsonSerializer.Serialize(new { candidateId, workspace, repository = Repository, sessionId, modelRoot = ModelRoot() }, Json);
                     var pending = requestPath + "." + Guid.NewGuid().ToString("N") + ".pending";
                     await File.WriteAllTextAsync(pending, request, cancellationToken).ConfigureAwait(false);
                     var submitted = false;
@@ -98,7 +132,9 @@ internal static class SelfImprovementTool
 
         var wait = proposal.Name == "selfimprovement.status" && proposal.Arguments.TryGetProperty("waitSeconds", out var waitValue)
             && waitValue.ValueKind == JsonValueKind.Number && waitValue.TryGetInt32(out var seconds)
-            ? Math.Clamp(seconds, 0, 20) : 0;
+            // A build takes several minutes and reports after each step: a long wait keeps the run from spending
+            // its context on status calls. It returns at once when the report changes.
+            ? Math.Clamp(seconds, 0, 300) : 0;
         var lastUpdate = File.GetLastWriteTimeUtc(reportPath);
         for (var elapsed = 0; elapsed < wait && lastUpdate == File.GetLastWriteTimeUtc(reportPath); elapsed++)
         {

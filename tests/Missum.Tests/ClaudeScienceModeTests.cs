@@ -8,7 +8,7 @@ public sealed class ClaudeScienceModeTests
     [Fact]
     public async Task ScienceModeHasItsOwnSessionFilterAndKeepsItsProjectWorkspace()
     {
-        await using var environment = await TestEnvironment.CreateAsync();
+        await using var environment = await TestEnvironment.CreateFreshAsync();
         var chats = environment.Get<IChatRepository>();
         var general = await chats.CreateSessionAsync("ChatGPT session", ChatMode.General);
         var coding = await chats.CreateSessionAsync("Codex session", ChatMode.Coding);

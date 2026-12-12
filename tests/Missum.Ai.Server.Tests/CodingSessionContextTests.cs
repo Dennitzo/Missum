@@ -11,9 +11,10 @@ public sealed class CodingSessionContextTests
     [Fact]
     public void PreservedPolicyAndHistoricalSystemMessagesKeepTheirExactEvaluatedOrdering()
     {
+        const string leanPolicy = "Earlier Lean policy section";
         var originalPolicy = "Coding policy\n\n" + SubagentAgentPolicy.Manager
-            + "\n\n" + LeanAgentPolicy.Instructions + "\n\n" + AgentNarrationPolicy.Instructions;
-        var rebuiltPolicy = "Coding policy\n\n" + LeanAgentPolicy.Instructions
+            + "\n\n" + leanPolicy + "\n\n" + AgentNarrationPolicy.Instructions;
+        var rebuiltPolicy = "Coding policy\n\n" + leanPolicy
             + "\n\n" + AgentNarrationPolicy.Instructions + "\n\n" + SubagentAgentPolicy.Manager;
         var previous = new AgentRunCheckpoint([
             new("system", originalPolicy), new("user", "Saved task"),

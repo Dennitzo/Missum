@@ -147,7 +147,7 @@ public sealed partial class NativeAssistantPage
                 || SessionSubagents().Select(child => child.PlanetIndex).Distinct().Count() != 5
                 || _messageBlocks[parentId].ContainsKey("tool:companion")
                 || _messageBlocks[parentId].ContainsKey("tool:research-one-start")
-                || _messageBlocks[parentId]["tool:research-one"] is not ToolStepView)
+                || MessageBlock(parentId, "tool:research-one") is not ToolStepView)
                 throw new InvalidOperationException("Deep Research ist nicht mit eigener Planetenidentität in der Subagentengruppe eingereiht.");
             Inspector.Visibility = Visibility.Visible;
             OpenSubagentOverview(); UpdateLayout();
@@ -158,7 +158,7 @@ public sealed partial class NativeAssistantPage
             await SaveMathPreviewAsync(LayoutRoot, "native-deep-research-overview-preview.png");
             ShowParentConversation(); ShowChatView(); RenderMessagesNow();
             Inspector.Visibility = Visibility.Visible; UpdateLayout();
-            var step = (ToolStepView)_messageBlocks[parentId]["tool:research-one"];
+            var step = (ToolStepView)MessageBlock(parentId, "tool:research-one")!;
             if (Descendants(step).OfType<Missum.App.Controls.NativeSubagentAvatar>().SingleOrDefault() is not { } headerPlanet
                 || headerPlanet.Variant != _subagents[researchId].PlanetIndex
                 || !step.HeaderTitle.StartsWith("Deep Research · Erste Recherche", StringComparison.Ordinal))
@@ -182,7 +182,7 @@ public sealed partial class NativeAssistantPage
                 || ModelLabel.Text == "Subagent-Modell"
                 || _subagents[researchId].Label.Text != "Deep Research"
                 || !Descendants(_subagents[researchId].Select).OfType<Missum.App.Controls.NativeSubagentAvatar>().Any()
-                || _messageBlocks[transcriptId]["tool:research-fetch"] is not ToolStepView
+                || MessageBlock(transcriptId, "tool:research-fetch") is not ToolStepView
                 || !WebSourceActions().Any(action => action.Urls.Contains(sourceUrl, StringComparer.Ordinal))
                 || !_messageActionViews[transcriptId].Copy.IsEnabled || !_messageActionViews[transcriptId].Read.IsEnabled)
                 throw new InvalidOperationException("Deep Research verwendet nicht die normale schreibgeschützte Transkript-/Werkzeug-/Footeransicht.");
@@ -191,7 +191,7 @@ public sealed partial class NativeAssistantPage
             // exercise the same narrow DeepResearch revision contract.
             var activeResearch = _subagents[researchId];
             var retainedMessage = activeResearch.Messages[transcriptId];
-            var retainedTool = (ToolStepView)_messageBlocks[transcriptId]["tool:research-fetch"];
+            var retainedTool = (ToolStepView)MessageBlock(transcriptId, "tool:research-fetch")!;
             retainedTool.SetExpanded(true);
             var retainedDetail = Descendants(retainedTool).OfType<Missum.App.Controls.NativeToolResultView>().Single();
             var progressSnapshot = activeResearch.Snapshot.Deserialize<Dictionary<string, JsonElement>>(JsonOptions)!;
@@ -207,7 +207,7 @@ public sealed partial class NativeAssistantPage
                 _messagesDirty = false;
                 ApplyEvent("subagent.snapshot", JsonSerializer.SerializeToElement(progressSnapshot));
                 if (_messagesDirty || activeResearch.TranscriptDeferred || !activeResearch.Messages[transcriptId].Equals(retainedMessage)
-                    || !ReferenceEquals(retainedTool, _messageBlocks[transcriptId]["tool:research-fetch"])
+                    || !ReferenceEquals(retainedTool, MessageBlock(transcriptId, "tool:research-fetch")!)
                     || !Descendants(retainedTool).Contains(retainedDetail) || DisplayContextUsed != progress * 1024)
                     throw new InvalidOperationException("Reiner Recherche-Modellfortschritt hat Transkript oder geladene Werkzeugdetails invalidiert.");
             }
@@ -240,7 +240,7 @@ public sealed partial class NativeAssistantPage
             if (_activeSubagentId != nestedResearchId)
                 throw new InvalidOperationException("Die Recherche eines echten Subagenten wird nicht anhand der ursprünglichen Child-Nachricht geöffnet.");
             ShowParentConversation();
-            if (_messageBlocks[parentId]["tool:research-legacy"] is not ToolStepView legacyHeader
+            if (MessageBlock(parentId, "tool:research-legacy") is not ToolStepView legacyHeader
                 || Descendants(legacyHeader).OfType<Missum.App.Controls.NativeSubagentAvatar>().SingleOrDefault()?.Variant != _subagents[legacyResearchId].PlanetIndex
                 || !legacyHeader.HeaderTitle.StartsWith("Deep Research · Historische Recherche", StringComparison.Ordinal))
                 throw new InvalidOperationException("Der historische Recherche-Werkzeugkopf besitzt nicht den Titel und Planeten seiner Recherche.");

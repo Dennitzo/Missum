@@ -1,0 +1,12 @@
+{
+  "id": "dokumente",
+  "title": "Dokumente",
+  "description": "Word, PDF, Tabellen und Präsentationen abschnittsweise erstellen und bearbeiten, vorhandene Dokumente gezielt lesen und das Ergebnis prüfen.",
+  "icon": "document",
+  "marker": "MISSUM_DOKUMENTE_SKILL_V1",
+  "entry": "SKILL.md",
+  "tools": ["document.create"],
+  "modes": ["codex", "claude-science", "claude-meetings"],
+  "detect": [],
+  "readable": []
+}

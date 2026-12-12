@@ -5,6 +5,8 @@
   "icon": "image",
   "marker": "MISSUM_IMAGE_SKILL_V1",
   "entry": "SKILL.md",
-  "activation": { "tools": ["image.generate", "image.edit"] },
+  "tools": ["image.generate", "image.edit"],
+  "modes": ["codex", "claude-science", "claude-meetings"],
+  "detect": [],
   "readable": []
 }

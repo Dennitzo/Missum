@@ -63,6 +63,9 @@ internal static partial class NativeTextFade
     /// <summary>Smokes: fade regardless of the session's animation setting (a smoke may run over Remote Desktop).</summary>
     internal static bool ForceAnimations { get; set; }
 
+    /// <summary>Smokes: behave as with Windows' "Animation effects" switched off.</summary>
+    internal static bool DisableAnimations { get; set; }
+
     private static double _animationsCheckedAt = double.NegativeInfinity;
 
     [System.Runtime.InteropServices.LibraryImport("user32.dll")]
@@ -91,6 +94,7 @@ internal static partial class NativeTextFade
     {
         get
         {
+            if (DisableAnimations) return false;
             if (ForceAnimations) return true;
             // Connecting or leaving Remote Desktop changes the answer without a reliable event: look again now and then.
             if (Now - _animationsCheckedAt > 5_000) { _animationsEnabled = null; _animationsCheckedAt = Now; }

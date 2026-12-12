@@ -91,6 +91,19 @@ public sealed partial class AgentToolCatalog
                 throw new ArgumentException($"Dynamic client tool collides with a reserved tool: {descriptor.Name}");
             result.Add(CreateDynamicClientTool(descriptor));
         }
+        // „Unternehmen“: its fixed tools join the run (outside the limit of dynamic client tools), and the run
+        // orchestrates. Besides its own tools it keeps reading tools, research, memory and its plan; writing,
+        // commands, media and program tools belong to the projects it gives orders to.
+        if (request.Mode == RunMode.Coding && HasCapability(capabilities, CompanyToolContracts.Capability))
+        {
+            foreach (var descriptor in CompanyToolContracts.All)
+            {
+                if (result.Any(tool => string.Equals(tool.Name, descriptor.Name, StringComparison.Ordinal)))
+                    throw new ArgumentException($"Dynamic client tool collides with a reserved tool: {descriptor.Name}");
+                result.Add(CreateDynamicClientTool(descriptor));
+            }
+            result.RemoveAll(static tool => !AllowedInCompanyRun(tool));
+        }
         // A loaded skill with reference files gets skill.read (its schema lists exactly those files).
         if (CreateSkillReadTool(result.Select(static tool => tool.Name)) is { } skillRead) result.Add(skillRead);
         // Delegated tools execute in the parent's local session/workspace. The
@@ -133,6 +146,12 @@ public sealed partial class AgentToolCatalog
         }
         return result.OrderBy(static tool => tool.Name, StringComparer.Ordinal).ToArray();
     }
+
+    /// <summary>What a company run may use: its own tools, reading client tools and the server tools except generated media.</summary>
+    internal static bool AllowedInCompanyRun(AgentToolSpec tool) =>
+        CompanyToolContracts.IsCompanyTool(tool.Name)
+        || CompanyToolContracts.OrchestratorClientTools.Contains(tool.Name)
+        || tool.ServerSide && tool.Name is not ("image.generate" or "speech.synthesize");
 
     /// <summary>Plan mode only inspects: no writes, processes, subagents, plan commits or generated media.</summary>
     public static bool PlanModeAllowsTool(RunRequest request, AgentToolSpec tool) =>

@@ -17,6 +17,17 @@ public sealed class CodingAgentTests
         ClientCapabilities: ["coding", "coding.process"], PreferredCodingModelId: "coding/test.gguf");
 
     [Fact]
+    public void ARunOfTheCompanyModePassesTheGateway()
+    {
+        // The app sends this capability as soon as the server lists the company tools; a gateway that offers the
+        // tools but rejects the capability refuses every run of the mode.
+        RunRequestValidator.Validate(Request() with
+        {
+            ClientCapabilities = ["coding", "coding.process", CompanyToolContracts.Capability],
+        });
+    }
+
+    [Fact]
     public void CodingModeRequiresWorkspaceCapabilityAndAcceptsIndependentModel()
     {
         RunRequestValidator.Validate(Request());

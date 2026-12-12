@@ -35,13 +35,14 @@ public sealed class LeanToolCatalogTests
         Assert.Contains(tools, t => t.Name == ClientToolNames.MathFormalProof);
         foreach (var profile in new string?[] { null, ToolContextProfiles.Current })
         {
+            // The run lists the Lean skill; its verification rules follow with the first call of math.formalProof.
             var messages = RunProcessor.CreateInitialMessages(request, "general", tools.Select(t => t.Name).ToArray(), profile);
-            Assert.Contains("axiomAudit", messages[0].Content, StringComparison.Ordinal);
-            Assert.Contains("physikalische Modellannahmen", messages[0].Content, StringComparison.Ordinal);
-            Assert.Contains("Mathematikvorlesung", messages[0].Content, StringComparison.Ordinal);
-            Assert.Contains("keine Lean-Syntax", messages[0].Content, StringComparison.Ordinal);
-            Assert.Contains("Zwischenschritten", messages[0].Content, StringComparison.Ordinal);
-            Assert.Contains("Geltungsbereich nicht", messages[0].Content, StringComparison.Ordinal);
+            Assert.Contains(messages, static message => message.Content?.Contains("- Lean-Beweis (math.formalProof): ", StringComparison.Ordinal) == true);
+            messages.Add(new("assistant", ToolCalls: [new("proof-1", ClientToolNames.MathFormalProof, JsonSerializer.SerializeToElement(new { operation = "initialize" }))]));
+            Missum.Ai.Server.Core.Coding.SkillInjection.AppendCalled(messages, tools.Select(t => t.Name));
+            var skill = messages[^1].Content!;
+            foreach (var phrase in new[] { "axiomAudit", "physikalische Modellannahmen", "Mathematikvorlesung", "keine Lean-Syntax", "Zwischenschritten", "Geltungsbereich wird nicht erweitert" })
+                Assert.Contains(phrase, skill, StringComparison.Ordinal);
         }
     }
 

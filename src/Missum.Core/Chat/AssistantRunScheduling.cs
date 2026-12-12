@@ -120,5 +120,12 @@ public interface IAssistantRunScheduler : IAsyncDisposable
         Func<CancellationToken, Task<TResult>> operation,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Like <see cref="Enqueue"/>, but before every run that already waits (after earlier runs enqueued ahead).</summary>
+    AssistantRunTicket<TResult> EnqueueAhead<TResult>(
+        Guid sessionId,
+        string requestId,
+        Func<CancellationToken, Task<TResult>> operation,
+        CancellationToken cancellationToken = default);
+
     bool TryCancel(Guid ticketId);
 }

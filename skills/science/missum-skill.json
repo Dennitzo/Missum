@@ -5,6 +5,9 @@
   "icon": "research",
   "marker": "MISSUM_SCIENCE_SKILL_V1",
   "entry": "SKILL.md",
-  "activation": { "workflowProfile": "claude-science-v1" },
+  "workflowProfile": "claude-science-v1",
+  "tools": [],
+  "modes": ["claude-science"],
+  "detect": [],
   "readable": []
 }

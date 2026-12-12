@@ -14,7 +14,7 @@ public sealed partial class NativeAssistantPage
     internal sealed record LogicalBlock(string Key, string Kind, string Text, int Start, JsonElement Data,
         JsonElement[]? Artifacts = null, int Number = 0, string? ReplacesKey = null,
         bool OwnsActivitySlot = false, NativeStreamingMarkdown.PreparedSource? Prepared = null, string? SpeechStepId = null,
-        bool Muted = false);
+        bool Muted = false, string? Group = null, bool WholeText = true);
     private sealed class VirtualMessageState(NativeVirtualizingBlockPanel panel)
     {
         internal NativeVirtualizingBlockPanel Panel { get; } = panel;
@@ -35,37 +35,29 @@ public sealed partial class NativeAssistantPage
         internal IReadOnlyList<LogicalBlock> Blocks { get; set; } = [];
     }
 
-    private bool UpdateVirtualMessageBlocks(string id, JsonElement message, StackPanel body, StackPanel footer)
+    /// <summary>A message this small is laid out at once; a larger one is prepared off the UI thread first.</summary>
+    private static bool PreparesInline(NativeChatRenderInput input) => input.Content.Length <= 8192 && input.Steps.Length <= 128
+        && !input.Steps.Any(step => S(step, "tool") == "assistant.narration" && S(step, "detail").Length > 8192);
+
+    private void UpdateMessageSections(string id, JsonElement message, StackPanel body, StackPanel footer)
     {
         var content = PlanDisplayContent(message);
         var steps = MessageSteps(message);
         var hasOlder = _toolStepWindows.TryGetValue(id, out var window) && S(window, "hasMore") == "True";
         if (!_virtualMessages.TryGetValue(id, out var state))
         {
-            if (content.Length <= 8192 && steps.Length <= 128 && !hasOlder && DisplayMessages.Count <= 48
-                && !steps.Any(step => S(step, "tool") == "assistant.narration" && S(step, "detail").Length > 8192)) return false;
-            var disclosureStates = _messageBlocks.TryGetValue(id, out var previousBlocks)
-                ? previousBlocks.Where(pair => pair.Value is ToolStepView or ThinkingIndicatorView).ToDictionary(pair => pair.Key,
-                    pair => pair.Value is ToolStepView tool ? tool.IsExpanded : ((ThinkingIndicatorView)pair.Value).IsExpanded, StringComparer.Ordinal) : [];
-            if (previousBlocks?.GetValueOrDefault("thinkingIndicator") is ThinkingIndicatorView { ReasoningId.Length: > 0 } previousThinking)
-            {
-                disclosureStates.Remove("thinkingIndicator");
-                disclosureStates["tool:" + previousThinking.ReasoningId] = previousThinking.IsExpanded;
-            }
-            _messageBlocks[id] = new(StringComparer.Ordinal);
             var panel = new NativeVirtualizingBlockPanel
             {
+                // Measured heights belong to the message and outlive this view (session switch, history page).
+                HeightScope = id,
                 ScrollOwner = ConversationScroll,
+                Arranged = () => OnConversationContentArranged(null, "panel:" + id[..Math.Min(4, id.Length)]),
                 Project = projection => RunUiCallback("Conversation.VirtualViewport", projection),
                 PinSelection = () => _conversationSelection?.IsSelecting == true,
-                FollowLatest = () => _scrollNewSessionToLatest,
                 EarlierRequested = () => { if (!_scrollNewSessionToLatest) _ = LoadEarlierToolBlocksAsync(id); },
-                LayoutChanged = () =>
-                {
-                    _conversationSelection?.TrackSelectionWithin(body);
-                    if (_scrollNewSessionToLatest) QueueSessionScrollToLatest();
-                },
+                LayoutChanged = () => _conversationSelection?.TrackSelectionWithin(body),
             };
+            panel.ViewportSource = () => SectionViewport(panel, id);
             panel.RealizationChanged = (key, view) =>
             {
                 if (!_messageBlocks.TryGetValue(id, out var blocks)) return;
@@ -79,13 +71,12 @@ public sealed partial class NativeAssistantPage
                 }
                 else { blocks[key] = view; _conversationSelection?.TrackSelectionWithin(view); }
             };
+            _messageBlocks[id] = new(StringComparer.Ordinal);
             _virtualMessages[id] = state = new(panel);
-            foreach (var (key, expanded) in disclosureStates) state.ExpandedSteps[key] = expanded;
         }
         if (!body.Children.Contains(state.Panel))
         {
-            // The footer is outside the recycling window. Replace only message
-            // content so its buttons never unload/reparent during this transition.
+            // The footer is outside the recycling window: it never unloads or reparents.
             foreach (var child in body.Children.Where(child => !ReferenceEquals(child, footer)).ToArray())
                 body.Children.Remove(child);
             body.Children.Insert(0, state.Panel);
@@ -93,18 +84,20 @@ public sealed partial class NativeAssistantPage
         var version = MessageVersion(message);
         var input = new NativeChatRenderInput(content, steps, VisibleNativeMessageArtifacts(Items(message, "artifacts")),
             S(message, "status"), hasOlder, WaitingForModel(id, message), S(message, "error"), ShowsReasoning);
-        if (state.Input?.Equivalent(input) == true)
+        if (state.Input?.Equivalent(input) == true) { state.Version = version; return; }
+        if (state.Preparing) return;
+        if (PreparesInline(input) && _conversationSelection?.IsSelecting != true)
         {
-            state.Version = version;
-            state.Panel.RefreshViewport();
-            return true;
+            // Small messages are laid out together with their card: nothing appears empty first and fills in later.
+            var logical = BuildLogicalBlocks(message, input.Content, input.Steps, input.Artifacts, input.HasOlder, state.TextIndices,
+                input.Waiting, state.PreparedSources, input.ShowReasoning);
+            PublishMessageSections(id, message, input, version, state, logical);
+            return;
         }
-        if (state.Preparing) return true;
         state.Preparing = true;
         var generation = ++state.Generation;
         var owner = ConversationViewKey;
         _ = PrepareVirtualMessageAsync(id, message, input, version, generation, owner, state);
-        return true;
     }
 
     private async Task PrepareVirtualMessageAsync(string id, JsonElement message, NativeChatRenderInput input,
@@ -127,7 +120,7 @@ public sealed partial class NativeAssistantPage
             });
             return;
         }
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => RunUiCallback("Conversation.PublishSections", () =>
         {
             state.Preparing = false;
             if (_disposed || owner != ConversationViewKey || generation != state.Generation
@@ -142,31 +135,42 @@ public sealed partial class NativeAssistantPage
                 // RenderMessagesNow may already have cached the newer envelope
                 // while this worker was busy. Invalidate its visual signature
                 // too, so that envelope actually schedules its own block build.
-                _renderedMessageSources.Remove(id);
-                _renderedMessageVersions.Remove(id);
-                if (_messageViews.TryGetValue(id, out var pendingView)) _messageViews[id] = ("", pendingView.View);
-                RenderMessages();
+                InvalidateMessagePresentation(id);
                 return;
             }
-            state.Version = version;
-            state.Input = input;
-            state.Blocks = logical;
-            // Blocks that appear while the reader watches the answer run fade in; the first publication and blocks
-            // realized later by scrolling do not.
-            state.FreshKeys.Clear();
-            if (state.FirstPublishedAt is not null && (IsLiveAnswer(current) || JustFinished(id, current)))
-                foreach (var block in logical)
-                    if (block.Kind != "text" && !state.KnownKeys.Contains(block.Key)) state.FreshKeys.Add(block.Key);
-            state.KnownKeys.UnionWith(logical.Select(block => block.Key));
-            foreach (var block in logical)
-                state.KnownSince.TryAdd(block.Key, state.FirstPublishedAt is null ? double.NegativeInfinity : NativeTextFade.Now);
-            state.Panel.SetRows(logical.Select(block => VirtualRow(id, current, block)).ToArray());
-            state.FreshKeys.Clear();
-            state.FirstPublishedAt ??= NativeTextFade.Now;
-            _conversationSelection?.TrackSelectionWithin(state.Panel);
-            QueueConversationLayoutProjection(ShouldFollowConversationTail);
+            PublishMessageSections(id, current, input, version, state, logical);
             if (!input.Equivalent(latest)) InvalidateMessagePresentation(id);
-        });
+        }));
+    }
+
+    /// <summary>Hands the prepared sections to the message's panel. A card that waited for them appears now.</summary>
+    private void PublishMessageSections(string id, JsonElement message, NativeChatRenderInput input, long version,
+        VirtualMessageState state, IReadOnlyList<LogicalBlock> logical)
+    {
+        state.Version = version;
+        state.Input = input;
+        state.Blocks = logical;
+        // Blocks that appear while the reader watches the answer run fade in; the first publication and blocks
+        // realized later by scrolling do not.
+        state.FreshKeys.Clear();
+        if (state.FirstPublishedAt is not null && (IsLiveAnswer(message) || JustFinished(id, message)))
+            foreach (var block in logical)
+                if (block.Kind != "text" && !state.KnownKeys.Contains(block.Key)) state.FreshKeys.Add(block.Key);
+        state.KnownKeys.UnionWith(logical.Select(block => block.Key));
+        foreach (var block in logical)
+            state.KnownSince.TryAdd(block.Key, state.FirstPublishedAt is null ? double.NegativeInfinity : NativeTextFade.Now);
+        state.Panel.SetRows(logical.Select(block => VirtualRow(id, message, block)).ToArray());
+        var first = state.FirstPublishedAt is null;
+        state.FirstPublishedAt ??= NativeTextFade.Now;
+        _conversationSelection?.TrackSelectionWithin(state.Panel);
+        if (first && _messageViews.TryGetValue(id, out var card) && card.View.Visibility != Visibility.Visible)
+        {
+            // A long message prepared off the UI thread: its card waited, complete, and now fades in.
+            card.View.Visibility = Visibility.Visible;
+            if (NativeTextFade.AnimationsEnabled) { NativeTextFade.FadeElement(card.View); MessagesFadedIn++; }
+        }
+        RefreshThinkingIndicators();
+        QueueConversationLayoutProjection(ShouldFollowConversationTail);
     }
 
     internal static List<LogicalBlock> BuildLogicalBlocks(JsonElement message, string content,
@@ -176,6 +180,9 @@ public sealed partial class NativeAssistantPage
     {
         var result = new List<LogicalBlock>();
         var assistant = S(message, "role") == "assistant";
+        // A live receipt can arrive after a newer saved one: its place in the text is its offset, not its place in
+        // the list (otherwise it and its images are pushed behind the later receipt).
+        if (assistant) steps = OrderNativeArtifactSteps(steps);
         if (assistant) result.Add(new("header", "header", "", 0, default));
         if (hasOlder) result.Add(new("earlierBlocks", "earlier", "Frühere Werkzeugschritte laden", 0, default));
         var usedIndices = new HashSet<string>(StringComparer.Ordinal);
@@ -187,6 +194,7 @@ public sealed partial class NativeAssistantPage
             if (!indices.TryGetValue(key, out var index)) indices[key] = index = new();
             index.Update(value);
             var firstVisibleBlock = true;
+            var whole = index.Blocks.Count(block => !string.IsNullOrWhiteSpace(block.Source)) == 1;
             foreach (var block in index.Blocks)
             {
                 if (string.IsNullOrWhiteSpace(block.Source)) continue;
@@ -195,11 +203,15 @@ public sealed partial class NativeAssistantPage
                 if (preparedSources is not null && block.Source.Length <= 16384)
                 {
                     if (!preparedSources.TryGetValue(blockKey, out prepared) || prepared.Source != block.Source)
+                    {
                         preparedSources[blockKey] = prepared = NativeStreamingMarkdown.PrepareSource(block.Source);
+                        NativeStreamingMarkdown.MeasureFormulas(block.Source);
+                    }
                 }
                 result.Add(new(blockKey, "text", block.Source, offset < 0 ? offset : offset + block.Start, default,
-                    ReplacesKey: firstVisibleBlock ? replacesKey : null, OwnsActivitySlot: activitySlot, Prepared: prepared, SpeechStepId: speechStepId,
-                    Muted: muted));
+                    // Only the first section takes the activity's place (as the whole text did when it was one block).
+                    ReplacesKey: firstVisibleBlock ? replacesKey : null, OwnsActivitySlot: activitySlot && firstVisibleBlock, Prepared: prepared,
+                    SpeechStepId: speechStepId, Muted: muted, Group: key, WholeText: whole));
                 firstVisibleBlock = false;
             }
         }
@@ -294,9 +306,8 @@ public sealed partial class NativeAssistantPage
     private static bool IsLiveAnswer(JsonElement message) =>
         S(message, "role") == "assistant" && S(message, "status") is "streaming" or "pending";
 
-    // When each message was last seen streaming, and the messages rendered in the direct (non-virtual) view.
+    // When each message was last seen streaming.
     private readonly Dictionary<string, double> _streamingSeenAt = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _renderedDirectly = new(StringComparer.Ordinal);
 
     /// <summary>
     /// The answer finished within the last moment: a block that first appears now (its text came with the completion,
@@ -327,16 +338,18 @@ public sealed partial class NativeAssistantPage
         object version = block.Kind switch
         {
             // The live flag is part of the version: completion must reach a paced block even without new text.
-            "text" => (block.Text, block.Start, block.SpeechStepId, IsLiveAnswer(message), block.Muted),
+            "text" => (block.Text, block.Start, block.SpeechStepId, IsLiveAnswer(message), block.Muted, block.WholeText),
             "steering" => block.Text,
             "tool" or "subagent" or "continuationReceipt" or "compactionReceipt" => block.Data,
             _ => MessageVersion(message),
         };
         var estimate = block.Kind switch { "text" => Math.Max(38, block.Text.Length / 85d * 26 + 12),
-            "steering" => Math.Max(38, block.Text.Length / 85d * 26 + 12) + 36, "artifacts" => 360, _ => 44 };
+            "steering" => Math.Max(38, block.Text.Length / 85d * 26 + 12) + 36, "artifacts" => 360, "header" => 18, _ => 44 };
+        Func<double, double>? estimator = block.Kind is "text" or "steering"
+            ? width => NativeSectionEstimate.Text(block.Text, width) + (block.Kind == "steering" ? 36 : 0) : null;
         return new(block.Key, version, estimate,
             () => CreateVirtualBlock(messageId, message, block), view => UpdateVirtualBlock(view, messageId, message, block), block.ReplacesKey,
-            block.Kind == "tool" && S(block.Data, "tool") == "assistant.activity" ? "thinking" : block.Kind);
+            block.Kind == "tool" && S(block.Data, "tool") == "assistant.activity" ? "thinking" : block.Kind, estimator, block.Group);
     }
 
     private FrameworkElement CreateVirtualBlock(string id, JsonElement message, LogicalBlock block, bool wrap = true)
@@ -350,17 +363,13 @@ public sealed partial class NativeAssistantPage
                 break;
             case "text":
                 var anchor = new NativeSourceAnchor(id, block.Start, block.Text, block.SpeechStepId);
-                // Blocks realized with the message's first publication were written before the reader arrived.
-                // A message that switches from the direct view to this one (it grew past 8,192 characters) was watched
-                // already: its blocks continue their reveal instead of showing everything at once.
-                var firstPublication = !_virtualMessages.TryGetValue(id, out var owner) || owner.FirstPublishedAt is not { } published
-                    || NativeTextFade.Now - published < 300;
-                // A section realized later by scrolling (the reader goes back in a running or continued answer) was
-                // written long ago. Without a reveal to continue it is shown as it is: replaying it would let every
-                // such section grow line by line, and the view would jump between positions while it does.
-                var showInitial = firstPublication ? !_renderedDirectly.Contains(id)
-                    : !(owner!.KnownSince.TryGetValue(block.Key, out var since) && NativeTextFade.Now - since < 1_500)
-                        && NativeRevealRegistry.ShownPrefix(RevealKey(id, block.Key), block.Text) < 0;
+                // Text published with the message's first sections was written before the reader arrived, and a
+                // section realized later by scrolling was written long ago: both are shown as they are. Only a section
+                // that appeared while the reader watched (or whose reveal is still running) reveals at reading pace.
+                var since = _virtualMessages.TryGetValue(id, out var owner)
+                    ? owner.KnownSince.GetValueOrDefault(block.Key, double.NegativeInfinity) : double.NegativeInfinity;
+                var showInitial = double.IsNegativeInfinity(since) || NativeTextFade.Now - since >= 1_500
+                    && NativeRevealRegistry.ShownPrefix(RevealKey(id, block.Key), block.Text) < 0;
                 var finishing = JustFinished(id, message);
                 view = new ContentControl { Content = NativeVirtualizingTextView.CreateSourceBlock(block.Text, anchor, block.Prepared,
                         RevealKey(id, block.Key), IsLiveAnswer(message) || finishing, showInitial, block.Start),
@@ -377,7 +386,8 @@ public sealed partial class NativeAssistantPage
                 break;
             case "tool":
                 var toolState = _virtualMessages[id];
-                var expanded = false;
+                // A step the reader opened stays open when it is realized again.
+                var expanded = toolState.ExpandedSteps.GetValueOrDefault(block.Key);
                 var tool = new ToolStepView(expanded)
                 {
                     OpenDetails = () => OpenToolTabAsync(id, S(block.Data, "id")),
@@ -412,13 +422,20 @@ public sealed partial class NativeAssistantPage
         UpdateVirtualBlock(view, id, message, block);
         if (_virtualMessages.TryGetValue(id, out var fading) && fading.FreshKeys.Remove(block.Key))
             NativeStreamingMarkdown.RevealElement(id, view);
-        return wrap && block.OwnsActivitySlot ? new ActivitySlotView { Content = view } : view;
+        return wrap && block.OwnsActivitySlot ? new ActivitySlotView { Content = view, MinHeight = SlotMinHeight(block) } : view;
     }
+
+    /// <summary>
+    /// An activity's place keeps at least the activity row's height. A text that took it over keeps it only while it
+    /// is one section: a longer text is taller anyway, and its first section is not stretched.
+    /// </summary>
+    private static double SlotMinHeight(LogicalBlock block) => block.Kind == "text" && !block.WholeText ? 0 : ActivitySlotView.RowHeight;
 
     private void UpdateVirtualBlock(FrameworkElement view, string id, JsonElement message, LogicalBlock block)
     {
         if (view is ActivitySlotView slot)
         {
+            slot.MinHeight = SlotMinHeight(block);
             var sameKind = block.Kind == "tool" && slot.Content is ToolStepView || block.Kind == "subagent" && slot.Content is SubagentLifecycleView
                 || block.Kind == "text" && slot.Content is ContentControl
                 || block.Kind == "continuationReceipt" && slot.Content is ContinuationReceiptView
@@ -461,9 +478,45 @@ public sealed partial class NativeAssistantPage
         }
     }
 
+
+    /// <summary>
+    /// Where the reader looks, relative to a message's sections: the drawn viewport top (the scroll offset and a held
+    /// correction) minus the panel's place in the content from the arrangement. A card that was never arranged starts
+    /// after the cards before it (their arranged place, or their measured height when they are new as well).
+    /// </summary>
+    private Windows.Foundation.Rect? SectionViewport(NativeVirtualizingBlockPanel panel, string id)
+    {
+        if (!_messageViews.TryGetValue(id, out var entry) || entry.View.Visibility != Visibility.Visible
+            || !MessagesPanel.Children.Contains(entry.View) || !IsWithin(panel, entry.View)) return null;
+        try
+        {
+            var card = entry.View;
+            double top;
+            if (Microsoft.UI.Xaml.Controls.Primitives.LayoutInformation.GetLayoutSlot(card).Height > 0) top = ContentY(panel);
+            else
+            {
+                top = 0;
+                for (var index = MessagesPanel.Children.IndexOf(card) - 1; index >= 0; index--)
+                {
+                    if (MessagesPanel.Children[index] is not FrameworkElement sibling || sibling.Visibility != Visibility.Visible) continue;
+                    if (Microsoft.UI.Xaml.Controls.Primitives.LayoutInformation.GetLayoutSlot(sibling).Height > 0)
+                    {
+                        top += ContentY(sibling) + sibling.ActualHeight + MessagesPanel.Spacing;
+                        break;
+                    }
+                    top += sibling.DesiredSize.Height + MessagesPanel.Spacing;
+                }
+            }
+            return new Windows.Foundation.Rect(0, DrawnViewportTop - top, Math.Max(1, ConversationScroll.ViewportWidth),
+                Math.Max(1, ConversationScroll.ViewportHeight));
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        { return null; }
+    }
+
     private void RefreshVirtualConversationViewport()
     {
         foreach (var (id, state) in _virtualMessages)
-            if (DisplayMessages.ContainsKey(id) && state.Panel.IsLoaded) state.Panel.QueueRefresh();
+            if (DisplayMessages.ContainsKey(id)) state.Panel.QueueRefresh();
     }
 }

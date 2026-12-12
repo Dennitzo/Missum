@@ -12,4 +12,6 @@ public sealed record SessionContextCompactionResponse(
     int BeforeTokenEstimate,
     int AfterTokenEstimate,
     long CompactionCount,
-    string Detail);
+    string Detail,
+    // The lasting project knowledge of the summary, for the project memory of the client.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ProjectState = null);

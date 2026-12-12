@@ -174,7 +174,15 @@ public sealed class ExtensionActionCatalog : IExtensionActionCatalog
             if (toolNameCollision is not null)
                 throw new InvalidDataException($"Modell-Toolname '{toolNameCollision.ModelToolName}' ist bereits registriert.");
 
-            foreach (var action in actionCopies) _actions.Add(action.ActionId, action);
+            // „Unternehmen“ offers every Codex tool: an action for Codex (also of a signed extension manifest
+            // written before the mode existed) is an action of the company mode as well. The exception is
+            // self-improvement: a company never changes, sees or builds Missum, so its mode does not show it.
+            foreach (var action in actionCopies)
+                _actions.Add(action.ActionId, action.SupportedChatModes.Contains(ExtensionChatMode.Coding)
+                    && !action.SupportedChatModes.Contains(ExtensionChatMode.Company)
+                    && !string.Equals(action.ActionId, BuiltInActionIds.SelfImprovement, StringComparison.Ordinal)
+                        ? action with { SupportedChatModes = [.. action.SupportedChatModes, ExtensionChatMode.Company] }
+                        : action);
             foreach (var tool in toolCopies)
             {
                 if (!_toolsByAction.TryGetValue(tool.ActionId, out var registered))
@@ -202,14 +210,14 @@ public sealed class ExtensionActionCatalog : IExtensionActionCatalog
 public static class BuiltInExtensionCatalog
 {
     private static readonly ExtensionChatMode[] AllModes =
-        [ExtensionChatMode.General, ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.ClaudeMeetings];
+        [ExtensionChatMode.General, ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.ClaudeMeetings, ExtensionChatMode.Company];
 
     /// <summary>
     /// Every mode except ChatGPT (General). ChatGPT stays limited to text answers, research and
     /// memory, so tools that create files or media, control the computer or build code are absent there.
     /// </summary>
     public static IReadOnlyList<ExtensionChatMode> ModesWithoutChatGpt { get; } =
-        [ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.ClaudeMeetings];
+        [ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.ClaudeMeetings, ExtensionChatMode.Company];
 
     // Purpose groups for the composer tool menu. Every tool sits in the group that matches what it
     // does, so an empty group simply disappears from the menu in the current chat mode.
@@ -243,7 +251,7 @@ public static class BuiltInExtensionCatalog
             [.. ModesWithoutChatGpt]),
         Immediate(BuiltInActionIds.ExportChatPdf, "Chat als PDF exportieren", "Den vollständigen Chat über den Speicherdialog als PDF exportieren", "pdf", GroupFiles, 10, 30),
         Selectable(BuiltInActionIds.PlanMode, "Planmodus", "Projekt schreibgeschützt analysieren und vor Änderungen einen umsetzbaren Plan abstimmen", "plan", GroupPlanning, 20, 10,
-            [ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience]),
+            [ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.Company]),
         Selectable(BuiltInActionIds.ComputerUse, "Computer-Use", "Windows und beliebige Programme sehen, verstehen und direkt mit Maus und Tastatur bedienen", "computer", GroupIntegrations, 60, 30,
             [.. ModesWithoutChatGpt]),
         // Self-improvement builds Missum's own source code: a Codex task only, not offered in the other modes.
@@ -275,11 +283,11 @@ public static class BuiltInExtensionCatalog
         Tool(BuiltInActionIds.GenerateImage, "image.generate", "Ein Bild erzeugen oder bearbeiten", 600, 16 * 1024 * 1024),
         Tool(BuiltInActionIds.SelfImprovement, "selfimprovement.build", "Startet einen isolierten Missum-Build mit Pflichtprüfungen. Liefert die Kandidatenkennung für die Statusabfrage.", 60, 64 * 1024,
             ExtensionToolRiskClass.Process, new { type = "object", properties = new { }, required = Array.Empty<string>(), additionalProperties = false }),
-        Tool(BuiltInActionIds.SelfImprovement, "selfimprovement.status", "Ruft den Build-Bericht ab. Warte bei Bedarf auf Fortschritt oder lies mit logStep und lineOffset das Protokoll eines Prüfschritts.", 30, 64 * 1024,
+        Tool(BuiltInActionIds.SelfImprovement, "selfimprovement.status", "Ruft den Build-Bericht ab. waitSeconds wartet bis zum nächsten abgeschlossenen Prüfschritt (ein Build dauert mehrere Minuten). logStep und lineOffset lesen das Protokoll eines Prüfschritts.", 330, 64 * 1024,
             schema: new { type = "object", properties = new
             {
                 candidateId = new { type = "string" },
-                waitSeconds = new { type = "integer", minimum = 0, maximum = 20 },
+                waitSeconds = new { type = "integer", minimum = 0, maximum = 300 },
                 logStep = new { type = "string", @enum = new[] { "portable", "app-tests", "ai-stack", "portable-smoke", "gateway-smoke" } },
                 lineOffset = new { type = "integer", minimum = 0, maximum = 100000 },
             }, required = new[] { "candidateId" }, additionalProperties = false }),

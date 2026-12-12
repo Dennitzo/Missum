@@ -46,13 +46,13 @@ public sealed partial class NativeAssistantPage
             var messageId = fixture.Message.Id.ToString();
             var running = await Receipt(messageId, "Kontext wird komprimiert");
             var height = running.ActualHeight;
-            var slot = _messageBlocks[messageId]["slot:tool:normal-compaction"];
+            var slot = MessageBlock(messageId, "tool:normal-compaction")!;
             var completed = fixture.Step with { Status = "completed", Detail = "Arbeitskontext verdichtet.",
                 CompletedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
             await Publish(fixture.Message, completed);
             var finished = await Receipt(messageId, "Kontextkomprimierung abgeschlossen");
             if (_running || !ReferenceEquals(running, finished) || Math.Abs(height - finished.ActualHeight) > 1
-                || !ReferenceEquals(slot, _messageBlocks[messageId]["slot:tool:normal-compaction"]))
+                || !ReferenceEquals(slot, MessageBlock(messageId, "tool:normal-compaction")!))
                 throw new InvalidOperationException("Statuswechsel verändert den festen Komprimierungsplatz oder aktiviert einen AI-Lauf.");
 
             foreach (var state in new[] { "cancelled", "failed" })

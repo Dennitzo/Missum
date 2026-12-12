@@ -3,8 +3,16 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Encodings.Web;
 using Missum.Ai.Contracts;
+using Missum.Core.Security;
 
 namespace Missum.Core.Coding;
+
+/// <summary>
+/// The lock of company sessions for the coding tools: <see cref="Guard"/> checks every path a tool call names (files,
+/// the program, paths in its arguments). Commands run in the normal environment, like in Codex and Claude Science;
+/// that they leave Missum alone beyond these checks is the session's instruction, not a technical barrier.
+/// </summary>
+public sealed record CodingIsolation(HarnessGuard Guard);
 
 /// <summary>Automatically executed file and process tools with validated arguments and a user-selected project.</summary>
 public sealed class LocalCodingToolExecutor
@@ -26,10 +34,12 @@ public sealed class LocalCodingToolExecutor
     private readonly Func<CodingCommandProgress, Task>? _commandProgress;
     private readonly CodingRunEvidenceStore.CodingEvidenceCapture? _evidence;
     private readonly CodingProcessLimits? _processLimits;
+    private readonly CodingIsolation? _isolation;
     private readonly StringComparison _pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     public LocalCodingToolExecutor(string workspaceRoot, Func<CodingCommandProgress, Task>? commandProgress = null,
-        CodingRunEvidenceStore.CodingEvidenceCapture? evidence = null, CodingProcessLimits? processLimits = null)
+        CodingRunEvidenceStore.CodingEvidenceCapture? evidence = null, CodingProcessLimits? processLimits = null,
+        CodingIsolation? isolation = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
         _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
@@ -39,6 +49,8 @@ public sealed class LocalCodingToolExecutor
         _processLimits = processLimits;
         if (!Directory.Exists(_root)) throw new DirectoryNotFoundException("Der Coding-Projektordner existiert nicht.");
         RejectReparsePoints(_root);
+        _isolation = isolation;
+        if (isolation is not null && !isolation.Guard.IsUsableFolder(_root)) throw new UnauthorizedAccessException(HarnessGuard.DeniedMessage);
     }
 
     public async Task<JsonElement> ExecuteAsync(string toolName, JsonElement arguments, CancellationToken cancellationToken = default)
@@ -79,7 +91,7 @@ public sealed class LocalCodingToolExecutor
         var totalCharacters = 0;
         var truncated = false;
         var includeGenerated = IsExplicitGeneratedPath(directory);
-        foreach (var path in EnumerateFiles(directory, cancellationToken, includeGenerated))
+        foreach (var path in EnumerateFiles(directory, cancellationToken, includeGenerated, _isolation?.Guard))
         {
             var relative = Relative(path);
             if (entries.Count == maximum || totalCharacters + relative.Length > 8_000) { truncated = true; break; }
@@ -115,7 +127,7 @@ public sealed class LocalCodingToolExecutor
         var searchedFiles = 0;
         var truncated = false;
         var includeGenerated = IsExplicitGeneratedPath(root);
-        foreach (var path in EnumerateFiles(root, cancellationToken, includeGenerated))
+        foreach (var path in EnumerateFiles(root, cancellationToken, includeGenerated, _isolation?.Guard))
         {
             if (++searchedFiles > 5_000) { truncated = true; break; }
             var bytes = await TryReadTextFileAsync(path, cancellationToken).ConfigureAwait(false);
@@ -334,12 +346,20 @@ public sealed class LocalCodingToolExecutor
         var directory = ResolveCommandWorkingDirectory(OptionalString(args, "workingDirectory") ?? ".");
         if (!Directory.Exists(directory)) throw new DirectoryNotFoundException($"Der Arbeitsordner existiert nicht: {directory}");
         var resolvedExecutable = ResolveExecutable(executable, directory);
+        if (_isolation is { } isolation)
+        {
+            if (Path.IsPathFullyQualified(resolvedExecutable)) isolation.Guard.Demand(resolvedExecutable);
+            foreach (var argument in arguments)
+                if (HarnessGuard.MentionedPaths(JsonSerializer.SerializeToElement(argument), directory).Any(isolation.Guard.IsBlocked))
+                    throw new UnauthorizedAccessException(HarnessGuard.DeniedMessage);
+        }
         var seconds = ClientProcessLimits.EffectiveSeconds(Integer(args, "timeoutSeconds", 0, 0, int.MaxValue));
         var result = await RunProcessAsync(resolvedExecutable, arguments, directory, seconds, cancellationToken, _commandProgress,
             completeOutput: true).ConfigureAwait(false);
         return Serialize(new { result.Success, result.ExitCode, result.TimedOut, result.Stdout, result.Stderr, result.Truncated,
             result.ElapsedMilliseconds, timeoutSeconds = seconds,
-            message = result.TimedOut ? $"Zeitlimit von {seconds} Sekunden erreicht; Missum hat den Prozess mit allen Kindprozessen beendet." : null,
+            message = result.TimedOut ? $"Zeitlimit von {seconds} Sekunden erreicht; Missum hat den Prozess mit allen Kindprozessen beendet."
+                : null,
             executable = resolvedExecutable, workingDirectory = directory,
             executableResolution = Path.IsPathFullyQualified(resolvedExecutable) ? "absolute-path" : "native-PATH" });
     }
@@ -407,6 +427,10 @@ public sealed class LocalCodingToolExecutor
     private async Task<CodingCommandResult> RunProcessAsync(string executable, string[] arguments, string directory, int seconds,
         CancellationToken cancellationToken, Func<CodingCommandProgress, Task>? commandProgress = null, bool completeOutput = false)
     {
+        // Company sessions: a bare program name is resolved here, so it is never found in Missum's own program folder
+        // (Windows searches the folder of the starting application first) or in a blocked folder.
+        if (_isolation is { } isolation && !Path.IsPathFullyQualified(executable))
+            executable = FindOnPath(executable, directory, isolation.Guard) ?? executable;
         var startInfo = new ProcessStartInfo(executable) { WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         var commandName = Path.GetFileNameWithoutExtension(executable);
         if (commandName.Equals("powershell", StringComparison.OrdinalIgnoreCase) || commandName.Equals("pwsh", StringComparison.OrdinalIgnoreCase))
@@ -424,6 +448,24 @@ public sealed class LocalCodingToolExecutor
         // buffer, hiding real intermediate findings from process supervision.
         // Inherit this in Python children too (py.exe, shell scripts, build tools).
         startInfo.Environment["PYTHONUNBUFFERED"] = "1";
+        if (_isolation is { } locked)
+        {
+            // Nothing in the environment of a company's command points at Missum: its own variables and every
+            // variable that names a blocked place are left out, and so are blocked PATH entries.
+            foreach (var key in startInfo.Environment.Keys.ToArray())
+            {
+                if (key.Equals("PATH", StringComparison.OrdinalIgnoreCase))
+                {
+                    startInfo.Environment[key] = string.Join(Path.PathSeparator, (startInfo.Environment[key] ?? "")
+                        .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                        .Where(entry => !Path.IsPathFullyQualified(entry.Trim('"')) || !locked.Guard.IsBlocked(entry.Trim('"'))));
+                    continue;
+                }
+                if (HiddenVariables.Any(prefix => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    || HarnessGuard.MentionedPaths(JsonSerializer.SerializeToElement(startInfo.Environment[key] ?? ""), null).Any(locked.Guard.IsBlocked))
+                    startInfo.Environment.Remove(key);
+            }
+        }
         using var process = new Process { StartInfo = startInfo };
         using var processJob = OperatingSystem.IsWindows() ? WindowsProcessJob.Create(_processLimits) : null;
         var started = Stopwatch.StartNew();
@@ -445,7 +487,11 @@ public sealed class LocalCodingToolExecutor
         var deadline = seconds == 0 ? Task.CompletedTask
             : CancelCommandAfterAsync(timeout, seconds, progressCancellation.Token);
         var progress = commandProgress is null ? Task.CompletedTask
-            : PublishCommandProgressAsync(commandProgress, outputBuffer, errorBuffer, started, process, processJob, progressCancellation.Token);
+            : PublishCommandProgressAsync(commandProgress, outputBuffer, errorBuffer, started, process.Id, () =>
+            {
+                process.Refresh();
+                return (processJob?.CpuMilliseconds() ?? process.TotalProcessorTime.TotalMilliseconds, process.WorkingSet64);
+            }, progressCancellation.Token);
         var timedOut = false;
         try
         {
@@ -491,6 +537,28 @@ public sealed class LocalCodingToolExecutor
             output.Truncated || error.Truncated, started.ElapsedMilliseconds);
     }
 
+    /// <summary>
+    /// A bare program name as Windows would find it (working folder, system folders, PATH), never in Missum's own
+    /// program folder and never in a blocked folder. Without an extension ".exe" is assumed, as for a normal command.
+    /// </summary>
+    private static readonly string[] HiddenVariables = ["ASSISTANT_", "MISSUM_", "DOTNET_HOST_PATH"];
+
+    private static string? FindOnPath(string name, string workingDirectory, HarnessGuard guard)
+    {
+        if (name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar)) return null;
+        var file = Path.HasExtension(name) ? name : name + ".exe";
+        var folders = new List<string> { workingDirectory, Environment.SystemDirectory, Environment.GetFolderPath(Environment.SpecialFolder.Windows) };
+        folders.AddRange((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(static entry => entry.Trim('"')));
+        foreach (var folder in folders)
+        {
+            if (!Path.IsPathFullyQualified(folder)) continue;
+            var candidate = Path.Combine(folder, file);
+            if (File.Exists(candidate) && !guard.IsBlocked(candidate)) return candidate;
+        }
+        return null;
+    }
+
     private static async Task CancelCommandAfterAsync(CancellationTokenSource commandCancellation, int seconds, CancellationToken cancellationToken)
     {
         // Task.Delay and CancelAfter have a finite timer range. Chunk explicit
@@ -517,8 +585,8 @@ public sealed class LocalCodingToolExecutor
         process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
     private static async Task PublishCommandProgressAsync(Func<CodingCommandProgress, Task> publish,
-        CommandOutputBuffer outputBuffer, CommandOutputBuffer errorBuffer, Stopwatch elapsed, Process process,
-        WindowsProcessJob? job, CancellationToken cancellationToken)
+        CommandOutputBuffer outputBuffer, CommandOutputBuffer errorBuffer, Stopwatch elapsed, int processId,
+        Func<(double? Cpu, long? Memory)> sample, CancellationToken cancellationToken)
     {
         long previousCharacters = -1;
         long lastOutput = 0;
@@ -539,14 +607,12 @@ public sealed class LocalCodingToolExecutor
             long? memory = null;
             try
             {
-                process.Refresh();
-                cpu = job?.CpuMilliseconds() ?? process.TotalProcessorTime.TotalMilliseconds;
-                memory = process.WorkingSet64;
+                (cpu, memory) = sample();
             }
             catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
             { /* A process can exit between the sample and its final receipt. */ }
             await publish(new(output.Text, error.Text, output.Truncated || error.Truncated,
-                elapsed.ElapsedMilliseconds, ProcessId: process.Id, CpuMilliseconds: cpu, WorkingSetBytes: memory,
+                elapsed.ElapsedMilliseconds, ProcessId: processId, CpuMilliseconds: cpu, WorkingSetBytes: memory,
                 LastOutputElapsedMilliseconds: lastOutput, OutputCharacters: count)).ConfigureAwait(false);
             lastPublication = elapsed.ElapsedMilliseconds;
         }
@@ -617,7 +683,7 @@ public sealed class LocalCodingToolExecutor
         return 2;
     }
 
-    private static IEnumerable<string> EnumerateFiles(string root, CancellationToken cancellationToken, bool includeGenerated = false)
+    private static IEnumerable<string> EnumerateFiles(string root, CancellationToken cancellationToken, bool includeGenerated = false, HarnessGuard? guard = null)
     {
         if (File.Exists(root)) { yield return root; yield break; }
         var pending = new Stack<string>();
@@ -635,6 +701,8 @@ public sealed class LocalCodingToolExecutor
                 if (attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
                 if (attributes.HasFlag(FileAttributes.Directory))
                 {
+                    // A company session's walk passes blocked folders by as if they were not there.
+                    if (guard is not null && guard.IsBlockedEntry(entry)) continue;
                     if (includeGenerated || !IsIgnoredDirectory(Path.GetFileName(entry))) children.Add(entry);
                 }
                 else yield return entry;
@@ -660,9 +728,11 @@ public sealed class LocalCodingToolExecutor
     {
         if (path.Length > 1_024 || path.Any(char.IsControl))
             throw new UnauthorizedAccessException("Der Pfad enthält ungültige Zeichen oder ist zu lang.");
-        return Path.IsPathFullyQualified(path)
+        var full = Path.IsPathFullyQualified(path)
             ? Path.GetFullPath(path)
             : Path.GetFullPath(Path.Combine(_root, path));
+        _isolation?.Guard.Demand(full);
+        return full;
     }
 
     private string ResolvePath(string relative, bool mutation = false)
@@ -675,6 +745,7 @@ public sealed class LocalCodingToolExecutor
         if (mutation && Path.GetRelativePath(_root, path).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(static part => part.Equals(".git", StringComparison.OrdinalIgnoreCase)))
             throw new UnauthorizedAccessException("Coding-Dateitools dürfen .git-Interna nicht verändern.");
         RejectReparsePoints(path);
+        _isolation?.Guard.Demand(path);
         return path;
     }
 

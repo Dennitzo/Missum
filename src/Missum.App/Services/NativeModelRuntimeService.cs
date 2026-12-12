@@ -26,6 +26,7 @@ public sealed class NativeModelRuntimeService : IDisposable
     private readonly Func<string, CancellationToken, Task>? _validateModelRoot;
     // After a switch of the AI model folder the gateway restarts once and reads the new folder from this runtime.
     private readonly Func<Uri, CancellationToken, Task<bool>>? _restartGateway;
+    private readonly Func<bool> _autostartDisabled;
     private string? _checkedModelRoot;
     private int _stopping;
     private bool _stopped;
@@ -49,7 +50,8 @@ public sealed class NativeModelRuntimeService : IDisposable
             runningModelRoot: token => ReadRunningModelRootAsync(profile.NativeStateDirectory, token),
             startAtModelRoot: (root, token) => RunInstalledRuntimeAsync(profile, "Start", token, modelRoot: root),
             validateModelRoot: ValidateModelRootAsync,
-            restartGateway: stack is null ? null : (gateway, token) => stack.RestartGatewayAsync(gateway, token))
+            restartGateway: stack is null ? null : (gateway, token) => stack.RestartGatewayAsync(gateway, token),
+            autostartDisabled: EnvironmentDisablesAutostart)
     {
         _cacheCleanup = new(profile);
     }
@@ -63,8 +65,12 @@ public sealed class NativeModelRuntimeService : IDisposable
         Func<string>? modelRoot = null, Func<CancellationToken, Task<string?>>? runningModelRoot = null,
         Func<string, CancellationToken, Task>? startAtModelRoot = null,
         Func<string, CancellationToken, Task>? validateModelRoot = null,
-        Func<Uri, CancellationToken, Task<bool>>? restartGateway = null)
+        Func<Uri, CancellationToken, Task<bool>>? restartGateway = null,
+        // Only the app reads the environment switch. A service built from parts (tests) behaves the same in every
+        // environment, also inside an isolated build that sets the switch for its smoke check.
+        Func<bool>? autostartDisabled = null)
     {
+        _autostartDisabled = autostartDisabled ?? (static () => false);
         _isLocalGateway = isLocalGateway;
         _probe = probe;
         _start = start;
@@ -87,7 +93,7 @@ public sealed class NativeModelRuntimeService : IDisposable
     {
         if (Volatile.Read(ref _stopping) != 0) return;
         // Publish smoke checks use an isolated data profile and must not start shared AI services.
-        if (AutostartDisabled()
+        if (_autostartDisabled()
             || !_isLocalGateway(gateway)) return;
 
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -168,7 +174,7 @@ public sealed class NativeModelRuntimeService : IDisposable
     public async Task RestartAsync(Uri gateway, CancellationToken cancellationToken)
     {
         if (Volatile.Read(ref _stopping) != 0) throw new InvalidOperationException("Missum wird gerade beendet.");
-        if (AutostartDisabled() || !_isLocalGateway(gateway))
+        if (_autostartDisabled() || !_isLocalGateway(gateway))
             throw new InvalidOperationException("Die native llama.cpp-Laufzeit wird nicht von diesem PC aus gestartet.");
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -245,7 +251,7 @@ public sealed class NativeModelRuntimeService : IDisposable
     public async Task StopAsync(Uri gateway, CancellationToken cancellationToken = default)
     {
         BeginShutdown();
-        if (AutostartDisabled()
+        if (_autostartDisabled()
             || !_isLocalGateway(gateway)) return;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -271,7 +277,7 @@ public sealed class NativeModelRuntimeService : IDisposable
     public async Task StopOwnedAsync(Uri gateway, CancellationToken cancellationToken = default)
     {
         BeginShutdown();
-        if (AutostartDisabled() || !_isLocalGateway(gateway)) return;
+        if (_autostartDisabled() || !_isLocalGateway(gateway)) return;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -342,7 +348,7 @@ public sealed class NativeModelRuntimeService : IDisposable
             .Any(item => item.Address.MapToIPv6().Equals(address.MapToIPv6()));
     }
 
-    private static bool AutostartDisabled() =>
+    private static bool EnvironmentDisablesAutostart() =>
         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASSISTANT_DISABLE_RUNTIME_AUTOSTART"))
         || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MISSUM_SMOKE_INSTANCE_KEY"));
 

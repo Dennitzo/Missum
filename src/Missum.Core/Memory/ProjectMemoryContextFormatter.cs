@@ -65,6 +65,9 @@ public static class ProjectMemoryContextFormatter
         ProjectMemoryKind.ErrorResolution => "Fehlerlösung",
         ProjectMemoryKind.Verification => "Verifikation",
         ProjectMemoryKind.RejectedApproach => "Verworfener Ansatz",
+        ProjectMemoryKind.ProjectState => "Projektstand",
+        ProjectMemoryKind.ReasoningError => "Denkfehler",
+        ProjectMemoryKind.Misconception => "Fehlannahme",
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 }

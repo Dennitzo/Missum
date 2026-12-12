@@ -1,10 +1,12 @@
 {
   "id": "blender",
   "title": "Blender",
-  "description": "Ein Blender-Arbeitsfenster steuern: Ablauf, Szenen lesen und ändern, 28 Fach-Skills über blender.skill.",
+  "description": "Ein Blender-Arbeitsfenster steuern: Ablauf, Szenen lesen und ändern, 28 Fach-Skills über blender.skill, Sichtprüfung.",
   "icon": "image",
-  "marker": "MISSUM_BLENDER_SKILL_V1",
+  "marker": "MISSUM_BLENDER_SKILL_V2",
   "entry": "SKILL.md",
-  "activation": { "toolPrefixes": ["blender."] },
+  "tools": ["blender.*"],
+  "modes": ["codex"],
+  "detect": ["*.blend"],
   "readable": []
 }

@@ -261,7 +261,7 @@ public sealed class CodingChangesIntegrationTests
     }
 
     [Fact]
-    public async Task LegacyResumeNeverReplacesAMissingBaselineWithTheCurrentFiles()
+    public async Task AContinuedRunWithoutABaselineShowsTheChangesSinceItWasContinued()
     {
         await using var environment = await TestEnvironment.CreateAsync();
         var workspace = Directory.CreateDirectory(Path.Combine(environment.Directory, "project")).FullName;
@@ -271,23 +271,36 @@ public sealed class CodingChangesIntegrationTests
         var storage = CodingChangesMonitor.StorageDirectory(environment.Directory, sessionId, messageId);
         var events = new ConcurrentQueue<CodingChangesSummary>();
         var failures = new ConcurrentQueue<Exception>();
+        // The run's first capture was interrupted: it left its marker and a half-written comparison repository.
+        Directory.CreateDirectory(Path.Combine(storage, "git-comparison", "objects"));
+        await File.WriteAllTextAsync(Path.Combine(storage, "git-capture-started"), workspace);
+        await File.WriteAllTextAsync(Path.Combine(storage, "git-comparison", "HEAD"), "kaputt");
         await using (var monitor = new CodingChangesMonitor(workspace, storage, sessionId, messageId, Guid.NewGuid(),
             summary => { events.Enqueue(summary); return Task.CompletedTask; }, failures.Enqueue))
         {
             await monitor.StartAsync(resume: true, CancellationToken.None);
-            await File.WriteAllTextAsync(Path.Combine(workspace, "new-after-resume.txt"), "cannot establish a run baseline\n");
+            await File.WriteAllTextAsync(Path.Combine(workspace, "new-after-resume.txt"), "seit dem Fortsetzen\n");
             await monitor.RefreshAsync();
         }
-        Assert.All(events, summary =>
-        {
-            Assert.True(summary.IsPartial);
-            Assert.False(string.IsNullOrWhiteSpace(summary.Notice));
-            Assert.Empty(summary.Files);
-        });
+        // The overview works: what changed since the run was continued, and it says so. Work from before stays out.
+        Assert.Empty(failures);
         var stored = (await CodingChangesMonitor.ReadLatestAsync(storage))!;
-        Assert.True(stored.IsPartial);
-        Assert.Empty(stored.Files);
-        Assert.IsType<IOException>(Assert.Single(failures));
+        Assert.False(stored.IsPartial, stored.Notice);
+        Assert.Contains(Missum.Core.Coding.CodingGitChangeTracker.LateBaselineNotice, stored.Notice, StringComparison.Ordinal);
+        Assert.Equal("new-after-resume.txt", Assert.Single(stored.Files).Path);
+
+        // Continued once more, the same baseline is used: the file is still listed, a second one joins it.
+        await using (var again = new CodingChangesMonitor(workspace, storage, sessionId, messageId, Guid.NewGuid(),
+            summary => { events.Enqueue(summary); return Task.CompletedTask; }, failures.Enqueue))
+        {
+            await again.StartAsync(resume: true, CancellationToken.None);
+            await File.WriteAllTextAsync(Path.Combine(workspace, "second.txt"), "noch eine\n");
+            await again.RefreshAsync();
+        }
+        Assert.Empty(failures);
+        stored = (await CodingChangesMonitor.ReadLatestAsync(storage))!;
+        Assert.Equal(["new-after-resume.txt", "second.txt"], stored.Files.Select(static file => file.Path).Order());
+        Assert.Contains(Missum.Core.Coding.CodingGitChangeTracker.LateBaselineNotice, stored.Notice, StringComparison.Ordinal);
     }
 
     [Fact]

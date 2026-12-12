@@ -56,6 +56,74 @@ public sealed class CodingGitChangeTrackerTests
     }
 
     [Fact]
+    public async Task RepositoriesInsideTheWorkspaceAreTrackedAsOrdinaryFolders()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var workspace = Directory.CreateDirectory(Path.Combine(environment.Directory, "workspace")).FullName;
+        await CodingWorkspaceGit.EnsureRepositoryAsync(workspace);
+        // One project with a commit, one in which "git init" ran and nothing was committed yet.
+        var committed = Directory.CreateDirectory(Path.Combine(workspace, "Forschung", "Mit Commit")).FullName;
+        var unborn = Directory.CreateDirectory(Path.Combine(workspace, "Forschung", "Ohne Commit")).FullName;
+        foreach (var repository in new[] { committed, unborn }) await GitAsync(repository, ["init", "--quiet"]);
+        await File.WriteAllTextAsync(Path.Combine(committed, "notes.md"), "alt\n");
+        await File.WriteAllTextAsync(Path.Combine(committed, ".gitignore"), "*.log\n");
+        await GitAsync(committed, ["add", "."]);
+        await GitAsync(committed, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "start"]);
+        await File.WriteAllTextAsync(Path.Combine(unborn, "plan.md"), "plan\n");
+        Assert.Equal(["Forschung/Mit Commit", "Forschung/Ohne Commit"], CodingWorkspaceGit.NestedRepositories(workspace));
+
+        var storage = Path.Combine(environment.Directory, "run");
+        using var tracker = new CodingGitChangeTracker(workspace, storage);
+        Assert.Empty((await tracker.InitializeAsync()).Files);
+        await File.WriteAllTextAsync(Path.Combine(committed, "notes.md"), "alt\nneu\n");
+        await File.WriteAllTextAsync(Path.Combine(committed, "debug.log"), "ignored\n");
+        await File.WriteAllTextAsync(Path.Combine(unborn, "plan.md"), "plan\nschritt\n");
+        await File.WriteAllTextAsync(Path.Combine(unborn, "new.txt"), "new\n");
+        await File.WriteAllTextAsync(Path.Combine(workspace, "top.txt"), "top\n");
+        var changes = await tracker.RefreshAsync();
+        Assert.False(changes.IsPartial);
+        Assert.Equal(["Forschung/Mit Commit/notes.md", "Forschung/Ohne Commit/new.txt", "Forschung/Ohne Commit/plan.md", "top.txt"],
+            changes.Files.Select(static file => file.Path).Order(StringComparer.Ordinal));
+        Assert.Contains("+neu", changes.Files.Single(static file => file.Path.EndsWith("notes.md", StringComparison.Ordinal)).Diff, StringComparison.Ordinal);
+        Assert.Equal("added", changes.Files.Single(static file => file.Path.EndsWith("new.txt", StringComparison.Ordinal)).Kind);
+        // A file removed inside a nested repository is a deletion, and a resumed run keeps the same baseline.
+        File.Delete(Path.Combine(unborn, "plan.md"));
+        using var resumed = new CodingGitChangeTracker(workspace, storage);
+        var later = await resumed.LoadExistingAsync();
+        Assert.Equal("deleted", later.Files.Single(static file => file.Path.EndsWith("plan.md", StringComparison.Ordinal)).Kind);
+        Assert.Equal(4, later.Files.Count);
+    }
+
+    [Fact]
+    public async Task AnIgnoredRepositoryInsideTheWorkspaceDoesNotBreakTheOverview()
+    {
+        // A Lean project: ".lake/packages" holds cloned repositories and the project's .gitignore leaves ".lake" out.
+        await using var environment = await TestEnvironment.CreateAsync();
+        var workspace = Directory.CreateDirectory(Path.Combine(environment.Directory, "workspace")).FullName;
+        await CodingWorkspaceGit.EnsureRepositoryAsync(workspace);
+        await File.WriteAllTextAsync(Path.Combine(workspace, ".gitignore"), ".lake\n");
+        var package = Directory.CreateDirectory(Path.Combine(workspace, "work", "lean", ".lake", "packages", "mathlib")).FullName;
+        await GitAsync(package, ["init", "--quiet"]);
+        await File.WriteAllTextAsync(Path.Combine(package, "Basic.lean"), "alt\n");
+        await File.WriteAllTextAsync(Path.Combine(workspace, "work", "lean", "Satz.lean"), "theorem a : True := trivial\n");
+        Assert.Equal(["work/lean/.lake/packages/mathlib"], CodingWorkspaceGit.NestedRepositories(workspace));
+
+        using var tracker = new CodingGitChangeTracker(workspace, Path.Combine(environment.Directory, "run"));
+        var start = await tracker.InitializeAsync();
+        Assert.False(start.IsPartial);
+        Assert.Empty(start.Files);
+        await File.WriteAllTextAsync(Path.Combine(package, "Basic.lean"), "alt\nneu\n");
+        await File.WriteAllTextAsync(Path.Combine(workspace, "work", "lean", "Satz.lean"), "theorem a : True := trivial\ntheorem b : True := trivial\n");
+        var changes = await tracker.RefreshAsync();
+        Assert.False(changes.IsPartial);
+        Assert.Null(changes.Notice);
+        // The ignored package stays out, the project's own file is listed with its lines.
+        var file = Assert.Single(changes.Files);
+        Assert.Equal("work/lean/Satz.lean", file.Path);
+        Assert.Equal(1, file.AddedLines);
+    }
+
+    [Fact]
     public async Task RestartPreservesRunStartAndNextRunStartsEmpty()
     {
         await using var environment = await TestEnvironment.CreateAsync();

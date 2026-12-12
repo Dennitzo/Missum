@@ -86,15 +86,21 @@ function Get-MissumAiStackDefaults {
     else {
         [IO.Path]::GetFullPath($ModelRoot)
     }
-    # The runtime always uses the current Windows user's Hugging Face cache.
-    # Reject explicit legacy overrides so callers never inspect or write the wrong folder.
-    $cacheRoot = [IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.cache\huggingface')).TrimEnd('\', '/')
-    $resolvedNativeModelRoot = Join-Path $cacheRoot 'hub'
-    if (-not [string]::IsNullOrWhiteSpace($NativeModelRoot)) {
-        $requested = [IO.Path]::GetFullPath($NativeModelRoot).TrimEnd('\', '/')
-        if ($requested -ine $cacheRoot -and $requested -ine $resolvedNativeModelRoot) {
-            throw "Native model folder overrides are no longer supported. Use $cacheRoot (hub: $resolvedNativeModelRoot); requested: $requested"
+    # The native models live in a Hugging Face cache: the folder given here, else the one saved in stack.env while it
+    # still exists (the app lets the owner move the AI model folder, e.g. to another drive), else the cache of the
+    # current Windows user. A cache folder stands for its hub subdirectory.
+    $resolvedNativeModelRoot = Join-Path ([IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.cache\huggingface'))) 'hub'
+    $requested = $NativeModelRoot
+    if ([string]::IsNullOrWhiteSpace($requested)) {
+        $saved = $configured['MISSUM_AI_NATIVE_MODEL_ROOT']
+        if (-not [string]::IsNullOrWhiteSpace($saved) -and (Test-Path -LiteralPath $saved -PathType Container)) { $requested = $saved }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($requested)) {
+        $requested = [IO.Path]::GetFullPath($requested).TrimEnd('\', '/')
+        if ([IO.Path]::GetFileName($requested) -ine 'hub' -and (Test-Path -LiteralPath (Join-Path $requested 'hub') -PathType Container)) {
+            $requested = Join-Path $requested 'hub'
         }
+        $resolvedNativeModelRoot = $requested
     }
     return [pscustomobject]@{
         DataRoot = $resolvedDataRoot
@@ -115,11 +121,12 @@ function Write-MissumAiStackEnvironment {
         [string] $NativeBinaryPath,
         [string] $NativeStateDirectory
     )
+    # The folder is decided once, by Get-MissumAiStackDefaults; a different one here would split the stack.
     if (-not [string]::IsNullOrWhiteSpace($NativeModelRoot)) {
         $requested = [IO.Path]::GetFullPath($NativeModelRoot).TrimEnd('\', '/')
         $expected = [IO.Path]::GetFullPath($Paths.NativeModelRoot).TrimEnd('\', '/')
         if ($requested -ine $expected -and $requested -ine [IO.Directory]::GetParent($expected).FullName) {
-            throw "Native model folder overrides are no longer supported. Use $expected; requested: $requested"
+            throw "The native model folder differs from the one of this stack. Use $expected; requested: $requested"
         }
     }
     $NativeModelRoot = $Paths.NativeModelRoot
@@ -213,7 +220,8 @@ function Get-MissumNativeModelCatalog {
     $bootstrap = "import os,runpy,sys; sys.path.insert(0,os.path.dirname(os.path.abspath(sys.argv[1]))); sys.argv.pop(0); runpy.run_path(sys.argv[0],run_name='__main__')"
     $json = & $python -c $bootstrap (Resolve-MissumRepositoryPath -RelativePath 'workers\coding\catalog.py') --model-root $NativeModelRoot --list-models
     if ($LASTEXITCODE -ne 0) { throw 'The native model catalog could not be read.' }
-    return @($json | ConvertFrom-Json)
+    # An empty catalog is an empty list, not one element without properties.
+    return @($json | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $null -ne $_ })
 }
 
 function Invoke-MissumAiCompose {
