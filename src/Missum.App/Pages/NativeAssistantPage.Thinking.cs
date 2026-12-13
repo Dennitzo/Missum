@@ -33,6 +33,18 @@ public sealed partial class NativeAssistantPage
         return state.Waiting;
     }
 
+    /// <summary>Every message is presented anew, with a single render.</summary>
+    private void InvalidateAllMessagePresentations()
+    {
+        foreach (var id in _messages.Keys.ToArray())
+        {
+            _renderedMessageSources.Remove(id);
+            _renderedMessageVersions.Remove(id);
+            if (_messageViews.TryGetValue(id, out var cached)) _messageViews[id] = ("", cached.View);
+        }
+        RenderMessages();
+    }
+
     private void InvalidateMessagePresentation(string id)
     {
         _renderedMessageSources.Remove(id);

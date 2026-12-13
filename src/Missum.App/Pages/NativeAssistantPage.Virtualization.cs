@@ -30,6 +30,8 @@ public sealed partial class NativeAssistantPage
         internal HashSet<string> FreshKeys { get; } = new(StringComparer.Ordinal);
         /// <summary>When each block first appeared in this message (frame clock); the first publication counts as "before".</summary>
         internal Dictionary<string, double> KnownSince { get; } = new(StringComparer.Ordinal);
+        /// <summary>"Denkprozess anzeigen" as the last publication showed it; a change brings in or removes text that was written before.</summary>
+        internal bool? PublishedReasoning { get; set; }
         internal bool Preparing { get; set; }
         internal long Generation { get; set; }
         internal IReadOnlyList<LogicalBlock> Blocks { get; set; } = [];
@@ -143,6 +145,18 @@ public sealed partial class NativeAssistantPage
         }));
     }
 
+    /// <summary>Smokes: measure the former behavior, where a switch replayed the reasoning from its start.</summary>
+    private bool _replayReasoningOnSwitch;
+
+    /// <summary>
+    /// When a section became known to the reader. Negative infinity means it was written before the reader could
+    /// watch it: it is shown as it is. Only a section that appears while the answer is watched reveals at reading
+    /// pace and fades in. Text that a display switch brings in all at once is not replayed: revealing a long
+    /// reasoning from its start started a fade for every piece of it at the same time.
+    /// </summary>
+    internal static double KnownSinceStamp(bool firstPublication, bool joining, double now) =>
+        firstPublication || joining ? double.NegativeInfinity : now;
+
     /// <summary>Hands the prepared sections to the message's panel. A card that waited for them appears now.</summary>
     private void PublishMessageSections(string id, JsonElement message, NativeChatRenderInput input, long version,
         VirtualMessageState state, IReadOnlyList<LogicalBlock> logical)
@@ -153,12 +167,16 @@ public sealed partial class NativeAssistantPage
         // Blocks that appear while the reader watches the answer run fade in; the first publication and blocks
         // realized later by scrolling do not.
         state.FreshKeys.Clear();
-        if (state.FirstPublishedAt is not null && (IsLiveAnswer(message) || JustFinished(id, message)))
+        var now = NativeTextFade.Now;
+        // The publication that follows a switch of "Denkprozess anzeigen" carries the whole reasoning so far.
+        var joining = state.PublishedReasoning is { } shown && shown != input.ShowReasoning && !_replayReasoningOnSwitch;
+        state.PublishedReasoning = input.ShowReasoning;
+        if (!joining && state.FirstPublishedAt is not null && (IsLiveAnswer(message) || JustFinished(id, message)))
             foreach (var block in logical)
                 if (block.Kind != "text" && !state.KnownKeys.Contains(block.Key)) state.FreshKeys.Add(block.Key);
         state.KnownKeys.UnionWith(logical.Select(block => block.Key));
         foreach (var block in logical)
-            state.KnownSince.TryAdd(block.Key, state.FirstPublishedAt is null ? double.NegativeInfinity : NativeTextFade.Now);
+            state.KnownSince.TryAdd(block.Key, KnownSinceStamp(state.FirstPublishedAt is null, joining, now));
         state.Panel.SetRows(logical.Select(block => VirtualRow(id, message, block)).ToArray());
         var first = state.FirstPublishedAt is null;
         state.FirstPublishedAt ??= NativeTextFade.Now;

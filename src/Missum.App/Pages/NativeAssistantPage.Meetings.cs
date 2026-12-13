@@ -56,7 +56,9 @@ public sealed partial class NativeAssistantPage
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_disposed) return;
-            foreach (var id in _messages.Keys.ToArray()) InvalidateMessagePresentation(id);
+            // One render for all messages: one per message rendered a long conversation once per message in a
+            // single step. The reasoning that is already there then appears as it is (PublishMessageSections).
+            InvalidateAllMessagePresentations();
         });
     }
 

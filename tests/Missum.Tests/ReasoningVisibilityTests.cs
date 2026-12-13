@@ -68,4 +68,18 @@ public sealed class ReasoningVisibilityTests
         }
         Assert.Equal("Antwort.", Assert.Single(quiet).Text.Trim());
     }
+
+
+    [Fact]
+    public void ReasoningThatASwitchBringsInIsShownAtOnceAndOnlyLaterTextReveals()
+    {
+        const double now = 5_000;
+        // Opening a conversation: everything was written before.
+        Assert.True(double.IsNegativeInfinity(Missum.App.Pages.NativeAssistantPage.KnownSinceStamp(true, false, now)));
+        // "Denkprozess anzeigen" switched on during a run: the whole reasoning so far arrives in one publication.
+        // It must not be revealed from its start (one fade per piece, all at once).
+        Assert.True(double.IsNegativeInfinity(Missum.App.Pages.NativeAssistantPage.KnownSinceStamp(false, true, now)));
+        // A section the model writes while the reader watches reveals at reading pace.
+        Assert.Equal(now, Missum.App.Pages.NativeAssistantPage.KnownSinceStamp(false, false, now));
+    }
 }
