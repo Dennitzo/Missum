@@ -100,12 +100,6 @@
               Style="{StaticResource MissumPrimaryButtonStyle}" />
           </Grid>
 
-          <ComboBox x:Name="CaptionLanguageBox" Header="{StaticResource UiCaptionLanguage}" SelectionChanged="OnCaptionLanguageChanged">
-            <ComboBoxItem Content="{StaticResource UiGerman}" Tag="de" />
-            <ComboBoxItem Content="{StaticResource UiEnglishCaption}" Tag="en" />
-            <ComboBoxItem Content="{StaticResource UiAutomatic}" Tag="auto" />
-          </ComboBox>
-
         </StackPanel>
       </Border>
 

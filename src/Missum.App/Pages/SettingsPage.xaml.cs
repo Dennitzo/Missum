@@ -112,7 +112,6 @@ public sealed partial class SettingsPage : Page
         _synchronizing = true;
         try
         {
-            SelectByTag(CaptionLanguageBox, ViewModel.LiveCaptionLanguage);
             SelectByTag(ThemeBox, ViewModel.Theme.ToString());
             SelectByTag(LanguageBox, ViewModel.Language);
             AccentColorList.SelectedItem = AccentColors.FirstOrDefault(color =>
@@ -179,14 +178,6 @@ public sealed partial class SettingsPage : Page
                     ? InfoBarSeverity.Warning
                     : InfoBarSeverity.Success);
         });
-    }
-
-    private void OnCaptionLanguageChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!_synchronizing && (CaptionLanguageBox.SelectedItem as ComboBoxItem)?.Tag is string value)
-        {
-            ViewModel.LiveCaptionLanguage = value;
-        }
     }
 
     private void OnThemeChanged(object sender, SelectionChangedEventArgs e)

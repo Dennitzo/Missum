@@ -18,6 +18,14 @@ public sealed partial class NativeStreamingMarkdown
     /// </summary>
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrameworkElement, TextRange[]> SpokenMarks = new();
 
+    /// <summary>
+    /// The layer of each text element that was ever marked. It stays attached for the element's lifetime and only
+    /// its lines change: lines removed from an attached layer leave the screen with the next frame. Detaching the
+    /// layer (SetElementChildVisual with null) or replacing it by a new one left the old lines painted until the
+    /// text was rendered again, e.g. by scrolling (measured on screen captures by the speech-mark smoke).
+    /// </summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrameworkElement, ContainerVisual> Layers = new();
+
     /// <summary>The spoken ranges currently underlined in one text element (smokes and diagnostics).</summary>
     internal static IReadOnlyList<TextRange> SpeechMarks(FrameworkElement owner) =>
         SpokenMarks.TryGetValue(owner, out var ranges) ? ranges : [];
@@ -60,7 +68,7 @@ public sealed partial class NativeStreamingMarkdown
             _retryAfterLayout = false;
             _drawnLines = 0;
             SpokenMarks.Remove(_owner);
-            ElementCompositionPreview.SetElementChildVisual(_owner, null);
+            if (Layers.TryGetValue(_owner, out var layer)) layer.Children.RemoveAll();
         }
 
         private void OnSizeChanged(object sender, SizeChangedEventArgs e) => Draw();
@@ -75,7 +83,13 @@ public sealed partial class NativeStreamingMarkdown
         private void Draw()
         {
             var compositor = ElementCompositionPreview.GetElementVisual(_owner).Compositor;
-            var container = compositor.CreateContainerVisual();
+            if (!Layers.TryGetValue(_owner, out var container))
+            {
+                container = compositor.CreateContainerVisual();
+                Layers.Add(_owner, container);
+                ElementCompositionPreview.SetElementChildVisual(_owner, container);
+            }
+            container.Children.RemoveAll();
             var brush = compositor.CreateColorBrush(NativeThemeBrushes.ReadableAccent.Color);
             var lines = Lines();
             foreach (var (left, right, bottom) in lines)
@@ -88,7 +102,6 @@ public sealed partial class NativeStreamingMarkdown
                 container.Children.InsertAtTop(line);
             }
             _drawnLines = container.Children.Count;
-            ElementCompositionPreview.SetElementChildVisual(_owner, container);
             // A text element that is not laid out yet reports empty character boxes: draw again
             // once the next layout pass has placed the text.
             if (lines.Count == 0 && !_retryAfterLayout && _layoutRetries++ < 3 && (_ranges.Length > 0 || _owner is ScrollViewer))

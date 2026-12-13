@@ -178,6 +178,11 @@ public sealed partial class NativeAssistantPage
             await VerifyLazyLoadSmokeAsync(_snapshot.Clone());
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "speech-mark")
+        {
+            await VerifySpeechMarkLeavesFinishedTextSmokeAsync(_snapshot.Clone());
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "reasoning-toggle")
         {
             await VerifyReasoningToggleSmokeAsync(_snapshot.Clone());

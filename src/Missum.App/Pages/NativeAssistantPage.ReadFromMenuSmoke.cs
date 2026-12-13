@@ -39,6 +39,7 @@ public sealed partial class NativeAssistantPage
             await _settings.UpdateAsync(current => current with { MissumAiServerUrl = gateway.AbsoluteUri.TrimEnd('/') });
             using var input = new NativeSelectionInputSmoke();
             await input.EnsureForegroundAsync();
+            var screen = new List<object>();
             foreach (var virtualized in new[] { false, true })
             {
                 var prefix = virtualized
@@ -112,7 +113,8 @@ public sealed partial class NativeAssistantPage
                     return false;
                 }, "Der gewählte Absatz für den Rechtsklick ist nicht sichtbar.");
                 var target = clicked!;
-                if (virtualized != _virtualMessages.ContainsKey(id))
+                // Short and long answers share one renderer (sections in a virtualizing panel).
+                if (!_virtualMessages.ContainsKey(id))
                     throw new InvalidOperationException("Der Rechtsklick verwendet nicht die erwartete Nachrichtendarstellung.");
                 var root = target.XamlRoot ?? throw new InvalidOperationException("Dem Vorleseziel fehlt sein XAML-Fenster.");
                 await input.MoveToAsync(target, clickPoint);
@@ -151,12 +153,23 @@ public sealed partial class NativeAssistantPage
                     return true;
                 }
 
+                var restPixels = await SpeechMarkPixelsOnScreenAsync();
                 await WaitForPagingSmokeAsync(() => MarksSentence(first, null), "Der erste vorgelesene Satz wurde nach dem Rechtsklick nicht markiert.");
+                await Task.Delay(120, _lifetime.Token);
+                var markedPixels = await SpeechMarkPixelsOnScreenAsync($"native-speech-read-from-{(virtualized ? "live" : "done")}-1-marked-validation.png");
                 if (!virtualized) await SaveMathPreviewAsync(body, "native-speech-read-from-preview.png");
                 await WaitForPagingSmokeAsync(() => MarksSentence(second, first), "Die Markierung ist nicht zum nächsten Satz gewandert.");
                 if (virtualized) await StopMessageSpeechAsync();
                 await WaitForPagingSmokeAsync(() => !_speaking && !_microphone.Current.IsSpeaking && Missum.App.Controls.NativeStreamingMarkdown.SpeechMarks(target).Count == 0,
                     "Die Satzmarkierung ist nach dem Vorlesen sichtbar geblieben.");
+                // On screen, too: the real audio has ended and no line of the mark is left, without any new rendering.
+                await Task.Delay(400, _lifetime.Token);
+                var afterPixels = await SpeechMarkPixelsOnScreenAsync($"native-speech-read-from-{(virtualized ? "live" : "done")}-2-after-validation.png");
+                screen.Add(new { virtualized, restPixels, markedPixels, afterPixels });
+                if (markedPixels <= restPixels + 40)
+                    throw new InvalidOperationException($"Die Markierung des vorgelesenen Satzes war auf dem Bildschirm nicht zu sehen ({restPixels} → {markedPixels}).");
+                if (afterPixels > restPixels + 40)
+                    throw new InvalidOperationException($"Die Unterstreichung bleibt nach dem Vorlesen auf dem Bildschirm stehen ({restPixels} → {afterPixels} Pixel).");
                 if (virtualized && (!_running || S(DisplayMessages[id], "status") != "streaming"))
                     throw new InvalidOperationException("Der Rechtsklick oder Vorlesestopp hat die laufende Antwort verändert.");
             }
@@ -165,7 +178,7 @@ public sealed partial class NativeAssistantPage
                 {
                     passed = true, processId = Environment.ProcessId, nativeRightClick = true,
                     normalMessage = true, virtualizedMessage = true, streamingMessage = true, firstAndSecondSentence = true,
-                    completionClearsHighlight = true, stopClearsHighlight = true, audioDeviceStarted = true,
+                    completionClearsHighlight = true, stopClearsHighlight = true, audioDeviceStarted = true, screen,
                 }, JsonOptions), _lifetime.Token);
         }
         finally
