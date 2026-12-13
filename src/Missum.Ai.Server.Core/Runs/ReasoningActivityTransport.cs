@@ -20,7 +20,7 @@ internal sealed class ReasoningActivityTransport
             _active = true;
             return new("reasoningStarted");
         }
-        return progress.State is "toolCallGeneration" or "toolSelected" or "generationRetry"
+        return progress.State is "toolCallGeneration" or "toolSelected" or "generationRetry" or "reasoningGuardStopped"
             || progress.State == "contentDelta" && !string.IsNullOrEmpty(progress.ContentDelta)
             ? Complete() : null;
     }

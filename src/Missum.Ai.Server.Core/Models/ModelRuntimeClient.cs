@@ -519,6 +519,20 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 TotalMilliseconds = turnClock.Elapsed.TotalMilliseconds,
             } };
         }
+        catch (ReasoningLoopDetectedException)
+        {
+            // Dispose/cancel only this inference request. Preserve its native
+            // prefix just as for a deliberate interruption, without replaying it.
+            var exactTail = inferenceIncomplete
+                ? await SaveInterruptedSessionCacheAsync(preparedInstanceId, sessionCacheKey, evaluatedPromptTokens).ConfigureAwait(false)
+                : null;
+            if (modelId.Contains("deepseek-v4", StringComparison.OrdinalIgnoreCase)
+                && exactTail is not null && nativeProgress is not null)
+                await nativeProgress(new ModelRuntimeProgress("interruptedNativeTail", ContentDelta: exactTail,
+                    ReasoningDelta: ResolveReasoningEffort(modelId, modelRole, reasoningEffort) == "none" ? "off" : "on"),
+                    CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             var exactTail = inferenceIncomplete
@@ -1007,6 +1021,14 @@ public sealed partial class ModelRuntimeClient : IDisposable
                     requestClock, cancellationToken).ConfigureAwait(false);
                 return result with { Metrics = (result.Metrics ?? new ModelTurnMetrics()) with { TokenCountingMilliseconds = tokenCountingMilliseconds } };
             }
+            catch (ReasoningLoopDetectedException exception)
+            {
+                if (nativeProgress is not null)
+                    await nativeProgress(new ModelRuntimeProgress("reasoningGuardStopped",
+                        FailureKind: exception.FailureKind, ContentCharacters: exception.ReasoningCharacters),
+                        CancellationToken.None).ConfigureAwait(false);
+                throw;
+            }
             catch (Exception exception) when (
                 IsTransientInferenceFailure(exception)
                 && !cancellationToken.IsCancellationRequested)
@@ -1175,6 +1197,9 @@ public sealed partial class ModelRuntimeClient : IDisposable
         Stopwatch requestClock,
         CancellationToken cancellationToken)
     {
+        // Watches the reasoning text of this request for repetition. There is no time limit: a model that
+        // keeps thinking new thoughts, or a slow one, is never interrupted.
+        var reasoningGuard = new ReasoningLoopGuard();
         var mediaType = response.Content.Headers.ContentType?.MediaType;
         if (!string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
         {
@@ -1191,6 +1216,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 {
                     if (nativeProgress is not null)
                         await nativeProgress(new ModelRuntimeProgress("reasoningDelta", ReasoningDelta: reasoning), cancellationToken).ConfigureAwait(false);
+                    reasoningGuard.ObserveReasoning(reasoning);
                 }
                 return ParseChatResult(document.RootElement, transportToolNames, structuredToolOnly, maximumToolCalls);
             }
@@ -1239,6 +1265,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
         catch (Exception exception) when (
             exception is not OperationCanceledException
             && exception is not OutOfMemoryException
+            && exception is not ReasoningLoopDetectedException
             && exception is not HttpRequestException
             && exception is not IncompleteStreamingChatException)
         {
@@ -1307,13 +1334,17 @@ public sealed partial class ModelRuntimeClient : IDisposable
             // Stop an oversized tool call at once: leaving this method disposes the response, which closes
             // the connection and makes llama.cpp cancel the generation instead of filling the context.
             if (accumulator.ToolOutputLimitFailure(transportToolNames) is { } limit) throw limit;
-            // The private channel stays internal for context and recovery.
+            // The private channel stays internal for context/recovery and guards.
             // Its consumer projects only phase changes to the client journal;
             // token-progress throttling must never discard either text channel.
             if (nativeProgress is not null && accumulator.LastReasoningDelta is { Length: > 0 } reasoningDelta)
             {
                 pendingReasoning.Append(reasoningDelta);
             }
+            if (accumulator.LastReasoningDelta is { Length: > 0 } observedReasoning)
+                reasoningGuard.ObserveReasoning(observedReasoning);
+            reasoningGuard.ObserveResponseProgress(contentDelta);
+            reasoningGuard.ObserveResponseProgress(accumulator.LastToolDelta);
             if (!reasoningReported || reasoningClock.Elapsed >= TimeSpan.FromMilliseconds(180)
                 || !string.IsNullOrEmpty(contentDelta) || !string.IsNullOrEmpty(accumulator.LastToolDelta)
                 || accumulator.FinishObserved)

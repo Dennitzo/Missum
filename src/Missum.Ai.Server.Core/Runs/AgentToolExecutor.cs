@@ -197,7 +197,8 @@ public sealed partial class AgentToolExecutor
             or IOException
             or InvalidDataException
             or InvalidOperationException
-            or JsonException;
+            or JsonException
+            or ReasoningLoopDetectedException;
 
     internal static ResearchToolFailure DescribeMediaFailure(Exception exception) => exception switch
     {
@@ -217,6 +218,10 @@ public sealed partial class AgentToolExecutor
             "media.provider_generation_failed",
             $"Die Vision-Modellgenerierung wurde beendet ({generation.ProviderCode}).",
             true),
+        ReasoningLoopDetectedException => new(
+            "media.reasoning_loop",
+            "Das Vision-Modell wiederholte seinen Denkprozess auch beim direkten Wiederholungsversuch. Arbeite mit vorhandenen Bildbefunden weiter und analysiere erst nach einer neuen Render-Etappe erneut.",
+            true),
         HttpRequestException transport => new(
             "media.transport_failed",
             "Die Verbindung zum Medienworker oder zum nativen Vision-Modell ist fehlgeschlagen.",
@@ -234,6 +239,7 @@ public sealed partial class AgentToolExecutor
     private static string MediaFailureRecovery(ResearchToolFailure failure) => failure.ErrorCode switch
     {
         "media.upload_unavailable" => "Lade das Bild erneut mit image.input und verwende die zurückgegebene uploadId.",
+        "media.reasoning_loop" => "Keine erneute unmittelbare Analyseschleife; kennzeichne die Sichtprüfung als offen und verwende nur vorhandene echte Bildbefunde.",
         _ when failure.Retryable => "Die Analyse enthält keine bestätigten Sichtbefunde. Wiederhole höchstens einmal mit derselben aktuellen uploadId, wenn der Provider wieder bereit ist; bei erneutem Fehler kennzeichne die Sichtprüfung als offen und arbeite mit vorhandenen Befunden weiter.",
         _ => "Korrigiere den genannten Eingabe- oder Workerfehler vor einem neuen Versuch. Behaupte keine erfolgreiche Sichtprüfung.",
     };
@@ -767,7 +773,8 @@ public sealed partial class AgentToolExecutor
                 _modelRuntime.ResolveMediaReasoningEffort(modelId, "vision", reasoningEffort),
                 runtimeInstanceId: runtimeInstanceId, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
-        catch (ModelGenerationTerminatedException exception) when (exception.ProviderCode == "vision_output_limit")
+        catch (Exception exception) when (exception is ReasoningLoopDetectedException
+            || exception is ModelGenerationTerminatedException { ProviderCode: "vision_output_limit" })
         {
             // A media tool is an evidence-producing substep. If the local vision
             // model circles in hidden reasoning, retry once with reasoning disabled

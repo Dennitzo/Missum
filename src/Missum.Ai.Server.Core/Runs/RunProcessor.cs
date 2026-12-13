@@ -1666,6 +1666,40 @@ public sealed partial class RunProcessor : BackgroundService
                 continue;
             }
 
+            catch (ReasoningLoopDetectedException exception)
+            {
+                if (lastNativePrompt is not null && streamingTurnStartEventId is { } turnStart
+                    && (exactNativeTailRecovered || interruptedContent.Length > 0 || interruptedReasoning.Length > 0))
+                    await _repository.AppendEventAsync(runId, InterruptedTurnEventType,
+                        new { turnStartEventId = turnStart, content = interruptedContent.ToString(),
+                            reasoningContent = interruptedReasoning.ToString(), exactNativeTailRecovered,
+                            failureKind = exception.FailureKind }, CancellationToken.None).ConfigureAwait(false);
+                if (reasoningActivity.Complete("steered") is { } completedReasoning)
+                    await _repository.AppendEventAsync(runId, RunEventTypes.ModelGeneration,
+                        completedReasoning, CancellationToken.None).ConfigureAwait(false);
+                // Der Wiederholungsschutz beendet den Lauf nicht. Die abgebrochene Runde
+                // wird wie eine Nutzer-Umlenkung wiederhergestellt und mit einer klaren
+                // Entscheidungsanweisung fortgesetzt.
+                if (lastNativePrompt is not null)
+                {
+                    messages = lastNativePrompt.ToList();
+                    preserveSessionPromptPrefix = true;
+                    workingStatePromptIncluded = workingState is not null;
+                }
+                var visible = CodingTextReconciler.Project(await _repository.GetVisibleTextEventsAsync(runId, 0, cancellationToken).ConfigureAwait(false));
+                if (visible.Length > generationVisibleStart)
+                    messages.Add(new LmChatMessage("assistant", visible[generationVisibleStart..]));
+                var steerInstruction = $"Der Denkprozess hat sich wiederholt ({exception.FailureKind}). Der Lauf wird fortgesetzt und umgelenkt. Triff jetzt eine klare Entscheidung: Benenne den nächsten konkreten Schritt und führe ihn aus, statt weiter zu grübeln. Der gespeicherte Arbeitsstand bleibt erhalten.";
+                messages.Add(new LmChatMessage("user", steerInstruction));
+                await PublishVisibleDeltaAsync(codingText is null ? new TextDeltaEvent(steerInstruction)
+                    : codingText.Push(steerInstruction), cancellationToken).ConfigureAwait(false);
+                visibleTextLength = visible.Length;
+                streamingTurnStartEventId = null;
+                lastNativePrompt = null;
+                roundCount++;
+                await SaveCheckpointAsync().ConfigureAwait(false);
+                continue;
+            }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 // Historical fragments preserve append-only provider context after
@@ -3249,6 +3283,12 @@ public sealed partial class RunProcessor : BackgroundService
 
     private async Task MarkFailedAsync(string runId, Exception exception)
     {
+        if (exception is ReasoningLoopDetectedException guard)
+            await _repository.AppendEventAsync(runId, "reasoning.guard_stopped", new
+            {
+                failureKind = guard.FailureKind, guard.ReasoningCharacters, guard.ReasoningWords,
+                reasoningTail = guard.ReasoningTail, retryable = false,
+            }).ConfigureAwait(false);
         var failedMode = exception is TimeoutException
             ? (await _repository.GetRequestAsync(runId).ConfigureAwait(false))?.Mode ?? RunMode.Auto
             : RunMode.Auto;
@@ -3259,6 +3299,10 @@ public sealed partial class RunProcessor : BackgroundService
                 Code: "agent.invalid_tool_loop",
                 Message: invalidTools.Message,
                 Retryable: true),
+            ReasoningLoopDetectedException guardFailure => (
+                Code: "provider.reasoning_loop",
+                Message: guardFailure.Message,
+                Retryable: false),
             CodingReadContextBudgetException context => (Code: "coding.read_context_exceeded", Message: context.Message, Retryable: false),
             DocumentContextBudgetException context => (
                 Code: "document.context_preparation_failed",
