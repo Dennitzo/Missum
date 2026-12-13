@@ -75,10 +75,15 @@ internal static class NativeActivityProjection
         var compactingAtTail = result.LastOrDefault() is { } last
             && Text(last.Step, "tool") == "context.compact"
             && Text(last.Step, "status") is "running" or "pending";
-        // Visible reasoning at the tail is the model's current output: no "Denke nach" row beside it.
-        var reasoningAtTail = showReasoning && result.LastOrDefault() is { } tail && tail.Key.StartsWith("reasoning:", StringComparison.Ordinal);
+        // Visible reasoning that still streams at the tail is the model's current output: no "Denke nach" row
+        // beside it. Once it is sealed (the model prepares a tool call or its answer) the row returns.
+        var visibleReasoningAtTail = showReasoning && result.LastOrDefault() is { } tail
+            && tail.Key.StartsWith("reasoning:", StringComparison.Ordinal);
+        var reasoningStreaming = visibleReasoningAtTail && Text(result[^1].Step, "status") is "running" or "pending" or "";
+        var reasoningSealedAtTail = visibleReasoningAtTail && !reasoningStreaming;
         // No completed/historical thinking rows, and never a placeholder before an answer.
-        if (active && !compactingAtTail && !reasoningAtTail && (waitingForModel || thinkingAtTail || completedAtTail || result.Count == 0))
+        if (active && !compactingAtTail && !reasoningStreaming
+            && (waitingForModel || thinkingAtTail || completedAtTail || reasoningSealedAtTail || result.Count == 0))
             result.Add(new(slot, Active, cursor));
         return result;
     }

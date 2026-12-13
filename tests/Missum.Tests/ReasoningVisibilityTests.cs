@@ -27,6 +27,14 @@ public sealed class ReasoningVisibilityTests
         var withAnswer = NativeActivityProjection.Build([Step("r", "assistant.reasoning", "completed", 0, "Gedanke.")], true, 12,
             showReasoning: true);
         Assert.Equal(["reasoning:r", "source:0"], withAnswer.Select(static entry => entry.Key));
+        // Sealed reasoning at the tail (the model now writes a tool call): "Denke nach" follows the reasoning text.
+        var sealedTail = NativeActivityProjection.Build([Step("r", "assistant.reasoning", "completed", 0, "Gedanke.")], true, 0,
+            showReasoning: true);
+        Assert.Equal(["reasoning:r", "activity:after:r"], sealedTail.Select(static entry => entry.Key));
+        Assert.Equal("assistant.activity", Tool(sealedTail[^1]));
+        // Not after the run ended.
+        Assert.Equal("reasoning:r", Assert.Single(NativeActivityProjection.Build(
+            [Step("r", "assistant.reasoning", "completed", 0, "Gedanke.")], false, 0, showReasoning: true)).Key);
         // Reasoning without text (before its first fragment) still shows the thinking row.
         Assert.Equal("assistant.activity", Tool(Assert.Single(NativeActivityProjection.Build(
             [Step("r", "assistant.reasoning", "running", 0, "")], true, 0, waitingForModel: true, showReasoning: true))));
@@ -45,31 +53,11 @@ public sealed class ReasoningVisibilityTests
     }
 
     [Fact]
-    public async Task VisibleReasoningIsReadAloudBeforeTheAnswer()
+    public async Task ReadAloudSpeaksOnlyTheAnswerNeverTheReasoning()
     {
         var initial = new ChatMessage(Guid.NewGuid(), Guid.NewGuid(), ChatRole.Assistant, "", MessageStatus.Streaming,
             DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
-        var spoken = new ConcurrentQueue<SpeechStreamingChunk>();
-        using (var session = new SpeechStreamingSession(initial, (chunk, _) => { spoken.Enqueue(chunk); return Task.CompletedTask; })
-               { ReadsReasoning = true })
-        {
-            var running = new AssistantToolStep("reasoning-1", MissumAiAssistantService.ReasoningStepTool, "running",
-                "Ich prüfe zuerst die Annahmen. Dann rechne ich");
-            session.Observe(new(MissumAiAssistantUpdateKind.Status, initial with { ToolSteps = [running] }, ToolStep: running));
-            var done = running with { Status = "completed", Detail = running.Detail + " nach." };
-            var answered = initial with { Content = "Das Ergebnis ist 4.", ToolSteps = [done] };
-            session.Observe(new(MissumAiAssistantUpdateKind.Status, answered with { Content = "" }, ToolStep: done));
-            session.Observe(new(MissumAiAssistantUpdateKind.Completed, answered));
-            await session.Completion.WaitAsync(TimeSpan.FromSeconds(5));
-        }
-        var chunks = spoken.ToArray();
-        Assert.Equal("Ich prüfe zuerst die Annahmen.", chunks[0].Text.Trim());
-        Assert.Equal("reasoning-1", chunks[0].SourceStepId);
-        Assert.Contains(chunks, chunk => chunk.SourceStepId == "reasoning-1" && chunk.Text.Contains("Dann rechne ich nach.", StringComparison.Ordinal));
-        Assert.StartsWith("Das Ergebnis ist", chunks[^1].Text.Trim(), StringComparison.Ordinal);
-        Assert.Null(chunks[^1].SourceStepId);
-
-        // Off: the same updates read only the answer.
+        // Streaming reasoning, then the answer: only the answer is spoken, whatever "Denkprozess anzeigen" says.
         var quiet = new ConcurrentQueue<SpeechStreamingChunk>();
         using (var session = new SpeechStreamingSession(initial, (chunk, _) => { quiet.Enqueue(chunk); return Task.CompletedTask; }))
         {

@@ -74,6 +74,8 @@ public sealed partial class AssistantCoordinator(
     }
     private Task? _resumeTask;
     private readonly object _resumeLock = new();
+    // Screen and system stay awake while a run streams (display power-down under GPU load crashed the driver).
+    private static readonly RunWakeLock WakeLock = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, AssistantDisplayState> _displayStates = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, Task> _scheduledRunObservers = new();
     private readonly IExtensionActionCatalog _extensionActions = extensionActions ?? ExtensionActionCatalog.CreateWithBuiltIns();
@@ -2101,6 +2103,7 @@ public sealed partial class AssistantCoordinator(
     {
         // The UI can request an expanded step reentrantly from emit, before
         // write-behind acknowledges this event. Publish its full source first.
+        WakeLock.Observe(update);
         ObserveLiveToolStep(update);
         if (update.ToolStep is { } planStep && NativeWorkingPlanProjection.IsSuccessfulUpdate(planStep))
             await emit("workingPlan.changed", new { sessionId = update.Message.SessionId, workingPlan = WorkingPlanDto(planStep) },

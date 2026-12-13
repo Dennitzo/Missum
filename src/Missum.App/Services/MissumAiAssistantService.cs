@@ -2452,6 +2452,14 @@ public sealed partial class MissumAiAssistantService(
                                 await RecordToolStepAsync(activeCompactionStepId, "context.compact", "running",
                                     "Der Arbeitskontext wird für die Fortsetzung verdichtet.", eventAt: item.CreatedAt).ConfigureAwait(false);
                             }
+                            // The model left its reasoning (tool call or answer follows). Seal the visible
+                            // reasoning text so the thinking row returns while the tool call is generated.
+                            if (generation.State == "reasoningCompleted")
+                                foreach (var open in (assistant.ToolSteps ?? []).Where(step => step.Tool == ReasoningStepTool
+                                    && step.AgentId is null && step.Status == "running"
+                                    && step.Id.StartsWith($"reasoning-{item.RunId}-", StringComparison.Ordinal)).ToArray())
+                                    await RecordToolStepAsync(open.Id, open.Tool, "completed", open.Detail, inputJson: open.InputJson,
+                                        outputJson: open.OutputJson, eventAt: item.CreatedAt).ConfigureAwait(false);
                             await update(new(
                                 MissumAiAssistantUpdateKind.Status,
                                 assistant,

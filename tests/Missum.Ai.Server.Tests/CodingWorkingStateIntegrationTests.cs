@@ -958,7 +958,8 @@ public sealed class CodingWorkingStateIntegrationTests
         await harness.Repository.SaveCheckpointAsync(run, new([new("user", "Bearbeite den Auftrag.")],
             0, 0, 0, 0, WorkingState: RecoveryWorkingState("Bearbeite den Auftrag."), SciencePlanInitialized: true, PlanFormatVersion: CodingPlanFormat.CurrentVersion));
         harness.Handler.CompletionOverride = (_, _) => Task.FromResult(NativeHandler.EmptyResponse(reasoning: true, streaming: true));
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        // Bounds a hang only: a loaded CI runner needs far longer than the second this takes locally.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         using var subscription = harness.Notifier.Subscribe(run);
         await harness.PrepareAsync(run);
         await harness.Processor.StartAsync(deadline.Token);
@@ -1152,7 +1153,8 @@ public sealed class CodingWorkingStateIntegrationTests
         using var harness = new Harness();
         var run = (await harness.Repository.CreateAsync(GeneralRecoveryRequest(RunMode.Auto, null), null)).Snapshot.RunId;
         harness.Handler.CompletionOverride = (_, _) => Task.FromResult(NativeHandler.EmptyResponse(reasoning: true, streaming: true));
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        // Bounds a hang only: a loaded CI runner needs far longer than the second this takes locally.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         using var subscription = harness.Notifier.Subscribe(run);
         await harness.PrepareAsync(run);
         await harness.Processor.StartAsync(deadline.Token);
