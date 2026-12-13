@@ -33,7 +33,42 @@ public sealed record LeanNetSnapshot(string ProjectName, IReadOnlyList<LeanNetBr
     };
 
     public string ToJson() => JsonSerializer.Serialize(this, Json);
+
+    /// <summary>
+    /// The web in two parts, so a large project neither travels nor renders in one piece: the outline draws every
+    /// proof, the details (statement, theorems, notes, references) follow in portions or when one is opened.
+    /// </summary>
+    public LeanNetPayload ToPayload()
+    {
+        var outlines = new List<LeanNetNodeOutline>(Nodes.Count);
+        var details = new List<LeanNetNodeDetail>(Nodes.Count);
+        foreach (var node in Nodes)
+        {
+            var body = JsonSerializer.Serialize(new LeanNetNodeBody(node.Statement, node.StatusDetail, node.Theorems, node.Problems, node.References), Json);
+            // The revision lets the page keep details it already has when only other proofs changed.
+            var rev = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)))[..12];
+            outlines.Add(new(node.Id, node.Path, node.Title, node.Branch, node.Twig, node.Chapter, node.Ring, node.Status, node.CheckedAt,
+                node.Lines, node.Root, node.Theorems.Count, node.Problems.Count, rev));
+            details.Add(new(node.Id, rev, "{\"id\":" + JsonSerializer.Serialize(node.Id, Json) + ",\"rev\":\"" + rev + "\",\"body\":" + body + "}"));
+        }
+        return new(JsonSerializer.Serialize(new LeanNetOutline(ProjectName, Branches, Rings, outlines, Edges, Drafts, BuiltAt, Signature), Json), details);
+    }
 }
+
+/// <summary>What the web needs to draw a proof; everything else is its detail.</summary>
+public sealed record LeanNetNodeOutline(string Id, string Path, string Title, string Branch, string? Twig, int? Chapter, int Ring,
+    LeanNetStatus Status, DateTimeOffset? CheckedAt, int Lines, bool Root, int TheoremCount, int ProblemCount, string Rev);
+
+public sealed record LeanNetOutline(string ProjectName, IReadOnlyList<LeanNetBranch> Branches, IReadOnlyList<LeanNetRing> Rings,
+    IReadOnlyList<LeanNetNodeOutline> Nodes, IReadOnlyList<LeanNetEdge> Edges, int Drafts, DateTimeOffset BuiltAt, string Signature);
+
+public sealed record LeanNetNodeBody(string Statement, string StatusDetail, IReadOnlyList<LeanNetTheorem> Theorems,
+    IReadOnlyList<string> Problems, IReadOnlyList<LeanNetReference> References);
+
+/// <summary>One proof's detail as ready JSON: {"id","rev","body":{statement,statusDetail,theorems,problems,references}}.</summary>
+public sealed record LeanNetNodeDetail(string Id, string Rev, string Json);
+
+public sealed record LeanNetPayload(string Outline, IReadOnlyList<LeanNetNodeDetail> Details);
 
 /// <summary>
 /// Builds the "spider web" of a Claude Science project's Lean proofs: work/lean/&lt;Ast&gt;/[&lt;Zweig&gt;/]&lt;Beweis&gt;.lean,
@@ -76,17 +111,24 @@ public static partial class LeanProofNet
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())))[..24];
     }
 
-    public static LeanNetSnapshot Build(string projectRoot, CancellationToken cancellationToken = default)
+    /// <param name="progress">Called with (files read, files in total) while receipts and proofs are read.</param>
+    public static LeanNetSnapshot Build(string projectRoot, Action<int, int>? progress = null, CancellationToken cancellationToken = default)
     {
         var lean = LeanDirectory(projectRoot);
         var signature = Signature(projectRoot);
-        var receipts = ReadReceipts(lean, cancellationToken);
+        var receiptFiles = EnumerateReceipts(lean).Take(MaximumReceipts).ToArray();
+        var proofFiles = EnumerateProofFiles(lean).Take(MaximumFiles).ToArray();
+        var total = receiptFiles.Length + proofFiles.Length;
+        var done = 0;
+        void Step() { if (++done % 20 == 0 || done == total) progress?.Invoke(done, total); }
+        var receipts = ReadReceipts(lean, receiptFiles, Step, cancellationToken);
         var references = ReadPublicationReferences(System.IO.Path.Combine(projectRoot, "Publikation.md"));
         var drafts = 0;
         var nodes = new List<NodeDraft>();
-        foreach (var file in EnumerateProofFiles(lean).Take(MaximumFiles))
+        foreach (var file in proofFiles)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Step();
             var relative = System.IO.Path.GetRelativePath(lean, file).Replace('\\', '/');
             if (!relative.Contains('/') && GeneratedName().IsMatch(System.IO.Path.GetFileName(relative))) { drafts++; continue; }
             nodes.Add(ReadNode(file, relative, receipts, references));
@@ -183,47 +225,37 @@ public static partial class LeanProofNet
         return matches.Length == 1 ? matches[0] : null;
     }
 
+    // What a proof file says by itself (header, declared theorems, notes, hashes) changes only with the file.
+    // Receipts and publication references are applied to a copy on every build.
+    private static readonly Dictionary<string, (long Length, long Ticks, NodeDraft Parsed)> ProofCache = new(StringComparer.OrdinalIgnoreCase);
+
     private static NodeDraft ReadNode(string file, string relative, ReceiptIndex receipts, Dictionary<string, List<LeanNetReference>> references)
     {
-        var id = relative[..^".lean".Length];
-        var parts = id.Split('/');
-        var branch = parts.Length > 1 ? parts[0] : UnassignedBranch;
-        var twig = parts.Length > 2 ? parts[1] : null;
-        var node = new NodeDraft(id, "work/lean/" + relative, Humanize(parts[^1]), branch, twig);
-        byte[] bytes;
+        NodeDraft parsed;
         try
         {
             var info = new FileInfo(file);
-            if (info.Length > MaximumFileBytes) { node.Problems.Add("Datei ist größer als 256 KB."); node.Status = LeanNetStatus.Failed; return node; }
-            bytes = File.ReadAllBytes(file);
+            var ticks = info.LastWriteTimeUtc.Ticks;
+            (long Length, long Ticks, NodeDraft Parsed) cached;
+            bool known;
+            lock (ProofCache) known = ProofCache.TryGetValue(file, out cached) && cached.Length == info.Length && cached.Ticks == ticks && cached.Parsed.Id == relative[..^".lean".Length];
+            if (known) parsed = cached.Parsed;
+            else
+            {
+                parsed = ParseProof(file, relative, out var readable);
+                // A file that could not be read is tried again next time.
+                if (readable) lock (ProofCache) { if (ProofCache.Count > 8 * MaximumFiles) ProofCache.Clear(); ProofCache[file] = (info.Length, ticks, parsed); }
+            }
         }
-        catch (IOException exception) { node.Problems.Add(exception.Message); return node; }
-        catch (UnauthorizedAccessException exception) { node.Problems.Add(exception.Message); return node; }
-
-        var withoutBom = bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]) ? bytes[3..] : bytes;
-        var text = Encoding.UTF8.GetString(withoutBom);
-        node.Lines = text.Count(character => character == '\n') + 1;
-        ReadHeader(text, node);
-        var code = StripCommentsAndStrings(text);
-        foreach (Match match in TheoremPattern().Matches(code)) node.DeclaredTheorems.Add(match.Groups[1].Value);
-        var tokens = WordPattern().Matches(code).Select(match => match.Value).ToHashSet(StringComparer.Ordinal);
-        var admissions = Admissions.Where(tokens.Contains).ToArray();
-        if (admissions.Length > 0) node.Problems.Add("Enthält " + string.Join(", ", admissions) + " – der Beweis ist noch nicht vollständig.");
-        // Like the checker, allowed import lines are removed before the word scan.
-        var withoutImports = ImportPattern().Replace(text, match => ImportAllowed().IsMatch(match.Groups[1].Value.Trim()) ? "" : match.Value);
-        var rejected = WordPattern().Matches(withoutImports).Select(match => match.Value).Where(CheckerForbidden.Contains)
-            .Except(admissions, StringComparer.Ordinal).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        if (rejected.Length > 0) node.Problems.Add("Die Prüfung lehnt diese Wörter ab (auch in Kommentaren): " + string.Join(", ", rejected) + ".");
-        if (text.Contains('#')) node.Problems.Add("Die Prüfung lehnt #-Befehle ab (auch in Kommentaren).");
-        foreach (Match import in ImportPattern().Matches(text))
-            if (!ImportAllowed().IsMatch(import.Groups[1].Value.Trim())) node.Problems.Add("Nicht erlaubter Import: " + import.Groups[1].Value.Trim() + ".");
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { parsed = ParseProof(file, relative, out _); }
+        var node = parsed.Copy();
+        if (node.TextHash.Length == 0) return node;
+        var admissions = node.Admissions;
 
         node.References.AddRange(references.GetValueOrDefault(node.Path) ?? []);
         node.Chapter ??= node.References.Where(reference => reference.Chapter is not null).Select(reference => reference.Chapter).Min();
 
-        var rawHash = Convert.ToHexStringLower(SHA256.HashData(bytes));
-        var textHash = Convert.ToHexStringLower(SHA256.HashData(withoutBom));
-        var receipt = receipts.ByHash(rawHash, textHash);
+        var receipt = receipts.ByHash(node.RawHash, node.TextHash);
         if (admissions.Length > 0)
         {
             node.Status = LeanNetStatus.Open;
@@ -257,6 +289,49 @@ public static partial class LeanProofNet
                 && !proof.Name.Contains("._", StringComparison.Ordinal)));
         }
         if (node.Theorems.Count == 0) node.Theorems.AddRange(node.DeclaredTheorems.Select(name => new LeanNetTheorem(name, "", [])));
+        return node;
+    }
+
+    /// <summary>Reads one proof file; without hashes (TextHash empty) the file was too large or unreadable.</summary>
+    private static NodeDraft ParseProof(string file, string relative, out bool readable)
+    {
+        readable = true;
+        var id = relative[..^".lean".Length];
+        var parts = id.Split('/');
+        var branch = parts.Length > 1 ? parts[0] : UnassignedBranch;
+        var twig = parts.Length > 2 ? parts[1] : null;
+        var node = new NodeDraft(id, "work/lean/" + relative, Humanize(parts[^1]), branch, twig);
+        byte[] bytes;
+        try
+        {
+            var info = new FileInfo(file);
+            if (info.Length > MaximumFileBytes) { node.Problems.Add("Datei ist größer als 256 KB."); node.Status = LeanNetStatus.Failed; return node; }
+            bytes = File.ReadAllBytes(file);
+        }
+        catch (IOException exception) { readable = false; node.Problems.Add(exception.Message); return node; }
+        catch (UnauthorizedAccessException exception) { readable = false; node.Problems.Add(exception.Message); return node; }
+
+        var withoutBom = bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]) ? bytes[3..] : bytes;
+        var text = Encoding.UTF8.GetString(withoutBom);
+        node.Lines = text.Count(character => character == '\n') + 1;
+        ReadHeader(text, node);
+        var code = StripCommentsAndStrings(text);
+        foreach (Match match in TheoremPattern().Matches(code)) node.DeclaredTheorems.Add(match.Groups[1].Value);
+        var tokens = WordPattern().Matches(code).Select(match => match.Value).ToHashSet(StringComparer.Ordinal);
+        var admissions = Admissions.Where(tokens.Contains).ToArray();
+        if (admissions.Length > 0) node.Problems.Add("Enthält " + string.Join(", ", admissions) + " – der Beweis ist noch nicht vollständig.");
+        // Like the checker, allowed import lines are removed before the word scan.
+        var withoutImports = ImportPattern().Replace(text, match => ImportAllowed().IsMatch(match.Groups[1].Value.Trim()) ? "" : match.Value);
+        var rejected = WordPattern().Matches(withoutImports).Select(match => match.Value).Where(CheckerForbidden.Contains)
+            .Except(admissions, StringComparer.Ordinal).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (rejected.Length > 0) node.Problems.Add("Die Prüfung lehnt diese Wörter ab (auch in Kommentaren): " + string.Join(", ", rejected) + ".");
+        if (text.Contains('#')) node.Problems.Add("Die Prüfung lehnt #-Befehle ab (auch in Kommentaren).");
+        foreach (Match import in ImportPattern().Matches(text))
+            if (!ImportAllowed().IsMatch(import.Groups[1].Value.Trim())) node.Problems.Add("Nicht erlaubter Import: " + import.Groups[1].Value.Trim() + ".");
+
+        node.Admissions = admissions;
+        node.RawHash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        node.TextHash = Convert.ToHexStringLower(SHA256.HashData(withoutBom));
         return node;
     }
 
@@ -451,36 +526,64 @@ public static partial class LeanProofNet
             foreach (var file in Directory.EnumerateFiles(lean, "receipt-*.json").Order(StringComparer.Ordinal)) yield return file;
     }
 
-    private static ReceiptIndex ReadReceipts(string lean, CancellationToken cancellationToken)
+    // Receipts never change once written, and a project collects thousands of them (tens of megabytes). Parsed once,
+    // a refresh of the web reads only the receipts that are new.
+    private static readonly Dictionary<string, (long Length, long Ticks, Receipt? Receipt)> ReceiptCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static ReceiptIndex ReadReceipts(string lean, string[] files, Action step, CancellationToken cancellationToken)
     {
         var index = new ReceiptIndex();
-        foreach (var file in EnumerateReceipts(lean).Take(MaximumReceipts))
+        foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            step();
             try
             {
                 var info = new FileInfo(file);
-                if (info.Length > 4 * 1024 * 1024) continue;
-                using var document = JsonDocument.Parse(File.ReadAllBytes(file));
-                var root = document.RootElement;
-                if (Text(root, "operation") != "check") continue;
-                var accepted = root.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.True
-                    && Text(root, "formalVerification") == "KernelAccepted" && Text(root, "axiomAudit") == "passed";
-                var proofs = new List<LeanNetTheorem>();
-                if (root.TryGetProperty("proofs", out var list) && list.ValueKind == JsonValueKind.Array)
-                    foreach (var proof in list.EnumerateArray().Take(64))
-                        proofs.Add(new LeanNetTheorem(Text(proof, "declaration"), Limit(Text(proof, "statement"), 1200),
-                            proof.TryGetProperty("axioms", out var axioms) && axioms.ValueKind == JsonValueKind.Array
-                                ? axioms.EnumerateArray().Where(axiom => axiom.ValueKind == JsonValueKind.String).Select(axiom => axiom.GetString()!).ToArray() : []));
-                var message = Text(root, "message");
-                if (message.Length == 0 && root.TryGetProperty("diagnostics", out var diagnostics) && diagnostics.ValueKind == JsonValueKind.Array)
-                    message = string.Join(" ", diagnostics.EnumerateArray().Where(line => line.ValueKind == JsonValueKind.String).Take(3).Select(line => line.GetString()));
-                index.Add(new Receipt(Text(root, "source"), Text(root, "sourceSha256"), Text(root, "sourceFileSha256"), accepted,
-                    Limit(message.Length == 0 ? "ohne Meldung" : message, 600), proofs, new DateTimeOffset(info.LastWriteTimeUtc)));
+                var ticks = info.LastWriteTimeUtc.Ticks;
+                (long Length, long Ticks, Receipt? Receipt) cached;
+                bool known;
+                lock (ReceiptCache) known = ReceiptCache.TryGetValue(file, out cached) && cached.Length == info.Length && cached.Ticks == ticks;
+                if (!known)
+                {
+                    cached = (info.Length, ticks, ParseReceipt(file, info));
+                    lock (ReceiptCache) ReceiptCache[file] = cached;
+                }
+                if (cached.Receipt is { } receipt) index.Add(receipt);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { }
         }
+        lock (ReceiptCache)
+        {
+            // Receipts that are gone, and other projects' once the cache grows large, are dropped.
+            var prefix = lean.TrimEnd(System.IO.Path.DirectorySeparatorChar) + System.IO.Path.DirectorySeparatorChar;
+            var current = files.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var large = ReceiptCache.Count > 4 * MaximumReceipts;
+            foreach (var key in ReceiptCache.Keys.Where(key => !current.Contains(key) && (large || key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))).ToArray())
+                ReceiptCache.Remove(key);
+        }
         return index;
+    }
+
+    private static Receipt? ParseReceipt(string file, FileInfo info)
+    {
+        if (info.Length > 4 * 1024 * 1024) return null;
+        using var document = JsonDocument.Parse(File.ReadAllBytes(file));
+        var root = document.RootElement;
+        if (Text(root, "operation") != "check") return null;
+        var accepted = root.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.True
+            && Text(root, "formalVerification") == "KernelAccepted" && Text(root, "axiomAudit") == "passed";
+        var proofs = new List<LeanNetTheorem>();
+        if (root.TryGetProperty("proofs", out var list) && list.ValueKind == JsonValueKind.Array)
+            foreach (var proof in list.EnumerateArray().Take(64))
+                proofs.Add(new LeanNetTheorem(Text(proof, "declaration"), Limit(Text(proof, "statement"), 1200),
+                    proof.TryGetProperty("axioms", out var axioms) && axioms.ValueKind == JsonValueKind.Array
+                        ? axioms.EnumerateArray().Where(axiom => axiom.ValueKind == JsonValueKind.String).Select(axiom => axiom.GetString()!).ToArray() : []));
+        var message = Text(root, "message");
+        if (message.Length == 0 && root.TryGetProperty("diagnostics", out var diagnostics) && diagnostics.ValueKind == JsonValueKind.Array)
+            message = string.Join(" ", diagnostics.EnumerateArray().Where(line => line.ValueKind == JsonValueKind.String).Take(3).Select(line => line.GetString()));
+        return new Receipt(Text(root, "source"), Text(root, "sourceSha256"), Text(root, "sourceFileSha256"), accepted,
+            Limit(message.Length == 0 ? "ohne Meldung" : message, 600), proofs, new DateTimeOffset(info.LastWriteTimeUtc));
     }
 
     private static string StripCommentsAndStrings(string source)
@@ -597,6 +700,23 @@ public static partial class LeanProofNet
         public DateTimeOffset? CheckedAt { get; set; }
         public int Lines { get; set; }
         public NodeDraft? MissingFor { get; init; }
+        public string RawHash { get; set; } = "";
+        public string TextHash { get; set; } = "";
+        public string[] Admissions { get; set; } = [];
+
+        /// <summary>A build changes its drafts (chapter, ring, status), so the cached parse is never handed out itself.</summary>
+        public NodeDraft Copy()
+        {
+            var copy = new NodeDraft(Id, Path, Title, Branch, Twig)
+            {
+                Chapter = Chapter, Statement = Statement, Status = Status, StatusDetail = StatusDetail, Lines = Lines,
+                RawHash = RawHash, TextHash = TextHash, Admissions = Admissions,
+            };
+            copy.DependsOn.AddRange(DependsOn);
+            copy.DeclaredTheorems.AddRange(DeclaredTheorems);
+            copy.Problems.AddRange(Problems);
+            return copy;
+        }
 
         public LeanNetNode ToNode() => new(Id, Path, Title, Branch, Twig, Chapter, Ring, Statement, Status, StatusDetail,
             Theorems.ToArray(), Problems.ToArray(), References.ToArray(), CheckedAt, Lines, Root);

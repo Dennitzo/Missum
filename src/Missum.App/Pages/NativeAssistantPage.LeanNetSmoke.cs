@@ -34,17 +34,33 @@ public sealed partial class NativeAssistantPage
             _leanSmokeWorkspace = project;
             RenderSessionTabs();
             checks["tabShown"] = _leanTabButton is not null && SessionTabsPanel.Children.Contains(_leanTabButton);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             OpenLeanView();
             await WaitForPublicationSmokeAsync(() => _leanView is { IsReady: true, DeliveredNet: not null },
                 "Das Lean-Beweisnetz wurde nicht angezeigt.");
+            report["drawnAfterMs"] = clock.ElapsedMilliseconds;
             var net = JsonDocument.Parse(_leanView!.DeliveredNet!).RootElement;
             var nodes = net.GetProperty("nodes").EnumerateArray().ToArray();
+            // The web is drawn in slices and the details follow in portions; nothing may be missing at the end.
+            report["outlineBytes"] = _leanView.DeliveredNet!.Length;
+            report["draw"] = await _leanView.EvaluateForSmokeAsync("document.documentElement.getAttribute('data-draw')");
+            checks["allProofsDrawn"] = await _leanView.EvaluateForSmokeAsync("document.querySelectorAll('.node').length") == nodes.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            checks["allThreadsDrawn"] = await _leanView.EvaluateForSmokeAsync("document.querySelectorAll('.edge').length")
+                == net.GetProperty("edges").GetArrayLength().ToString(System.Globalization.CultureInfo.InvariantCulture);
+            await WaitForPublicationSmokeAsync(() => _leanView.DetailsDelivered, "Die Details des Lean-Beweisnetzes kamen nicht an.");
+            report["detailsAfterMs"] = clock.ElapsedMilliseconds;
             report["nodes"] = nodes.Length;
             report["branches"] = net.GetProperty("branches").EnumerateArray().Select(branch => branch.GetProperty("id").GetString()).ToArray();
             report["rings"] = net.GetProperty("rings").EnumerateArray().Select(ring => ring.GetProperty("label").GetString()).ToArray();
             report["status"] = nodes.GroupBy(node => node.GetProperty("status").GetString()).ToDictionary(group => group.Key ?? "", group => group.Count());
             checks["webHasProofs"] = nodes.Length > 0;
             checks["fullWidth"] = BodyGrid.Visibility == Visibility.Collapsed && _leanHost.Visibility == Visibility.Visible;
+            // The right sidebar stays open on the Lean tab and shows the web's own panel instead of the outputs.
+            checks["sidebarShowsLeanPanel"] = Inspector.Visibility == Visibility.Visible && _leanPanel is { Visibility: Visibility.Visible }
+                && InspectorScroll.Visibility == Visibility.Collapsed && _leanOverview is { Visibility: Visibility.Visible };
+            checks["sidebarHasHeadingAndStatus"] = _leanHeading is { Text.Length: > 0 } && _leanStatus is { Children.Count: > 0 } && _leanLegend is { Children.Count: 10 };
+            checks["webHasNoOverlays"] = await _leanView.EvaluateForSmokeAsync(
+                "(function(){return document.querySelectorAll('#top,#title,#tools,#legend,#hint,#panel,input,button').length===0&&[].slice.call(document.body.children).filter(function(e){return e.tagName==='DIV'&&e.id!=='stage'&&getComputedStyle(e).display!=='none'&&getComputedStyle(e).opacity!=='0';}).length===0;})()") == "true";
             // Let the spinning animation finish before the first picture.
             await Task.Delay(3200);
             report["web"] = await CaptureWindowAsync("leannet-1-web.png");
@@ -98,7 +114,7 @@ public sealed partial class NativeAssistantPage
             }
             else report["chapterHover"] = "nur ein Kapitel – übersprungen";
 
-            // Zooming in keeps the proof headings at one size on screen, so they separate instead of overlapping.
+            // Only chapters are labelled permanently. A proof is named while it is pointed at, selected or found by the search.
             const string labelState = """
                 (function(){var r=[].slice.call(document.querySelectorAll('.nlabel')).filter(function(x){return x.style.display!=='none';}).map(function(x){return x.getBoundingClientRect();})
                 .filter(function(b){return b.width>0&&b.right>0&&b.bottom>0&&b.left<innerWidth&&b.top<innerHeight;});
@@ -106,22 +122,48 @@ public sealed partial class NativeAssistantPage
                 var hs=r.map(function(b){return b.height;}).sort(function(a,b){return a-b;});
                 return JSON.stringify({shown:r.length,overlaps:overlaps,height:hs.length?hs[hs.length>>1]:0});})()
                 """;
-            async Task<string?> ZoomTo(int steps)
-            {
-                await _leanView.EvaluateForSmokeAsync("(function(){document.getElementById('reset').click();var s=document.getElementById('stage');for(var i=0;i<"
-                    + steps + ";i++)s.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,clientX:innerWidth/2,clientY:innerHeight/2,bubbles:true,cancelable:true}));})()");
-                await Task.Delay(400);
-                return await _leanView.EvaluateForSmokeAsync(labelState);
-            }
-            var middle = await ZoomTo(4);
-            var close = await ZoomTo(12);
-            report["labelsAt1.6"] = middle;
-            report["labelsAt3.9"] = close;
-            report["zoomedLabels"] = await CaptureWindowAsync("leannet-5-zoomed.png");
+            // The web is static: wheel and dragging change nothing, and no proof is named on its own.
+            ResetLeanPanel();
+            await _leanView.EvaluateForSmokeAsync("""
+                (function(){var s=document.getElementById('stage');
+                for(var i=0;i<6;i++)s.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,clientX:innerWidth/2,clientY:innerHeight/2,bubbles:true,cancelable:true}));
+                s.dispatchEvent(new PointerEvent('pointerdown',{button:0,clientX:400,clientY:400,bubbles:true}));
+                s.dispatchEvent(new PointerEvent('pointermove',{clientX:520,clientY:470,bubbles:true}));
+                s.dispatchEvent(new PointerEvent('pointerup',{clientX:520,clientY:470,bubbles:true}));})()
+                """);
+            await Task.Delay(400);
+            var still = await _leanView.EvaluateForSmokeAsync(labelState);
+            report["labelsAtRest"] = still;
+            report["static"] = await CaptureWindowAsync("leannet-5-static.png");
             double Height(string? json) => State(json) is { } state ? state.GetProperty("height").GetDouble() : 0;
-            checks["zoomedLabelsDoNotOverlap"] = Count(middle, "overlaps") == 0 && Count(close, "overlaps") == 0;
-            checks["zoomedLabelsKeepScreenSize"] = Height(middle) > 0 && Math.Abs(Height(close) - Height(middle)) <= 2;
-            await _leanView.EvaluateForSmokeAsync("document.getElementById('reset').click()");
+            checks["webIsStatic"] = await _leanView.EvaluateForSmokeAsync("document.getElementById('view').getAttribute('transform')") == "null";
+            checks["noProofNamesAtRest"] = Count(still, "shown") == 0;
+            // The web fills the main area; no branch name at its rim may be cut off.
+            var covered = await _leanView.EvaluateForSmokeAsync("""
+                (function(){var out=0,box=document.getElementById('view').getBoundingClientRect();
+                [].forEach.call(document.querySelectorAll('.blabel'),function(g){var b=g.getBoundingClientRect();if(b.left<0||b.top<0||b.right>innerWidth||b.bottom>innerHeight)out++;});
+                return JSON.stringify({covered:0,outside:out,labels:document.querySelectorAll('.blabel').length,fill:Math.round(100*Math.max(box.width/innerWidth,box.height/innerHeight))});})()
+                """);
+            report["outerLabels"] = covered;
+            checks["outerLabelsNotCovered"] = Count(covered, "outside") == 0;
+            checks["webFillsTheMainArea"] = Count(covered, "fill") >= 94;
+            checks["chapterLabelsStay"] = await _leanView.EvaluateForSmokeAsync("document.querySelectorAll('.ringlabel').length") == net.GetProperty("rings").GetArrayLength().ToString(System.Globalization.CultureInfo.InvariantCulture);
+            await _leanView.EvaluateForSmokeAsync("(function(){var g=document.querySelector('.node:not(.root)')||document.querySelector('.node');var r=g.getBoundingClientRect();g.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+2,clientY:r.top+2}));})()");
+            await Task.Delay(400);
+            var hoveredName = await _leanView.EvaluateForSmokeAsync(labelState);
+            report["labelsOnHover"] = hoveredName;
+            checks["hoverNamesTheProof"] = Count(hoveredName, "shown") == 1 && Height(hoveredName) > 0;
+            await _leanView.EvaluateForSmokeAsync("(function(){document.querySelectorAll('.node').forEach(function(g){g.dispatchEvent(new MouseEvent('mouseleave'));});})()");
+            // The search is typed into the sidebar; the web names the hits and the sidebar lists them.
+            _leanSearch!.Text = nodes[^1].GetProperty("title").GetString() ?? "";
+            await Task.Delay(400);
+            var foundNames = await _leanView.EvaluateForSmokeAsync(labelState);
+            report["labelsOnSearch"] = foundNames;
+            report["searchNames"] = await CaptureWindowAsync("leannet-6-search.png");
+            checks["searchNamesTheProofs"] = Count(foundNames, "shown") >= 1 && Count(foundNames, "overlaps") == 0;
+            checks["sidebarListsHits"] = _leanHits is { Children.Count: >= 2 };
+            ResetLeanPanel();
+            checks["resetClearsSearch"] = _leanSearch.Text.Length == 0 && _leanHits is { Children.Count: 0 };
             await Task.Delay(300);
 
             var root = nodes.FirstOrDefault(node => node.GetProperty("root").GetBoolean());
@@ -133,9 +175,21 @@ public sealed partial class NativeAssistantPage
                     + JsonSerializer.Serialize(root.GetProperty("id").GetString()) + "+'\"]');if(g)g.dispatchEvent(new MouseEvent('click',{bubbles:true}));})()");
                 report["selected"] = root.GetProperty("id").GetString();
                 await Task.Delay(700);
-                checks["panelOpen"] = await _leanView.EvaluateForSmokeAsync(
-                    "(function(){var p=document.getElementById('panel');return !!p&&p.classList.contains('on');})()") == "true";
+                // The details open in the sidebar, compact, with a way back; the web shows no panel of its own.
+                checks["panelOpen"] = _leanSelected == root.GetProperty("id").GetString() && _leanDetail is { Visibility: Visibility.Visible }
+                    && _leanOverview is { Visibility: Visibility.Collapsed } && _leanDetailBody is { Children.Count: >= 3 };
                 report["panel"] = await CaptureWindowAsync("leannet-3-panel.png");
+                if (_leanDetailBody?.Children.FirstOrDefault() is Microsoft.UI.Xaml.Controls.Button back
+                    && Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement(back)
+                        .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke) is Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider invoke)
+                {
+                    invoke.Invoke();
+                    await Task.Delay(500);
+                    checks["backReturnsToOverview"] = _leanSelected is null && _leanOverview is { Visibility: Visibility.Visible } && _leanDetail is { Visibility: Visibility.Collapsed }
+                        && await _leanView.EvaluateForSmokeAsync("document.querySelectorAll('.node.fade').length") == "0";
+                    report["overview"] = await CaptureWindowAsync("leannet-7-overview.png");
+                }
+                else checks["backReturnsToOverview"] = false;
             }
             else checks["rootPresent"] = false;
         }

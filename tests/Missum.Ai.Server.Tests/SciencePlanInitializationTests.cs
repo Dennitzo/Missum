@@ -59,7 +59,8 @@ public sealed class SciencePlanInitializationTests
             {"steps":[{"id":"s","status":"completed"}],
              "scienceStages":[{"id":"s","outcome":"clarified"}]}
             """));
-        Assert.Contains("question oder strategy", error.Message);
+        Assert.Contains("question fehlt (Leitfrage)", error.Message);
+        Assert.Contains("strategy fehlt (Prüfstrategie)", error.Message);
         Assert.True(state.Science!.Stages[0].DetailsPending);
         Assert.Equal("pending", state.Plan[0].Status);
     }
@@ -82,6 +83,37 @@ public sealed class SciencePlanInitializationTests
             """);
         Assert.Equal("completed", state.Plan[0].Status);
         Assert.Equal("clarified", ScienceSkill.ResultOutcome(state));
+    }
+
+    [Fact]
+    public void ARejectedUpdateKeepsTheStageQuestionsAndStrategiesItCarried()
+    {
+        var state = Apply(Start(), """{"steps":[{"id":"s","title":"Untersuchen","status":"in_progress"},{"id":"t","title":"Danach"}]}""");
+        // Rejected for an unrelated reason (unknown outcome); the details it carried must not be lost.
+        var rejected = JsonDocument.Parse("""
+            {"scienceStages":[{"id":"s","question":"Gilt das Ergebnis?","strategy":"Gegenrechnung","outcome":"vielleicht"},
+                              {"id":"t","question":"Was folgt daraus?"},{"id":"fremd","question":"Unbekannte Etappe"}]}
+            """).RootElement;
+        Assert.ThrowsAny<ArgumentException>(() => Apply(state, rejected.GetRawText()));
+        var kept = CodingWorkingStateTools.KeepStageDetails(state, rejected, out var names);
+        Assert.Equal(["s.question", "s.strategy", "t.question"], names);
+        var first = kept.Science!.Stages.Single(stage => stage.Id == "s");
+        Assert.Equal("Gilt das Ergebnis?", first.Question);
+        Assert.Equal("Gegenrechnung", first.Strategy);
+        Assert.False(first.DetailsPending);
+        Assert.Equal("open", first.Outcome);
+        Assert.True(kept.Science.Stages.Single(stage => stage.Id == "t").DetailsPending);
+        Assert.Equal(state.Plan.Select(step => step.Status), kept.Plan.Select(step => step.Status));
+        Assert.True(kept.Sequence > state.Sequence);
+        var receipt = CodingWorkingStateTools.RejectedPlan(kept, rejected, new ArgumentException("abgelehnt"), names);
+        Assert.Equal(3, receipt.GetProperty("keptStageDetails").GetArrayLength());
+        Assert.Contains("keptStageDetails", receipt.GetProperty("retry").GetString(), StringComparison.Ordinal);
+        // A stored question is never overwritten this way, and the follow-up update without the details now passes.
+        var again = CodingWorkingStateTools.KeepStageDetails(kept, JsonDocument.Parse("""{"scienceStages":[{"id":"s","question":"Andere Frage"}]}""").RootElement, out var none);
+        Assert.Empty(none);
+        Assert.Same(kept, again);
+        var completed = Apply(kept, """{"steps":[{"id":"s","status":"completed"}],"scienceStages":[{"id":"s","outcome":"clarified"}]}""");
+        Assert.Equal("completed", completed.Plan[0].Status);
     }
 
     [Fact]

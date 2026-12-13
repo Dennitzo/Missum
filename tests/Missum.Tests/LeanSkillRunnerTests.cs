@@ -54,12 +54,20 @@ public sealed class LeanSkillRunnerTests
         {
             var lean = Directory.CreateDirectory(Path.Combine(project, "work", "lean", "Basis")).FullName;
             File.WriteAllText(Path.Combine(lean, "Leer.lean"), "theorem leer : True := trivial\n");
-            File.WriteAllText(Path.Combine(project, "Publikation.md"), "Beleg: `work/lean/Basis/Fehlt.lean`.\n");
+            // Packages (.lake) and archives are never entered: their theorems are not the project's.
+            var package = Directory.CreateDirectory(Path.Combine(project, "work", "lean", ".lake", "packages", "Fremd")).FullName;
+            File.WriteAllText(Path.Combine(package, "Fremd.lean"), "theorem nur_im_paket : True := trivial\n");
+            File.WriteAllText(Path.Combine(project, "Publikation.md"),
+                "Beleg: `work/lean/Basis/Fehlt.lean`.\n\nSiehe `work/lean/Basis/Leer.lean` (`nur_im_paket`).\n");
             var findings = await new LeanSkillRunner(new LocalSandbox(project, python))
                 .CheckPublicationAsync("research-test", project, CancellationToken.None);
-            var finding = Assert.Single(findings!["funde"]!.AsArray());
-            Assert.Equal("P1", finding!["regel"]!.GetValue<string>());
-            Assert.Equal("Publikation.md", finding["datei"]!.GetValue<string>());
+            var all = findings!["funde"]!.AsArray();
+            Assert.Equal(2, all.Count);
+            Assert.All(all, item => Assert.Equal("P1", item!["regel"]!.GetValue<string>()));
+            Assert.All(all, item => Assert.Equal("Publikation.md", item!["datei"]!.GetValue<string>()));
+            Assert.Contains(all, item => item!["stufe"]!.GetValue<string>() == "FEHLER");
+            Assert.Contains(all, item => item!["stufe"]!.GetValue<string>() == "HINWEIS"
+                && item["text"]!.GetValue<string>().Contains("nicht deklariert", StringComparison.Ordinal));
         }
         finally { Directory.Delete(project, recursive: true); }
     }

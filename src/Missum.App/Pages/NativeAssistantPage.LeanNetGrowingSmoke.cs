@@ -129,20 +129,20 @@ public sealed partial class NativeAssistantPage
                         (function(){
                           var fill={};document.querySelectorAll('.node').forEach(function(g){var s=g.getAttribute('data-status');var c=g.querySelector('.inner circle');
                             if(s&&c&&!g.classList.contains('root')&&!fill[s]){var st=getComputedStyle(c);fill[s]=s==='missing'||s==='stale'?st.stroke:st.fill;}});
-                          var legend=[].slice.call(document.querySelectorAll('#legend > span')).map(function(s){var m=s.firstChild,st=getComputedStyle(m);
-                            return {label:s.textContent,background:st.backgroundColor,border:st.borderTopColor,borderStyle:st.borderTopStyle};});
-                          return JSON.stringify({fill:fill,legend:legend});})()
+                          return JSON.stringify({fill:fill});})()
                         """);
                     var parsed = JsonDocument.Parse(JsonSerializer.Deserialize<string>(colors ?? "\"{}\"") ?? "{}").RootElement.Clone();
                     report["colors"] = parsed;
                     string Fill(string status) => parsed.GetProperty("fill").TryGetProperty(status, out var value) ? value.GetString() ?? "" : "";
-                    var legend = parsed.GetProperty("legend").EnumerateArray().ToArray();
-                    string LegendColor(int index, bool border) => legend.Length > index ? legend[index].GetProperty(border ? "border" : "background").GetString() ?? "" : "-";
+                    // The legend is in the sidebar; its marks use the colors of the web.
+                    static string Rgb(Microsoft.UI.Xaml.Media.SolidColorBrush brush) => $"rgb({brush.Color.R}, {brush.Color.G}, {brush.Color.B})";
+                    string LegendColor(Missum.Core.Research.LeanNetStatus status) => Rgb(LeanStatusBrush(status, root: false));
+                    report["legend"] = Enum.GetValues<Missum.Core.Research.LeanNetStatus>().ToDictionary(status => status.ToString(), LegendColor);
                     var main = new[] { Fill("verified"), Fill("unchecked"), Fill("open"), Fill("failed") };
                     checks["statusColorsDistinct"] = main.All(value => value.Length > 0) && main.Distinct().Count() == main.Length;
-                    checks["legendMatchesWeb"] = Fill("verified") == LegendColor(1, false) && Fill("stale") == LegendColor(2, true)
-                        && Fill("unchecked") == LegendColor(3, false) && Fill("open") == LegendColor(4, false)
-                        && Fill("failed") == LegendColor(5, false) && Fill("missing") == LegendColor(6, true);
+                    checks["legendMatchesWeb"] = Fill("verified") == LegendColor(Missum.Core.Research.LeanNetStatus.Verified) && Fill("stale") == LegendColor(Missum.Core.Research.LeanNetStatus.Stale)
+                        && Fill("unchecked") == LegendColor(Missum.Core.Research.LeanNetStatus.Unchecked) && Fill("open") == LegendColor(Missum.Core.Research.LeanNetStatus.Open)
+                        && Fill("failed") == LegendColor(Missum.Core.Research.LeanNetStatus.Failed) && Fill("missing") == LegendColor(Missum.Core.Research.LeanNetStatus.Missing);
                 }
             }
         }

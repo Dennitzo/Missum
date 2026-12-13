@@ -796,6 +796,13 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             MarkMeetingsDirty(chat: true, stage: true);
             return;
         }
+        if (LeanViewActive)
+        {
+            // On the Lean tab the right sidebar is the web's own panel.
+            _leanPanelRequested = Inspector.Visibility != Visibility.Visible;
+            UpdateResponsiveLayout();
+            return;
+        }
         if (FullWidthViewActive && _fullWidthHidesInspector)
         {
             // The publication tab hid the sidebar on its own; the toggle brings it back for this visit
@@ -917,7 +924,8 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         var available = NativeInspectorLayout.HasRoom(AssistantFrame.ActualWidth);
         var meetings = IsMeetingsMode;
         var modelHub = IsModelHubMode;
-        var visible = available && (meetings ? _meetingChatRequested : modelHub ? _hubPanelRequested : _inspectorRequested)
+        var lean = !meetings && !modelHub && LeanViewActive;
+        var visible = available && (meetings ? _meetingChatRequested : modelHub ? _hubPanelRequested : lean ? _leanPanelRequested : _inspectorRequested)
             && !(FullWidthViewActive && _fullWidthHidesInspector);
         var panelWidth = meetings ? MeetingChatWidth : modelHub ? ModelHubPanelWidth : NativeInspectorLayout.SidebarWidth;
         var width = visible ? panelWidth : 0;
@@ -932,7 +940,9 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         }
         // The Model Hub's right sidebar shows downloads and errors only.
         if (_hubPanel is not null) _hubPanel.Visibility = modelHub ? Visibility.Visible : Visibility.Collapsed;
-        var inspectorScroll = meetings || modelHub ? Visibility.Collapsed : Visibility.Visible;
+        // The Lean tab shows the web's heading, search, legend and proof details there.
+        if (_leanPanel is not null) _leanPanel.Visibility = lean ? Visibility.Visible : Visibility.Collapsed;
+        var inspectorScroll = meetings || modelHub || lean ? Visibility.Collapsed : Visibility.Visible;
         if (InspectorScroll.Visibility != inspectorScroll) InspectorScroll.Visibility = inspectorScroll;
         if (InspectorColumn.Width.Value != width) InspectorColumn.Width = new(width);
         var visibility = visible ? Visibility.Visible : Visibility.Collapsed;

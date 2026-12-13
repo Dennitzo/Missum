@@ -48,10 +48,10 @@ internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
         var copy = CopyFolder + "/Publikation.md";
         await WriteIfChangedAsync(projectId, layout, copy, await File.ReadAllTextAsync(publication, cancellationToken).ConfigureAwait(false),
             cancellationToken).ConfigureAwait(false);
-        // Every file under work/lean is read for the name index; the check itself is the publication (rule P1).
-        var lean = Directory.Exists(Path.Combine(layout.WorkPath, "lean")) ? "lean" : ScriptFolder;
+        // Only the publication comparison (rule P1): the script reads the project's own files under work/lean for
+        // its name index and checks none of them one by one (their findings are reported when they are written).
         var run = await sandbox.RunPythonAsync(projectId, ScriptFolder + "/lean_ehrlichkeit.py",
-            [lean, "--json", "--publikation", copy, "--wurzel", "."], 300, ".", ResearchExecutionProfile.LeanProof, cancellationToken).ConfigureAwait(false);
+            ["--json", "--nur-publikation", "--publikation", copy, "--wurzel", "."], 300, ".", ResearchExecutionProfile.LeanProof, cancellationToken).ConfigureAwait(false);
         var findings = Findings(run, "lean_ehrlichkeit.py --publikation Publikation.md --wurzel work");
         if (findings is null) return null;
         // Only the publication comparison belongs to this check; file findings are reported when the files are written.

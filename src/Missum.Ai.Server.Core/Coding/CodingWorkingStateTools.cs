@@ -34,7 +34,41 @@ internal static class CodingWorkingStateTools
             throw new ArgumentException("Unknown working phase.");
     }
 
-    internal static JsonElement RejectedPlan(CodingWorkingState state, JsonElement arguments, ArgumentException error)
+    /// <summary>
+    /// A rejected update still keeps the stage questions and strategies it carried, where none is stored yet. They
+    /// describe the stage and claim no result; without this every rejection (for an unrelated check) dropped them
+    /// and the next update, sent without them, failed again for the missing details.
+    /// </summary>
+    internal static CodingWorkingState KeepStageDetails(CodingWorkingState state, JsonElement arguments, out string[] kept)
+    {
+        kept = [];
+        if (state.Science is not { } science || arguments.ValueKind != JsonValueKind.Object
+            || !arguments.TryGetProperty("scienceStages", out var supplied) || supplied.ValueKind != JsonValueKind.Array) return state;
+        var stages = science.Stages.ToList();
+        var saved = new List<string>();
+        foreach (var item in supplied.EnumerateArray().Take(16))
+        {
+            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("id", out var idValue) || idValue.ValueKind != JsonValueKind.String) continue;
+            var index = stages.FindIndex(stage => stage.Id == idValue.GetString());
+            if (index < 0) continue;
+            var stage = stages[index];
+            string? Fill(string field, string stored, int maximum) => string.IsNullOrWhiteSpace(stored)
+                && item.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String
+                && value.GetString() is { } text && !string.IsNullOrWhiteSpace(text) && text.Length <= maximum ? text.Trim() : null;
+            var question = Fill("question", stage.Question, 800);
+            var strategy = Fill("strategy", stage.Strategy, 1200);
+            if (question is null && strategy is null) continue;
+            var next = stage with { Question = question ?? stage.Question, Strategy = strategy ?? stage.Strategy };
+            stages[index] = next with { DetailsPending = string.IsNullOrWhiteSpace(next.Question) || string.IsNullOrWhiteSpace(next.Strategy) };
+            if (question is not null) saved.Add(stage.Id + ".question");
+            if (strategy is not null) saved.Add(stage.Id + ".strategy");
+        }
+        if (saved.Count == 0) return state;
+        kept = [.. saved];
+        return state with { Science = science with { Stages = stages }, Sequence = state.Sequence + 1 };
+    }
+
+    internal static JsonElement RejectedPlan(CodingWorkingState state, JsonElement arguments, ArgumentException error, string[]? keptStageDetails = null)
     {
         var issues = error is PlanValidationException validation
             ? validation.Issues
@@ -52,7 +86,10 @@ internal static class CodingWorkingStateTools
                     stageId = CodingWorkingStateReducer.Text(stage, "id"),
                     fields = stage.EnumerateObject().Select(field => field.Name).Where(field => field != "id").ToArray(),
                 }) : null,
-            retry = "Das Update wurde vollständig abgelehnt. Korrigiere die Prüfpunkte und sende alle weiterhin gewünschten Änderungen im selben Aufruf erneut, auch die noch ungespeicherten Leitfragen und Prüfstrategien.",
+            keptStageDetails = keptStageDetails is { Length: > 0 } ? keptStageDetails : null,
+            retry = keptStageDetails is { Length: > 0 }
+                ? "Das Update wurde abgelehnt. Gespeichert sind nur die unter keptStageDetails genannten Leitfragen und Prüfstrategien; sie brauchst du nicht erneut zu senden. Korrigiere die gemeldeten Punkte und sende alle übrigen gewünschten Änderungen im selben Aufruf erneut."
+                : "Das Update wurde vollständig abgelehnt. Korrigiere die gemeldeten Punkte und sende alle weiterhin gewünschten Änderungen im selben Aufruf erneut. Welche Leitfrage oder Prüfstrategie noch fehlt, zeigt scienceStages je Etappe (leere question oder strategy).",
             validationIssues = issues.Select(issue => new
             {
                 issue.Code, issue.Field, issue.StageId, issue.CheckId, issue.Kind, issue.Paths,

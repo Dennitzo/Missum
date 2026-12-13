@@ -982,7 +982,10 @@ public sealed partial class RunProcessor : BackgroundService
                             catch (ArgumentException exception)
                             {
                                 var saved = workingState ?? CodingWorkingState.Create(ExtractOriginalTask(request));
-                                result = new(CodingWorkingStateTools.RejectedPlan(saved, call.Arguments, exception), [],
+                                // Stage questions and strategies of a rejected update are kept (they claim no result).
+                                saved = CodingWorkingStateTools.KeepStageDetails(saved, call.Arguments, out var keptStageDetails);
+                                if (keptStageDetails.Length > 0) workingState = saved;
+                                result = new(CodingWorkingStateTools.RejectedPlan(saved, call.Arguments, exception, keptStageDetails), [],
                                     Succeeded: false, ErrorCode: "agent.invalid_state_action", ErrorMessage: exception.Message);
                             }
                         }

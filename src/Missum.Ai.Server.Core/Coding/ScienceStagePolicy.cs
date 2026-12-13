@@ -115,7 +115,7 @@ internal static class ScienceStagePolicy
                 issues.AddRange(new[] { (Field: "question", Value: stage.Question), (Field: "strategy", Value: stage.Strategy) }
                         .Where(item => string.IsNullOrWhiteSpace(item.Value))
                         .Select(item => new PlanValidationIssue("missing_stage_details", "scienceStages." + item.Field, stage.Id,
-                            Message: $"Etappe {stage.Id}: question oder strategy fehlt. Sende Leitfrage und Prüfstrategie ausdrücklich in scienceStages erneut mit.")));
+                            Message: $"Etappe {stage.Id}: {item.Field} fehlt ({(item.Field == "question" ? "Leitfrage" : "Prüfstrategie")}). Sende das Feld in scienceStages für diese Etappe mit.")));
             if (stage.Outcome == "open" || stage.Blockers.Count > 0)
                 issues.Add(new("stage_outcome_open", stage.Blockers.Count > 0 ? "scienceStages.blockers" : "scienceStages.outcome", stage.Id,
                     Message: stage.Blockers.Count > 0

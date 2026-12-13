@@ -11,6 +11,7 @@ Theoremnamen gegen die Lean-Dateien abgeglichen.
 Aufruf:
   python lean_ehrlichkeit.py PFAD [PFAD ...] [--json] [--streng] [--ohne-missum]
          [--publikation Publikation.md --wurzel work]
+  python lean_ehrlichkeit.py --nur-publikation --publikation Publikation.md --wurzel work [--json]
 PFAD ist eine .lean-Datei oder ein Ordner (rekursiv; Ordner, die mit "." oder "_" beginnen, werden
 uebersprungen). Exitcode 1, wenn ein FEHLER gefunden wurde; mit --streng auch bei WARNUNG.
 Die Pruefung ist heuristisch: Ein FEHLER ist fast immer echt, eine WARNUNG verlangt einen Blick
@@ -19,6 +20,7 @@ Die Pruefung ist heuristisch: Ein FEHLER ist fast immer echt, eine WARNUNG verla
 import argparse
 import difflib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -315,13 +317,21 @@ STOPP = {"propext", "all_pass", "phase", "KernelAccepted", "rfl", "ring", "simp"
          "def", "theorem", "lemma", "sorry", "by", "fun", "example", "noncomputable", "trivial", "decide"}
 
 
+def lean_dateien(ordner):
+    """Alle .lean-Dateien unter ordner, sortiert. Ordner mit . oder _ am Anfang (.lake mit Mathlib, _archiv)
+    werden gar nicht erst betreten: das Auflisten von .lake kostet auf einer Ordnerfreigabe Minuten."""
+    gefunden = []
+    for pfad, ordnernamen, dateinamen in os.walk(ordner):
+        ordnernamen[:] = [o for o in ordnernamen if not o.startswith((".", "_"))]
+        gefunden += [Path(pfad) / d for d in dateinamen if d.endswith(".lean")]
+    return sorted(gefunden)
+
+
 def pruefe_publikation(pub, wurzel, bericht):
     """P1: Im Text als Beleg genannte Satznamen gegen die genannte Lean-Datei abgleichen."""
     text = Path(pub).read_text(encoding="utf-8-sig")
     namen_cache, index = {}, {}
-    for datei in sorted((Path(wurzel) / "lean").rglob("*.lean")):
-        if any(t.startswith((".", "_")) for t in datei.relative_to(Path(wurzel) / "lean").parts[:-1]):
-            continue
+    for datei in lean_dateien(Path(wurzel) / "lean"):
         rel = datei.relative_to(Path(wurzel)).as_posix()
         _, dk = deklarationen(datei.read_text(encoding="utf-8-sig"))
         namen_cache[rel] = {d["name"].split(".")[-1] for d in dk if d["name"]}
@@ -363,20 +373,25 @@ def pruefe_publikation(pub, wurzel, bericht):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("pfade", nargs="+")
+    ap.add_argument("pfade", nargs="*")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--streng", action="store_true", help="auch WARNUNG fuehrt zu Exitcode 1")
     ap.add_argument("--ohne-missum", action="store_true", help="Kopfblock, Importliste und Wortverbote der Missum-Pruefumgebung nicht pruefen")
     ap.add_argument("--publikation", help="Markdown-Datei, deren Lean-Belege abgeglichen werden")
+    ap.add_argument("--nur-publikation", action="store_true",
+                    help="nur den Abgleich der Publikation (Regel P1); die Lean-Dateien werden nicht einzeln geprueft")
     ap.add_argument("--wurzel", default="work", help="Ordner, gegen den work/lean/... aufgeloest wird (Standard: work)")
     a = ap.parse_args()
+    if a.nur_publikation and not a.publikation:
+        ap.error("--nur-publikation braucht --publikation")
+    if not a.pfade and not a.nur_publikation:
+        ap.error("mindestens ein Pfad wird gebraucht")
     bericht = Bericht()
     dateien = []
-    for p in a.pfade:
+    for p in ([] if a.nur_publikation else a.pfade):
         p = Path(p)
         if p.is_dir():
-            dateien += sorted(x for x in p.rglob("*.lean")
-                              if not any(t.startswith((".", "_")) for t in x.relative_to(p).parts[:-1]))
+            dateien += lean_dateien(p)
         else:
             dateien.append(p)
     for d in dateien:

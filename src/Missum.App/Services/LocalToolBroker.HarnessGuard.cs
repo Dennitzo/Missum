@@ -36,6 +36,16 @@ public sealed partial class LocalToolBroker
     [GeneratedRegex(@"\b(?:https?|wss?|ftp)://[^\s""'<>)\]]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WebAddress();
 
+    // Markdown links and images "](target)", reference definitions "[id]: target" and HTML src/href attributes.
+    [GeneratedRegex(@"\]\(\s*(?:<(?<target>[^>\r\n]+)>|(?<target>(?:\\.|[^\s()\\]|\([^()\r\n]*\))+))|^[ ]{0,3}\[[^\]\r\n]+\]:\s*<?(?<target>[^\s>]+)|\b(?:src|href)\s*=\s*(?:""(?<target>[^""\r\n]*)""|'(?<target>[^'\r\n]*)'|(?<target>[^\s>]+))",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex ManuscriptTarget();
+
+    /// <summary>The files and addresses a manuscript refers to (links, images, HTML sources), without its prose and formulas.</summary>
+    internal static string[] ManuscriptTargets(string text) =>
+        [.. ManuscriptTarget().Matches(text).Select(static match => match.Groups["target"].Value.Trim())
+            .Where(static target => target.Length > 0 && !target.StartsWith('#')).Distinct(StringComparer.Ordinal)];
+
     private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<int, DateTime>> _guardedWindows = new();
     private readonly ConcurrentDictionary<string, CompanySite> _previewSites = new(StringComparer.OrdinalIgnoreCase);
 
@@ -96,8 +106,11 @@ public sealed partial class LocalToolBroker
             if (File.Exists(manuscript))
             {
                 var text = await File.ReadAllTextAsync(manuscript, cancellationToken).ConfigureAwait(false);
-                if (Guard.FirstBlocked(JsonSerializer.SerializeToElement(new { text }), workspace) is not null
-                    || WebAddress().Matches(text).Any(match => match.Value.StartsWith("file:", StringComparison.OrdinalIgnoreCase)))
+                // Only what the renderer can follow counts. Prose and formulas are not paths: "$a:\mathbb{R}$"
+                // reads like a drive path and refused every build of a mathematical manuscript.
+                var targets = ManuscriptTargets(text);
+                if (targets.Any(static target => target.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+                    || targets.Chunk(256).Any(part => Guard.FirstBlocked(JsonSerializer.SerializeToElement(part), workspace) is not null))
                     return Denied(proposal);
             }
         }

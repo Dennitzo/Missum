@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Web.WebView2.Core;
+using Missum.Core.Research;
 
 namespace Missum.App.Controls;
 
@@ -13,6 +14,8 @@ internal sealed record LeanNetPalette(string Background, string Accent, string T
 /// <summary>
 /// The interactive Lean proof web of a Claude Science project: a sandboxed WebView2 page that draws the
 /// spider web and receives each new snapshot as a message, so zoom, selection and hover survive updates.
+/// Nothing arrives in one piece: first the outline that draws the proofs (the page draws it over several frames),
+/// then the details in small portions, and at once for a proof the user points at.
 /// </summary>
 internal sealed partial class LeanNetView : Grid
 {
@@ -21,7 +24,11 @@ internal sealed partial class LeanNetView : Grid
     private WebView2? _browser;
     private CoreWebView2? _core;
     private bool _initializing;
-    private string? _pendingNet;
+    private LeanNetPayload? _pendingNet;
+    private Dictionary<string, LeanNetNodeDetail> _details = new(StringComparer.Ordinal);
+    // Detail revisions the page already holds; only changed ones are sent again.
+    private readonly Dictionary<string, string> _pageRevisions = new(StringComparer.Ordinal);
+    private int _sequence;
     private LeanNetPalette? _palette;
     private string? _projectRoot;
 
@@ -30,10 +37,43 @@ internal sealed partial class LeanNetView : Grid
         AutomationProperties.SetName(this, "Lean-Beweisnetz");
     }
 
-    /// <summary>The page reported that it is ready and the latest snapshot has been delivered.</summary>
+    private const int DetailBatchCharacters = 48_000;
+    private const int DetailBatchCount = 24;
+
+    /// <summary>The page reported that it is ready.</summary>
     public bool IsReady { get; private set; }
 
+    /// <summary>The outline of the latest web the page has finished drawing.</summary>
     public string? DeliveredNet { get; private set; }
+
+    /// <summary>All details of the delivered web have reached the page.</summary>
+    public bool DetailsDelivered { get; private set; }
+
+    public bool HasNet => _pendingNet is not null;
+
+    /// <summary>The proof selected in the web changed (null: nothing is selected).</summary>
+    public event Action<string?>? SelectionChanged;
+
+    public void Select(string id) => Post(new { type = "select", id });
+    public void Deselect() => Post(new { type = "deselect" });
+    public void SetQuery(string text) => Post(new { type = "query", text });
+    public void SetFilter(string value) => Post(new { type = "filter", value });
+    public void Spin() => Post(new { type = "spin" });
+    public void ResetView() => Post(new { type = "reset" });
+
+    private void Post(object message)
+    {
+        if (_core is null || !IsReady) return;
+        _core.PostWebMessageAsJson(JsonSerializer.Serialize(message, Json));
+    }
+
+    /// <summary>Opens a proof file of the project, or shows it in its folder.</summary>
+    public void OpenProjectFile(string relative, bool reveal)
+    {
+        if (ResolveProjectFile(relative) is not { } file) return;
+        if (reveal) Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + file + "\"") { UseShellExecute = false });
+        else Process.Start(new ProcessStartInfo(file) { UseShellExecute = true });
+    }
 
     public async Task EnsureAsync(LeanNetPalette palette)
     {
@@ -57,11 +97,24 @@ internal sealed partial class LeanNetView : Grid
         finally { _initializing = false; }
     }
 
-    public void SetNet(string json, string projectRoot)
+    public void SetNet(LeanNetPayload net, string projectRoot)
     {
         _projectRoot = projectRoot;
-        _pendingNet = json;
+        _pendingNet = net;
+        _details = net.Details.ToDictionary(detail => detail.Id, StringComparer.Ordinal);
+        // A proof that left the web, or whose detail changed, is sent again when it is needed.
+        foreach (var id in _pageRevisions.Where(known => !_details.TryGetValue(known.Key, out var detail) || detail.Rev != known.Value).Select(known => known.Key).ToArray())
+            _pageRevisions.Remove(id);
+        _sequence++;
+        DetailsDelivered = false;
         if (IsReady) PostNet();
+    }
+
+    /// <summary>Shown only until the first web arrives: how many files of the project have been read.</summary>
+    public void SetLoading(int done, int total)
+    {
+        if (_core is null || !IsReady || _pendingNet is not null) return;
+        _core.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "loading", done, total }, Json));
     }
 
     public void SetPalette(LeanNetPalette palette)
@@ -97,12 +150,21 @@ internal sealed partial class LeanNetView : Grid
         {
             case "ready":
                 IsReady = true;
+                _pageRevisions.Clear();
                 PostPalette();
                 if (_pendingNet is not null) PostNet();
                 break;
-            case "open" or "reveal" when root.TryGetProperty("path", out var path) && ResolveProjectFile(path.GetString()) is { } file:
-                if (type == "open") Process.Start(new ProcessStartInfo(file) { UseShellExecute = true });
-                else Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + file + "\"") { UseShellExecute = false });
+            case "rendered" when root.TryGetProperty("seq", out var drawn) && drawn.TryGetInt32(out var sequence) && sequence == _sequence && _pendingNet is not null:
+                DeliveredNet = _pendingNet.Outline;
+                _ = SendDetailsAsync(sequence);
+                break;
+            case "need" when root.TryGetProperty("ids", out var ids) && ids.ValueKind == JsonValueKind.Array:
+                // The proof under the pointer or in the side panel does not wait for its turn.
+                PostDetails(ids.EnumerateArray().Take(32).Where(id => id.ValueKind == JsonValueKind.String)
+                    .Select(id => _details.GetValueOrDefault(id.GetString()!)).OfType<LeanNetNodeDetail>().ToArray());
+                break;
+            case "selected":
+                SelectionChanged?.Invoke(root.TryGetProperty("id", out var selected) && selected.ValueKind == JsonValueKind.String ? selected.GetString() : null);
                 break;
         }
     }
@@ -120,8 +182,42 @@ internal sealed partial class LeanNetView : Grid
     private void PostNet()
     {
         if (_core is null || _pendingNet is null) return;
-        _core.PostWebMessageAsJson("{\"type\":\"net\",\"data\":" + _pendingNet + "}");
-        DeliveredNet = _pendingNet;
+        _core.PostWebMessageAsJson("{\"type\":\"net\",\"seq\":" + _sequence.ToString(System.Globalization.CultureInfo.InvariantCulture) + ",\"data\":" + _pendingNet.Outline + "}");
+    }
+
+    /// <summary>After the web is drawn, the remaining details follow in small portions with a pause between them.</summary>
+    private async Task SendDetailsAsync(int sequence)
+    {
+        try
+        {
+            var net = _pendingNet;
+            if (net is null) return;
+            var batch = new List<LeanNetNodeDetail>();
+            var size = 0;
+            foreach (var detail in net.Details)
+            {
+                if (_pageRevisions.GetValueOrDefault(detail.Id) == detail.Rev) continue;
+                batch.Add(detail);
+                size += detail.Json.Length;
+                if (size < DetailBatchCharacters && batch.Count < DetailBatchCount) continue;
+                PostDetails(batch);
+                batch.Clear();
+                size = 0;
+                await Task.Delay(12);
+                // A newer web has its own run; a reloaded page starts again with its "rendered".
+                if (sequence != _sequence || _core is null || !IsReady) return;
+            }
+            PostDetails(batch);
+            DetailsDelivered = true;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { Debug.WriteLine("Lean net: " + exception); }
+    }
+
+    private void PostDetails(IReadOnlyCollection<LeanNetNodeDetail> details)
+    {
+        if (_core is null || !IsReady || details.Count == 0) return;
+        _core.PostWebMessageAsJson("{\"type\":\"details\",\"nodes\":[" + string.Join(',', details.Select(detail => detail.Json)) + "]}");
+        foreach (var detail in details) _pageRevisions[detail.Id] = detail.Rev;
     }
 
     private void PostPalette()

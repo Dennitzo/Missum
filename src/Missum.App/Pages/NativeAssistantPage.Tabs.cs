@@ -31,8 +31,7 @@ public sealed partial class NativeAssistantPage
     // again. The saved sidebar preference stays untouched.
     private bool _fullWidthHidesInspector = true;
 
-    private bool FullWidthViewActive => (_activeResearchSessionId is { } research && research == _session)
-        || (_activeLeanSession is { } lean && lean == _session);
+    private bool FullWidthViewActive => _activeResearchSessionId is { } research && research == _session;
 
     private SessionViewKind[] CurrentSessionViewLayout() =>
         SessionViewLayouts.TryGetValue(_mode, out var configured) ? configured : SessionViewLayouts["general"];

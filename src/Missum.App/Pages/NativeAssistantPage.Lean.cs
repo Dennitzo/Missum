@@ -66,11 +66,15 @@ public sealed partial class NativeAssistantPage
             Grid.SetRow(_leanHost, Grid.GetRow(ResearchHost));
             Grid.SetColumn(_leanHost, Grid.GetColumn(ResearchHost));
         }
-        _leanView ??= new LeanNetView();
+        if (_leanView is null)
+        {
+            _leanView = new LeanNetView();
+            _leanView.SelectionChanged += id => RunUiCallback("Lean.Selection", () => OnLeanSelectionChanged(id));
+        }
+        EnsureLeanPanel();
         if (!ReferenceEquals(_leanHost.Content, _leanView)) _leanHost.Content = _leanView;
         _leanHost.Visibility = Visibility.Visible;
-        // Like the publication, the web uses the full width until the chat is shown again.
-        _fullWidthHidesInspector = true;
+        // The web fills the main area; heading, search, legend and proof details are in the right sidebar.
         UpdateResponsiveLayout();
         AttachLeanTheme();
         _ = _leanView.EnsureAsync(LeanPalette());
@@ -136,7 +140,13 @@ public sealed partial class NativeAssistantPage
         if (string.IsNullOrWhiteSpace(workspace) || !Directory.Exists(workspace))
         {
             // Sent once: an empty web does not need to be redrawn on every timer tick.
-            if (_leanSignature != "") { _leanSignature = ""; _leanView.SetNet(EmptyLeanNet(), workspace); }
+            if (_leanSignature != "")
+            {
+                _leanSignature = "";
+                _leanSnapshot = new LeanNetSnapshot("", [], [], [], [], 0, DateTimeOffset.UtcNow, "");
+                _leanView.SetNet(_leanSnapshot.ToPayload(), workspace);
+                RenderLeanOverview();
+            }
             return;
         }
         // A project folder created after the tab opened gets its watcher now.
@@ -145,15 +155,21 @@ public sealed partial class NativeAssistantPage
         try
         {
             var owner = _session;
+            var view = _leanView;
+            // Until the first web is there, the page shows how far reading the project is.
+            Action<int, int>? progress = view.HasNet ? null : (done, total) => DispatcherQueue.TryEnqueue(() => view.SetLoading(done, total));
             var result = await Task.Run(() =>
             {
                 var signature = LeanProofNet.Signature(workspace);
-                if (signature == _leanSignature) return ((string Signature, string Json)?)null;
-                return (signature, LeanProofNet.Build(workspace).ToJson());
+                if (signature == _leanSignature) return ((string Signature, LeanNetSnapshot Snapshot, LeanNetPayload Net)?)null;
+                var snapshot = LeanProofNet.Build(workspace, progress);
+                return (signature, snapshot, snapshot.ToPayload());
             });
             if (_disposed || owner != _session || _activeLeanSession != owner || result is not { } built) return;
             _leanSignature = built.Signature;
-            _leanView.SetNet(built.Json, workspace);
+            _leanSnapshot = built.Snapshot;
+            _leanView.SetNet(built.Net, workspace);
+            RenderLeanOverview();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -166,7 +182,6 @@ public sealed partial class NativeAssistantPage
         }
     }
 
-    private static string EmptyLeanNet() => new LeanNetSnapshot("", [], [], [], [], 0, DateTimeOffset.UtcNow, "").ToJson();
 
     private static LeanNetPalette LeanPalette()
     {
@@ -193,7 +208,9 @@ public sealed partial class NativeAssistantPage
         _leanThemeAttached = true;
         App.Current.ThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
-            if (!_disposed && _leanView is not null) _leanView.SetPalette(LeanPalette());
+            if (_disposed || _leanView is null) return;
+            _leanView.SetPalette(LeanPalette());
+            RenderLeanFilters(); RenderLeanLegend(); RenderLeanOverview();
         });
     }
 

@@ -171,6 +171,21 @@ public sealed class HarnessGuardTests : IDisposable
     }
 
     [Fact]
+    public void AManuscriptIsCheckedByItsLinksNotByItsFormulas()
+    {
+        var guard = Guard();
+        var blocked = Path.Combine(_missum, "README.md");
+        var text = "Sei $a:\\mathbb{R}\\to\\mathbb{R}$ und $q:\\qquad U:\\Sigma$.\n![Bild](figures/a.png) [Quelle](https://example.org/x) [Anker](#kapitel)\n"
+            + "[Datei](<" + blocked + ">)\n<img src=\"figures/b.png\">\n[ref]: figures/c.png\n";
+        var targets = Missum.App.Services.LocalToolBroker.ManuscriptTargets(text);
+        Assert.Equal(["figures/a.png", "https://example.org/x", blocked, "figures/b.png", "figures/c.png"], targets);
+        // The formulas alone refer to nothing; the link into Missum is what the check finds.
+        Assert.Empty(Missum.App.Services.LocalToolBroker.ManuscriptTargets("Sei $a:\\mathbb{R}\\to\\mathbb{R}$, $F:\\mathbb{C}$."));
+        Assert.Null(guard.FirstBlocked(JsonSerializer.SerializeToElement(targets.Where(target => target != blocked)), _firma));
+        Assert.NotNull(guard.FirstBlocked(JsonSerializer.SerializeToElement(targets), _firma));
+    }
+
+    [Fact]
     public async Task CommandsOfACompanySessionRunInTheNormalEnvironmentBehindThePathCheck()
     {
         if (!OperatingSystem.IsWindows()) return;

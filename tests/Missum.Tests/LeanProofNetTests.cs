@@ -152,6 +152,88 @@ public sealed class LeanProofNetTests : IDisposable
     }
 
     [Fact]
+    public void TheWebTravelsAsALightOutlineAndDetailsThatFollow()
+    {
+        var kern = Header("Kern", 2, "keine", "Die lange Aussage des Kerns.") + "theorem kern : True := trivial\n";
+        Write("work/lean/Basis/Kern.lean", kern);
+        Write("work/lean/Feld/Energie.lean", Header("Energie", 3, "Basis/Kern", "Die Energie bleibt erhalten.") + "theorem energie : True := trivial\n");
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(kern)));
+        Write("work/lean/.missum/receipts/receipt-1.json", JsonSerializer.Serialize(new
+        {
+            operation = "check", success = true, formalVerification = "KernelAccepted", axiomAudit = "passed",
+            source = "lean/Basis/Kern.lean", sourceSha256 = hash, sourceFileSha256 = hash,
+            proofs = new[] { new { declaration = "kern", statement = "True und eine lange Formel", axioms = Array.Empty<string>() } },
+        }));
+        var steps = new List<(int Done, int Total)>();
+        var payload = LeanProofNet.Build(_root, (done, total) => steps.Add((done, total))).ToPayload();
+        Assert.Equal((3, 3), steps[^1]);
+
+        // The outline draws the web but carries no statement, theorem or note.
+        Assert.DoesNotContain("lange Aussage", payload.Outline, StringComparison.Ordinal);
+        Assert.DoesNotContain("lange Formel", payload.Outline, StringComparison.Ordinal);
+        var outline = JsonDocument.Parse(payload.Outline).RootElement;
+        var nodes = outline.GetProperty("nodes").EnumerateArray().ToDictionary(node => node.GetProperty("id").GetString()!);
+        Assert.Equal("verified", nodes["Basis/Kern"].GetProperty("status").GetString());
+        Assert.True(nodes["Basis/Kern"].GetProperty("root").GetBoolean());
+        Assert.Equal(1, nodes["Basis/Kern"].GetProperty("theoremCount").GetInt32());
+        Assert.Equal(1, outline.GetProperty("edges").GetArrayLength());
+        Assert.False(nodes["Basis/Kern"].TryGetProperty("statement", out _));
+
+        // Each detail is addressed by id and revision; the revision in the outline tells the page what it already has.
+        Assert.Equal(2, payload.Details.Count);
+        var detail = payload.Details.Single(item => item.Id == "Basis/Kern");
+        Assert.Equal(detail.Rev, nodes["Basis/Kern"].GetProperty("rev").GetString());
+        var body = JsonDocument.Parse(detail.Json).RootElement;
+        Assert.Equal("Basis/Kern", body.GetProperty("id").GetString());
+        Assert.Equal(detail.Rev, body.GetProperty("rev").GetString());
+        Assert.Equal("Die lange Aussage des Kerns.", body.GetProperty("body").GetProperty("statement").GetString());
+        Assert.Equal("True und eine lange Formel", body.GetProperty("body").GetProperty("theorems")[0].GetProperty("statement").GetString());
+
+        // Only the changed proof gets a new revision.
+        Write("work/lean/Feld/Energie.lean", Header("Energie", 3, "Basis/Kern", "Die Energie bleibt immer erhalten.") + "theorem energie : True := trivial\n");
+        var next = LeanProofNet.Build(_root).ToPayload();
+        Assert.Equal(detail.Rev, next.Details.Single(item => item.Id == "Basis/Kern").Rev);
+        Assert.NotEqual(payload.Details.Single(item => item.Id == "Feld/Energie").Rev, next.Details.Single(item => item.Id == "Feld/Energie").Rev);
+    }
+
+    [Fact]
+    public void RepeatedBuildsReuseWhatWasReadButSeeEveryChange()
+    {
+        var kern = "theorem kern : True := trivial\n";
+        var file = Write("work/lean/Basis/Kern.lean", kern);
+        Write("Publikation.md", "# Titel\n\n## 4. Kern\n\nBeleg: `work/lean/Basis/Kern.lean`.\n");
+        var first = Assert.Single(LeanProofNet.Build(_root).Nodes);
+        Assert.Equal(LeanNetStatus.Unchecked, first.Status);
+        Assert.Equal(4, first.Chapter);
+
+        // A build must not change what the next one starts from: same file, same result.
+        var again = Assert.Single(LeanProofNet.Build(_root).Nodes);
+        Assert.Equal(first.Chapter, again.Chapter);
+        Assert.Equal(first.Theorems.Select(theorem => theorem.Name), again.Theorems.Select(theorem => theorem.Name));
+        Assert.Single(again.References);
+
+        // A receipt that appears later is applied to the proof that was read before.
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(kern)));
+        var receipt = Write("work/lean/.missum/receipts/receipt-1.json", JsonSerializer.Serialize(new
+        {
+            operation = "check", success = true, formalVerification = "KernelAccepted", axiomAudit = "passed",
+            source = "lean/Basis/Kern.lean", sourceSha256 = hash, sourceFileSha256 = hash,
+        }));
+        Assert.Equal(LeanNetStatus.Verified, Assert.Single(LeanProofNet.Build(_root).Nodes).Status);
+
+        // The publication moving the proof to another chapter shows without the file changing.
+        Write("Publikation.md", "# Titel\n\n## 6. Kern\n\nBeleg: `work/lean/Basis/Kern.lean`.\n");
+        Assert.Equal(6, Assert.Single(LeanProofNet.Build(_root).Nodes).Chapter);
+
+        // A changed file is read again; a removed receipt no longer counts.
+        File.WriteAllText(file, "theorem kern : True := by\n  sorry\n", new UTF8Encoding(false));
+        Assert.Equal(LeanNetStatus.Open, Assert.Single(LeanProofNet.Build(_root).Nodes).Status);
+        File.WriteAllText(file, kern, new UTF8Encoding(false));
+        File.Delete(receipt);
+        Assert.Equal(LeanNetStatus.Unchecked, Assert.Single(LeanProofNet.Build(_root).Nodes).Status);
+    }
+
+    [Fact]
     public void ANewProjectGrowsStepByStepAroundItsFoundation()
     {
         // 1. One proof without a header block: it is the centre, nothing else yet.
