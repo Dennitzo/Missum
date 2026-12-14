@@ -10,7 +10,7 @@ namespace Missum.App.Services;
 /// http cannot load files from elsewhere), and only the windows the session opened itself.
 /// </summary>
 public sealed record WorkspaceToolGuard(Missum.Core.Security.HarnessGuard Paths, Func<DesktopCaptureTarget, bool> ShowsWindow,
-    Action<Process> Opened, Func<string, string> PreviewAddress);
+    Func<string, string> PreviewAddress);
 
 public sealed class WorkspaceToolService(MissumAiConnectionService connection)
 {
@@ -38,13 +38,10 @@ public sealed class WorkspaceToolService(MissumAiConnectionService connection)
                 start.ArgumentList.Add("--user-data-dir=" + Path.Combine(Path.GetTempPath(), "Missum", "AppPreviews", proposal.RunId));
                 start.ArgumentList.Add("--no-first-run");
             }
-            else if (extension == ".exe" && guard is null)
-                start = new(full) { UseShellExecute = true, WorkingDirectory = workspace! };
             else if (extension == ".exe")
-                throw new UnauthorizedAccessException("workspace.open startet in Unternehmenssitzungen keine Programme. Befehle laufen über coding.command.");
+                start = new(full) { UseShellExecute = true, WorkingDirectory = workspace! };
             else throw new InvalidDataException("workspace.open unterstützt HTML/PDF oder native EXE im ausgewählten Workspace.");
             using var opened = Process.Start(start) ?? throw new IOException("Projektanwendung konnte nicht geöffnet werden.");
-            guard?.Opened(opened);
             return new { opened = true, path = openRelative, processId = opened.Id,
                 instruction = "Anwendungsfenster ist gestartet. Für belegte Sichtprüfung image.input windows/capture und anschließend media.analyze verwenden." };
         }

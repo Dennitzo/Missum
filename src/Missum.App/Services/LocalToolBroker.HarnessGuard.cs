@@ -17,9 +17,10 @@ namespace Missum.App.Services;
 /// fixed sessions of its projects. Missum's own folders (repository, copies, worktrees, program and data folders)
 /// stay unreadable, unlisted and unchanged for every tool call: each path a call names (files, folders, the program
 /// of a command, paths in its arguments) is checked. Commands themselves run in the normal environment, as in the
-/// other modes; that they stay away from Missum is the session's instruction and the skill's rule. Tools that act
-/// on the whole machine (self-improvement, desktop control, extension hosts) are not available. Every other session
-/// of the user is unaffected. Refusals are neutral.
+/// other modes; that they stay away from Missum is the session's instruction and the skill's rule. A project session
+/// has every tool of its mode (extension hosts such as Blender and Unreal, desktop control, programs of the project);
+/// only self-improvement, which changes Missum itself, is not available. The orchestrator keeps to the tools of the
+/// mode „Unternehmen“. Every other session of the user is unaffected. Refusals are neutral.
 /// </summary>
 public sealed partial class LocalToolBroker
 {
@@ -46,7 +47,6 @@ public sealed partial class LocalToolBroker
         [.. ManuscriptTarget().Matches(text).Select(static match => match.Groups["target"].Value.Trim())
             .Where(static target => target.Length > 0 && !target.StartsWith('#')).Distinct(StringComparer.Ordinal)];
 
-    private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<int, DateTime>> _guardedWindows = new();
     private readonly ConcurrentDictionary<string, CompanySite> _previewSites = new(StringComparer.OrdinalIgnoreCase);
 
     private static HarnessGuard Guard => HarnessGuard.Default;
@@ -78,15 +78,14 @@ public sealed partial class LocalToolBroker
     private async Task<ClientToolResult?> RefuseGuardedAsync(ToolProposal proposal, GuardedRun run, CancellationToken cancellationToken)
     {
         var name = proposal.Name;
-        if (name.StartsWith("selfimprovement.", StringComparison.OrdinalIgnoreCase) || name.StartsWith("computer.", StringComparison.Ordinal))
-            return Refused(proposal, "Dieses Werkzeug ist in Unternehmensläufen nicht verfügbar.");
+        // Self-improvement changes Missum itself: the one tool no company run has.
+        if (name.StartsWith("selfimprovement.", StringComparison.OrdinalIgnoreCase))
+            return Refused(proposal, "Selbstverbesserung ist in Unternehmensläufen nicht verfügbar.");
         if (run.IsOrchestrator && !CompanyTools.IsCompanyTool(name) && !OrchestratorTools.Contains(name))
             return Refused(proposal, "Der Unternehmenslauf liest, plant und beauftragt nur. Schreiben, Befehle und Werkzeuge der Modi übernehmen die Projekte: "
                 + "beauftrage sie mit company.delegate oder lege mit company.createproject ein eigenes an.");
-        // Extension hosts (Blender, Unreal, …) act outside the project folder, where no path check reaches.
-        if (extensionActions?.TryGetToolByModelName(name, out var extension) == true && extension is not null
-            && !extension.ActionId.StartsWith("builtin.", StringComparison.Ordinal))
-            return Refused(proposal, "Erweiterungswerkzeuge sind in Unternehmensläufen nicht verfügbar.");
+        // A project session uses the tools of its mode like any other session (extensions, desktop control,
+        // programs); the paths its calls name still pass the lock below.
         if (run.Workspace is not { } workspace || !await Task.Run(() => Guard.IsUsableFolder(workspace), cancellationToken).ConfigureAwait(false))
             return Denied(proposal);
         if (Guard.FirstBlocked(proposal.Arguments, workspace, ContentArguments) is not null) return Denied(proposal);
@@ -95,9 +94,6 @@ public sealed partial class LocalToolBroker
                 && WebAddress().Matches(property.Value.GetString()!).Any(match => !IsAllowedAddress(match.Value)))
                 || StringArgument(proposal.Arguments, "startUrl") is { Length: > 0 } start && !IsAllowedAddress(start)))
             return Denied(proposal);
-        if (name == WorkspaceTools.Open && StringArgument(proposal.Arguments, "path") is { } opened
-            && Path.GetExtension(opened).Equals(".exe", StringComparison.OrdinalIgnoreCase))
-            return Refused(proposal, "workspace.open startet in Unternehmenssitzungen keine Programme. Befehle laufen über coding.command.");
         if (name == ClientToolNames.SciencePublicationBuild)
         {
             // The renderer reads the manuscript's links on the host: none may lead into Missum.
@@ -117,16 +113,34 @@ public sealed partial class LocalToolBroker
         return null;
     }
 
-    /// <summary>A web address a company's browser may open: the web, or the company's own local website.</summary>
+    /// <summary>
+    /// A web address a company's browser may open: the web, the company's own local website and previews, and local
+    /// servers of the project (a development server, for example). Missum's own services stay closed.
+    /// </summary>
     private bool IsAllowedAddress(string address)
     {
         if (address.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) return !Guard.IsBlocked(address);
         if (!Uri.TryCreate(address.TrimEnd('.', ',', ';', ':'), UriKind.Absolute, out var uri)) return true;
         if (uri.Scheme is not ("http" or "https" or "ws" or "wss" or "ftp")) return false;
         if (!IsLocalHost(uri.Host)) return true;
-        // Loopback reaches Missum's own services (gateway, runtime); only the company's website and previews are open.
-        return (companies?.SitePorts.Contains(uri.Port) ?? false) || _previewSites.Values.Any(site => site.Port == uri.Port);
+        if ((companies?.SitePorts.Contains(uri.Port) ?? false) || _previewSites.Values.Any(site => site.Port == uri.Port)) return true;
+        return !IsMissumPort(uri.Port, MissumServicePorts(), LocalPortOwners.Listening(uri.Port), IsMissumProcess);
     }
+
+    /// <summary>
+    /// A local port that belongs to Missum: one of its fixed services (gateway, model runtime and its control port),
+    /// or a port a Missum process listens on (the app itself or a program from one of its folders).
+    /// </summary>
+    internal static bool IsMissumPort(int port, IReadOnlyCollection<int> servicePorts, IReadOnlyCollection<int> listeners, Func<int, bool> isMissumProcess) =>
+        servicePorts.Contains(port) || listeners.Any(isMissumProcess);
+
+    private static int[] MissumServicePorts()
+    {
+        var profile = AssistantRuntimeProfile.Resolve();
+        return [profile.GatewayUri.Port, profile.NativePort, profile.NativeControlPort];
+    }
+
+    private static bool IsMissumProcess(int processId) => processId == Environment.ProcessId || IsMissumProgram(processId);
 
     private static bool IsLocalHost(string host)
     {
@@ -161,27 +175,27 @@ public sealed partial class LocalToolBroker
 
     /// <summary>
     /// Workspace tools of a project session: paths through the lock, previews from a local server of the project
-    /// (a page served over http cannot load files from elsewhere), and only the windows this session opened.
+    /// (a page served over http cannot load files from elsewhere), and every window except Missum's own (the
+    /// editor an extension started or a program of the project can be captured like in any other session).
     /// </summary>
-    private WorkspaceToolGuard? WorkspaceGuardFor(GuardedRun? run, Guid sessionId)
+    private WorkspaceToolGuard? WorkspaceGuardFor(GuardedRun? run)
     {
         if (run is null) return null;
-        var opened = _guardedWindows.GetOrAdd(sessionId, static _ => new ConcurrentDictionary<int, DateTime>());
         return new WorkspaceToolGuard(Guard,
-            target => target.ProcessId != 0 && target.ProcessId != Environment.ProcessId && opened.TryGetValue(target.ProcessId, out var started)
-                && StartTime(target.ProcessId) == started,
-            process => { if (StartTime(process.Id) is { } started) opened[process.Id] = started; },
+            target => target.ProcessId != 0 && target.ProcessId != Environment.ProcessId && !IsMissumProgram(target.ProcessId),
             file => PreviewAddress(run.Workspace!, file));
     }
 
-    private static DateTime? StartTime(int processId)
+    /// <summary>A window of a program that lies in one of Missum's own folders (helpers, test builds, copies).</summary>
+    private static bool IsMissumProgram(int processId)
     {
         try
         {
             using var process = Process.GetProcessById(processId);
-            return process.StartTime;
+            return process.MainModule?.FileName is { Length: > 0 } program && Guard.IsBlocked(program);
         }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }
+        // A program Missum may not inspect (elevated, already gone) is not one of its own.
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
     }
 
     private string PreviewAddress(string workspace, string file)

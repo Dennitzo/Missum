@@ -54,7 +54,7 @@ public sealed partial class MissumAiAssistantService
             var trigger = ContinuationTrigger(session, assistant, persisted);
             _activeRunAction = trigger?.Trigger.Action;
             if (UsesCodingAgent(_activeRunAction))
-                _activeCodingWorkspace = persisted is null ? session.CodingWorkspacePath : ResolvePersistedCodingWorkspace(persisted);
+                _activeCodingWorkspace = persisted is null ? session.CodingWorkspacePath : ResolvePersistedCodingWorkspace(persisted, session.CodingWorkspacePath);
             await update(new(MissumAiAssistantUpdateKind.Status, assistant, Session: session,
                 Status: "AI-Modell und Dienste werden vorbereitet",
                 Detail: "Fortsetzung wird vorbereitet; die Verbindung zum Gateway wird hergestellt.",
@@ -140,7 +140,8 @@ public sealed partial class MissumAiAssistantService
                 // The stored working plan of the stopped run stays valid: the gateway continues it instead of planning again.
                 if (request.CodingOptions is { } codingOptions && !codingOptions.ResumeWorkingPlan)
                     request = request with { CodingOptions = codingOptions with { ResumeWorkingPlan = true } };
-                var workspace = persisted?.WorkspacePath ?? session.CodingWorkspacePath;
+                // A coding run continues in its resolved folder (after a move the new one); the new attempt stores it.
+                var workspace = UsesCodingAgent(_activeRunAction) ? _activeCodingWorkspace : persisted?.WorkspacePath ?? session.CodingWorkspacePath;
                 if (UsesCodingAgent(_activeRunAction) && (string.IsNullOrWhiteSpace(workspace) || !Directory.Exists(workspace)))
                     throw new InvalidOperationException("Der gespeicherte Projektordner ist nicht mehr vorhanden.");
                 if (_activeRunAction != PromptTriggerAction.PlanMode

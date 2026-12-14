@@ -386,6 +386,28 @@ public sealed class CompanyOrchestrationTests
     }
 
     [Fact]
+    public void ACompanysBrowserReachesLocalProjectServersButNoneOfMissumsPorts()
+    {
+        int[] services = [8080, 8081, 8082];
+        // A development server of the project: some other program listens there.
+        Assert.False(LocalToolBroker.IsMissumPort(5173, services, [4711], static process => process == 1));
+        // Nothing listens: the address is not Missum's either.
+        Assert.False(LocalToolBroker.IsMissumPort(3000, services, [], static process => process == 1));
+        // Gateway and model runtime, whoever holds the port, and every port a Missum process listens on.
+        Assert.True(LocalToolBroker.IsMissumPort(8080, services, [4711], static process => process == 1));
+        Assert.True(LocalToolBroker.IsMissumPort(8082, services, [], static process => process == 1));
+        Assert.True(LocalToolBroker.IsMissumPort(49152, services, [4711, 1], static process => process == 1));
+
+        // The listener table names the process that holds a port.
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        Assert.Contains(Environment.ProcessId, LocalPortOwners.Listening(port));
+        listener.Stop();
+        Assert.DoesNotContain(Environment.ProcessId, LocalPortOwners.Listening(port));
+    }
+
+    [Fact]
     public async Task TheOrchestratorOnlyReadsAndOrdersAndItsProjectsSearchOnlyTheCompanysChats()
     {
         await using var environment = await TestEnvironment.CreateAsync();
@@ -417,6 +439,12 @@ public sealed class CompanyOrchestrationTests
         Assert.False(File.Exists(Path.Combine(folder, "neu.md")));
         foreach (var refused in new[] { "computer.observe", "selfimprovement.status" })
             Assert.Equal("failed", (await broker.ExecuteAsync(Proposal(refused, ToolRiskClass.ReadOnly, new { }), orchestrator.Id, null, folder)).Status);
+        // A project session has the tools of its mode: the company lock refuses neither desktop control nor starting
+        // a program of the project (what still decides is the rule of every session, such as the selected tool).
+        var projectComputer = await broker.ExecuteAsync(Proposal("computer.observe", ToolRiskClass.ReadOnly, new { }), fixedSession, null, research);
+        Assert.DoesNotContain("Unternehmen", projectComputer.Message ?? "", StringComparison.OrdinalIgnoreCase);
+        var projectProgram = await broker.ExecuteAsync(Proposal(WorkspaceTools.Open, ToolRiskClass.Process, new { path = "fehlt.exe" }), fixedSession, null, research);
+        Assert.DoesNotContain("Unternehmen", projectProgram.Message ?? "", StringComparison.OrdinalIgnoreCase);
         // Self-improvement in both spellings of its tool names: refused for the company's chat and for the fixed
         // session of a project, also when the Missum repository itself is passed as the folder.
         var stateBefore = Directory.Exists(SelfImprovementApply.StateRoot) ? Directory.GetDirectories(SelfImprovementApply.StateRoot).Length : 0;

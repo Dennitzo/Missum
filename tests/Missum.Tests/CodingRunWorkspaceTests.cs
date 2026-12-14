@@ -82,6 +82,25 @@ public sealed class CodingRunWorkspaceTests
     }
 
     [Fact]
+    public void AMovedProjectFolderIsFollowedOnlyToTheSessionFolderOfTheSameName()
+    {
+        // A company sorted the project from "Webseite" into "Codex" and moved the session along; the run kept the old folder.
+        var root = Path.Combine(Path.GetTempPath(), "missum-moved-" + Guid.NewGuid().ToString("N"));
+        var moved = Directory.CreateDirectory(Path.Combine(root, "Codex", "MissumDomain")).FullName;
+        var other = Directory.CreateDirectory(Path.Combine(root, "Codex", "Anderes")).FullName;
+        try
+        {
+            var run = Create(Guid.NewGuid(), Guid.NewGuid(), Path.Combine(root, "Webseite", "MissumDomain"));
+            Assert.Equal(Path.TrimEndingDirectorySeparator(moved), MissumAiAssistantService.ResolvePersistedCodingWorkspace(run, moved));
+            // Another folder name, no session folder or a run without a stored folder is never guessed.
+            Assert.Throws<InvalidDataException>(() => MissumAiAssistantService.ResolvePersistedCodingWorkspace(run, other));
+            Assert.Throws<InvalidDataException>(() => MissumAiAssistantService.ResolvePersistedCodingWorkspace(run));
+            Assert.Throws<InvalidDataException>(() => MissumAiAssistantService.ResolvePersistedCodingWorkspace(run with { WorkspacePath = null }, moved));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public async Task LegacyResumePersistsAnExplicitFailureAndCancelsOnlyItsRunWithoutStreamingOrDispatchingTools()
     {
         await using var environment = await TestEnvironment.CreateAsync();

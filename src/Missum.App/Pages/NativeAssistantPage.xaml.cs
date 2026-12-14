@@ -159,6 +159,17 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var array) && array.ValueKind == JsonValueKind.Array ? array.EnumerateArray().ToArray() : [];
     private static SolidColorBrush Brush(byte gray) => new(Color.FromArgb(255, gray, gray, gray));
 
+    /// <summary>An error of a run in another session than the open one says which session it is from.</summary>
+    private string ErrorWithSession(JsonElement data)
+    {
+        var message = S(data, "message");
+        if (!Guid.TryParse(S(data, "sessionId"), out var sessionId) || sessionId == Guid.Empty || sessionId == _session) return message;
+        var title = Items(_snapshot, "sessions").Where(session => S(session, "id") == sessionId.ToString("D"))
+            .Select(session => S(session, "title")).FirstOrDefault(title => !string.IsNullOrWhiteSpace(title));
+        return NativeText.Get("Sitzung „{0}“: {1}").Replace("{0}", title ?? NativeText.Get("andere Sitzung"), StringComparison.Ordinal)
+            .Replace("{1}", message, StringComparison.Ordinal);
+    }
+
     private static SolidColorBrush ThemeBrush(string key, byte fallback)
         => NativeThemeBrushes.Resource(key, fallback);
 
@@ -247,7 +258,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 {
                     if (requestId is not null) _failedRequests.Add(requestId);
                     if (onError is not null) onError(S(json, "message"));
-                    else if (_navigationState.IsCurrent(generation)) ShowError(S(json, "message"));
+                    else if (_navigationState.IsCurrent(generation)) ShowError(ErrorWithSession(json));
                     return;
                 }
                 _lastUiEventType = type;
@@ -282,7 +293,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             _messages[S(userMessage, "id")] = userMessage;
             RenderMessages();
         }
-        if (type == "host.error") { ShowError(S(data, "message")); return; }
+        if (type == "host.error") { ShowError(ErrorWithSession(data)); return; }
         if (type == "queue.changed") { UpdateSidebarActivity(data); ObserveContinuationQueue(data); return; }
         if (type == "session.grouped")
         {

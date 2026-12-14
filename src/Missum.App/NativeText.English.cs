@@ -128,6 +128,8 @@ internal static partial class NativeText
         ["Apps, Websites, Präsentationen, Statistiken und Simulationen gestalten"] = "Design apps, websites, presentations, statistics, and simulations",
         ["Neueste Unsloth-Modelle finden und laden"] = "Find and download the latest Unsloth models",
         ["Wird geprüft …"] = "Checking…",
+        ["Sitzung „{0}“: {1}"] = "Session “{0}”: {1}",
+        ["andere Sitzung"] = "another session",
         ["kein Build festgelegt"] = "no build selected",
         [" (kein Unsloth-Build)"] = " (not an Unsloth build)",
         ["Installiert: "] = "Installed: ",

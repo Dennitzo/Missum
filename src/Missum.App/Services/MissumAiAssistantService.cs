@@ -338,7 +338,8 @@ public sealed partial class MissumAiAssistantService(
                 {
                     try
                     {
-                        _activeCodingWorkspace = ResolvePersistedCodingWorkspace(run);
+                        var runSession = await chats.GetSessionAsync(run.SessionId, _activeCancellation.Token).ConfigureAwait(false);
+                        _activeCodingWorkspace = ResolvePersistedCodingWorkspace(run, runSession?.CodingWorkspacePath);
                         _codingWorkspaces[run.ServerRunId] = _activeCodingWorkspace;
                     }
                     catch (InvalidDataException exception)
@@ -390,12 +391,30 @@ public sealed partial class MissumAiAssistantService(
         }
     }
 
-    internal static string ResolvePersistedCodingWorkspace(MissumAiRunRecord run)
+    /// <summary>
+    /// The project folder a coding run was started in. When that folder was moved (a company sorts its projects into
+    /// mode folders and moves the session along), the session's current folder of the same name takes its place;
+    /// a run without a stored folder is never guessed.
+    /// </summary>
+    internal static string ResolvePersistedCodingWorkspace(MissumAiRunRecord run, string? sessionWorkspace = null)
     {
+        if (!string.IsNullOrWhiteSpace(run.WorkspacePath) && Path.IsPathFullyQualified(run.WorkspacePath)
+            && !Directory.Exists(run.WorkspacePath) && MovedWorkspace(run.WorkspacePath, sessionWorkspace) is { } moved)
+            return moved;
         if (string.IsNullOrWhiteSpace(run.WorkspacePath) || !Path.IsPathFullyQualified(run.WorkspacePath)
             || !Directory.Exists(run.WorkspacePath))
             throw new InvalidDataException("Der ursprüngliche Projektordner dieses Coding-Laufs ist nicht gespeichert oder nicht mehr vorhanden. Starte die Aufgabe mit einer neuen Nachricht im gewünschten Projekt erneut.");
         return Path.TrimEndingDirectorySeparator(Path.GetFullPath(run.WorkspacePath));
+    }
+
+    private static string? MovedWorkspace(string stored, string? sessionWorkspace)
+    {
+        if (string.IsNullOrWhiteSpace(sessionWorkspace) || !Path.IsPathFullyQualified(sessionWorkspace)) return null;
+        var current = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sessionWorkspace));
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(stored)));
+        return name.Length > 0 && string.Equals(Path.GetFileName(current), name, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(current, Path.TrimEndingDirectorySeparator(Path.GetFullPath(stored)), StringComparison.OrdinalIgnoreCase)
+            && Directory.Exists(current) ? current : null;
     }
 
     public async Task PreparePersistedRunsAtStartupAsync(CancellationToken cancellationToken = default)

@@ -143,7 +143,7 @@ public sealed partial class LocalToolBroker(
                     commandProgress,
                     gatewayOverride,
                     keepProjectUnchanged: runAction == PromptTriggerAction.PlanMode,
-                    guard: WorkspaceGuardFor(guarded, sessionId),
+                    guard: WorkspaceGuardFor(guarded),
                     token: cancellationToken).ConfigureAwait(false);
                 var workspaceJson = JsonSerializer.SerializeToElement(workspaceResult, JsonOptions);
                 var failed = workspaceJson.TryGetProperty("success", out var ok) && ok.ValueKind == JsonValueKind.False;

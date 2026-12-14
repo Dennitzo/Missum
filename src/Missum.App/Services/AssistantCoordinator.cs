@@ -1786,7 +1786,8 @@ public sealed partial class AssistantCoordinator(
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            await TryEmitAsync(emit, "host.error", new { message = exception.Message }, requestId).ConfigureAwait(false);
+            // The session goes along: a queued run (company orders, for example) may belong to another session than the open one.
+            await TryEmitAsync(emit, "host.error", new { message = exception.Message, sessionId = ticket.SessionId }, requestId).ConfigureAwait(false);
         }
         finally
         {
