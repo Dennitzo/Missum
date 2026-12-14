@@ -53,6 +53,9 @@ public sealed partial class NativeAssistantPage
         ComposerSurface.Background = input;
         ComposerSurface.BorderBrush = accentRim;
         ComposerSurface.BorderThickness = new Thickness(1.5);
+        MissingProjectNotice.Background = input;
+        MissingProjectNotice.BorderBrush = accentRim;
+        MissingProjectNotice.BorderThickness = new Thickness(1.5);
         // The composer floats over the conversation: the conversation spans both rows and
         // reserves the composer height as bottom padding, so the last message stays readable.
         Grid.SetRowSpan(ConversationScroll, 2);

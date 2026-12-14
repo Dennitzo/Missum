@@ -79,6 +79,8 @@ public interface ICompanyRepository
     Task<CompanyProfile?> FindByWorkspaceAsync(string workspacePath, CancellationToken cancellationToken = default);
     Task<CompanyProfile?> GetAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<CompanyProfile>> ListAsync(CancellationToken cancellationToken = default);
+    /// <summary>Removes a company with its projects, orders and process entries. Files and chat sessions are not touched.</summary>
+    Task DeleteAsync(Guid id, CancellationToken cancellationToken = default);
     /// <summary>Projects of one company, or of all companies when <paramref name="companyId"/> is null.</summary>
     Task<IReadOnlyList<CompanyProject>> ListProjectsAsync(Guid? companyId, CancellationToken cancellationToken = default);
     Task<CompanyProject> SaveProjectAsync(CompanyProject project, CancellationToken cancellationToken = default);

@@ -155,7 +155,8 @@ public partial class App : Application
                         provider.GetRequiredService<IAssistantRunScheduler>(),
                         publicationService: provider.GetRequiredService<ScientificPublicationService>(),
                         presentation: provider.GetRequiredService<ScientificPresentationCoordinator>(),
-                        companies: provider.GetRequiredService<CompanyService>());
+                        companies: provider.GetRequiredService<CompanyService>(),
+                        userMemory: provider.GetRequiredService<UserMemoryService>());
                 });
                 services.AddSingleton<LogsViewModel>();
                 services.AddSingleton<SettingsViewModel>();

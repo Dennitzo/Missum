@@ -99,6 +99,18 @@ public sealed class SqliteCompanyRepository(SqliteDatabase database) : ICompanyR
         return saved;
     }
 
+    public Task DeleteAsync(Guid id, CancellationToken cancellationToken = default) =>
+        database.WriteAsync(async (connection, transaction, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            // Spelled out, so nothing is left when foreign keys are not enforced on this connection.
+            command.CommandText = "DELETE FROM company_tasks WHERE company_id=$id; DELETE FROM company_projects WHERE company_id=$id; "
+                + "DELETE FROM company_process_entries WHERE company_id=$id; DELETE FROM companies WHERE id=$id;";
+            command.Parameters.AddWithValue("$id", id.ToString("D"));
+            await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+        }, cancellationToken);
+
     public Task DeleteProjectAsync(Guid id, Guid keptId, CancellationToken cancellationToken = default) =>
         database.WriteAsync(async (connection, transaction, token) =>
         {

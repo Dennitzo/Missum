@@ -13,7 +13,7 @@ Mathlib-Namen.
 | `referenzen/fehlerkatalog.md` | zehn echte Fehlerfälle mit Ursache, richtiger Form und Erkennung |
 | `referenzen/gegenproben.md` | Gegenproben A (Schluss verschoben) und B (Hypothese entwertet), Durchführung, Grenzen |
 | `referenzen/taktiken-und-namen.md` | Meldungen und ihre Behebung, Rezepte, 103 geprüfte Mathlib-Namen, Lean-4-Fallen |
-| `scripts/lean_ehrlichkeit.py` | statische Prüfung ohne Lean: Regeln K1–K3, T1–T7, P1 (siehe Kopf des Skripts) |
+| `scripts/lean_ehrlichkeit.py` | statische Prüfung ohne Lean: Regeln K1–K3, T1–T9, P1 (siehe Kopf des Skripts) |
 | `scripts/lean_gegenprobe.py` | erzeugt die Gegenproben und prüft sie mit einem Lean-Befehl oder schreibt sie für ein Prüfwerkzeug |
 | `scripts/selbsttest.py` | Selbsttest der Skripte an den Beispielen, ohne Lean |
 | `beispiele/` | zwei fehlerhafte Beispieldateien und eine berichtigte |

@@ -53,6 +53,15 @@ python scripts/lean_gegenprobe.py DATEI.lean --satz NAME --nur-erzeugen gegenpro
 Dann jede erzeugte Datei als Entwurf prüfen (in Missum über `source`). `…__ORIGINAL.lean` muss bestehen, alle anderen
 müssen scheitern. Ohne Skript lassen sich die Varianten auch von Hand bilden: Satz kopieren, eine Änderung, prüfen.
 
+## Grenzen von A und B, Gegenprobe C
+
+A und B erkennen leere und zirkuläre Sätze. Sie erkennen nicht F11 (eine wahre Identität über die falsche Größe:
+beide Varianten scheitern korrekt) und nicht F12, wenn die Varianten gar nicht gebildet werden („nicht gebildet,
+weil der Schluss eine Äquivalenz/Existenz ist“ stand so in einem Bericht). Für Existenzsätze gilt deshalb
+**Gegenprobe C:** dieselbe Aussage mit den Zeugen eines Falls, in dem die Behauptung falsch sein muss (im Beispiel
+der Anomalie: gleiche Breiten und `f = 1`), muss scheitern. Lässt sich so ein Fall nicht angeben, weil die Zeugen an
+kein definiertes Objekt gebunden sind, sagt der Satz nichts über das Modell.
+
 ## Grenzen
 
 - Eine Variante kann aus einem anderen Grund scheitern (etwa ein Typfehler bei `+ 1` in einem nicht-numerischen

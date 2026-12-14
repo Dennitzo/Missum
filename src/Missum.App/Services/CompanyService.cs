@@ -38,6 +38,9 @@ public sealed partial class CompanyService(ICompanyRepository repository, IChatR
     /// <summary>Raised with the project folder whenever something a company view shows has changed.</summary>
     public event Action<string>? Changed;
 
+    /// <summary>A company's or a project's folder was moved: the views of the folder at its new place are stale.</summary>
+    public void FolderMoved(string workspace) => Changed?.Invoke(Normalize(workspace));
+
     public static string Normalize(string workspace) =>
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace.Trim()));
 
@@ -633,6 +636,34 @@ public sealed partial class CompanyService(ICompanyRepository repository, IChatR
         var lines = value.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         var text = new string([.. lines.Where(static character => !char.IsControl(character) || character is '\n' or '\t')]).Trim();
         return text.Length <= maximum ? text : text[..maximum];
+    }
+
+    /// <summary>
+    /// Forgets the company of a folder: its record with overview, goals, projects, orders and process entries, and its
+    /// local website. The folder and its files stay. Returned are the fixed sessions of its projects (their history
+    /// belongs to the company and is deleted by the caller) and the folders whose remembered knowledge was the
+    /// company's: its own folder and the projects inside it. A project the owner brought in from elsewhere keeps the
+    /// knowledge of the owner's own sessions. Adding the folder again starts a new, empty company on the same files.
+    /// </summary>
+    public async Task<CompanyReset?> ResetAsync(string workspace, CancellationToken cancellationToken = default)
+    {
+        var root = Normalize(workspace);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (await repository.FindByWorkspaceAsync(root, cancellationToken).ConfigureAwait(false) is not { } company) return null;
+            var projects = await repository.ListProjectsAsync(company.Id, cancellationToken).ConfigureAwait(false);
+            var inside = projects.Select(static project => project.WorkspacePath)
+                .Where(path => path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+            if (_sites.TryRemove(company.Id, out var site)) await site.DisposeAsync().ConfigureAwait(false);
+            await repository.DeleteAsync(company.Id, cancellationToken).ConfigureAwait(false);
+            var reset = new CompanyReset(company,
+                projects.Where(static project => project.SessionId is not null).Select(static project => project.SessionId!.Value).Distinct().ToArray(),
+                [root, .. inside.Distinct(StringComparer.OrdinalIgnoreCase)]);
+            Changed?.Invoke(root);
+            return reset;
+        }
+        finally { _gate.Release(); }
     }
 
     /// <summary>A name is one line.</summary>

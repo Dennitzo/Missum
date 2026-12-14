@@ -258,6 +258,28 @@ public sealed class UserMemoryService(IUserMemoryStore memories, IChatRepository
         return updated;
     }
 
+    /// <summary>A project's folder moved: what the user asked for there is read from its new key from now on.</summary>
+    public async Task ProjectMovedAsync(IEnumerable<string> projectKeys, CancellationToken cancellationToken)
+    {
+        foreach (var key in projectKeys) await RefreshAfterChangeAsync(key, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Forgets everything remembered for one project (rules, corrections, facts); what holds everywhere stays.</summary>
+    public async Task<int> ForgetProjectAsync(string projectKey, CancellationToken cancellationToken)
+    {
+        var entries = await memories.ListAsync(
+            new UserMemoryQuery(ProjectKey: projectKey, IncludeGlobal: false, Limit: 10000), cancellationToken).ConfigureAwait(false);
+        var forgotten = 0;
+        foreach (var entry in entries.Where(entry => entry.Scope == UserMemoryScopeKind.Project
+                     && string.Equals(entry.ProjectKey, projectKey, StringComparison.Ordinal)))
+        {
+            await memories.ForgetAsync(entry.Id, entry.Revision, cancellationToken).ConfigureAwait(false);
+            forgotten++;
+        }
+        if (forgotten > 0) await RefreshAfterChangeAsync(projectKey, cancellationToken).ConfigureAwait(false);
+        return forgotten;
+    }
+
     /// <summary>What the user asked for, as stored: content, scope, source and revision.</summary>
     public async Task<IReadOnlyList<UserMemoryEntry>> ListVisibleAsync(
         ChatSession session,

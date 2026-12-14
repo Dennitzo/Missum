@@ -39,6 +39,39 @@ public sealed record ProjectMemoryScope(string ProjectKey, string? ProjectId)
         return new ProjectMemoryScope($"workspace:{comparisonKey}", NormalizeProjectId(projectId));
     }
 
+    /// <summary>
+    /// True when a project key names <paramref name="folder"/> or a folder inside it, whichever form the key has
+    /// (plain path, repository of the folder, part of a repository). Compared by the stored path only, so a folder
+    /// that no longer exists is recognized as well.
+    /// </summary>
+    public static bool IsKeyUnder(string projectKey, string folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder) || FolderOfKey(projectKey) is not { } path) return false;
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder.Trim()))
+            .Replace(Path.DirectorySeparatorChar, '/').Replace(Path.AltDirectorySeparatorChar, '/');
+        return path.Equals(root, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The folder a workspace key stands for, with forward slashes, read from the key alone: the plain path, the
+    /// folder of a repository, or the part of a repository the key names. Null for keys that are no folder (a project
+    /// id, a knowledge room) and for a working tree whose repository lies elsewhere.
+    /// </summary>
+    public static string? FolderOfKey(string? projectKey)
+    {
+        const string workspace = "workspace:", repository = "GIT:", gitFolder = "/.GIT";
+        if (projectKey is null || !projectKey.StartsWith(workspace, StringComparison.Ordinal)) return null;
+        var path = projectKey[workspace.Length..];
+        if (!path.StartsWith(repository, StringComparison.OrdinalIgnoreCase)) return path.Length == 0 ? null : path;
+        path = path[repository.Length..];
+        var part = "";
+        if (path.IndexOf('|', StringComparison.Ordinal) is var bar and >= 0) (path, part) = (path[..bar], path[(bar + 1)..]);
+        if (!path.EndsWith(gitFolder, StringComparison.OrdinalIgnoreCase)) return null;
+        path = path[..^gitFolder.Length];
+        return part.Length == 0 ? path : path + "/" + part;
+    }
+
     private static string ResolveWorkspaceIdentity(string fullPath)
     {
         try

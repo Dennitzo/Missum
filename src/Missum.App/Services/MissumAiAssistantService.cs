@@ -1341,13 +1341,21 @@ public sealed partial class MissumAiAssistantService(
             // Automatic tool recognition only recommends, it never takes tools away. A prompt that names an installed
             // program integration (Unreal, Blender) gets its tools in addition to the Codex tools, offered as a
             // recommendation.
-            if (ShouldAutoRouteComputer(action, trigger, ownerSession?.ChatMode)
-                && MatchIntegrationAction(originalPrompt, extensionActions, ownerSession?.CodingWorkspacePath) is { } integrationActionId)
+            if (ShouldAutoRouteComputer(action, trigger, ownerSession?.ChatMode))
             {
-                var integration = AssistantCoordinator.CreateExtensionMatch(integrationActionId, originalPrompt);
-                trigger = integration with { Trigger = integration.Trigger with { Action = PromptTriggerAction.Coding, Description = RecommendedToolsDescription } };
-                await update(new(MissumAiAssistantUpdateKind.Status, assistant,
-                    Status: "Werkzeug wird empfohlen", Model: CurrentSettings.SelectedModel)).ConfigureAwait(false);
+                // The tools a session was given stay with it: a later prompt that names no program keeps them, so
+                // the tool list at the start of the model's context (and with it the saved KV cache) does not change
+                // from prompt to prompt.
+                var named = MatchIntegrationAction(originalPrompt, extensionActions, ownerSession?.CodingWorkspacePath);
+                if ((named ?? RetainedIntegrationAction(historyBeforePrompt, extensionActions)) is { } integrationActionId)
+                {
+                    var integration = AssistantCoordinator.CreateExtensionMatch(integrationActionId, originalPrompt);
+                    trigger = integration with { Trigger = integration.Trigger with { Action = PromptTriggerAction.Coding,
+                        Description = named is null ? RetainedToolsDescription : RecommendedToolsDescription } };
+                    if (named is not null)
+                        await update(new(MissumAiAssistantUpdateKind.Status, assistant,
+                            Status: "Werkzeug wird empfohlen", Model: CurrentSettings.SelectedModel)).ConfigureAwait(false);
+                }
             }
             if (ShouldClassifyComputerRoute(action, trigger, ownerSession)
                 && ComputerLocalEndpoint.IsLocal(client.BaseAddress)
@@ -1613,6 +1621,22 @@ public sealed partial class MissumAiAssistantService(
         }
         return null;
     }
+
+    /// <summary>
+    /// The integration the newest earlier prompt of the session named, or null. Its tools were recommended then and
+    /// stay offered for the rest of the session (see <see cref="RetainedToolsDescription"/>).
+    /// </summary>
+    internal static string? RetainedIntegrationAction(IReadOnlyList<ChatMessage>? history, IExtensionActionCatalog? catalog)
+    {
+        if (history is null || catalog is null) return null;
+        for (var index = history.Count - 1; index >= 0; index--)
+            if (history[index].Role == ChatRole.User && MatchIntegrationAction(history[index].Content, catalog) is { } actionId)
+                return actionId;
+        return null;
+    }
+
+    /// <summary>Marks extension tools kept from an earlier prompt of the session: still offered, without a new hint.</summary>
+    internal const string RetainedToolsDescription = "Aus einem früheren Auftrag dieser Sitzung beibehalten.";
 
     /// <summary>Marks extension tools that automatic recognition added: offered as a recommendation, not as the owner's choice.</summary>
     internal const string RecommendedToolsDescription = "Automatisch erkannt und empfohlen; zusätzlich zu den Codex-Werkzeugen.";
@@ -3779,7 +3803,8 @@ public sealed partial class MissumAiAssistantService(
             // scene read, scene edit, view capture). Name all of them so the model uses them.
             var toolNames = string.Join(", ", extensionClientTools.Select(static tool => $"'{tool.Name}'"));
             // Added by automatic recognition: a recommendation next to all Codex tools, not the owner's explicit choice.
-            if (trigger?.Trigger.Description == RecommendedToolsDescription)
+            if (trigger?.Trigger.Description == RetainedToolsDescription) { }
+            else if (trigger?.Trigger.Description == RecommendedToolsDescription)
                 originalPrompt = $"Empfehlung der Werkzeugerkennung: Zusätzlich zu allen übrigen Werkzeugen stehen dir {toolNames} zur Verfügung. "
                     + "Nutze sie, wenn sie zum Auftrag passen.\n\n" + originalPrompt;
             else originalPrompt = extensionClientTools.Count == 1

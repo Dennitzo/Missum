@@ -55,6 +55,9 @@ public sealed partial class CompanyService
     /// <summary>Raised when the company created, renamed or recreated sessions (the sidebar shows them).</summary>
     public event Action? SessionsChanged;
 
+    /// <summary>What a reset company leaves to clean up: the sessions of its projects and the folders with its knowledge.</summary>
+    public sealed record CompanyReset(CompanyProfile Company, IReadOnlyList<Guid> FixedSessions, IReadOnlyList<string> KnowledgeFolders);
+
     private static HarnessGuard Guard => HarnessGuard.Default;
 
     private IChatRepository Chats => chats ?? throw new InvalidOperationException("Die Sitzungsverwaltung ist für Unternehmensprojekte nicht verfügbar.");

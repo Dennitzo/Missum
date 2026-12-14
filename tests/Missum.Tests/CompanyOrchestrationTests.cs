@@ -386,6 +386,192 @@ public sealed class CompanyOrchestrationTests
     }
 
     [Fact]
+    public async Task AMovedProjectFolderTakesItsSessionsMemoryCompanyAndGitAlong()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        await using var companies = new CompanyService(environment.Get<ICompanyRepository>(), chats);
+        var memory = new Missum.Infrastructure.Memory.SqliteProjectMemoryStore(
+            new Missum.Infrastructure.Memory.ProjectMemoryOptions { SharedDataDirectory = environment.Directory });
+        environment.TrackDatabase(Path.Combine(environment.Directory, new Missum.Infrastructure.Memory.ProjectMemoryOptions().DatabaseFileName));
+        await memory.InitializeAsync();
+        static async Task<(int Code, string Output)> GitAsync(string folder, params string[] arguments)
+        {
+            var start = new System.Diagnostics.ProcessStartInfo("git") { WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var setting in (string[])["user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false"])
+            {
+                start.ArgumentList.Add("-c");
+                start.ArgumentList.Add(setting);
+            }
+            foreach (var argument in arguments) start.ArgumentList.Add(argument);
+            using var process = System.Diagnostics.Process.Start(start)!;
+            var output = await process.StandardOutput.ReadToEndAsync();
+            await process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            return (process.ExitCode, output);
+        }
+        Missum.Core.Memory.ProjectMemoryDraft Note(string place, string text) =>
+            new(Missum.Core.Memory.ProjectMemoryScope.FromWorkspace(place), Missum.Core.Memory.ProjectMemoryKind.Decision, text, "test");
+
+        // A company with a project of its own inside its folder, and a project of the user elsewhere.
+        var folder = Folder(environment, "Firma");
+        var (outside, _) = await UserProjectAsync(environment, chats, "Recherche", ChatMode.General);
+        var company = await companies.EnsureAsync(folder, "Labor", "Ziel");
+        var own = await companies.CreateOwnProjectAsync(company, ChatMode.Coding, "Lernspiele", "Erstes Spiel");
+        var ownSession = (await companies.ListProjectsForAsync(folder)).Single().SessionId!.Value;
+        await chats.AddMessageAsync(ownSession, ChatRole.Assistant, "Auftrag erledigt.", MessageStatus.Completed);
+        var orchestrator = await chats.CreateSessionAsync("Labor", ChatMode.Company);
+        await chats.SetCodingWorkspacePathAsync(orchestrator.Id, folder, activateCoding: false);
+        await memory.CreateAsync(Note(folder, "Die Firma setzt auf Unreal."));
+        await memory.CreateAsync(Note(own.WorkspacePath, "Level 1 ist fertig."));
+        await memory.CreateAsync(Note(outside, "Eigene Notiz des Nutzers."));
+        // A working tree linked to a repository elsewhere, and a folder without a repository, each with a coding session.
+        var repository = Folder(environment, "Hauptrepo");
+        Assert.Equal(0, (await GitAsync(repository, "init", "--quiet")).Code);
+        Assert.Equal(0, (await GitAsync(repository, "commit", "--quiet", "--allow-empty", "-m", "Start")).Code);
+        var tree = Path.Combine(environment.Directory, "Arbeitsbaum");
+        Assert.Equal(0, (await GitAsync(repository, "worktree", "add", "--quiet", "-b", "arbeit", tree)).Code);
+        var treeSession = await chats.CreateSessionAsync("Baum", ChatMode.Coding);
+        await chats.SetCodingWorkspacePathAsync(treeSession.Id, tree, activateCoding: false);
+        var plain = Folder(environment, "Ohne Git");
+        await File.WriteAllTextAsync(Path.Combine(plain, "notiz.txt"), "Inhalt");
+        var plainSession = await chats.CreateSessionAsync("Ohne", ChatMode.Coding);
+        await chats.SetCodingWorkspacePathAsync(plainSession.Id, plain, activateCoding: false);
+
+        using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
+        var coordinator = new AssistantCoordinator(chats, environment.Get<IDocumentIngestor>(), environment.Get<IContextAssembler>(),
+            environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
+            environment.Get<IConversationSnapshotRepository>(), null, settings,
+            new RecentActivityService(settings, new Missum.App.ViewModels.ShellViewModel(), Microsoft.Extensions.Logging.Abstractions.NullLogger<RecentActivityService>.Instance),
+            projectMemory: memory, companies: companies);
+        var answers = new List<string>();
+        Task Collect(string type, object payload, string? requestId)
+        {
+            if (type == "session.workspaceMoved") answers.Add(JsonSerializer.SerializeToElement(payload).GetProperty("message").GetString()!);
+            return Task.CompletedTask;
+        }
+        Task MoveAsync(Guid session, string place) => coordinator.HandleAsync(new(AssistantProtocol.ProtocolVersion, "session.workspaceMove",
+            Guid.NewGuid().ToString("N"), JsonSerializer.SerializeToElement(new { sessionId = session, workspacePath = place })), Collect, CancellationToken.None);
+        Assert.True(AssistantProtocol.IsIncomingTypeAllowed("session.workspaceMove"));
+        Assert.True(AssistantProtocol.IsOutgoingTypeAllowed("session.workspaceMoved"));
+
+        // A folder that is still there is not replaced: the user would have two projects, not a moved one.
+        await Assert.ThrowsAnyAsync<Exception>(() => MoveAsync(orchestrator.Id, outside));
+        Assert.Equal(folder, (await chats.GetSessionAsync(orchestrator.Id))!.CodingWorkspacePath);
+
+        // The company's folder is renamed outside Missum; the user names the new place in one of its sessions.
+        var movedFolder = Path.Combine(environment.Directory, "Firma neu");
+        Directory.Move(folder, movedFolder);
+        var movedOwn = Path.Combine(movedFolder, Path.GetRelativePath(folder, own.WorkspacePath));
+        await MoveAsync(orchestrator.Id, movedFolder);
+        Assert.Equal(movedFolder, (await chats.GetSessionAsync(orchestrator.Id))!.CodingWorkspacePath);
+        Assert.Equal(movedOwn, (await chats.GetSessionAsync(ownSession))!.CodingWorkspacePath);
+        Assert.Single(await chats.ListMessagesAsync(ownSession));
+        Assert.Null(await companies.FindAsync(folder));
+        Assert.Equal(company.Id, (await companies.FindAsync(movedFolder))!.Id);
+        Assert.Equal(movedOwn, (await companies.ListProjectsForAsync(movedFolder)).Single().WorkspacePath);
+        var groups = await chats.ListSessionGroupsAsync();
+        Assert.DoesNotContain(groups, group => group.WorkspacePath is { } path && path.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || group.WorkspacePath == folder);
+        Assert.Contains(groups, static group => group.Name == "Firma neu");
+        // What was remembered is found under the key of the new place, and nothing is left under the old one.
+        Assert.Equal("Die Firma setzt auf Unreal.", Assert.Single(await memory.ListAsync(Missum.Core.Memory.ProjectMemoryScope.FromWorkspace(movedFolder))).Content);
+        Assert.Equal("Level 1 ist fertig.", Assert.Single(await memory.ListAsync(Missum.Core.Memory.ProjectMemoryScope.FromWorkspace(movedOwn))).Content);
+        Assert.Empty(await memory.ListProjectKeysUnderAsync(folder));
+        Assert.Single(await memory.ListAsync(Missum.Core.Memory.ProjectMemoryScope.FromWorkspace(outside)));
+        Assert.Equal(outside, (await chats.ListSessionsAsync()).Single(static session => session.Title != "Labor" && session.ChatMode == ChatMode.General).CodingWorkspacePath);
+
+        // A moved working tree: Git works in it again, and its repository knows the new place.
+        var movedTree = Path.Combine(environment.Directory, "Arbeitsbaum neu");
+        Directory.Move(tree, movedTree);
+        await MoveAsync(treeSession.Id, movedTree);
+        Assert.Equal(movedTree, (await chats.GetSessionAsync(treeSession.Id))!.CodingWorkspacePath);
+        Assert.Equal(0, (await GitAsync(movedTree, "status", "--porcelain")).Code);
+        Assert.Contains("Arbeitsbaum neu", (await GitAsync(repository, "worktree", "list", "--porcelain")).Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("nicht zugänglich", answers[^1], StringComparison.Ordinal);
+
+        // A coding folder that came without a repository gets one; its files are untouched.
+        var movedPlain = Path.Combine(environment.Directory, "Ohne Git neu");
+        Directory.Move(plain, movedPlain);
+        await MoveAsync(plainSession.Id, movedPlain);
+        Assert.True(Directory.Exists(Path.Combine(movedPlain, ".git")));
+        Assert.Equal("Inhalt", await File.ReadAllTextAsync(Path.Combine(movedPlain, "notiz.txt")));
+        Assert.Contains("ein neues wurde angelegt", answers[^1], StringComparison.Ordinal);
+        Assert.Equal(3, answers.Count);
+    }
+
+    [Fact]
+    public async Task DeletingACompanysProjectForgetsTheCompanyButKeepsItsFiles()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        await using var companies = new CompanyService(environment.Get<ICompanyRepository>(), chats);
+        var memory = new Missum.Infrastructure.Memory.SqliteProjectMemoryStore(
+            new Missum.Infrastructure.Memory.ProjectMemoryOptions { SharedDataDirectory = environment.Directory });
+        environment.TrackDatabase(Path.Combine(environment.Directory, new Missum.Infrastructure.Memory.ProjectMemoryOptions().DatabaseFileName));
+        await memory.InitializeAsync();
+        var folder = Folder(environment, "Firma");
+        var (outside, ownSession) = await UserProjectAsync(environment, chats, "Recherche", ChatMode.General);
+        var company = await companies.EnsureAsync(folder, "Labor", "Ziel");
+        await companies.SaveProjectChoicesAsync(folder, [(ChatMode.General, outside, true)]);
+        var own = await companies.CreateOwnProjectAsync(company, ChatMode.Coding, "Lernspiele", "Erstes Spiel");
+        await File.WriteAllTextAsync(Path.Combine(own.WorkspacePath, "ENTWURF.md"), "Entwurf");
+        var fixedSessions = (await companies.ListProjectsForAsync(folder)).Select(static project => project.SessionId!.Value).ToArray();
+        Assert.Equal(2, fixedSessions.Length);
+        foreach (var session in fixedSessions) await chats.AddMessageAsync(session, ChatRole.Assistant, "Auftrag erledigt.", MessageStatus.Completed);
+        var orchestrator = await chats.CreateSessionAsync("Labor", ChatMode.Company);
+        await chats.SetCodingWorkspacePathAsync(orchestrator.Id, folder, activateCoding: false);
+        await environment.Get<ICompanyRepository>().AppendProcessAsync(company.Id, "Start", "Grund", "Zusammenfassung", "", "", null);
+        Missum.Core.Memory.ProjectMemoryDraft Note(string place, string text) =>
+            new(Missum.Core.Memory.ProjectMemoryScope.FromWorkspace(place), Missum.Core.Memory.ProjectMemoryKind.Decision, text, "test");
+        await memory.CreateAsync(Note(folder, "Die Firma setzt auf Unreal."));
+        await memory.CreateAsync(Note(own.WorkspacePath, "Level 1 ist fertig."));
+        await memory.CreateAsync(Note(outside, "Eigene Notiz des Nutzers."));
+        // A key as a repository gives it (the folder's own repository, a part of the company's): found by its path,
+        // also when the folder is gone by the time the company is reset.
+        var repositoryKey = "workspace:GIT:" + folder.Replace('\\', '/').ToUpperInvariant() + "/.GIT|CODEX/ALT";
+        await memory.CreateAsync(new(new Missum.Core.Memory.ProjectMemoryScope(repositoryKey, null),
+            Missum.Core.Memory.ProjectMemoryKind.Decision, "Notiz eines gelöschten Unterordners.", "test"));
+        Assert.True(Missum.Core.Memory.ProjectMemoryScope.IsKeyUnder(repositoryKey, folder));
+        Assert.False(Missum.Core.Memory.ProjectMemoryScope.IsKeyUnder("workspace:" + folder.Replace('\\', '/').ToUpperInvariant() + "2", folder));
+        using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
+        var coordinator = new AssistantCoordinator(chats, environment.Get<IDocumentIngestor>(), environment.Get<IContextAssembler>(),
+            environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
+            environment.Get<IConversationSnapshotRepository>(), null, settings,
+            new RecentActivityService(settings, new Missum.App.ViewModels.ShellViewModel(), Microsoft.Extensions.Logging.Abstractions.NullLogger<RecentActivityService>.Instance),
+            projectMemory: memory, companies: companies);
+        static Task Ignore(string type, object payload, string? requestId) => Task.CompletedTask;
+
+        // The page's command passes the host's list of known commands.
+        Assert.True(AssistantProtocol.IsIncomingTypeAllowed("company.reset"));
+        await coordinator.HandleAsync(new(AssistantProtocol.ProtocolVersion, "company.reset", Guid.NewGuid().ToString("N"),
+            JsonSerializer.SerializeToElement(new { workspace = folder })), Ignore, CancellationToken.None);
+
+        // The company with its projects, orders and process is gone, and so is every session it worked in.
+        Assert.Null(await companies.FindAsync(folder));
+        Assert.Empty(await environment.Get<ICompanyRepository>().ListProjectsAsync(company.Id));
+        Assert.Empty(await environment.Get<ICompanyRepository>().ListProcessAsync(company.Id));
+        foreach (var session in fixedSessions.Append(orchestrator.Id)) Assert.Null(await chats.GetSessionAsync(session));
+        // What was remembered for the company's own folders is forgotten; the owner's project outside keeps its notes
+        // and its own session.
+        Assert.Empty(await memory.ListAsync(Missum.Core.Memory.ProjectMemoryScope.FromWorkspace(folder)));
+        Assert.Empty(await memory.ListAsync(Missum.Core.Memory.ProjectMemoryScope.FromWorkspace(own.WorkspacePath)));
+        Assert.Single(await memory.ListAsync(Missum.Core.Memory.ProjectMemoryScope.FromWorkspace(outside)));
+        Assert.Empty(await memory.ListAsync(new Missum.Core.Memory.ProjectMemoryScope(repositoryKey, null)));
+        Assert.Empty(await memory.ListProjectKeysUnderAsync(folder));
+        Assert.NotNull(await chats.GetSessionAsync(ownSession));
+        // The files stay, and the folder added again is a new company: the project is found again, with an empty session.
+        Assert.Equal("Entwurf", await File.ReadAllTextAsync(Path.Combine(own.WorkspacePath, "ENTWURF.md")));
+        var again = await companies.EnsureAsync(folder);
+        Assert.NotEqual(company.Id, again.Id);
+        Assert.Equal("", again.Goal);
+        var adopted = Assert.Single(await companies.AdoptManualProjectsAsync(again), project => project.Name == "Lernspiele");
+        Assert.Empty(await environment.Get<ICompanyRepository>().ListProcessAsync(again.Id));
+        var fresh = (await companies.EnsureProjectSessionAsync(again, adopted)).SessionId;
+        Assert.DoesNotContain(fresh, fixedSessions);
+        Assert.Empty(await chats.ListMessagesAsync(fresh, CancellationToken.None));
+    }
+
+    [Fact]
     public void ACompanysBrowserReachesLocalProjectServersButNoneOfMissumsPorts()
     {
         int[] services = [8080, 8081, 8082];

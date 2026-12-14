@@ -42,6 +42,29 @@ public sealed class ComputerRoutingSelectionTests
     }
 
     [Fact]
+    public void ToolsRecommendedOnceStayWithTheSessionSoItsToolListDoesNotChange()
+    {
+        var catalog = InstalledIntegrations("unreal", "blender");
+        var session = Guid.NewGuid();
+        ChatMessage Message(ChatRole role, string text) =>
+            new(Guid.NewGuid(), session, role, text, MessageStatus.Completed, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        ChatMessage[] history =
+        [
+            Message(ChatRole.User, "Prüfe, ob Unreal Engine installiert ist."),
+            Message(ChatRole.Assistant, "Blender 5.2 ist vorhanden."),
+            Message(ChatRole.User, "Baue den Web-Slice mit three.js."),
+        ];
+        // The follow-up prompt names no program: the session keeps the tools of the prompt before it. What the
+        // assistant wrote decides nothing.
+        Assert.Equal("com.missum.unreal/edit", MissumAiAssistantService.RetainedIntegrationAction(history, catalog));
+        // The newest prompt that named a program counts.
+        Assert.Equal("com.missum.blender/edit", MissumAiAssistantService.RetainedIntegrationAction(
+            [.. history, Message(ChatRole.User, "Modelliere die Kugel in Blender.")], catalog));
+        Assert.Null(MissumAiAssistantService.RetainedIntegrationAction([Message(ChatRole.User, "Baue den Web-Slice.")], catalog));
+        Assert.Null(MissumAiAssistantService.RetainedIntegrationAction(history, InstalledIntegrations()));
+    }
+
+    [Fact]
     public void NamedProgramIntegrationWinsOverDesktopControl()
     {
         var catalog = InstalledIntegrations("unreal", "blender");

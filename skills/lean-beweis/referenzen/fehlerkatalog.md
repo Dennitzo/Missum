@@ -92,3 +92,77 @@ symbolisch aus der Metrik) nachrechnen und im Text sagen, welcher Teil formal is
 - Ein Entscheidungstor wurde als positiv gemeldet, obwohl das Skript den entscheidenden Term nie berechnete.
 **Richtig:** Jede Prüfung berechnet ihr Ergebnis; jede Gruppe hat eine Gegenprobe, die eine falsche Variante
 verwirft; das Ergebnis des Tors folgt aus der Rechnung, nicht aus der Erwartung.
+
+## F11 – Abgeleitete Größe als freie Variable (Jet-Falle)
+```lean
+theorem anomalie_null_lokal (f fp g gp qp qpp p t hh F : ℝ) (ht : t ≠ 0) :
+    (-t * (fp * qp + f * qpp) - hh ^ 2 / t * f * F) * (g * p / t)
+        - (f * p / t) * (-t * (gp * qp + g * qpp) - hh ^ 2 / t * g * F)
+      = p * qp * (f * gp - fp * g) := by field_simp; ring
+```
+Behauptet war: Die Algebra der lokalisierten Hamiltondichten schließt ohne Anomalie. `F` stand für `F = A q` mit
+einem nichtlokalen Fourier-Multiplikator `A`; im Satz ist `F` eine freie reelle Zahl, und die eingesetzte
+Funktionalableitung `-(ħ²/t) f F` war falsch (richtig: `-(ħ²/t) A(f F)`). Der Satz ist als Polynomidentität wahr,
+formalisiert aber die falsche Rechnung; die wirkliche Anomalie `-(ħ²/t²)∮ p (g[A,f] − f[A,g]) F` ist nicht null.
+Die Gegenproben A und B scheitern korrekt und helfen nicht. **Richtig:** den Operator im kleinsten endlichen Modell
+ausdrücklich machen (hier zwei Moden, `A = diag(a1, a2)`, Multiplikation als symmetrische Matrix) und die
+eingesetzte Ableitung selbst beweisen (exakte quadratische Entwicklung `Q(q+s) = Q(q) + grad·s + Q(s)`), siehe
+`beispiele/OK_berichtigt_EinzeitLokalisierung.lean`. **Erkennung:** nur durch die Variablen-Legende (Schritt 1 des
+Skills); statisch der Hinweis T8.
+
+## F12 – Existenzsatz mit frei wählbaren Zeugen
+```lean
+theorem mischterm_kann_nicht_null_sein :
+    ∃ (f g p F t hh : ℝ), hh ≠ 0 ∧ t ≠ 0 ∧ f ≠ 0 ∧ g ≠ 0 ∧ p ≠ 0 ∧ F ≠ 0
+      ∧ hh ^ 2 / t ^ 2 * f * g * p * F ≠ 0 := by
+  refine ⟨1, 1, 1, 1, 1, 1, by norm_num, …⟩
+```
+Im Text als „formal gesicherte Existenzaussage“ für das Nichtverschwinden eines Terms genannt. Der Satz sagt nur:
+Ein Produkt von Einsen ist nicht null. Alle Größen sind existenzquantifiziert, keine ist an ein definiertes Objekt
+gebunden (verwandt mit F5). **Richtig:** „nicht identisch null“ als Wert eines definierten Objekts beweisen
+(`anomalie 1 1 1 2 … = -2` mit `unfold` und `norm_num`) oder als geschlossene Formel mit sichtbarem Faktor
+(`… = -(h²/t²) * g12 * (a2 - a1) * …`). **Erkennung:** T9, Gegenprobe C.
+
+## F13 – Formal belegtes Ergebnis widerspricht einem früheren Ergebnis desselben Projekts
+Das neue Modul „bewies“ das Schließen der Algebra; ein früherer Abschnitt derselben Publikation (mit eigenem
+Modul und Skript) hatte für dieselbe Quantenpotentialdichte bereits eine von null verschiedene Anomalie. Der
+Widerspruch wurde nicht bemerkt. **Richtig:** vor einem Satz mit dem Ergebnis „verschwindet“, „schließt“ oder „ist
+null“ im Projekt nach derselben Größe suchen; bei Widerspruch ist einer der beiden Sätze falsch formalisiert, und
+das wird vor dem Weiterarbeiten geklärt. **Erkennung:** nur inhaltlich (Suche im Projekt).
+
+## F14 – Vorgegebene Hilfestellung überstimmt, ohne unabhängig nachzurechnen
+Der Auftrag gab die erwartete Formel (Anomalie ungleich null) als Hinweis vor. Das Ergebnis war das Gegenteil,
+vermerkt als „Abweichung gegenüber der Hilfestellung, dokumentiert“, und wurde so formalisiert. Die eigene Rechnung
+benutzte auf beiden Seiten dieselbe (falsche) Annahme. **Richtig:** Weicht das Ergebnis von einer Vorgabe ab, ist
+eine zweite, von der ersten unabhängige Rechnung Pflicht (hier: Poisson-Klammer direkt in Modenkoordinaten, ohne
+Formel für die Funktionalableitung). Erst wenn beide übereinstimmen, wird die Abweichung gemeldet – als offener
+Befund, nicht als Ergebnis. **Erkennung:** nur inhaltlich.
+
+## F15 – Scheinprüfungen im Begleitskript, zweite Generation
+Alle mit `all_pass`:
+- Die Prüfung setzt die angenommene Formel auf beiden Seiten ein (Klammer aus der angenommenen Funktionalableitung
+  gegen dieselbe Klammer).
+- Eine Dichte wurde nie mit ihrer Definition `|ψ|²` verglichen; geprüft war nur die Kontinuitätsgleichung, die jede
+  Dichte der Form `s^(-1/2) g((x-kτ)/√s)` erfüllt. Der Exponent war um den Faktor 2 falsch.
+- „Relaxation“ an einem Ensemble gemessen, das aus der Gleichgewichtsdichte gezogen war: Der Effekt ist dann exakt
+  null, gemeldet wurde Stichprobenrauschen (0,0095 → 0,0075) als Ergebnis. Die im selben Skript sichtbare
+  Gitterabhängigkeit (0,037 gegen 0,0075) wurde als „Konvergenz“ mit Schranke 0,05 durchgewinkt.
+- Eine Gegenprobe verlangt exakte Gleichheit zweier Gleitkommazahlen und „erkennt“ nur die Rundung.
+**Richtig:** (i) Jede abgeleitete Größe einmal direkt aus ihrer Definition berechnen. (ii) Zu jedem numerischen
+Effekt eine Nullkontrolle, in der der Effekt exakt null sein muss; der gemeldete Effekt liegt deutlich über deren
+Rest. (iii) Toleranzen sind klein gegen den Effekt, nicht größer als er. (iv) Gegenproben prüfen eine inhaltlich
+falsche Variante, keine Rundung.
+
+## F16 – Text und Bericht passen nicht zur eigenen Rechnung
+- Richtungsaussagen falsch herum („die lokale Schwelle ist kleiner als die globale“, „das schwerere Paket zerfließt
+  schneller“), obwohl das eigene Zahlenbeispiel das Gegenteil zeigte (0,2078 > 0,19245).
+- Ein numerischer, gitterabhängiger Einzelbefund als Punkt eines Satzes; Tabellenspalte „allgemein bewiesen“ für
+  Aussagen über zwei Terme.
+- Triviale Sätze als „Hauptsätze“ geführt (`Im(i·z) = Re z`; Vorzeichen eines Produkts mit positivem Faktor).
+- Sinnloser Tabelleneintrag (`s = 2H`: Exponent gleich Rate).
+- Modulzahl im Verzeichnis um eins erhöht statt gezählt (tatsächlich acht neue Module); neue Module fehlten im
+  Belegverzeichnis.
+- Prozessreste im Haupttext („Berichtigung: Die erste Fassung des Skripts …“, „das alte Beispiel war falsch“).
+**Richtig:** jede „größer/kleiner/schneller“-Aussage gegen ein Zahlenbeispiel halten; Sätze enthalten nur
+Hergeleitetes; Zählungen werden gezählt (Dateiliste), nicht fortgeschrieben; Prozessgeschichte gehört ins Journal.
+**Erkennung:** nur durch Gegenlesen.

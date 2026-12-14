@@ -4,7 +4,8 @@
 
 Findet Muster, mit denen eine Datei kompiliert, aber nichts oder weniger zeigt als behauptet:
 Saetze mit Schluss True, Gleichungen X = X, Hypothesen gleich dem Schluss, nur zum Schein benutzte
-Hypothesen (Linter-Umgehung), im Ergebnis versteckte Definitionen, reine Zahlenrechnungen, verbotene
+Hypothesen (Linter-Umgehung), im Ergebnis versteckte Definitionen, reine Zahlenrechnungen, reine
+Skalaridentitaeten ohne erklaerte Variablen, Existenzsaetze mit frei waehlbaren Zeugen, verbotene
 Woerter der Pruefumgebung und fehlende Kopfbloecke. Optional werden die in einer Publikation genannten
 Theoremnamen gegen die Lean-Dateien abgeglichen.
 
@@ -185,6 +186,48 @@ def deklarationen(roh):
     return code, ergebnisse
 
 
+ZAHL = r"\(?\s*-?\d+(?:\.\d+)?(?:\s*/\s*\d+)?(?:\s*:\s*[ℝℕℤℚℂ])?\s*\)?"
+SKALAR = re.compile(r"[ℝℂ]")
+BEZEICHNER = re.compile(r"(?<![\w.'])[A-Za-z_][\w'.]*")
+# Die Aussagezeile sagt, wofuer eine Variable steht, die keine Ausgangsgroesse ist.
+ERKLAERT = re.compile(r"nicht\s+formalisiert|geht\s+als\b.*?\bein\b|\bjet\b", re.I | re.S)
+
+
+def oben_teile(s, trenner=","):
+    """Zerlegt s an trenner auf Klammertiefe 0."""
+    teile, letzter = [], 0
+    for p in oben(s, trenner):
+        teile.append(s[letzter:p]); letzter = p + len(trenner)
+    return teile + [s[letzter:]]
+
+
+def existenz_variablen(schluss):
+    """Namen der fuehrenden Existenzquantoren des Schlusses (∃ (f g : ℝ) t, ∃ u, ...)."""
+    namen, rest = [], schluss.strip()
+    while rest.startswith("∃"):
+        komma = oben(rest, ",")
+        if not komma:
+            break
+        kopf = rest[1:komma[0]]
+        gruppen = binder(kopf)
+        if gruppen:
+            namen += [n for _, ns, _, _, _ in gruppen for n in ns]
+        else:
+            namen += kopf.split(":")[0].split()
+        rest = rest[komma[0] + 1:].strip()
+    return namen, rest
+
+
+def zeugen(beweis):
+    """Die im Beweis zuerst angegebenen Zeugen: refine/exact ⟨a, b, …⟩ oder use a, b."""
+    m = re.search(r"\b(?:refine|exact)\s*⟨", beweis)
+    if m:
+        ende = passende_klammer(beweis, m.end() - 1)
+        return oben_teile(beweis[m.end():ende]) if ende > 0 else []
+    m = re.search(r"\b(?:use|exists|existsi)\s+([^\n;]+)", beweis)
+    return oben_teile(m.group(1)) if m else []
+
+
 def aussage_binder(d):
     """Explizite Hypothesen: Aussage-Typ oder Name nach der ueblichen Konvention h..., H..."""
     for art, namen, typ, s, e in d["binder"]:
@@ -232,6 +275,8 @@ def pruefe_datei(pfad, bericht, missum=True):
 
     defs = {d["name"].split(".")[-1]: d for d in dekl if d["art"] in ("def", "abbrev")}
     saetze = [d for d in dekl if d["art"] in ("theorem", "lemma", "example")]
+    kopfblock = re.match(r"\s*/-(.*?)-/", roh, re.S)
+    aussagezeile = kopfblock.group(1)[kopfblock.group(1).find("Aussage:"):] if kopfblock and "Aussage:" in kopfblock.group(1) else ""
     for d in saetze:
         z = zeile(roh, d["start"])
         name = d["name"] or "example"
@@ -307,6 +352,25 @@ def pruefe_datei(pfad, bericht, missum=True):
                             f"{name}: packt nur die eigens eingeführte Definition {dn} aus, ohne eine Hypothese zu verwenden, "
                             "und deren Inhalt steht schon im Schluss – das Ergebnis steckt vermutlich in der Definition. "
                             "Mit lean_gegenprobe.py prüfen.")
+        # T8 reine Skalaridentitaet: nur reelle/komplexe Variablen, keine Definition, keine Funktion, keine
+        # Gleichungshypothese, und die Aussagezeile sagt nichts ueber abgeleitete Groessen
+        variablen = [(n, typ) for art, ns, typ, _, _ in d["binder"] if not ist_aussage(typ) for n in ns]
+        hyp_typen = [typ for art, ns, typ, _, _ in d["binder"] if ist_aussage(typ)]
+        if (len(variablen) >= 2 and all(SKALAR.fullmatch(norm(typ)) for _, typ in variablen)
+                and len(gleichheitszeichen(ohne_aussenklammern(schluss))) == 1
+                and not any(gleichheitszeichen(norm(t)) for t in hyp_typen)
+                and not re.search(r"[∃∀∑∫∏]|\bfun\b", d["schluss"])
+                and set(BEZEICHNER.findall(d["schluss"] + " " + " ".join(hyp_typen))) <= {n for n, _ in variablen}
+                and not ERKLAERT.search(aussagezeile)):
+            bericht.add(pfad, z, "HINWEIS", "T8", f"{name}: Reine Skalaridentität: Steht eine Variable für eine abgeleitete Größe? "
+                        "Beziehung in der Aussagezeile nennen (F11).")
+        # T9 Existenzsatz, dessen Zeugen frei gewaehlte Zahlen ohne Bezug zu einer Definition sind
+        gebunden, kern = existenz_variablen(d["schluss"])
+        if gebunden and not hyp_typen:
+            bezug = set(BEZEICHNER.findall(kern)) - set(gebunden) - {n for n, _ in variablen}
+            angegeben = zeugen(beweis)[:len(gebunden)]
+            if not bezug and len(angegeben) == len(gebunden) and all(re.fullmatch(ZAHL, a.strip()) for a in angegeben):
+                bericht.add(pfad, z, "FEHLER", "T9", f"{name}: Existenzsatz mit frei wählbaren Zeugen ohne Bezug zu einem definierten Objekt (F12).")
         # T7 reine Zahlenrechnung
         if not d["binder"] and schluss and not re.search(r"[A-Za-z_][\w'.]*", re.sub(r"\(\s*[-\d.]+\s*:\s*[ℝℕℤℚℂ]\s*\)", "0", schluss)):
             bericht.add(pfad, z, "HINWEIS", "T7", f"{name}: reine Zahlenrechnung ohne Bezug zu definierten Objekten – als Beispiel kennzeichnen, nicht als Satz über das Modell.")

@@ -99,6 +99,22 @@
      </Button>
      <StackPanel x:Name="ComposerDock" Grid.Row="1" MaxWidth="960" HorizontalAlignment="Stretch">
       <StackPanel x:Name="ComputerControlStatusHost" Visibility="Collapsed" Margin="0,0,0,8" AutomationProperties.Name="{StaticResource UiComputerUseStatus}"/>
+      <!-- The project folder of the session is gone: says so and takes the folder's new place. Looks like the composer. -->
+      <Border x:Name="MissingProjectNotice" Visibility="Collapsed" Margin="0,0,0,8" Background="{ThemeResource MissumInputBrush}" BorderBrush="{ThemeResource MissumStrokeBrush}" BorderThickness="1" CornerRadius="22" Padding="16,10,10,10" AutomationProperties.AutomationId="MissingProjectNotice">
+       <Grid ColumnSpacing="12">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <FontIcon Glyph="&#xE8B7;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource MissumMutedTextBrush}"/>
+        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+         <TextBlock x:Name="MissingProjectTitle" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+         <TextBlock x:Name="MissingProjectPath" FontSize="12.5" Foreground="{ThemeResource MissumMutedTextBrush}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+         <TextBlock x:Name="MissingProjectHint" FontSize="12.5" Foreground="{ThemeResource MissumMutedTextBrush}" TextWrapping="Wrap"/>
+        </StackPanel>
+        <Button x:Name="MissingProjectPick" Grid.Column="2" VerticalAlignment="Center" CornerRadius="16" Padding="14,7" Content="{StaticResource UiPickMovedProject}" Click="OnPickMovedProject" AutomationProperties.AutomationId="MissingProjectPick"/>
+        <Button x:Name="MissingProjectDismiss" Grid.Column="3" VerticalAlignment="Center" Style="{StaticResource RoundIconButtonStyle}" Click="OnDismissMissingProject" ToolTipService.ToolTip="{StaticResource UiDismissNotice}" AutomationProperties.Name="{StaticResource UiDismissNotice}">
+         <FontIcon Glyph="&#xE711;" FontSize="12"/>
+        </Button>
+       </Grid>
+      </Border>
       <Grid x:Name="ComposerShell">
       <!-- Liquid Glass only: lift shadow, accent glow and reflections behind the composer glass. -->
       <Grid x:Name="ComposerLightHost" IsHitTestVisible="False"/>

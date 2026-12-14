@@ -67,6 +67,8 @@ internal static partial class NativeText
         ("UiAddProject", "Projekt hinzufügen", "Add project"),
         ("UiCloseOutputs", "Ausgaben schließen", "Close outputs"),
         ("UiHowCanIHelp", "Womit kann ich dir helfen?", "How can I help?"),
+        ("UiPickMovedProject", "Neuen Ordner angeben", "Choose new folder"),
+        ("UiDismissNotice", "Meldung schließen", "Dismiss"),
         ("UiWriteExploreBuild", "Schreiben, entdecken, entwickeln.", "Write, explore, build."),
         ("UiPromptTimeline", "Chronologische Prompt-Navigation", "Prompt timeline"),
         ("UiGoToLatestMessage", "Zum neuesten Beitrag", "Go to latest message"),

@@ -244,6 +244,42 @@ public sealed partial class AssistantCoordinator
     }
 
     /// <summary>„Unternehmen anhalten“ / „Lauf stoppen“: continuous operation off, every run of the company ends.</summary>
+    /// <summary>
+    /// „Projekt löschen“ in the mode „Unternehmen“: the company of the folder is forgotten. Its runs stop, its
+    /// record (overview, goals, projects, orders, process) and every session it worked in are deleted, and what was
+    /// remembered for its folders is forgotten. The files stay; the folder added again is a new company without history.
+    /// </summary>
+    private async Task ResetCompanyAsync(string workspace, Func<string, object, string?, Task> emit, string requestId, CancellationToken cancellationToken)
+    {
+        if (companies is null) return;
+        var root = CompanyService.Normalize(workspace);
+        // Without a stored company (a reset that was interrupted) what is remembered for the folder is still forgotten.
+        if (await companies.FindAsync(root, cancellationToken).ConfigureAwait(false) is { } company)
+        {
+            await StopCompanyAsync(company).ConfigureAwait(false);
+            var orchestrators = await companies.ListOrchestratorSessionsAsync(company.WorkspacePath, cancellationToken).ConfigureAwait(false);
+            if (await companies.ResetAsync(company.WorkspacePath, cancellationToken).ConfigureAwait(false) is { } reset)
+            {
+                _companyOrchestrators.TryRemove(company.WorkspacePath, out _);
+                foreach (var sessionId in orchestrators.Select(static session => session.Id).Concat(reset.FixedSessions).Distinct())
+                    if (await chats.GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false) is not null)
+                        await DeleteSessionAsync(sessionId, emit, requestId, cancellationToken).ConfigureAwait(false);
+            }
+            await recentActivity.RecordAsync($"Unternehmen „{company.Name}“ zurückgesetzt", CancellationToken.None).ConfigureAwait(false);
+        }
+        // Everything remembered for the company's folder and the folders inside it, found by the stored path: the key
+        // of a folder depends on its repository, and the folder may be gone by now. A project the owner brought in
+        // from elsewhere lies outside and keeps what the owner's own sessions know.
+        if (projectMemory is not null)
+            foreach (var key in await projectMemory.ListProjectKeysUnderAsync(root, cancellationToken).ConfigureAwait(false))
+            {
+                foreach (var entry in await projectMemory.ListAsync(new Missum.Core.Memory.ProjectMemoryScope(key, null), null, cancellationToken).ConfigureAwait(false))
+                    await projectMemory.DeleteAsync(entry.Id, entry.Version, cancellationToken).ConfigureAwait(false);
+                if (userMemory is not null) await userMemory.ForgetProjectAsync(key, cancellationToken).ConfigureAwait(false);
+            }
+        await emit("session.grouped", await BuildSessionSidebarSnapshotAsync(false, cancellationToken).ConfigureAwait(false), requestId).ConfigureAwait(false);
+    }
+
     private async Task StopCompanyAsync(CompanyProfile company)
     {
         if (companies is null) return;

@@ -41,6 +41,11 @@ nichts oder weniger aussagen als behauptet. Dieser Skill verhindert das.
 1. **Aussage zuerst, Lean danach.** Schreibe in einem Satz auf, was gezeigt wird: Objekte, Voraussetzungen, Schluss.
    Bilde die Größen im Schluss aus Definitionen oder Formeln, die unabhängig vom Ergebnis feststehen (etwa eine
    allgemeine Bilanzformel, in die man einsetzt). Führe nie eine neue Definition ein, die das Ergebnis schon enthält.
+   **Variablen-Legende:** Schreibe für jede Variable der Signatur auf, wofür sie steht. Steht eine Variable für eine
+   abgeleitete Größe (Operatorbild `A q`, Ableitung, Integral, Funktionalableitung), dann ist die Beziehung zu ihren
+   Ausgangsgrößen entweder Hypothese oder steht in der Aussagezeile als nicht formalisiert – und die eingesetzte
+   Formel für sie ist vorher unabhängig nachgerechnet. Ist die Beziehung der Kern der Behauptung, formalisiere sie
+   in einem kleinen endlichen Modell, statt sie als freie Zahl einzusetzen.
 2. **Signatur einfrieren.** Steht die Signatur, ändere sie nicht, nur damit ein Beweis gelingt: keine Hypothese
    hinzufügen, die den Schluss enthält; den Schluss nicht abschwächen; einen verlangten Satz nicht still durch einen
    leichteren ersetzen. Ist eine Änderung nötig, sag es und begründe es.
@@ -62,7 +67,8 @@ nichts oder weniger aussagen als behauptet. Dieser Skill verhindert das.
 6. **Ehrlich abschließen.** Prüfe die endgültige Datei mit dem Prüfwerkzeug. Erst KernelAccepted mit bestandenem
    Axiomenaudit nach der letzten Änderung ist ein formaler Beleg. Aussagezeile und Text nennen genau das Bewiesene:
    die exakten Satznamen, ihre Hypothesen und was nicht formalisiert ist (zum Beispiel Asymptotik, Herleitung aus
-   der Metrik, Numerik). Nenne nur Satznamen, die in der Datei stehen. Ein nicht gelungener Beweis heißt „unbewiesen“.
+   der Metrik, Numerik). Nenne nur Satznamen, die in der Datei stehen. Ein nicht gelungener Beweis heißt „unbewiesen“;
+   Hilfssätze (reine Umformungen wie `Im(i z) = Re z`) heißen Hilfssätze, nicht Hauptsätze.
 
 ## Fehler lesen und beheben
 
@@ -100,7 +106,10 @@ Weitere Meldungen: `referenzen/taktiken-und-namen.md`.
 | `X = X := rfl` oder reine Zahlenrechnung als „Gegenbeispiel“ | kein Bezug zu den Objekten, Voraussetzungen fehlen | Gegenbeispiel als Satz über die Objekte mit allen Voraussetzungen |
 | Aussagezeile oder Text behauptet mehr als bewiesen | falscher Beleg | Bewiesenes nennen, Rest als „nicht formalisiert“ |
 | verlangten Satz still trivialisieren oder weglassen | Leser glaubt an einen Beweis, den es nicht gibt | Abweichung ausdrücklich melden |
-| Begleitprüfungen, die immer bestehen (`or True`, feste Wahrheitswerte, dieselbe Gleichung zweimal) | Scheinprüfung | jede Prüfung rechnet, jede Gruppe hat eine Gegenprobe |
+| Begleitprüfungen, die immer bestehen (`or True`, feste Wahrheitswerte, dieselbe Gleichung zweimal) oder die die angenommene Formel auf beiden Seiten einsetzen; numerische Effekte ohne Nullkontrolle; Toleranz größer als der Effekt (F15) | Scheinprüfung | jede Prüfung rechnet, jede Gruppe hat eine Gegenprobe |
+| Abgeleitete Größe als freie Variable, wenn ihre Abhängigkeit der Kern der Behauptung ist | Satz beweist Algebra über eine Größe, die es so nicht gibt (F11) | Beziehung als Hypothese oder endliches Modell mit ausdrücklichem Operator |
+| `∃`-Satz, dessen Zeugen frei wählbare Zahlen ohne Bezug zu einer Definition sind | sagt nur „es gibt Zahlen ungleich null“ (F12) | Wert oder geschlossene Formel eines definierten Objekts |
+| Ergebnis gegen eine Vorgabe oder gegen ein früheres Projektergebnis ohne zweite unabhängige Rechnung | der Fehler steckt meist in der eigenen Annahme (F13, F14) | zweiten Rechenweg ohne die strittige Formel; Widerspruch melden, nicht überschreiben |
 
 ## Werkzeugkasten
 
@@ -158,3 +167,7 @@ Grund wahr. In ℕ ist `2 - 3 = 0` – in ℝ oder ℤ rechnen. Zahlentypen ange
 - [ ] Gegenproben A und B für jeden Hauptsatz gescheitert.
 - [ ] KernelAccepted mit bestandenem Axiomenaudit, geprüft nach der letzten Änderung.
 - [ ] Aussagezeile und Text nennen genau das Bewiesene; jeder genannte Satzname existiert.
+- [ ] Jede Variable, die für eine abgeleitete Größe steht, ist in der Aussagezeile erklärt; ihre Formel ist
+      unabhängig nachgerechnet.
+- [ ] Kein Widerspruch zu einem früheren Ergebnis des Projekts oder zur Vorgabe des Auftrags; falls doch: zweiter
+      Rechenweg liegt vor und die Abweichung ist gemeldet.

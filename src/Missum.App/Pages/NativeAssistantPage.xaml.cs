@@ -295,6 +295,12 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         }
         if (type == "host.error") { ShowError(ErrorWithSession(data)); return; }
         if (type == "queue.changed") { UpdateSidebarActivity(data); ObserveContinuationQueue(data); return; }
+        if (type == "session.workspaceMoved")
+        {
+            if (Guid.TryParse(S(data, "sessionId"), out var movedSession)) { _chatStatuses[movedSession] = S(data, "message"); RefreshChatNotices(); }
+            RefreshMissingProjectNotice();
+            return;
+        }
         if (type == "session.grouped")
         {
             // A peer's project/session edit updates the shared sidebar, while
@@ -361,6 +367,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 var workspace = S(data, "workspacePath");
                 WorkspaceText.Text = string.IsNullOrEmpty(workspace) ? NativeText.Get("Kein Projekt ausgewählt") : Path.GetFileName(workspace.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
                 ToolTipService.SetToolTip(InspectorProjectRow, workspace);
+                RefreshMissingProjectNotice();
                 var modelId = _settings.Current.SelectedModel;
                 UpdateContext(data);
                 if (_reasoningModel != ModelRole + ":" + modelId) { _reasoningModel = ModelRole + ":" + modelId; _reasoning = null; _ = LoadReasoningAsync(); }
@@ -379,6 +386,9 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             return;
         }
         var eventSession = S(data, "sessionId", S(data, "activeSessionId"));
+        // A run that starts in a session that is not shown (an order of a company, a queued prompt) ends its
+        // "finished" mark; otherwise the session would count as idle when it is opened during that run.
+        if (type is "chat.started" or "chat.queued" && Guid.TryParse(eventSession, out var startedSession)) _finishedSessions.Remove(startedSession);
         if (eventSession.Length > 0 && !string.Equals(eventSession, _session.ToString(), StringComparison.OrdinalIgnoreCase)) return;
         if (type == "workingPlan.changed") { ObserveWorkingPlan(data); return; }
         if (type == "company.resumed") { ObserveCompanyResumed(data); return; }

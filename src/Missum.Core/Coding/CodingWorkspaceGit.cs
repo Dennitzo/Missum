@@ -30,6 +30,56 @@ public static class CodingWorkspaceGit
     }
 
     /// <summary>
+    /// Makes Git usable again in a project folder that was moved or renamed, and says in one sentence what it found.
+    /// A repository that moved along works as it is; what breaks are the absolute paths that link a working tree and
+    /// its repository, which Git repairs itself. A folder that left its repository behind gets a new one when
+    /// <paramref name="initialize"/> is set. Nothing is staged, committed or replaced, and no Git setting is changed.
+    /// </summary>
+    public static async Task<string> RepairMovedAsync(string workspace, bool initialize, CancellationToken cancellationToken = default)
+    {
+        var root = Path.GetFullPath(workspace);
+        if (!Directory.Exists(root)) throw new DirectoryNotFoundException("Der Projektordner existiert nicht.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            var owner = RepositoryFolder(root);
+            if (owner is null)
+            {
+                if (!initialize) return "Der Ordner hat kein Git-Repository.";
+                await EnsureRepositoryCoreAsync(root, timeout.Token).ConfigureAwait(false);
+                return "Der Ordner hatte kein Git-Repository; ein neues wurde angelegt.";
+            }
+            // Rewrites the links between a repository and its working trees in both directions, whichever of them moved.
+            await GitAsync(root, ["worktree", "repair"], timeout.Token).ConfigureAwait(false);
+            var probe = await GitAsync(root, ["rev-parse", "--is-inside-work-tree"], timeout.Token).ConfigureAwait(false);
+            if (probe.ExitCode == 0 && probe.Output.Trim() == "true")
+            {
+                // The index remembers the files by their old place in time; refreshing spares the first status a full comparison.
+                await GitAsync(root, ["update-index", "-q", "--refresh"], timeout.Token).ConfigureAwait(false);
+                return owner.Equals(root, StringComparison.OrdinalIgnoreCase)
+                    ? "Das Git-Repository des Ordners ist wieder verbunden."
+                    : "Der Ordner gehört wieder zum Git-Repository in „" + owner + "“.";
+            }
+            var reason = probe.Error.Trim();
+            return reason.Contains("dubious ownership", StringComparison.OrdinalIgnoreCase)
+                ? "Git lehnt den Ordner ab, weil er einem anderen Windows-Konto gehört (safe.directory). Das ist eine Git-Einstellung, die Missum nicht selbst ändert."
+                : "Das Git-Repository des Ordners ist nicht zugänglich: " + (reason.Length == 0 ? "Git gab keinen Grund an." : reason);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        { return "Git hat für den Projektordner nicht rechtzeitig geantwortet."; }
+        catch (Exception exception) when (exception is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        { return "Git konnte für den Projektordner nicht geprüft werden: " + exception.Message; }
+    }
+
+    private static string? RepositoryFolder(string root)
+    {
+        for (string? parent = root; parent is not null; parent = Path.GetDirectoryName(parent))
+            if (File.Exists(Path.Combine(parent, ".git")) || Directory.Exists(Path.Combine(parent, ".git"))) return parent;
+        return null;
+    }
+
+    /// <summary>
     /// Repositories of their own below the workspace (a folder in which somebody ran <c>git init</c> or cloned), as
     /// relative paths with forward slashes. Git never stages their files into the outer repository: it records one with
     /// commits as a single link and refuses one without a commit, so whoever captures the workspace handles them apart.

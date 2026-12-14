@@ -130,6 +130,9 @@ internal static partial class NativeText
         ["Wird geprüft …"] = "Checking…",
         ["Sitzung „{0}“: {1}"] = "Session “{0}”: {1}",
         ["andere Sitzung"] = "another session",
+        ["Projektordner nicht gefunden"] = "Project folder not found",
+        ["Das Unternehmen „{0}“ wird zurückgesetzt: Sitzungen, Verlauf, Wissen, Aufträge und Prozess werden aus Missum gelöscht, auch die Sitzungen seiner Projekte. Der Ordner und seine Dateien bleiben erhalten."] =
+            "The company “{0}” is reset: sessions, history, knowledge, orders and process are deleted from Missum, including the sessions of its projects. The folder and its files are kept.",
         ["kein Build festgelegt"] = "no build selected",
         [" (kein Unsloth-Build)"] = " (not an Unsloth build)",
         ["Installiert: "] = "Installed: ",

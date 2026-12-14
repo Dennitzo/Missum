@@ -18,6 +18,19 @@ public interface IProjectMemoryStore
     Task<ProjectMemorySettings> SetAutoCaptureAsync(ProjectMemoryScope scope, bool enabled, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The project keys under which something is remembered for a folder or a folder inside it (knowledge and what
+    /// the user asked for). Found by the stored path, so it also works after the folder was moved or deleted.
+    /// </summary>
+    Task<IReadOnlyList<string>> ListProjectKeysUnderAsync(string folder, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Carries everything remembered for a folder and the folders inside it over to the place the folder was moved
+    /// to (knowledge, its settings, what the user asked for). The new folder has to exist: its key follows from the
+    /// repository found there. Returns the keys now in use.
+    /// </summary>
+    Task<IReadOnlyList<string>> MoveProjectKeysAsync(string oldFolder, string newFolder, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Stores one note the model recorded, unless the project already holds the same text or its
     /// automatic capture is off.
     /// </summary>

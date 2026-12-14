@@ -29,7 +29,8 @@ public sealed partial class AssistantCoordinator(
     ScientificPublicationService? publicationService = null,
     ScientificPresentationCoordinator? presentation = null,
     ModelCapabilityRegistry? modelCapabilities = null,
-    CompanyService? companies = null)
+    CompanyService? companies = null,
+    UserMemoryService? userMemory = null)
 {
     private AppSettings CurrentSettings => AssistantClientExecutionScope.Resolve(settings.Current);
     private Task UpdateViewSettingsAsync(Func<AppSettings, AppSettings> update, CancellationToken cancellationToken = default) =>
@@ -599,6 +600,10 @@ public sealed partial class AssistantCoordinator(
                     envelope.RequestId,
                     cancellationToken).ConfigureAwait(false);
                 break;
+            case "session.workspaceMove":
+                await MoveProjectFolderAsync(GetRequiredGuid(envelope.Payload, "sessionId"),
+                    GetRequiredString(envelope.Payload, "workspacePath", 32_768), emit, envelope.RequestId, cancellationToken).ConfigureAwait(false);
+                break;
             case "session.open":
                 await OpenSessionAsync(GetRequiredGuid(envelope.Payload, "sessionId"), emit, envelope.RequestId, cancellationToken);
                 break;
@@ -652,6 +657,9 @@ public sealed partial class AssistantCoordinator(
                 await emit("session.grouped", await BuildSessionSidebarSnapshotAsync(false, cancellationToken), envelope.RequestId).ConfigureAwait(false);
                 break;
             }
+            case "company.reset":
+                await ResetCompanyAsync(GetRequiredString(envelope.Payload, "workspace", 1024), emit, envelope.RequestId, cancellationToken).ConfigureAwait(false);
+                break;
             case "session.groupDeleteEmpty":
                 await chats.DeleteEmptySessionGroupAsync(GetRequiredGuid(envelope.Payload, "groupId"), cancellationToken).ConfigureAwait(false);
                 await emit("session.grouped", await BuildSessionSidebarSnapshotAsync(false, cancellationToken), envelope.RequestId).ConfigureAwait(false);

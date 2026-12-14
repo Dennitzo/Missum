@@ -37,6 +37,12 @@ public interface IChatRepository
     Task ApplySessionGroupingAsync(IReadOnlyList<SessionGroupAssignment> groups, CancellationToken cancellationToken = default);
     Task SetSessionGroupCollapsedAsync(Guid groupId, bool collapsed, CancellationToken cancellationToken = default);
     Task DeleteEmptySessionGroupAsync(Guid groupId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// A project folder was moved or renamed: everything stored for the old place (sessions, their projects in the
+    /// sidebar, runs, research projects, a company and its projects) now names the new one, folders inside included.
+    /// Returns how many sessions moved along.
+    /// </summary>
+    Task<int> MoveWorkspaceAsync(string oldFolder, string newFolder, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ChatMessage>> ListMessagesAsync(Guid sessionId, CancellationToken cancellationToken = default);
     Task<ChatMessage?> GetMessageAsync(Guid messageId, CancellationToken cancellationToken = default);
     async Task<ChatMessage?> GetMessageTextAsync(Guid messageId, CancellationToken cancellationToken = default) =>

@@ -201,6 +201,67 @@ public sealed partial class SqliteProjectMemoryStore : IProjectMemoryStore, IUse
         return string.Equals(result, "ok", StringComparison.OrdinalIgnoreCase);
     }
 
+    public async Task<IReadOnlyList<string>> ListProjectKeysUnderAsync(string folder, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT project_key FROM project_memory_entries
+            UNION SELECT project_key FROM user_memory_entries WHERE project_key IS NOT NULL AND status<>'forgotten';
+            """;
+        var keys = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            if (reader.GetString(0) is var key && ProjectMemoryScope.IsKeyUnder(key, folder)) keys.Add(key);
+        return keys;
+    }
+
+    public async Task<IReadOnlyList<string>> MoveProjectKeysAsync(string oldFolder, string newFolder, CancellationToken cancellationToken = default)
+    {
+        var moved = new List<string>();
+        await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var keys = new List<string>();
+        await using (var list = connection.CreateCommand())
+        {
+            list.CommandText = """
+                SELECT project_key FROM project_memory_entries
+                UNION SELECT project_key FROM project_memory_settings
+                UNION SELECT project_key FROM user_memory_entries WHERE project_key IS NOT NULL;
+                """;
+            await using var reader = await list.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) keys.Add(reader.GetString(0));
+        }
+        await using var transaction = (Microsoft.Data.Sqlite.SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var key in keys)
+        {
+            if (!ProjectMemoryScope.IsKeyUnder(key, oldFolder) || ProjectMemoryScope.FolderOfKey(key) is not { } folder
+                || Missum.Core.Coding.ProjectFolderMove.Rebase(folder, oldFolder, newFolder) is not { } target) continue;
+            var next = ProjectMemoryScope.FromWorkspace(target).ProjectKey;
+            if (string.Equals(next, key, StringComparison.Ordinal)) continue;
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            // Settings and profile are one row per project: the row of the new place wins when it already has one.
+            command.CommandText = """
+                UPDATE project_memory_entries SET project_key=$new WHERE project_key=$old;
+                UPDATE project_memory_harvested_runs SET project_key=$new WHERE project_key=$old;
+                UPDATE OR IGNORE project_memory_settings SET project_key=$new WHERE project_key=$old;
+                DELETE FROM project_memory_settings WHERE project_key=$old;
+                UPDATE user_memory_entries SET project_key=$new WHERE project_key=$old;
+                UPDATE user_memory_search SET project_key=$new WHERE project_key=$old;
+                UPDATE user_memory_forgetmarks SET project_key=$new WHERE project_key=$old;
+                UPDATE OR IGNORE user_memory_scope_changes SET scope_key=$new WHERE scope_key=$old;
+                DELETE FROM user_memory_scope_changes WHERE scope_key=$old;
+                DELETE FROM user_memory_profile WHERE scope_key=$old;
+                """;
+            command.Parameters.AddWithValue("$old", key);
+            command.Parameters.AddWithValue("$new", next);
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (!moved.Contains(next, StringComparer.Ordinal)) moved.Add(next);
+        }
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return moved;
+    }
+
     public async Task<IReadOnlyList<ProjectMemoryEntry>> ListAsync(
         ProjectMemoryScope scope,
         string? search = null,
