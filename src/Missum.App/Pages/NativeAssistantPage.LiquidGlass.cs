@@ -70,7 +70,7 @@ public sealed partial class NativeAssistantPage
         App.Current.ThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { UpdateComposerGlassLights(); UpdatePanes(); });
     }
 
-    /// <summary>The composer's gradient rim under Liquid Glass; null in the classic look, where focus recolors the border.</summary>
+    /// <summary>The composer's gradient rim under Liquid Glass while the prompt field is not active; null in the classic look.</summary>
     private static Brush? ComposerGlassRim() =>
         App.Current.IsLiquidGlassEnabled ? GlassResource("MissumGlassAccentRimBrush") : null;
 

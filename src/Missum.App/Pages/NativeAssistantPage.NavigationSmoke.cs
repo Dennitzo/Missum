@@ -178,6 +178,30 @@ public sealed partial class NativeAssistantPage
             await VerifyLazyLoadSmokeAsync(_snapshot.Clone());
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "composer-rim")
+        {
+            // The prompt field's border: the accent color all around while it is active, at rest the gradient rim
+            // of Liquid Glass (or the plain stroke of the classic look).
+            if (!IsMessageFooterSmoke) throw new InvalidOperationException("Isoliertes Testprofil erforderlich.");
+            await Task.Delay(1_500, _lifetime.Token);
+            Composer.Focus(FocusState.Programmatic);
+            await Task.Delay(600, _lifetime.Token);
+            var activeRim = ComposerSurface.BorderBrush;
+            await SpeechMarkPixelsOnScreenAsync("native-composer-rim-1-active-validation.png");
+            SearchBox.Visibility = Visibility.Visible;
+            SearchBox.Focus(FocusState.Programmatic);
+            await Task.Delay(600, _lifetime.Token);
+            var restRim = ComposerSurface.BorderBrush;
+            await SpeechMarkPixelsOnScreenAsync("native-composer-rim-2-rest-validation.png");
+            var glass = App.Current.IsLiquidGlassEnabled;
+            var report = new { glass, active = activeRim?.GetType().Name, rest = restRim?.GetType().Name,
+                restIsGlassRim = ReferenceEquals(restRim, ComposerGlassRim()) };
+            await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-composer-rim-validation.json"),
+                JsonSerializer.Serialize(report), _lifetime.Token);
+            if (activeRim is not Microsoft.UI.Xaml.Media.SolidColorBrush) throw new InvalidOperationException("Das aktive Promptfeld trägt keinen einfarbigen Akzentrahmen.");
+            if (glass && !report.restIsGlassRim) throw new InvalidOperationException("Das ruhende Promptfeld zeigt unter Liquid Glass nicht den Verlaufsrahmen.");
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "speech-mark")
         {
             await VerifySpeechMarkLeavesFinishedTextSmokeAsync(_snapshot.Clone());

@@ -111,6 +111,21 @@ public sealed partial class MissumAiAssistantService
         lock (_automaticSpeechGate) _automaticSpeechSession?.Cancel();
     }
 
+    /// <summary>
+    /// A run is continued: the queue of the answer so far ends, and the Started update that follows begins a new one
+    /// that reads only what is written from now on. Without forgetting the ended queue, a continuation that keeps
+    /// its run id (a reattached server run) was taken for a replayed event of the same queue and stayed silent.
+    /// </summary>
+    internal void RestartAutomaticSpeech()
+    {
+        lock (_automaticSpeechGate)
+        {
+            _automaticSpeechSession?.Cancel();
+            _automaticSpeechSession = null;
+            _automaticSpeechRunId = null;
+        }
+    }
+
     private static MissumAiSpeechUpdate AutomaticSpeechStatus(SpeechStreamingSession session, MissumAiSpeechUpdate status)
         => status with { SessionId = session.SessionId, SourceMessageId = session.MessageId,
             PlaybackId = session.PlaybackId, IsAutomatic = true };

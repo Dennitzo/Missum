@@ -7,6 +7,9 @@ internal sealed record SpeechStreamingChunk(string Text, int SourceOffset, strin
 
 // Consumes only cumulative assistant-message text. Tool inputs/results never enter
 // this buffer. A replay cannot speak an already consumed prefix a second time.
+// The server may revise text it already streamed (a model turn that is retried, for example after the model
+// was switched or the run was continued). Reading then goes on at the revised place instead of ending for the
+// rest of the run.
 internal sealed class SpeechStreamingTextBuffer(string initialContent = "")
 {
     private string _source = initialContent;
@@ -14,16 +17,25 @@ internal sealed class SpeechStreamingTextBuffer(string initialContent = "")
     private bool _completed;
     private (char Marker, int Length) _initialFence = FenceAtEnd(initialContent);
 
-    public bool HasConflictingRevision { get; private set; }
+    /// <summary>At most this much text that is already there is read again after a revision; more is skipped.</summary>
+    internal const int MaximumRevisedReplay = 600;
 
     public IReadOnlyList<SpeechStreamingChunk> Take(string content, bool complete = false, bool flushSentence = false, bool flushBlock = false)
     {
-        if (_completed || HasConflictingRevision) return [];
+        if (_completed) return [];
         if (_source.StartsWith(content, StringComparison.Ordinal) && content.Length < _source.Length) return [];
         if (content.Length < _consumed || !content.AsSpan(0, _consumed).SequenceEqual(_source.AsSpan(0, _consumed)))
         {
-            HasConflictingRevision = true;
-            return [];
+            // Text that was already read has been revised. The revised sentence is read from its beginning;
+            // a revision far back in a long answer is not repeated, only what is written after it.
+            var start = 0;
+            var limit = Math.Min(_source.Length, content.Length);
+            while (start < limit && _source[start] == content[start]) start++;
+            while (start > 0 && content[start - 1] != '\n'
+                && !(start >= 2 && char.IsWhiteSpace(content[start - 1]) && content[start - 2] is '.' or '!' or '?')) start--;
+            if (content.Length - start > MaximumRevisedReplay) start = content.Length;
+            _consumed = start;
+            _initialFence = FenceAtEnd(content[..start]);
         }
         _source = content;
         var output = new List<SpeechStreamingChunk>();

@@ -224,13 +224,28 @@ public sealed class SpeechStreamingTests
     }
 
     [Fact]
-    public void RewritingAnAlreadySpokenPrefixStopsInsteadOfDuplicatingOrMisreadingTheReplacement()
+    public void RevisedTextIsReadFromTheRevisedSentenceAndReadingGoesOn()
     {
+        // A retried model turn (model switched, run continued) rewrites text that was already read.
+        var buffer = new SpeechStreamingTextBuffer("Schon vorhanden.\n\n");
+        Assert.Equal("Ich prüfe zuerst die Datei.", Assert.Single(buffer.Take("Schon vorhanden.\n\nIch prüfe zuerst die Datei. Dann")).Text);
+        // The turn is retracted behind the read sentence and written anew.
+        Assert.Empty(buffer.Take("Schon vorhanden.\n\nIch prüfe"));
+        var revised = Assert.Single(buffer.Take("Schon vorhanden.\n\nIch prüfe zuerst das Skript. Danach"));
+        Assert.Equal("Ich prüfe zuerst das Skript.", revised.Text);
+        Assert.Equal("Schon vorhanden.\n\n".Length, revised.SourceOffset);
+        Assert.Equal("Danach folgt der Rest.", Assert.Single(buffer.Take("Schon vorhanden.\n\nIch prüfe zuerst das Skript. Danach folgt der Rest.", complete: true)).Text);
+    }
+
+    [Fact]
+    public void ARevisionFarBackInALongAnswerIsNotRepeatedButLaterTextIsStillRead()
+    {
+        var tail = string.Concat(Enumerable.Repeat("Dieser Satz wurde bereits vorgelesen. ", 40));
         var buffer = new SpeechStreamingTextBuffer();
-        Assert.Single(buffer.Take("Die erste Antwort. "));
-        Assert.Empty(buffer.Take("Eine völlig andere Antwort. "));
-        Assert.True(buffer.HasConflictingRevision);
-        Assert.Empty(buffer.Take("Eine völlig andere Antwort. Schluss", complete: true));
+        Assert.NotEmpty(buffer.Take("Erste Fassung. " + tail));
+        Assert.True(tail.Length > SpeechStreamingTextBuffer.MaximumRevisedReplay);
+        Assert.Empty(buffer.Take("Andere Fassung. " + tail));
+        Assert.Equal("Neuer Satz.", Assert.Single(buffer.Take("Andere Fassung. " + tail + "Neuer Satz. ")).Text);
     }
 
     [Fact]

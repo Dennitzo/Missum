@@ -171,6 +171,18 @@ public sealed class SpeechFooterBackendTests
             var continued = statuses.Last(status => status.IsActive);
             Assert.NotEqual(started.PlaybackId, continued.PlaybackId);
             Assert.True(microphone.Current.CanPauseSpeech);
+            // "Lauf fortsetzen" on a reattached server run keeps its run id: the continuation still reads on with a new queue.
+            var sameRun = Guid.NewGuid();
+            service.ObserveAutomaticSpeech(new(MissumAiAssistantUpdateKind.Started, turn.AssistantMessage, LocalRunId: sameRun), Status,
+                _ => { Interlocked.Increment(ref playbackCalls); return Task.CompletedTask; });
+            var reattached = statuses.Last(status => status.IsActive);
+            service.RestartAutomaticSpeech();
+            service.ObserveAutomaticSpeech(new(MissumAiAssistantUpdateKind.Started, turn.AssistantMessage, LocalRunId: sameRun), Status,
+                _ => { Interlocked.Increment(ref playbackCalls); return Task.CompletedTask; });
+            for (var wait = 0; wait < 100 && statuses.Last(status => status.IsActive).PlaybackId == reattached.PlaybackId; wait++)
+                await Task.Delay(20, timeout.Token);
+            Assert.NotEqual(reattached.PlaybackId, statuses.Last(status => status.IsActive).PlaybackId);
+            Assert.True(microphone.Current.CanPauseSpeech);
         }
         finally
         {

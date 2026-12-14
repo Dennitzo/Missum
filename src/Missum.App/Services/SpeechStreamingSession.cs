@@ -81,11 +81,6 @@ internal sealed class SpeechStreamingSession : IDisposable
                 _queue.Writer.TryWrite(new(block, start, update.Message.Content[start..end]));
             }
             else foreach (var chunk in chunks) _queue.Writer.TryWrite(chunk);
-            if (_buffer.HasConflictingRevision)
-            {
-                Cancel();
-                return;
-            }
             if (complete)
             {
                 _finished = true;

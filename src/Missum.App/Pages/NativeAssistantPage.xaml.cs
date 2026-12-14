@@ -757,12 +757,13 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     private void OnComposerGotFocus(object sender, RoutedEventArgs e)
     {
         _conversationSelection?.Clear();
-        // Liquid Glass keeps its gradient rim: focus must not swap it for a plain color.
-        if (ComposerGlassRim() is null) ComposerSurface.BorderBrush = ThemeBrush("MissumAccentBrush", 0xB0);
+        // The active prompt field carries the accent color all around, with and without Liquid Glass.
+        ComposerSurface.BorderBrush = ThemeBrush("MissumAccentBrush", 0xB0);
     }
     private void OnComposerLostFocus(object sender, RoutedEventArgs e)
     {
-        if (ComposerGlassRim() is null) ComposerSurface.BorderBrush = ThemeBrush("MissumStrokeBrush", 0x3D);
+        // At rest Liquid Glass shows its gradient rim again, the classic look its plain stroke.
+        ComposerSurface.BorderBrush = ComposerGlassRim() ?? ThemeBrush("MissumStrokeBrush", 0x3D);
     }
     public void OnToggleSidebar(object sender, RoutedEventArgs e)
     {

@@ -87,7 +87,7 @@ public sealed partial class MissumAiAssistantService
                     await chats.UpdateMessageAsync(assistant.Id, assistant.Content, MessageStatus.Streaming,
                         cancellationToken: token).ConfigureAwait(false);
                     assistant = await chats.GetMessageAsync(assistant.Id, token).ConfigureAwait(false) ?? assistant;
-                    CancelAutomaticSpeech();
+                    RestartAutomaticSpeech();
                     started = true;
                     await update(new(MissumAiAssistantUpdateKind.Started, assistant, Session: session,
                         Status: "Lauf wird fortgesetzt", Detail: "Der vorhandene Serverlauf wird ab dem gespeicherten Ereignis wieder angezeigt.",
@@ -194,7 +194,7 @@ public sealed partial class MissumAiAssistantService
                 await chats.SaveToolStepAsync(assistant.Id, receipt, token).ConfigureAwait(false);
                 await chats.UpdateMessageAsync(assistant.Id, prefix, MessageStatus.Streaming, cancellationToken: token).ConfigureAwait(false);
                 assistant = await chats.GetMessageAsync(assistant.Id, token).ConfigureAwait(false) ?? assistant;
-                CancelAutomaticSpeech();
+                RestartAutomaticSpeech();
                 started = true;
                 await update(new(MissumAiAssistantUpdateKind.Started, assistant, Session: session,
                     Status: "Lauf wird fortgesetzt", Detail: "Neuer Serverversuch mit ursprünglichem Auftrag und gespeichertem Stand.",
