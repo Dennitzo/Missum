@@ -61,8 +61,72 @@ public sealed class ExtensionActionDescriptorIntegrationTests
         else Assert.Null(runtime.CheckedActionId);
     }
 
+    [Fact]
+    public async Task AProgramIntegrationSwitchedOnStaysTheSessionsToolAcrossRestartsUntilItIsSwitchedOff()
+    {
+        const string tool = "com.missum.fixture/program";
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var session = await chats.CreateSessionAsync("Programm", ChatMode.Coding);
+        var other = await chats.CreateSessionAsync("Andere", ChatMode.Coding);
+        var workspace = Directory.CreateDirectory(Path.Combine(environment.Directory, "workspace")).FullName;
+        await chats.SetCodingWorkspacePathAsync(session.Id, workspace, activateCoding: false);
+        await chats.SetCodingWorkspacePathAsync(other.Id, workspace, activateCoding: false);
+        await environment.Get<ISettingsStore>().SaveAsync(new AppSettings { ActiveSessionId = session.Id });
+        using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
+        await settings.InitializeAsync();
+        var recent = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);
+        var runtime = new AvailabilityRuntime(null);
+        AssistantCoordinator Start()
+        {
+            var catalog = ExtensionActionCatalog.CreateWithBuiltIns();
+            catalog.Register(new ExtensionManifest(
+                ExtensionPackageFormat.CurrentSchemaVersion, "com.missum.fixture", "1.0.0", "Test-Erweiterung", "Missum Tests",
+                [new(ExtensionEntrypointKind.Desktop, "fixture.dll")], [],
+                [new(tool, "Testprogramm", "Programm steuern", "extension", "extensions", 70, 10,
+                    [ExtensionChatMode.Coding], ExtensionActionKind.SelectableTool, ExtensionSelectionBehavior.Toggle, null)], []));
+            return new AssistantCoordinator(chats, environment.Get<IDocumentIngestor>(),
+                environment.Get<IContextAssembler>(), environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
+                environment.Get<IConversationSnapshotRepository>(), null, settings, recent, extensionActions: catalog, extensionRuntime: runtime);
+        }
+        static Task Ignore(string type, object payload, string? requestId) => Task.CompletedTask;
+        Task SwitchAsync(AssistantCoordinator coordinator, bool enabled) => coordinator.HandleAsync(new(AssistantProtocol.ProtocolVersion, "action.invoke",
+            Guid.NewGuid().ToString("N"), JsonSerializer.SerializeToElement(new { sessionId = session.Id, actionId = tool, enabled })), Ignore, CancellationToken.None);
+        async Task<string?> ChipAsync(AssistantCoordinator coordinator) =>
+            JsonSerializer.SerializeToElement(await coordinator.BuildSnapshotAsync(), Json).GetProperty("selectedExtensionActionId").GetString();
+        async Task<string?> ToolOfPromptAsync(AssistantCoordinator coordinator, Guid id) =>
+            (await coordinator.ResolvePromptMatchAsync((await chats.GetSessionAsync(id))!, "Baue eine Szene.", null, CancellationToken.None))?.Trigger.ExtensionActionId;
+
+        var first = Start();
+        Assert.Null(await ChipAsync(first));
+        Assert.NotEqual(tool, await ToolOfPromptAsync(first, session.Id));
+        await SwitchAsync(first, true);
+        Assert.Equal(tool, (await chats.GetSessionAsync(session.Id))!.PersistentExtensionActionId);
+
+        // After a restart the snapshot names the tool (the page draws its chip from it), and a prompt that names no
+        // tool still runs with it. Another session of the same project has no part in it.
+        var restarted = Start();
+        Assert.Equal(tool, await ChipAsync(restarted));
+        Assert.Equal(tool, await ToolOfPromptAsync(restarted, session.Id));
+        Assert.NotEqual(tool, await ToolOfPromptAsync(restarted, other.Id));
+
+        // While its program is not available the tool stays stored but is left out of such a prompt without an error.
+        runtime.DisabledReason = "Das Programm ist nicht installiert.";
+        Assert.NotEqual(tool, await ToolOfPromptAsync(restarted, session.Id));
+        Assert.Equal(tool, await ChipAsync(restarted));
+        runtime.DisabledReason = null;
+
+        // Only the user's switching off removes it, again across restarts.
+        await SwitchAsync(restarted, false);
+        Assert.Null((await chats.GetSessionAsync(session.Id))!.PersistentExtensionActionId);
+        var afterwards = Start();
+        Assert.Null(await ChipAsync(afterwards));
+        Assert.NotEqual(tool, await ToolOfPromptAsync(afterwards, session.Id));
+    }
+
     private sealed class AvailabilityRuntime(string? disabledReason) : IExtensionRuntimeService
     {
+        public string? DisabledReason { get; set; } = disabledReason;
         public string? CheckedActionId { get; private set; }
         public string? CheckedWorkspace { get; private set; }
 
@@ -70,7 +134,7 @@ public sealed class ExtensionActionDescriptorIntegrationTests
         {
             CheckedActionId = actionId;
             CheckedWorkspace = workspaceRoot;
-            return disabledReason;
+            return DisabledReason;
         }
 
         public Task<JsonElement> InvokeAsync(string actionId, JsonElement arguments, string? workspaceRoot,

@@ -344,7 +344,10 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                     _selectedAction = _persistentAction; UpdateSelectedToolChip(S(action, "displayName", _persistentAction));
                 }
                 else if (_selectedAction is not null)
-                    UpdateSelectedToolChip(_lastToolChipLabel);
+                    // A restored chip takes its name from the catalog once the extension that brings the tool is loaded.
+                    UpdateSelectedToolChip(_selectedAction == _persistentAction
+                        ? S(Items(data, "actionDescriptors").FirstOrDefault(a => S(a, "actionId") == _selectedAction), "displayName", _lastToolChipLabel)
+                        : _lastToolChipLabel);
                 if (ActiveSubagent is null) Composer.PlaceholderText = NativeText.Get(_mode switch
                 {
                     "coding" => "Leg einfach los",

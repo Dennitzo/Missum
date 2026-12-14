@@ -62,6 +62,8 @@ public sealed partial class NativeAssistantPage
             if (actionId is not null && !await CommandAsync("action.invoke", new { sessionId, actionId, enabled = true })) return;
             if (_session != sessionId || _disposed) return;
             _selectedAction = actionId;
+            // A program integration is stored with the session by the host: the chip has to release it there.
+            if (actionId is not null && !actionId.StartsWith("builtin.", StringComparison.Ordinal)) _persistentAction = actionId;
             _composerInstruction = instruction;
             UpdateSelectedToolChip(label);
             if (!await BeginSelectedMediaCaptureAsync(actionId, sessionId))

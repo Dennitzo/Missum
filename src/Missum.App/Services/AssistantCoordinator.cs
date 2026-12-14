@@ -1143,6 +1143,13 @@ public sealed partial class AssistantCoordinator(
             if (enabled && disabledReason is not null) throw new InvalidOperationException(disabledReason);
             if (descriptor.ActionKind == ExtensionActionKind.SelectableTool)
             {
+                // A program integration the user switches on belongs to the session until the user switches it off:
+                // it is stored with the session, so the chip and the tool are back after a restart or a change of
+                // session, and prompts nobody typed (a continuation) use it as well.
+                var kept = enabled ? actionId
+                    : string.Equals(session.PersistentExtensionActionId, actionId, StringComparison.Ordinal) ? null : session.PersistentExtensionActionId;
+                if (!string.Equals(session.PersistentExtensionActionId, kept, StringComparison.Ordinal))
+                    await chats.SetPersistentExtensionActionIdAsync(session.Id, kept, cancellationToken).ConfigureAwait(false);
                 await emit("action.completed", new { actionId, enabled }, envelope.RequestId).ConfigureAwait(false);
                 return;
             }
@@ -1979,12 +1986,16 @@ public sealed partial class AssistantCoordinator(
         return new PromptTriggerMatch(trigger, prompt, prompt.Trim());
     }
 
-    private async Task<PromptTriggerMatch?> ResolvePromptMatchAsync(
+    internal async Task<PromptTriggerMatch?> ResolvePromptMatchAsync(
         ChatSession session,
         string prompt,
         string? explicitExtensionActionId,
         CancellationToken cancellationToken)
     {
+        // A prompt that names no tool (a continuation, a prompt of another client, the first one after a restart
+        // before the chip is back) uses the program integration the user switched on for this session.
+        if (string.IsNullOrWhiteSpace(explicitExtensionActionId))
+            explicitExtensionActionId = await SessionIntegrationActionIdAsync(session, cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(explicitExtensionActionId))
         {
             if (!_extensionActions.TryGetAction(explicitExtensionActionId, out var descriptor) || descriptor is null
@@ -2042,6 +2053,22 @@ public sealed partial class AssistantCoordinator(
         return IsCodingAgentSession(session.ChatMode)
             ? CreateToolMatch("coding", prompt)
             : null;
+    }
+
+    /// <summary>
+    /// The program integration stored with the session, when it can be used right now. One that is not (its program
+    /// or extension is missing, the mode lost it) stays stored and is left out without an error: nobody chose it for
+    /// this very prompt.
+    /// </summary>
+    private async Task<string?> SessionIntegrationActionIdAsync(ChatSession session, CancellationToken cancellationToken)
+    {
+        if (ActivePersistentActionId(session) is not { Length: > 0 } actionId || actionId.StartsWith("builtin.", StringComparison.Ordinal)
+            || session.ChatMode == ChatMode.General || extensionRuntime is null
+            || !_extensionActions.TryGetAction(actionId, out var descriptor) || descriptor is null
+            || descriptor.ActionKind != ExtensionActionKind.SelectableTool || !string.IsNullOrWhiteSpace(descriptor.DisabledReason)
+            || !descriptor.SupportedChatModes.Contains(ToExtensionChatMode(session.ChatMode))) return null;
+        var groups = await chats.ListSessionGroupsAsync(session.ChatMode, cancellationToken).ConfigureAwait(false);
+        return extensionRuntime.GetDisabledReason(actionId, ResolveSessionWorkspaceRoot(session, groups)) is null ? actionId : null;
     }
 
     private static string? PersistentExtensionActionIdFor(PromptTriggerAction? action) => action switch
