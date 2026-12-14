@@ -122,14 +122,6 @@
         <StackPanel Spacing="12">
           <TextBlock Style="{StaticResource MissumSectionTitleStyle}" Text="{StaticResource UiMemory}" />
           <TextBlock Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiViewProfileMemoriesAndProject}" TextWrapping="Wrap" />
-          <ToggleSwitch
-            x:Name="MemoryToggle"
-            Header="{StaticResource UiUseMemory}"
-            OffContent="{StaticResource UiOff}"
-            OnContent="{StaticResource UiOn}"
-            Toggled="OnMemoryToggled"
-            AutomationProperties.Name="{StaticResource UiUseMemory}" />
-          <TextBlock Margin="0,-6,0,0" Foreground="{ThemeResource MissumMutedTextBrush}" Text="{StaticResource UiMemorySwitchExplanation}" TextWrapping="Wrap" />
           <Button Click="OnOpenMemory" Content="{StaticResource UiViewMemory}" HorizontalAlignment="Left" AutomationProperties.Name="{StaticResource UiViewMemory}" Style="{StaticResource MissumPrimaryButtonStyle}" />
         </StackPanel>
       </Border>

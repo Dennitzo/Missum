@@ -64,7 +64,6 @@ public sealed class AssistantSettingsService : IDisposable
                 accentColor = current.AccentColor,
                 backgroundColor = current.BackgroundColor,
                 isLiquidGlassEnabled = current.IsLiquidGlassEnabled,
-                isMemoryEnabled = current.IsMemoryEnabled,
             },
             resolvedAppearance = appearance,
             resolvedTheme = appearance?.Theme ?? (current.Theme == AppTheme.System
@@ -339,7 +338,6 @@ public sealed class AssistantSettingsService : IDisposable
         AccentColor = patch.AccentColor ?? current.AccentColor,
         BackgroundColor = patch.BackgroundColor ?? current.BackgroundColor,
         IsLiquidGlassEnabled = patch.IsLiquidGlassEnabled ?? current.IsLiquidGlassEnabled,
-        IsMemoryEnabled = patch.IsMemoryEnabled ?? current.IsMemoryEnabled,
     };
 
     private static string NormalizeColor(string value)
@@ -375,8 +373,9 @@ public sealed class AssistantSettingsService : IDisposable
                 "accentColor" => patch with { AccentColor = StringValue(field.Value, field.Name) },
                 "backgroundColor" => patch with { BackgroundColor = StringValue(field.Value, field.Name) },
                 "isLiquidGlassEnabled" => patch with { IsLiquidGlassEnabled = BooleanValue(field.Value, field.Name) },
-                "isMemoryEnabled" => patch with { IsMemoryEnabled = BooleanValue(field.Value, field.Name) },
-                // Former switch for the ChatGPT chat search only; "isMemoryEnabled" governs the whole memory.
+                // Former switches: the memory is always on. Older clients may still send them.
+                "isMemoryEnabled" => IgnoredBoolean(patch, field.Value, field.Name),
+                // Former switch for the ChatGPT chat search only.
                 // Older clients may still send it.
                 "isCrossSessionMemoryEnabled" => IgnoredBoolean(patch, field.Value, field.Name),
                 _ => throw new ArgumentException($"Nicht bearbeitbare Einstellung: {field.Name}"),
@@ -430,7 +429,6 @@ public sealed record AssistantSettingsPatch
     public string? AccentColor { get; init; }
     public string? BackgroundColor { get; init; }
     public bool? IsLiquidGlassEnabled { get; init; }
-    public bool? IsMemoryEnabled { get; init; }
 }
 
 public sealed record AssistantSettingsResource(string Path, string ContentType, string FileName, DateTimeOffset ExpiresAt);

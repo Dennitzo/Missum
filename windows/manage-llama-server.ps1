@@ -215,7 +215,12 @@ function Receive-ReleaseAsset {
 
 function Get-NvidiaEnvironment {
     # Compute capabilities of all NVIDIA GPUs and the highest CUDA version the driver supports.
-    $smi = Get-Command 'nvidia-smi.exe' -ErrorAction SilentlyContinue
+    $smi = Get-Command 'nvidia-smi.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $smi) {
+        # The installer's process may run without the driver folder on its PATH.
+        $system = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'
+        if (Test-Path -LiteralPath $system -PathType Leaf) { $smi = Get-Command $system -ErrorAction SilentlyContinue }
+    }
     if ($null -eq $smi) { return $null }
     $savedErrorAction = $ErrorActionPreference
     try {
@@ -224,7 +229,8 @@ function Get-NvidiaEnvironment {
         $header = ((& $smi.Source 2>$null) | Out-String)
     } finally { $ErrorActionPreference = $savedErrorAction }
     if ($capabilities.Count -eq 0) { return $null }
-    $driverCuda = if ($header -match 'CUDA Version:\s*(?<major>[0-9]+)\.(?<minor>[0-9]+)') { [int]$Matches.major } else { 0 }
+    # Drivers up to 5xx print "CUDA Version: 12.9", newer ones "CUDA UMD Version: 13.5".
+    $driverCuda = if ($header -match 'CUDA(?:\s+UMD)?\s+Version:\s*(?<major>[0-9]+)\.(?<minor>[0-9]+)') { [int]$Matches.major } else { 0 }
     return [pscustomobject]@{
         Sms = @($capabilities | ForEach-Object { $_.Replace('.', '') } | Select-Object -Unique)
         DriverCudaMajor = $driverCuda

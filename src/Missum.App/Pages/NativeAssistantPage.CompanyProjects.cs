@@ -67,7 +67,7 @@ public sealed partial class NativeAssistantPage
             group.Children.Add(new TextBlock
             {
                 Text = title, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = ThemeBrush("MissumMutedTextBrush", 150), Margin = new Thickness(10, 6, 8, 3),
+                Foreground = ThemeBrush("MissumTextBrush", 230), Margin = new Thickness(10, 6, 8, 3),
             });
             AutomationProperties.SetAutomationId(group, "CompanyProjects_" + title.Replace(" ", "", StringComparison.Ordinal));
             var (glyph, palette) = CompanyModeIcon(mode);

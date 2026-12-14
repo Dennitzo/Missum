@@ -80,9 +80,6 @@ public sealed partial class MemoryPage : Page
             if (UserMemoryService.EnvironmentDisabled)
                 ShowStatus($"Das Gedächtnis ist auf diesem PC abgeschaltet ({UserMemoryService.DisabledEnvironmentVariable}); Chats bekommen diese Einträge nicht.",
                     InfoBarSeverity.Warning);
-            else if (UserMemoryService.SwitchedOffInSettings)
-                ShowStatus("Das Gedächtnis ist in den Einstellungen ausgeschaltet. Die Einträge bleiben erhalten, Chats bekommen sie aber nicht.",
-                    InfoBarSeverity.Warning);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {

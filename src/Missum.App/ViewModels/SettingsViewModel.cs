@@ -33,7 +33,6 @@ public sealed partial class SettingsViewModel(
         || AccentColor != _preferencesBaseline.AccentColor
         || BackgroundColor != _preferencesBaseline.BackgroundColor
         || IsLiquidGlassEnabled != _preferencesBaseline.IsLiquidGlassEnabled
-        || IsMemoryEnabled != _preferencesBaseline.IsMemoryEnabled
         || Language != _preferencesBaseline.Language;
 
     public ObservableCollection<LocalAiModel> Models { get; } = [];
@@ -85,9 +84,6 @@ public sealed partial class SettingsViewModel(
     public partial bool IsLiquidGlassEnabled { get; set; }
 
     [ObservableProperty]
-    public partial bool IsMemoryEnabled { get; set; } = true;
-
-    [ObservableProperty]
     public partial string Language { get; set; } = AppSettings.DefaultLanguage;
 
     [ObservableProperty]
@@ -117,7 +113,6 @@ public sealed partial class SettingsViewModel(
         AccentColor = current.AccentColor;
         BackgroundColor = current.BackgroundColor;
         IsLiquidGlassEnabled = current.IsLiquidGlassEnabled;
-        IsMemoryEnabled = current.IsMemoryEnabled;
         Language = current.Language;
         IsServerReady = shell.IsAiServerReady;
         ConnectionStatus = NativeText.Get("Nicht geprüft");
@@ -208,7 +203,6 @@ public sealed partial class SettingsViewModel(
             AccentColor = AccentColor,
             BackgroundColor = BackgroundColor,
             IsLiquidGlassEnabled = IsLiquidGlassEnabled,
-            IsMemoryEnabled = IsMemoryEnabled,
             Language = Language,
         };
 

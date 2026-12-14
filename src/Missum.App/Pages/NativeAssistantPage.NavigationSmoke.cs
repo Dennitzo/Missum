@@ -178,6 +178,58 @@ public sealed partial class NativeAssistantPage
             await VerifyLazyLoadSmokeAsync(_snapshot.Clone());
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "sidebar-text")
+        {
+            // The left sidebar writes projects in the same text color as sessions and the right sidebar, dark and light.
+            if (!IsMessageFooterSmoke) throw new InvalidOperationException("Isoliertes Testprofil erforderlich.");
+            await Task.Delay(1_500, _lifetime.Token);
+            var node = System.Text.Json.Nodes.JsonNode.Parse(_snapshot.GetRawText())!.AsObject();
+            var sessionId = Guid.NewGuid();
+            node["sessions"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject
+                { ["id"] = sessionId.ToString("D"), ["title"] = "Sitzung im Projekt", ["updatedAt"] = DateTimeOffset.UtcNow.ToString("O") });
+            node["sessionGroups"] = new System.Text.Json.Nodes.JsonArray(
+                new System.Text.Json.Nodes.JsonObject { ["id"] = Guid.NewGuid().ToString("D"), ["name"] = "Projekt mit Sitzung",
+                    ["sessionIds"] = new System.Text.Json.Nodes.JsonArray(sessionId.ToString("D")) },
+                new System.Text.Json.Nodes.JsonObject { ["id"] = Guid.NewGuid().ToString("D"), ["name"] = "Leeres Projekt",
+                    ["sessionIds"] = new System.Text.Json.Nodes.JsonArray() });
+            using var sidebarDocument = JsonDocument.Parse(node.ToJsonString());
+            _snapshot = sidebarDocument.RootElement.Clone();
+            var themes = new List<object>();
+            foreach (var theme in new[] { Missum.Core.Models.AppTheme.Dark, Missum.Core.Models.AppTheme.Light })
+            {
+                App.Current.ApplyTheme(theme);
+                await Task.Delay(500, _lifetime.Token);
+                RenderSidebar();
+                await Task.Delay(700, _lifetime.Token);
+                static string Hex(Windows.UI.Color? color) => color is { } value ? $"#{value.A:X2}{value.R:X2}{value.G:X2}{value.B:X2}" : "";
+                var expected = Hex(NativeThemeBrushes.Resource("MissumTextBrush", 230).Color);
+                var texts = new List<TextBlock>();
+                void Collect(DependencyObject parent)
+                {
+                    for (var index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(parent); index++)
+                    {
+                        var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(parent, index);
+                        // Icon glyphs (private use area) keep their icon colors; only written text is compared.
+                        if (child is TextBlock block && block.Text.Length > 0 && block.Visibility == Visibility.Visible
+                            && !(block.Text.Length == 1 && block.Text[0] is >= '\uE000' and <= '\uF8FF')) texts.Add(block);
+                        Collect(child);
+                    }
+                }
+                Collect(Sidebar);
+                var entries = texts.Select(block => new { block.Text,
+                    Color = Hex((block.Foreground as Microsoft.UI.Xaml.Media.SolidColorBrush)?.Color) })
+                    .Append(new { Text = "Such-Icon", Color = Hex((SidebarSearchIcon.Foreground as Microsoft.UI.Xaml.Media.SolidColorBrush)?.Color) }).ToArray();
+                themes.Add(new { theme = theme.ToString(), expected, entries });
+                await SpeechMarkPixelsOnScreenAsync($"native-sidebar-text-{theme.ToString().ToLowerInvariant()}-validation.png");
+                var different = entries.Where(entry => entry.Color != expected).ToArray();
+                await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-sidebar-text-validation.json"),
+                    JsonSerializer.Serialize(themes), _lifetime.Token);
+                if (different.Length > 0)
+                    throw new InvalidOperationException($"Abweichende Schriftfarbe in der linken Seitenleiste ({theme}): "
+                        + string.Join(", ", different.Select(entry => entry.Text + " " + entry.Color)));
+            }
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "composer-rim")
         {
             // The prompt field's border: the accent color all around while it is active, at rest the gradient rim

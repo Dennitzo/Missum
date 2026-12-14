@@ -66,7 +66,7 @@ public sealed partial class NativeAssistantPage
             projectHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
             var expanded = !string.Equals(S(group, "isCollapsed"), "True", StringComparison.OrdinalIgnoreCase);
             var folderButton = SidebarButton("\uE8B7", name);
-            ((TextBlock)((Grid)folderButton.Content).Children[1]).Foreground = ThemeBrush("MissumMutedTextBrush", 180);
+            ((TextBlock)((Grid)folderButton.Content).Children[1]).Foreground = ThemeBrush("MissumTextBrush", 230);
             var projectChildren = new StackPanel { Visibility = expanded || search.Length > 0 ? Visibility.Visible : Visibility.Collapsed };
             ToolTipService.SetToolTip(folderButton, path.Length == 0 ? name : path);
             folderButton.Click += async (_, _) =>
@@ -115,7 +115,7 @@ public sealed partial class NativeAssistantPage
             {
                 projectChildren.Children.Add(new TextBlock
                 {
-                    Text = NativeText.Get("Keine Chats"), FontSize = 13, Foreground = ThemeBrush("MissumMutedTextBrush", 105),
+                    Text = NativeText.Get("Keine Chats"), FontSize = 13, Foreground = ThemeBrush("MissumTextBrush", 230),
                     Margin = new Thickness(32, 3, 8, 9),
                 });
             }
@@ -131,7 +131,7 @@ public sealed partial class NativeAssistantPage
         // „Unternehmen“: the company's projects in ChatGPT, Codex and Claude Science below its folders.
         AppendCompanyProjectGroups(search);
         if (ProjectsPanel.Children.Count == 0 && Items(_snapshot, "sessionGroups").Length == 0)
-            ProjectsPanel.Children.Add(new TextBlock { Text = NativeText.Get("Projekt hinzufügen"), Foreground = ThemeBrush("MissumMutedTextBrush", 110), FontSize = 13, Margin = new Thickness(10, 4, 0, 8) });
+            ProjectsPanel.Children.Add(new TextBlock { Text = NativeText.Get("Projekt hinzufügen"), Foreground = ThemeBrush("MissumTextBrush", 230), FontSize = 13, Margin = new Thickness(10, 4, 0, 8) });
 
         UpdateSidebarActivity(_snapshot);
     }

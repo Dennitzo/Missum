@@ -131,20 +131,12 @@ public sealed class MemoryStageOneTests
     }
 
     [Fact]
-    public void TheSettingsSwitchTurnsTheWholeMemoryOff()
+    public void TheMemoryIsAlwaysOnAndAnOlderSavedSwitchIsIgnored()
     {
-        try
-        {
-            UserMemoryService.ApplySettings(new AppSettings { IsMemoryEnabled = false });
-            Assert.True(UserMemoryService.Disabled);
-            Assert.True(UserMemoryService.SwitchedOffInSettings);
-        }
-        finally
-        {
-            UserMemoryService.ApplySettings(new AppSettings());
-        }
-        Assert.False(UserMemoryService.SwitchedOffInSettings);
-        Assert.True(new AppSettings().IsMemoryEnabled);
+        // Settings saved by an earlier version may still carry the former switch: it has no effect any more.
+        var saved = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"IsMemoryEnabled\":false,\"isMemoryEnabled\":false}");
+        Assert.NotNull(saved);
+        Assert.False(UserMemoryService.Disabled);
     }
 
     [Fact]

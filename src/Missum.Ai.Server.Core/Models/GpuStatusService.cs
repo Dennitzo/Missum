@@ -102,7 +102,7 @@ public sealed class GpuStatusService
         _ => (workload, "Docker · Gateway"),
     };
 
-    private static GpuDeviceStatus ParseDevice(string line)
+    internal static GpuDeviceStatus ParseDevice(string line)
     {
         var fields = line.Split(',', StringSplitOptions.TrimEntries);
         if (fields.Length != 6)
@@ -113,10 +113,14 @@ public sealed class GpuStatusService
         return new GpuDeviceStatus(
             int.Parse(fields[0], CultureInfo.InvariantCulture),
             fields[1],
-            long.Parse(fields[2], CultureInfo.InvariantCulture),
-            long.Parse(fields[3], CultureInfo.InvariantCulture),
-            int.Parse(fields[4], CultureInfo.InvariantCulture),
-            int.Parse(fields[5], CultureInfo.InvariantCulture));
+            Whole(fields[2]),
+            Whole(fields[3]),
+            (int)Whole(fields[4]),
+            (int)Whole(fields[5]));
+
+        // NVIDIA drivers from 6xx on report decimals ("34.50" degrees); older ones whole numbers.
+        static long Whole(string value) =>
+            (long)Math.Round(double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture), MidpointRounding.AwayFromZero);
     }
 }
 

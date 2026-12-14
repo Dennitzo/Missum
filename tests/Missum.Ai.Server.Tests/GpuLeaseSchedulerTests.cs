@@ -83,6 +83,21 @@ public sealed class GpuLeaseSchedulerTests
     }
 
     [Theory]
+    // NVIDIA drivers up to 5xx report whole numbers, from 6xx on decimals for the temperature.
+    [InlineData("0, Quadro RTX 8000, 49152, 1688, 7, 41", 41)]
+    [InlineData("1, Quadro RTX 8000, 49152, 1688, 7, 41.50", 42)]
+    public void GpuStatusReadsWholeAndDecimalDriverValues(string line, int temperature)
+    {
+        var device = GpuStatusService.ParseDevice(line);
+
+        Assert.Equal("Quadro RTX 8000", device.Name);
+        Assert.Equal(49152, device.MemoryTotalMiB);
+        Assert.Equal(1688, device.MemoryUsedMiB);
+        Assert.Equal(7, device.UtilizationPercent);
+        Assert.Equal(temperature, device.TemperatureCelsius);
+    }
+
+    [Theory]
     [InlineData("llm-general", "Ausgewähltes AI-Modell", "native llama")]
     [InlineData("live-caption", "Sprache wird live transkribiert", "Docker · Whisper STT")]
     [InlineData("text-to-speech", "Antwort wird vorgelesen", "Docker · ausgewählte Sprachausgabe · GPU 1")]

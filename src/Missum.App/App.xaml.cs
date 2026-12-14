@@ -308,9 +308,6 @@ public partial class App : Application
             var settings = GetService<SettingsCoordinator>();
             await settings.InitializeAsync();
             NativeText.Initialize(Resources, settings.Current.Language);
-            // "Gedächtnis verwenden" applies to the very next request after saving.
-            UserMemoryService.ApplySettings(settings.Current);
-            settings.Changed += static (_, args) => UserMemoryService.ApplySettings(args.Current);
             AssistantCoordinator.ApplySettings(settings.Current);
             settings.Changed += static (_, args) => AssistantCoordinator.ApplySettings(args.Current);
             await MaintainUserMemoryAsync();

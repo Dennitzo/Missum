@@ -119,7 +119,6 @@ public sealed partial class SettingsPage : Page
             BackgroundColorList.SelectedItem = BackgroundColors.FirstOrDefault(color =>
                 string.Equals(color.Value, ViewModel.BackgroundColor, StringComparison.OrdinalIgnoreCase));
             LiquidGlassToggle.IsOn = ViewModel.IsLiquidGlassEnabled;
-            MemoryToggle.IsOn = ViewModel.IsMemoryEnabled;
         }
         finally
         {
@@ -225,13 +224,6 @@ public sealed partial class SettingsPage : Page
         if (LiquidGlassToggle.IsOn != App.Current.IsLiquidGlassEnabled)
             ShowStatus(NativeText.Get(LiquidGlassRestartHint), InfoBarSeverity.Informational);
         else StatusBar.IsOpen = false;
-    }
-
-    /// <summary>Edits the saved preference; it takes effect for the next request after saving.</summary>
-    private void OnMemoryToggled(object sender, RoutedEventArgs e)
-    {
-        if (_synchronizing) return;
-        ViewModel.IsMemoryEnabled = MemoryToggle.IsOn;
     }
 
     private async void OnCreateBackup(object sender, RoutedEventArgs e)

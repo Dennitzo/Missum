@@ -54,8 +54,6 @@ internal static partial class NativeText
         ("UiBackgroundColor", "Hintergrundfarbe", "Background color"),
         ("UiDefaultGrayDarkAndBlack", "Standard, Grau, Dunkel und Schwarz erzeugen eine neutrale Hell-/Dunkelmodus-Optik; weitere Farben tönen die Flächen ein.", "Default, Gray, Dark, and Black keep surfaces neutral in light and dark mode. Other colors tint the surfaces."),
         ("UiViewProfileMemoriesAndProject", "Was Missum aus deinen Chats festgehalten hat: dein Profil für alle Modi, Regeln einzelner Projekte und verworfene Ansätze aus Agentenläufen. ChatGPT durchsucht zusätzlich frühere Chats, wenn du dich auf sie beziehst.", "View your profile for all modes, project rules, and rejected approaches from agent runs. ChatGPT also searches earlier chats when you refer to them."),
-        ("UiUseMemory", "Gedächtnis verwenden", "Use memory"),
-        ("UiMemorySwitchExplanation", "Aus: Missum speichert nichts Neues, gibt Chats weder Profil noch Erinnerungen mit und durchsucht keine früheren Chats. Gespeicherte Einträge bleiben erhalten.", "Off: Missum stores nothing new, gives chats no profile or memories, and does not search earlier chats. Stored entries are kept."),
         ("UiViewMemory", "Gedächtnis anzeigen", "View memory"),
         ("UiSkills", "Skills", "Skills"),
         ("UiViewSkills", "Skills anzeigen", "View skills"),
