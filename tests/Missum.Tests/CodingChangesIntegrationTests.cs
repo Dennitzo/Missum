@@ -33,7 +33,7 @@ public sealed class CodingChangesIntegrationTests
             Assert.NotNull(initializationError);
             initializationError.SetValue(monitor, failure);
 
-            await monitor.StartAsync(resume, CancellationToken.None);
+            await monitor.StartAsync(resume, CancellationToken.None); await monitor.Baseline;
             await monitor.RefreshAsync();
         }
         Assert.Same(failure, Assert.Single(failures));
@@ -59,13 +59,13 @@ public sealed class CodingChangesIntegrationTests
         await using (var first = new CodingChangesMonitor(workspace, firstStore, session, message, firstRun,
             _ => Task.CompletedTask, error => throw error))
         {
-            await first.StartAsync(false, CancellationToken.None);
+            await first.StartAsync(false, CancellationToken.None); await first.Baseline;
             await File.WriteAllTextAsync(file, "first run result\n");
         }
         await using (var next = new CodingChangesMonitor(workspace, nextStore, session, message, nextRun,
             _ => Task.CompletedTask, error => throw error))
         {
-            await next.StartAsync(false, CancellationToken.None);
+            await next.StartAsync(false, CancellationToken.None); await next.Baseline;
             Assert.Empty((await CodingChangesMonitor.ReadLatestAsync(nextStore))!.Files);
             await File.WriteAllTextAsync(file, "second run result\n");
         }
@@ -188,7 +188,7 @@ public sealed class CodingChangesIntegrationTests
         await using var monitor = new CodingChangesMonitor(workspace, storage, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
             summary => { summaries.Enqueue(summary); return Task.CompletedTask; }, failures.Enqueue,
             () => replacementBlocked.TrySetResult());
-        await monitor.StartAsync(resume: false, CancellationToken.None);
+        await monitor.StartAsync(resume: false, CancellationToken.None); await monitor.Baseline;
         monitor.Cancel(); // Control refresh timing; the final scan remains enabled.
         var initial = (await CodingChangesMonitor.ReadLatestAsync(storage))!;
         await File.WriteAllTextAsync(source, "saved after reader release\n");
@@ -234,7 +234,7 @@ public sealed class CodingChangesIntegrationTests
         await using (var monitor = new CodingChangesMonitor(workspace, storage, sessionId, messageId, Guid.NewGuid(),
             summary => { events.Enqueue(summary); return Task.CompletedTask; }, failures.Enqueue))
         {
-            await monitor.StartAsync(resume: false, CancellationToken.None);
+            await monitor.StartAsync(resume: false, CancellationToken.None); await monitor.Baseline;
             Assert.Empty(Assert.Single(events).Files);
             await File.WriteAllTextAsync(source, "intermediate content\n");
             await monitor.RefreshAsync();
@@ -245,7 +245,7 @@ public sealed class CodingChangesIntegrationTests
         await using (var resumed = new CodingChangesMonitor(workspace, storage, sessionId, messageId, Guid.NewGuid(),
             summary => { events.Enqueue(summary); return Task.CompletedTask; }, failures.Enqueue))
         {
-            await resumed.StartAsync(resume: true, CancellationToken.None);
+            await resumed.StartAsync(resume: true, CancellationToken.None); await resumed.Baseline;
             resumed.Cancel();
             await File.WriteAllTextAsync(source, "final after cancellation\n");
         }
@@ -278,7 +278,7 @@ public sealed class CodingChangesIntegrationTests
         await using (var monitor = new CodingChangesMonitor(workspace, storage, sessionId, messageId, Guid.NewGuid(),
             summary => { events.Enqueue(summary); return Task.CompletedTask; }, failures.Enqueue))
         {
-            await monitor.StartAsync(resume: true, CancellationToken.None);
+            await monitor.StartAsync(resume: true, CancellationToken.None); await monitor.Baseline;
             await File.WriteAllTextAsync(Path.Combine(workspace, "new-after-resume.txt"), "seit dem Fortsetzen\n");
             await monitor.RefreshAsync();
         }
@@ -293,7 +293,7 @@ public sealed class CodingChangesIntegrationTests
         await using (var again = new CodingChangesMonitor(workspace, storage, sessionId, messageId, Guid.NewGuid(),
             summary => { events.Enqueue(summary); return Task.CompletedTask; }, failures.Enqueue))
         {
-            await again.StartAsync(resume: true, CancellationToken.None);
+            await again.StartAsync(resume: true, CancellationToken.None); await again.Baseline;
             await File.WriteAllTextAsync(Path.Combine(workspace, "second.txt"), "noch eine\n");
             await again.RefreshAsync();
         }
@@ -316,7 +316,7 @@ public sealed class CodingChangesIntegrationTests
         await using (var monitor = new CodingChangesMonitor(workspace, storage, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
             summary => { if (summary.Files.Count > 0) changed.TrySetResult(summary); return Task.CompletedTask; }, failures.Enqueue))
         {
-            await monitor.StartAsync(resume: false, CancellationToken.None);
+            await monitor.StartAsync(resume: false, CancellationToken.None); await monitor.Baseline;
             await File.WriteAllTextAsync(source, "real periodic modification\n");
             var live = await changed.Task.WaitAsync(TimeSpan.FromSeconds(20));
             Assert.Contains("+real periodic modification", Assert.Single(live.Files).Diff, StringComparison.Ordinal);
@@ -343,7 +343,7 @@ public sealed class CodingChangesIntegrationTests
         await using (var monitor = new CodingChangesMonitor(workspace, storage, session.Id, turn.AssistantMessage.Id, run.Id,
             _ => Task.CompletedTask, exception => throw new InvalidOperationException("Unexpected tracker error", exception)))
         {
-            await monitor.StartAsync(resume: false, CancellationToken.None);
+            await monitor.StartAsync(resume: false, CancellationToken.None); await monitor.Baseline;
             await File.WriteAllTextAsync(Path.Combine(workspace, "added.txt"), "new file\n");
         }
         await chats.UpdateMessageAsync(turn.AssistantMessage.Id, "Created the file.", MessageStatus.Completed);
@@ -398,7 +398,7 @@ public sealed class CodingChangesIntegrationTests
         await using (var monitor = new CodingChangesMonitor(workspace, blockedCache, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
             summary => { events.Enqueue(summary); return Task.CompletedTask; }, failures.Enqueue))
         {
-            await monitor.StartAsync(resume: false, CancellationToken.None);
+            await monitor.StartAsync(resume: false, CancellationToken.None); await monitor.Baseline;
             var failedOverview = Assert.Single(events);
             Assert.True(failedOverview.IsPartial);
             Assert.False(string.IsNullOrWhiteSpace(failedOverview.Notice));

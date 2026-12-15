@@ -871,7 +871,7 @@ public sealed class ClientContinuationTests
             await using var monitor = new CodingChangesMonitor(workspace,
                 CodingChangesMonitor.StorageDirectory(environment.Directory, session.Id, turn.AssistantMessage.Id),
                 session.Id, turn.AssistantMessage.Id, run.Id, _ => Task.CompletedTask, failure => throw failure);
-            await monitor.StartAsync(resume: false, CancellationToken.None);
+            await monitor.StartAsync(resume: false, CancellationToken.None); await monitor.Baseline;
         }
         return ((await chats.GetSessionAsync(session.Id))!, (await chats.GetMessageAsync(turn.AssistantMessage.Id))!);
     }

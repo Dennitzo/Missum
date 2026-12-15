@@ -25,6 +25,12 @@ public sealed class CodingGitChangeTracker : IDisposable
     private string? _lastTree;
     private CodingWorkspaceChangesSnapshot? _last;
     private CodingGeneratedArtifactFilter _generated = CodingGeneratedArtifactFilter.Empty;
+    private CodingBinaryAssetFilter _assets = CodingBinaryAssetFilter.Empty;
+    private long _assetsDiscovered = long.MinValue;
+    // The overview is refreshed every few seconds; the folders are walked for bulk files far less often.
+    private static readonly TimeSpan AssetDiscoveryInterval = TimeSpan.FromSeconds(30);
+
+    private bool IsLeftOut(string path) => _generated.IsExcluded(path) || _assets.IsExcluded(path);
 
     public CodingGitChangeTracker(string workspace, string storage)
     {
@@ -131,6 +137,13 @@ public sealed class CodingGitChangeTracker : IDisposable
         try
         {
             _generated = CodingGeneratedArtifactFilter.Discover(_workspace, cancellationToken);
+            // Packed assets, build folders and very large files are not copied: a game project carries tens of
+            // gigabytes of them, and the run would wait minutes for a copy nobody reads as a difference.
+            if (_assetsDiscovered == long.MinValue || Stopwatch.GetElapsedTime(_assetsDiscovered) > AssetDiscoveryInterval)
+            {
+                _assets = CodingBinaryAssetFilter.Discover(_workspace, cancellationToken);
+                _assetsDiscovered = Stopwatch.GetTimestamp();
+            }
             if (File.Exists(cachedIndex))
             {
                 // Keep Git's file stat cache between refreshes. Rebuilding an empty
@@ -152,10 +165,15 @@ public sealed class CodingGitChangeTracker : IDisposable
             // "git add", one with commits becomes a single link that hides its changes, and one without a commit
             // fails the whole capture.
             var nested = CodingWorkspaceGit.NestedRepositories(_workspace, cancellationToken);
-            string[] outside = [.. _generated.ExcludedPaths, .. nested];
+            string[] outside = [.. _generated.ExcludedPaths, .. _assets.ExcludedPaths, .. nested];
             if (File.Exists(index) && outside.Length > 0)
                 await GitAsync(["rm", "--cached", "--force", "-r", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"],
                     cancellationToken, input: string.Join('\0', outside) + "\0", index: index).ConfigureAwait(false);
+            // An index kept from before this rule still lists the packed assets.
+            if (File.Exists(index))
+                await GitAsync(["rm", "--cached", "--force", "-r", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                    cancellationToken, input: string.Join('\0', CodingBinaryAssetFilter.AssetPathspecs(exclude: false)) + "\0", index: index,
+                    literalPathspecs: false).ConfigureAwait(false);
             // Git applies .gitignore; unlike a normal git diff, this also captures new files.
             var capture = new List<string> { "." };
             // "git add" fails when an excluded path is ignored as well (a Lean ".lake" folder, a vendored repository):
@@ -164,6 +182,7 @@ public sealed class CodingGitChangeTracker : IDisposable
                 cancellationToken, input: string.Join('\0', outside) + "\0", index: index, literalPathspecs: false, acceptedExitCode: 1).ConfigureAwait(false))
                 .Text.Split('\0', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
             capture.AddRange(outside.Where(path => !ignoredOutside.Contains(path)).Select(path => ":(top,exclude,literal)" + path));
+            capture.AddRange(CodingBinaryAssetFilter.AssetPathspecs(exclude: true));
             await GitAsync(["add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"], cancellationToken,
                 input: string.Join('\0', capture) + "\0", index: index, literalPathspecs: false).ConfigureAwait(false);
             // A repository the user's rules ignore (the packages of a Lean ".lake" folder) is not hashed either.
@@ -171,7 +190,7 @@ public sealed class CodingGitChangeTracker : IDisposable
             // Files already tracked by the user remain tracked even if subsequently ignored.
             var tracked = await GitAsync(["ls-files", "-z", "--cached", "--", "."], cancellationToken, isolated: false).ConfigureAwait(false);
             var existing = tracked.Split('\0', StringSplitOptions.RemoveEmptyEntries)
-                .Where(path => !_generated.IsExcluded(path) && File.Exists(Path.Combine(_workspace, path))).ToArray();
+                .Where(path => !IsLeftOut(path) && File.Exists(Path.Combine(_workspace, path))).ToArray();
             // A private cached index must not make previously untracked data
             // permanently tracked when the user's ignore rules change later.
             var userTracked = existing.ToHashSet(StringComparer.Ordinal);
@@ -220,7 +239,7 @@ public sealed class CodingGitChangeTracker : IDisposable
             {
                 // A deeper repository shows up here as a folder or link; its files come from its own turn.
                 var path = repository + "/" + entry;
-                if (entry.EndsWith('/') || path.Contains('\n', StringComparison.Ordinal) || _generated.IsExcluded(path)
+                if (entry.EndsWith('/') || path.Contains('\n', StringComparison.Ordinal) || IsLeftOut(path)
                     || !File.Exists(Path.Combine(_workspace, path))) continue;
                 if (files.Count >= MaximumNestedRepositoryFiles) break;
                 files.Add(path);
@@ -262,9 +281,9 @@ public sealed class CodingGitChangeTracker : IDisposable
             var added = binary ? 0 : int.Parse(columns[0], System.Globalization.CultureInfo.InvariantCulture);
             var removed = binary ? 0 : int.Parse(columns[1], System.Globalization.CultureInfo.InvariantCulture);
             var path = columns[2];
-            // Old baselines may contain generated revisions. Omit both sides of that
+            // Old baselines may contain generated revisions or packed assets. Omit both sides of that
             // comparison rather than reporting their exclusion as authored deletions.
-            if (_generated.IsExcluded(path)) continue;
+            if (IsLeftOut(path)) continue;
             if (files.Count >= CodingWorkspaceChangeTracker.MaximumFiles
                 || path.Length > CodingWorkspaceChangeTracker.MaximumRelativePathCharacters
                 || pathCharacters + path.Length > CodingWorkspaceChangeTracker.MaximumPathCharacters)

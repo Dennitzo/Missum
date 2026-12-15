@@ -31,9 +31,6 @@ public sealed partial class MissumAiAssistantService
         if (run.Action == PromptTriggerAction.PlanMode || run.WorkspacePath is not { } workspace) return;
         if (!UsesCodingAgent(run.Action)
             && (await chats.GetSessionAsync(run.SessionId, cancellationToken).ConfigureAwait(false))?.ChatMode != ChatMode.ClaudeScience) return;
-        if (!resume)
-            await update(new(MissumAiAssistantUpdateKind.Status, message, Status: "Projekt wird vorbereitet",
-                Detail: "Projektdateien werden für die Änderungsübersicht erfasst.")).ConfigureAwait(false);
         var directory = CodingChangesMonitor.RunStorageDirectory(settings.DataDirectory, run.SessionId, run.AssistantMessageId, run.Id);
         var monitor = new CodingChangesMonitor(workspace, directory, run.SessionId, run.AssistantMessageId, run.Id,
             summary => update(new(MissumAiAssistantUpdateKind.FileChangesChanged, message, ChangesSummary: summary)),
@@ -206,17 +203,16 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
     {
         _latest = await ReadLatestAsync(_directory, cancellationToken).ConfigureAwait(false);
         if (_latest is not null && (_latest.ComparisonKind != "git-v1" || _latest.SessionId != _sessionId || _latest.MessageId != _messageId || _latest.RunId != _runId)) _latest = null;
-        // Complete the durable initial baseline before the caller creates the server
-        // run or replays pending tool proposals. Resume must never invent a baseline.
+        // The change overview runs beside the AI run and never holds it up: the baseline is taken in the background
+        // from the moment the run begins, while the model is still loading and reading the prompt. A project whose
+        // capture takes long shows its overview later; it does not start its run later.
         _resume = resume;
-        try { await BeginAsync(cancellationToken).ConfigureAwait(false); }
-        catch (Exception exception) when (IsStorageError(exception))
+        if (_initializationError is not null)
         {
-            _diagnostic(exception);
-            await PublishUnavailableAsync("Die Änderungsübersicht ist nicht verfügbar, weil der ursprüngliche Dateistand nicht gespeichert oder geladen werden konnte: " + exception.Message,
+            _diagnostic(_initializationError);
+            await PublishUnavailableAsync("Die Änderungsübersicht ist nicht verfügbar, weil der ursprüngliche Dateistand nicht gespeichert oder geladen werden konnte: " + _initializationError.Message,
                 cancellationToken).ConfigureAwait(false);
-            // The poll loop tries again (a locked file, Git that was busy): the run must not stay without an overview.
-            if (_initializationError is not null) return;
+            return;
         }
         try
         {
@@ -232,7 +228,29 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
         catch (Exception exception) when (IsStorageError(exception))
         { _watcher?.Dispose(); _watcher = null; _diagnostic(exception); }
         _runCancellation = cancellationToken.Register(static state => ((CodingChangesMonitor)state!).Cancel(), this);
+        Baseline = BeginInBackgroundAsync(_stop.Token);
         _loop = PollAsync(_stop.Token);
+    }
+
+    /// <summary>Completes when the first attempt to take or load the baseline has ended, whatever its outcome.</summary>
+    internal Task Baseline { get; private set; } = Task.CompletedTask;
+
+    private async Task BeginInBackgroundAsync(CancellationToken cancellationToken)
+    {
+        try { await BeginAsync(cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception exception) when (IsStorageError(exception))
+        {
+            _diagnostic(exception);
+            // The poll loop tries again (a locked file, Git that was busy): the run must not stay without an overview.
+            try
+            {
+                await PublishUnavailableAsync("Die Änderungsübersicht ist nicht verfügbar, weil der ursprüngliche Dateistand nicht gespeichert oder geladen werden konnte: " + exception.Message,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { _diagnostic(exception); }
     }
 
     /// <summary>Takes or loads the run's baseline and publishes the first overview.</summary>
@@ -264,6 +282,7 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
     {
         try
         {
+            await Baseline.ConfigureAwait(false);
             // Coalesce writes during a tool operation. Idle runs do not rehash
             // the project; a periodic safety scan covers missed watcher events.
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
@@ -412,7 +431,8 @@ internal sealed class CodingChangesMonitor : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         var filter = CodingGeneratedArtifactFilter.Discover(summary.WorkspacePath, cancellationToken);
-        var files = summary.Files.Where(file => !filter.IsExcluded(file.Path)).ToArray();
+        // Overviews stored before packed assets were left out of the comparison still list them.
+        var files = summary.Files.Where(file => !filter.IsExcluded(file.Path) && !CodingBinaryAssetFilter.IsAsset(file.Path)).ToArray();
         return files.Length == summary.Files.Count ? summary : summary with { Files = files };
     }
 

@@ -25,6 +25,60 @@ public sealed class CodingGitChangeTrackerTests
     }
 
     [Fact]
+    public async Task PackedAssetsBuildFoldersAndVeryLargeFilesOfAGameProjectAreNotCopiedIntoTheComparison()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var workspace = Directory.CreateDirectory(Path.Combine(environment.Directory, "game")).FullName;
+        async Task WriteAsync(string relative, string text)
+        {
+            var path = Path.Combine(workspace, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllTextAsync(path, text);
+        }
+        void Large(string relative)
+        {
+            // Sparse on disk: the comparison must leave it out by its size without reading it.
+            using var stream = new FileStream(Path.Combine(workspace, relative), FileMode.Create, FileAccess.Write);
+            stream.SetLength(CodingBinaryAssetFilter.LargeFileBytes + 1);
+        }
+        await WriteAsync("Spiel.uproject", "{}");
+        await WriteAsync("Config/DefaultGame.ini", "[Spiel]\nName=Alt\n");
+        await WriteAsync("NOTIZ.md", "Plan\n");
+        await WriteAsync("Content/Wald/Baum.uasset", "asset");
+        await WriteAsync("Content/Karte.UMAP", "map");
+        await WriteAsync("Content/Wald/Hinweis.txt", "Text neben den Assets\n");
+        await WriteAsync("Intermediate/Build/x.obj", "obj");
+        await WriteAsync("Saved/Logs/Spiel.log", "log");
+        await WriteAsync("DerivedDataCache/a.bin", "ddc");
+        // The same folder names outside an Unreal project are ordinary folders.
+        await WriteAsync("Werkzeuge/Saved/liste.txt", "bleibt\n");
+        await WriteAsync(".gitignore", "Ignoriert.bin\n");
+        Large("Film.bin");
+        Large("Ignoriert.bin");
+        await CodingWorkspaceGit.EnsureRepositoryAsync(workspace);
+        // An asset the user's own repository tracks is left out all the same.
+        await GitAsync(workspace, ["add", "--force", "Content/Wald/Baum.uasset"]);
+
+        var storage = Path.Combine(environment.Directory, "run");
+        using var tracker = new CodingGitChangeTracker(workspace, storage);
+        Assert.Empty((await tracker.InitializeAsync()).Files);
+        var captured = (await GitTextAsync(workspace, ["--git-dir=" + Path.Combine(storage, "git-comparison"), "ls-tree", "-r", "--name-only", "refs/missum/baseline"]))
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal([".gitignore", "Config/DefaultGame.ini", "Content/Wald/Hinweis.txt", "NOTIZ.md", "Spiel.uproject", "Werkzeuge/Saved/liste.txt"], captured);
+        Assert.True(new DirectoryInfo(storage).EnumerateFiles("*", SearchOption.AllDirectories).Sum(static file => file.Length) < 1024 * 1024);
+
+        // Work on assets and build output does not show up; text beside them does.
+        await WriteAsync("Content/Wald/Baum.uasset", "asset geändert");
+        await WriteAsync("Content/Wald/Neu.uasset", "neu");
+        await WriteAsync("Saved/Logs/Zweites.log", "log");
+        await WriteAsync("Config/DefaultGame.ini", "[Spiel]\nName=Neu\n");
+        await WriteAsync("Content/Wald/Hinweis.txt", "Text geändert\n");
+        var changes = await tracker.RefreshAsync();
+        Assert.Equal(["Config/DefaultGame.ini", "Content/Wald/Hinweis.txt"], changes.Files.Select(static file => file.Path).Order(StringComparer.Ordinal));
+        Assert.Equal("asset geändert", await File.ReadAllTextAsync(Path.Combine(workspace, "Content", "Wald", "Baum.uasset")));
+    }
+
+    [Fact]
     public async Task GitDiffTracksNewEditedDeletedAndRevertedFilesWithoutChangingUserIndex()
     {
         await using var environment = await TestEnvironment.CreateAsync();
@@ -334,6 +388,19 @@ public sealed class CodingGitChangeTrackerTests
         var recovered = await tracker.RefreshAsync();
         Assert.Contains("-original", Assert.Single(recovered.Files).Diff, StringComparison.Ordinal);
         Assert.Contains("+cancelled capture", recovered.Files[0].Diff, StringComparison.Ordinal);
+    }
+
+    private static async Task<string> GitTextAsync(string workspace, string[] arguments)
+    {
+        var start = new ProcessStartInfo("git") { WorkingDirectory = workspace, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("core.quotePath=false");
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        using var process = Process.Start(start)!;
+        var output = await process.StandardOutput.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.Equal(0, process.ExitCode);
+        return output;
     }
 
     private static async Task GitAsync(string workspace, string[] arguments)
