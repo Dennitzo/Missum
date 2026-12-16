@@ -38,6 +38,36 @@ public sealed partial class NativeAssistantPage
             OpenLeanView();
             await WaitForPublicationSmokeAsync(() => _leanView is { IsReady: true, DeliveredNet: not null },
                 "Das Lean-Beweisnetz wurde nicht angezeigt.");
+            report["firstWebAfterMs"] = clock.ElapsedMilliseconds;
+            // The web grows while it is read, like "Netz spinnen": every web shown until the last is still loading,
+            // has at least as many proofs as the one before, and the page has drawn proofs before reading ends.
+            var growing = new List<object>();
+            string? seen = null;
+            var growthOk = true;
+            var previousCount = 0;
+            var drawnWhileReading = 0;
+            while (clock.Elapsed < TimeSpan.FromMinutes(4))
+            {
+                var current = _leanView!.DeliveredNet;
+                if (current is not null && !ReferenceEquals(current, seen))
+                {
+                    seen = current;
+                    var outline = JsonDocument.Parse(current).RootElement;
+                    var loading = outline.TryGetProperty("loading", out var flag) && flag.GetBoolean();
+                    var count = outline.GetProperty("nodes").GetArrayLength();
+                    growing.Add(new { atMs = clock.ElapsedMilliseconds, nodes = count, loading });
+                    if (loading && count < previousCount) growthOk = false;
+                    previousCount = count;
+                    if (!loading) break;
+                    if (int.TryParse(await _leanView.EvaluateForSmokeAsync("document.querySelectorAll('.node').length"), out var drawn))
+                        drawnWhileReading = Math.Max(drawnWhileReading, drawn);
+                }
+                await Task.Delay(40);
+            }
+            report["growing"] = growing;
+            report["drawnWhileReading"] = drawnWhileReading;
+            checks["webGrowsWhileRead"] = growthOk && growing.Count >= 2 && drawnWhileReading > 0;
+            checks["webFinishes"] = growing.Count > 0 && growing[^1].GetType().GetProperty("loading")!.GetValue(growing[^1]) is false;
             report["drawnAfterMs"] = clock.ElapsedMilliseconds;
             var net = JsonDocument.Parse(_leanView!.DeliveredNet!).RootElement;
             var nodes = net.GetProperty("nodes").EnumerateArray().ToArray();

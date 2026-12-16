@@ -87,6 +87,8 @@ public sealed partial class NativeAssistantPage
     /// <summary>Called with every full snapshot. Opening a company session shows its overview first.</summary>
     private void SyncCompanySession(bool sessionChanged)
     {
+        // An open setup belongs to the mode and session it was opened in.
+        if (!IsCompanyMode || _companySession != _session || sessionChanged) CloseCompanySetup(result: false);
         if (!IsCompanyMode)
         {
             if (_activeCompanyView is not null) ShowChatView();
@@ -419,12 +421,12 @@ public sealed partial class NativeAssistantPage
         {
             await Companies.SetRunningAsync(workspace, true, _lifetime.Token);
             if (_disposed || session != _session) return;
-            ShowChatView();
+            // The view stays open as it is (the overview shows the running company); the chat is one tab away.
             RenderSessionTabs();
-            OnScrollToBottom(this, new RoutedEventArgs());
             var promptEpoch = _companyPromptEpoch = _changeReceiptState.BeginPrompt(session);
             ResetChangesSummary();
             _finishedSessions.Remove(session); _running = true; SetRunning(); _chatErrors.Remove(session); RefreshChatNotices(); ChatStatus = "Anfrage wird vorbereitet …";
+            if (_activeCompanyView == SessionViewKind.CompanyOverview) RenderCompanyView();
             if (!await CommandAsync("chat.send", new { sessionId = session, prompt = continues ? CompanyService.ContinuePrompt : CompanyService.StartPrompt,
                     attachmentIds = Array.Empty<Guid>(), extensionActionId = (string?)null }))
             {
@@ -910,42 +912,5 @@ public sealed partial class NativeAssistantPage
             ShowError(exception.Message);
             return false;
         }
-    }
-
-    /// <summary>Setup of a new company folder: name and general goal. False when the user cancels.</summary>
-    private async Task<bool> SetUpCompanyAsync(string folder)
-    {
-        var existing = await Companies.FindAsync(folder, _lifetime.Token);
-        var name = new TextBox { Header = NativeText.Get("Name des Unternehmens"), Text = existing?.Name ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)), MaxLength = 120 };
-        var goal = new TextBox { Header = NativeText.Get("Allgemeines Ziel des Unternehmens"), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-            Text = existing?.Goal ?? "", MaxLength = 4000, MinHeight = 120,
-            PlaceholderText = NativeText.Get("Wofür steht das Unternehmen, was soll es aufbauen?") };
-        var content = new StackPanel { Spacing = 12, MinWidth = 420 };
-        content.Children.Add(new TextBlock { Text = folder, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = NativeThemeBrushes.MutedText });
-        content.Children.Add(name);
-        content.Children.Add(goal);
-        // The user's projects of the three modes: the ticked ones are released for the company on „Anlegen“.
-        var choices = await Task.Run(() => Companies.ListProjectChoicesAsync(folder, _lifetime.Token));
-        var (projects, selected) = CompanyProjectPicker(choices);
-        content.Children.Add(projects);
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = NativeText.Get("Unternehmen einrichten"),
-            Content = content,
-            PrimaryButtonText = NativeText.Get("Anlegen"),
-            CloseButtonText = NativeText.Get("Abbrechen"),
-            DefaultButton = ContentDialogButton.Primary,
-            IsPrimaryButtonEnabled = name.Text.Trim().Length > 0,
-        };
-        name.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = name.Text.Trim().Length > 0;
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return false;
-        await Companies.UpdateSettingsAsync(folder, name.Text, goal.Text, _lifetime.Token);
-        if (selected() is { Count: > 0 } released)
-        {
-            try { await Task.Run(() => Companies.SaveProjectChoicesAsync(folder, released, _lifetime.Token)); }
-            catch (Exception exception) when (exception is not (OutOfMemoryException or OperationCanceledException)) { ShowError(exception.Message); }
-        }
-        return true;
     }
 }

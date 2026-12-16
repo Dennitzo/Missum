@@ -69,6 +69,12 @@ public sealed class MissumAiServerOptions
 
     public string DatabasePath => Path.Combine(DataDirectory, "database", "missum-ai-server.db");
 
+    /// <summary>
+    /// How long a database command waits for another writer. The database sits on a bind mount of the host, where a
+    /// write can stall for several seconds while the disk is busy (a model being read, a large commit).
+    /// </summary>
+    public int DatabaseBusyTimeoutMilliseconds { get; set; } = 30_000;
+
     public string UploadDirectory => Path.Combine(GetWorkerDataDirectory(), "uploads");
 
     public string ResolvedWorkerDataDirectory => GetWorkerDataDirectory();

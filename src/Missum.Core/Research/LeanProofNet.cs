@@ -27,6 +27,9 @@ public sealed record LeanNetRing(int Index, int? FirstChapter, int? LastChapter,
 public sealed record LeanNetSnapshot(string ProjectName, IReadOnlyList<LeanNetBranch> Branches, IReadOnlyList<LeanNetRing> Rings,
     IReadOnlyList<LeanNetNode> Nodes, IReadOnlyList<LeanNetEdge> Edges, int Drafts, DateTimeOffset BuiltAt, string Signature)
 {
+    /// <summary>A web that is still being read: more proofs or the colours of their checks follow.</summary>
+    public bool Loading { get; init; }
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
@@ -51,7 +54,7 @@ public sealed record LeanNetSnapshot(string ProjectName, IReadOnlyList<LeanNetBr
                 node.Lines, node.Root, node.Theorems.Count, node.Problems.Count, rev));
             details.Add(new(node.Id, rev, "{\"id\":" + JsonSerializer.Serialize(node.Id, Json) + ",\"rev\":\"" + rev + "\",\"body\":" + body + "}"));
         }
-        return new(JsonSerializer.Serialize(new LeanNetOutline(ProjectName, Branches, Rings, outlines, Edges, Drafts, BuiltAt, Signature), Json), details);
+        return new(JsonSerializer.Serialize(new LeanNetOutline(ProjectName, Branches, Rings, outlines, Edges, Drafts, BuiltAt, Signature, Loading), Json), details);
     }
 }
 
@@ -60,7 +63,7 @@ public sealed record LeanNetNodeOutline(string Id, string Path, string Title, st
     LeanNetStatus Status, DateTimeOffset? CheckedAt, int Lines, bool Root, int TheoremCount, int ProblemCount, string Rev);
 
 public sealed record LeanNetOutline(string ProjectName, IReadOnlyList<LeanNetBranch> Branches, IReadOnlyList<LeanNetRing> Rings,
-    IReadOnlyList<LeanNetNodeOutline> Nodes, IReadOnlyList<LeanNetEdge> Edges, int Drafts, DateTimeOffset BuiltAt, string Signature);
+    IReadOnlyList<LeanNetNodeOutline> Nodes, IReadOnlyList<LeanNetEdge> Edges, int Drafts, DateTimeOffset BuiltAt, string Signature, bool Loading = false);
 
 public sealed record LeanNetNodeBody(string Statement, string StatusDetail, IReadOnlyList<LeanNetTheorem> Theorems,
     IReadOnlyList<string> Problems, IReadOnlyList<LeanNetReference> References);
@@ -111,8 +114,17 @@ public static partial class LeanProofNet
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())))[..24];
     }
 
-    /// <param name="progress">Called with (files read, files in total) while receipts and proofs are read.</param>
-    public static LeanNetSnapshot Build(string projectRoot, Action<int, int>? progress = null, CancellationToken cancellationToken = default)
+    /// <param name="progress">Called with (files read, files in total) while proofs and receipts are read.</param>
+    /// <param name="partial">
+    /// Receives the web as it grows, at most every <see cref="PartialInterval"/>: first the proofs read so far (their
+    /// structure: branches, chapters, foundations), then the same web while the receipts colour it in. The last call
+    /// is the finished web, which is also returned. Without it the web is built in one piece.
+    /// </param>
+    public static LeanNetSnapshot Build(string projectRoot, Action<int, int>? progress = null, Action<LeanNetSnapshot>? partial = null,
+        CancellationToken cancellationToken = default) => Build(projectRoot, progress, partial, PartialInterval, cancellationToken);
+
+    internal static LeanNetSnapshot Build(string projectRoot, Action<int, int>? progress, Action<LeanNetSnapshot>? partial,
+        TimeSpan partialInterval, CancellationToken cancellationToken = default)
     {
         var lean = LeanDirectory(projectRoot);
         var signature = Signature(projectRoot);
@@ -120,20 +132,43 @@ public static partial class LeanProofNet
         var proofFiles = EnumerateProofFiles(lean).Take(MaximumFiles).ToArray();
         var total = receiptFiles.Length + proofFiles.Length;
         var done = 0;
-        void Step() { if (++done % 20 == 0 || done == total) progress?.Invoke(done, total); }
-        var receipts = ReadReceipts(lean, receiptFiles, Step, cancellationToken);
         var references = ReadPublicationReferences(System.IO.Path.Combine(projectRoot, "Publikation.md"));
+        var receipts = new ReceiptIndex();
         var drafts = 0;
-        var nodes = new List<NodeDraft>();
+        var parsed = new List<(string Relative, NodeDraft Parsed)>();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var shown = -1;
+        LeanNetSnapshot Current(bool loading) =>
+            Assemble(projectRoot, parsed.Select(proof => Apply(proof.Parsed, proof.Relative, receipts, references)).ToList(), drafts, signature, loading);
+        void Step()
+        {
+            if (++done % 20 == 0 || done == total) progress?.Invoke(done, total);
+            // The web grows while it is read: proofs first, so its structure stands at once, then the receipts that
+            // colour it in. A step that adds nothing new to show does not rebuild it.
+            if (partial is null || clock.Elapsed < partialInterval || done == total || parsed.Count == 0 || done == shown) return;
+            shown = done;
+            clock.Restart();
+            partial(Current(loading: true));
+        }
         foreach (var file in proofFiles)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Step();
             var relative = System.IO.Path.GetRelativePath(lean, file).Replace('\\', '/');
-            if (!relative.Contains('/') && GeneratedName().IsMatch(System.IO.Path.GetFileName(relative))) { drafts++; continue; }
-            nodes.Add(ReadNode(file, relative, receipts, references));
+            if (!relative.Contains('/') && GeneratedName().IsMatch(System.IO.Path.GetFileName(relative))) drafts++;
+            else parsed.Add((relative, Parse(file, relative)));
+            Step();
         }
+        ReadReceipts(lean, receiptFiles, receipts, Step, cancellationToken);
+        var finished = Current(loading: false);
+        partial?.Invoke(finished);
+        return finished;
+    }
 
+    /// <summary>How often a growing web is handed on while it is read.</summary>
+    public static readonly TimeSpan PartialInterval = TimeSpan.FromMilliseconds(250);
+
+    private static LeanNetSnapshot Assemble(string projectRoot, List<NodeDraft> nodes, int drafts, string signature, bool loading)
+    {
         var byId = nodes.ToDictionary(node => node.Id, StringComparer.OrdinalIgnoreCase);
         // The centre is the foundation itself: a Basis proof that builds on nothing, directly in the branch
         // folder, and the one most other proofs name as their foundation.
@@ -154,6 +189,8 @@ public static partial class LeanProofNet
             foreach (var dependency in node.DependsOn)
             {
                 var target = Resolve(dependency, byId, nodes);
+                // While the web is read, a foundation not found may simply not be read yet: no gap is shown for it.
+                if (target is null && loading) continue;
                 if (target is null)
                 {
                     var id = "fehlt:" + dependency;
@@ -214,7 +251,7 @@ public static partial class LeanProofNet
 
         var projectName = new DirectoryInfo(projectRoot).Name;
         return new LeanNetSnapshot(projectName, branches, rings, nodes.Select(node => node.ToNode()).ToArray(), resultEdges, drafts,
-            DateTimeOffset.UtcNow, signature);
+            DateTimeOffset.UtcNow, signature) { Loading = loading };
     }
 
     private static NodeDraft? Resolve(string dependency, Dictionary<string, NodeDraft> byId, List<NodeDraft> nodes)
@@ -229,7 +266,8 @@ public static partial class LeanProofNet
     // Receipts and publication references are applied to a copy on every build.
     private static readonly Dictionary<string, (long Length, long Ticks, NodeDraft Parsed)> ProofCache = new(StringComparer.OrdinalIgnoreCase);
 
-    private static NodeDraft ReadNode(string file, string relative, ReceiptIndex receipts, Dictionary<string, List<LeanNetReference>> references)
+    /// <summary>What the file says by itself, from the cache while the file is unchanged. Never changed by a build.</summary>
+    private static NodeDraft Parse(string file, string relative)
     {
         NodeDraft parsed;
         try
@@ -248,6 +286,12 @@ public static partial class LeanProofNet
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { parsed = ParseProof(file, relative, out _); }
+        return parsed;
+    }
+
+    /// <summary>A copy of a parsed proof with what the receipts read so far and the publication say about it.</summary>
+    private static NodeDraft Apply(NodeDraft parsed, string relative, ReceiptIndex receipts, Dictionary<string, List<LeanNetReference>> references)
+    {
         var node = parsed.Copy();
         if (node.TextHash.Length == 0) return node;
         var admissions = node.Admissions;
@@ -530,13 +574,11 @@ public static partial class LeanProofNet
     // a refresh of the web reads only the receipts that are new.
     private static readonly Dictionary<string, (long Length, long Ticks, Receipt? Receipt)> ReceiptCache = new(StringComparer.OrdinalIgnoreCase);
 
-    private static ReceiptIndex ReadReceipts(string lean, string[] files, Action step, CancellationToken cancellationToken)
+    private static void ReadReceipts(string lean, string[] files, ReceiptIndex index, Action step, CancellationToken cancellationToken)
     {
-        var index = new ReceiptIndex();
         foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            step();
             try
             {
                 var info = new FileInfo(file);
@@ -552,6 +594,7 @@ public static partial class LeanProofNet
                 if (cached.Receipt is { } receipt) index.Add(receipt);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { }
+            step();
         }
         lock (ReceiptCache)
         {
@@ -562,7 +605,6 @@ public static partial class LeanProofNet
             foreach (var key in ReceiptCache.Keys.Where(key => !current.Contains(key) && (large || key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))).ToArray())
                 ReceiptCache.Remove(key);
         }
-        return index;
     }
 
     private static Receipt? ParseReceipt(string file, FileInfo info)

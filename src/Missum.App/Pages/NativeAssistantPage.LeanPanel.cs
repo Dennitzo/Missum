@@ -233,7 +233,8 @@ public sealed partial class NativeAssistantPage
         _leanSummary.Text = net is null ? NativeText.Get("Lean-Beweise werden gelesen …")
             : proofs.Length == 0 ? NativeText.Get("Noch keine Lean-Beweise.")
             : $"{proofs.Length} {NativeText.Get("Beweisdateien")} · {net.Branches.Count} {NativeText.Get("Äste")} · {net.Rings.Count} {NativeText.Get("Ringe")}"
-                + (net.Drafts > 0 ? $" · {net.Drafts} {NativeText.Get("alte Entwürfe")}" : "");
+                + (net.Drafts > 0 ? $" · {net.Drafts} {NativeText.Get("alte Entwürfe")}" : "")
+                + (net.Loading ? " · " + NativeText.Get("wird gelesen") + (_leanProgress.Total > 0 ? $" {_leanProgress.Done} / {_leanProgress.Total}" : " …") : "");
         _leanStatus.Children.Clear();
         _leanStatus.RowDefinitions.Clear();
         var index = 0;

@@ -97,11 +97,58 @@ public sealed partial class RunRepository
         return events;
     }
 
+    // The database lives on a bind mount of the host; a write can wait longer than the busy timeout while the disk
+    // is slow. Such an event is written again a few times before the caller sees the error.
+    private const int LockAttempts = 4;
+
+    /// <summary>SQLITE_BUSY or SQLITE_LOCKED: another writer held the database; nothing was written.</summary>
+    internal static bool IsTransientLock(Exception exception) =>
+        exception is SqliteException { SqliteErrorCode: 5 or 6 };
+
     public async Task<RunEvent> AppendEventAsync<T>(
         string runId,
         string eventType,
         T data,
         CancellationToken cancellationToken = default)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await AppendEventOnceAsync(runId, eventType, data, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SqliteException exception) when (IsTransientLock(exception) && attempt < LockAttempts)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// For events that only report progress (token counts, waiting, reasoning text): a database that stays locked
+    /// skips the event instead of ending the model's answer. Returns null when it was skipped.
+    /// </summary>
+    public async Task<RunEvent?> TryAppendProgressEventAsync<T>(
+        string runId,
+        string eventType,
+        T data,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await AppendEventAsync(runId, eventType, data, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SqliteException exception) when (IsTransientLock(exception))
+        {
+            return null;
+        }
+    }
+
+    private async Task<RunEvent> AppendEventOnceAsync<T>(
+        string runId,
+        string eventType,
+        T data,
+        CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
         var json = JsonSerializer.Serialize(data, _database.JsonOptions);

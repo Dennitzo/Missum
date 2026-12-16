@@ -20,6 +20,8 @@ public sealed partial class NativeAssistantPage
     private FileSystemWatcher? _leanWatcher;
     private string? _leanRoot, _leanSignature;
     private bool _leanBuilding, _leanBuildAgain, _leanThemeAttached;
+    // Files read of the web that is still growing, for the sidebar.
+    private (int Done, int Total) _leanProgress;
 
     private void RenderLeanTab(int index)
     {
@@ -156,13 +158,28 @@ public sealed partial class NativeAssistantPage
         {
             var owner = _session;
             var view = _leanView;
-            // Until the first web is there, the page shows how far reading the project is.
-            Action<int, int>? progress = view.HasNet ? null : (done, total) => DispatcherQueue.TryEnqueue(() => view.SetLoading(done, total));
+            // The first web of the tab is shown while it is read, like "Netz spinnen": the proofs as they are found,
+            // then their colours as the receipts arrive. A later update of a web that is shown is drawn when complete,
+            // so the web does not shrink and grow again with every change of a file.
+            var growing = !view.HasNet || _leanSnapshot is { Loading: true };
+            Action<int, int>? progress = growing ? (done, total) => DispatcherQueue.TryEnqueue(() => { _leanProgress = (done, total); view.SetLoading(done, total); }) : null;
+            Action<LeanNetSnapshot>? partial = growing ? snapshot =>
+            {
+                if (!snapshot.Loading) return;
+                var payload = snapshot.ToPayload();
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_disposed || owner != _session || _activeLeanSession != owner || !ReferenceEquals(view, _leanView)) return;
+                    _leanSnapshot = snapshot;
+                    view.SetNet(payload, workspace);
+                    RenderLeanOverview();
+                });
+            } : null;
             var result = await Task.Run(() =>
             {
                 var signature = LeanProofNet.Signature(workspace);
                 if (signature == _leanSignature) return ((string Signature, LeanNetSnapshot Snapshot, LeanNetPayload Net)?)null;
-                var snapshot = LeanProofNet.Build(workspace, progress);
+                var snapshot = LeanProofNet.Build(workspace, progress, partial);
                 return (signature, snapshot, snapshot.ToPayload());
             });
             if (_disposed || owner != _session || _activeLeanSession != owner || result is not { } built) return;

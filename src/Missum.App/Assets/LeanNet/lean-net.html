@@ -33,6 +33,12 @@ svg{width:100%;height:100%;display:block}
 #svg.large .edge{transition:none}
 .inner{transform-box:fill-box;transform-origin:center}
 .pulse{animation:pulse 1.6s ease-out 2}
+/* The web spins itself while it is read: rings, threads and proofs appear from the centre outwards. "backwards"
+   only holds the start during the delay, so focus and search fading work as soon as an element is there. */
+.grow{animation:grow .45s ease-out backwards}
+.appear{animation:appear .45s ease-out backwards}
+@keyframes grow{from{opacity:0;transform:scale(.25)}}
+@keyframes appear{from{opacity:0}}
 @keyframes pulse{0%{transform:scale(1)}30%{transform:scale(1.7)}100%{transform:scale(1)}}
 .edge{fill:none;stroke-linecap:round;transition:stroke-opacity .2s}
 .edge-hit{fill:none;stroke:transparent;stroke-width:10;cursor:help}
@@ -57,7 +63,7 @@ svg{width:100%;height:100%;display:block}
 var NS='http://www.w3.org/2000/svg';
 var EN=false;
 function t(de,en){return EN?en:de;}
-var S={net:null,seq:0,job:0,known:{},filter:'all',query:'',selected:null,hover:null,spinning:false,branchFocus:null,ringFocus:null,ringHover:null};
+var S={net:null,seq:0,job:0,known:{},filter:'all',query:'',selected:null,hover:null,spinning:false,branchFocus:null,ringFocus:null,ringHover:null,growStart:0,growStep:0};
 var C=500,R=410,R0=74;
 var $=function(id){return document.getElementById(id);};
 function el(name,attrs,parent){var e=document.createElementNS(NS,name);for(var k in attrs)if(attrs[k]!==undefined&&attrs[k]!==null)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e;}
@@ -130,6 +136,15 @@ var L,G,byId;
 // centre instead of blocking the page until all of it is there.
 var NE={},EE={};
 function later(f){var ran=false;function go(){if(!ran){ran=true;f();}}requestAnimationFrame(go);setTimeout(go,250);}
+// While the web is read it spins itself like "Netz spinnen": ring i has its turn at growStart + (i+1)*growStep.
+// What is read before its ring's turn waits for it; a proof read later fades in at once (late). The frame of the
+// web is redrawn with every update, so a ring whose turn has passed is simply there. Null: drawn without animation.
+function growDelay(ring,late){
+  if(!S.growStart)return null;
+  var slot=S.growStart+(ring+1)*S.growStep-performance.now();
+  return slot>0?slot:late?0:null;
+}
+function grown(e,cls,ring,late){var d=growDelay(ring,late);if(d===null)return;e.style.animationDelay=d.toFixed(0)+'ms';e.classList.add(cls);}
 function focused(){return !!(S.hover||S.selected||S.filter!=='all'||S.query||S.branchFocus||chapterFocus()!==null);}
 function drawNode(n,p,rad,sig,pulse){
   var id=n.id,old=NE[id];if(old){old.g.remove();old.label.remove();}
@@ -154,17 +169,22 @@ function drawNode(n,p,rad,sig,pulse){
   outer.addEventListener('click',function(ev){ev.stopPropagation();select(id);});
   outer.addEventListener('keydown',function(ev){if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();select(id);}});
   if(pulse)g.classList.add('pulse');
+  else if(!old)grown(g,'grow',n.root?-1:n.ring,true);
   NE[id]={g:outer,label:tx,sig:sig,fade:false,rad:rad,chars:tx.textContent.length,hidden:true,width:0};
 }
 function drawEdge(e,key,d,stroke,width,opacity,dash,sig){
   var old=EE[key],eg=$('edges');if(old){old.p.remove();old.hit.remove();}
   var p=el('path',{d:d,'class':'edge','data-from':e.from,'data-to':e.to,stroke:stroke,'stroke-width':width,'stroke-opacity':opacity,'stroke-dasharray':dash},eg);
   var hit=el('path',{d:d,'class':'edge-hit','data-from':e.from,'data-to':e.to},eg);
+  if(!old){var fa=byId[e.from],fb=byId[e.to];grown(p,'appear',Math.max(fa&&!fa.root?fa.ring:-1,fb&&!fb.root?fb.ring:-1),true);}
   hit.addEventListener('mousemove',function(ev){edgeTip(ev,e);});hit.addEventListener('mouseleave',hideTip);
   EE[key]={p:p,hit:hit,sig:sig,from:e.from,to:e.to,fade:false,path:false,strong:false};
 }
 function render(fresh){
   var net=S.net;if(!net)return;
+  // The first web of the page, and every web while it is still read, spins itself; a later update only redraws.
+  if(fresh&&!S.growStart&&net.nodes.length){S.growStart=performance.now();S.growStep=Math.max(260,Math.min(700,4200/Math.max(1,net.rings.length+1)));}
+  if(!net.loading&&S.growStart&&growDelay(net.rings.length,false)===null)S.growStart=0;
   byId={};net.nodes.forEach(function(n){byId[n.id]=n;});
   L=layout(net);G=graph(net);
   $('svg').classList.toggle('large',net.edges.length>=1200);
@@ -181,12 +201,12 @@ function render(fresh){
   // Ring threads: slightly sagging polygons between the spokes, like a real orb web.
   for(var i=0;i<net.rings.length;i++){
     var r=ringRadius(i,nR),d='';
-    if(B<3){el('circle',{cx:C,cy:C,r:r,fill:'none',stroke:'var(--text)','stroke-opacity':.10,'stroke-width':1,'class':'ring','data-ring':i},bg);}
+    if(B<3){grown(el('circle',{cx:C,cy:C,r:r,fill:'none',stroke:'var(--text)','stroke-opacity':.10,'stroke-width':1,'class':'ring','data-ring':i},bg),'appear',i);}
     else{for(var k=0;k<=B;k++){var a=-Math.PI/2+(k%B)*L.sector,p=polar(r,a);if(k===0)d='M'+p[0]+' '+p[1];else{var ma=a-L.sector/2,cp=polar(r*Math.cos(L.sector/2)*0.93,ma);d+=' Q'+cp[0]+' '+cp[1]+' '+p[0]+' '+p[1];}}
-      el('path',{d:d,fill:'none',stroke:'var(--text)','stroke-opacity':.10,'stroke-width':1,'class':'ring','data-ring':i},bg);}
+      grown(el('path',{d:d,fill:'none',stroke:'var(--text)','stroke-opacity':.10,'stroke-width':1,'class':'ring','data-ring':i},bg),'appear',i);}
     // Chapter labels lie above the proofs: hover shows only this chapter's proofs, a click keeps it.
     var la=L.start+(B>1?L.sector/2:0.5),lp=polar(r-2,la);
-    var rt=el('text',{x:lp[0],y:lp[1],'text-anchor':'middle','font-size':ringFont,'data-size':ringFont,fill:'var(--muted)','fill-opacity':.8,'data-ring':i,'class':'ringlabel',tabindex:0,role:'button'},lr);rt.textContent=net.rings[i].label;
+    var rt=el('text',{x:lp[0],y:lp[1],'text-anchor':'middle','font-size':ringFont,'data-size':ringFont,fill:'var(--muted)','fill-opacity':.8,'data-ring':i,'class':'ringlabel',tabindex:0,role:'button'},lr);rt.textContent=net.rings[i].label;grown(rt,'appear',i);
     (function(ring,label){
       label.addEventListener('mousemove',function(ev){if(S.ringHover!==ring){S.ringHover=ring;applyFocus();}ringTip(ev,ring);});
       label.addEventListener('mouseleave',function(){S.ringHover=null;hideTip();applyFocus();});
@@ -246,7 +266,7 @@ function render(fresh){
     var began=performance.now();
     while(at<work.length){work[at++].run();if((at&7)===0&&performance.now()-began>6)break;}
     var last=at>=work.length;
-    if(last){S.known={};net.nodes.forEach(function(n){S.known[n.id]=n.status;});applyFocus();}
+    if(last){if(!net.loading){S.known={};net.nodes.forEach(function(n){S.known[n.id]=n.status;});}applyFocus();}
     else if(focused())applyFocus();
     layoutLabels();
     slices++;longest=Math.max(longest,performance.now()-began);
@@ -435,7 +455,8 @@ window.chrome&&window.chrome.webview&&window.chrome.webview.addEventListener('me
   var m=ev.data;if(typeof m==='string'){try{m=JSON.parse(m);}catch(e){return;}}
   if(!m)return;
   if(m.type==='palette')setPalette(m.palette);
-  else if(m.type==='net'){var fresh=!S.net;adopt(m.data);S.net=m.data;S.seq=m.seq||0;render(fresh);}
+  // A web that was still being read counts as new: its proofs did not change, they were coloured in.
+  else if(m.type==='net'){var fresh=!S.net||!!S.net.loading;adopt(m.data);S.net=m.data;S.seq=m.seq||0;render(fresh);}
   else if(m.type==='details')details(m.nodes);
   else if(m.type==='loading')loading(m.done,m.total);
   else if(m.type==='select'&&m.id)select(m.id);

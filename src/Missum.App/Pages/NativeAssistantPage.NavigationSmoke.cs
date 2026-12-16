@@ -30,6 +30,11 @@ public sealed partial class NativeAssistantPage
             await VerifyCompanySmokeAsync(companyDirectory);
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPANYSETUP") is { Length: > 0 } companySetupDirectory)
+        {
+            await VerifyCompanySetupSmokeAsync(companySetupDirectory);
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MOVEDPROJECT") is { Length: > 0 } movedProjectDirectory)
         {
             await VerifyMovedProjectSmokeAsync(movedProjectDirectory);

@@ -238,7 +238,7 @@ public sealed partial class NativeAssistantPage
 
     /// <summary>The setup dialog's project choice: per mode the user's projects, none ticked; the ticked ones are released on „Anlegen“.</summary>
     private static (FrameworkElement View, Func<IReadOnlyList<(ChatMode Mode, string Path, bool Approved)>> Selected) CompanyProjectPicker(
-        IReadOnlyList<CompanyProjectChoice> choices)
+        IReadOnlyList<CompanyProjectChoice> choices, bool scroll = true)
     {
         var boxes = new List<(CompanyProjectChoice Choice, CheckBox Box)>();
         var panel = new StackPanel { Spacing = 10 };
@@ -268,7 +268,10 @@ public sealed partial class NativeAssistantPage
                 "The company creates its own projects later. The choice can be changed in the settings at any time."),
             FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = NativeThemeBrushes.MutedText,
         });
-        var view = new ScrollViewer { Content = panel, MaxHeight = 260, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 12, 0) };
+        // Inside a page that scrolls as a whole (the setup) the list takes the room it needs.
+        FrameworkElement view = scroll
+            ? new ScrollViewer { Content = panel, MaxHeight = 260, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 12, 0) }
+            : panel;
         return (view, () => boxes.Where(item => (item.Box.IsChecked == true) != item.Choice.IsApproved)
             .Select(item => (item.Choice.Mode, item.Choice.WorkspacePath, item.Box.IsChecked == true)).ToArray());
     }

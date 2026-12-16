@@ -114,6 +114,7 @@ internal sealed partial class LeanNetView : Grid
     public void SetLoading(int done, int total)
     {
         if (_core is null || !IsReady || _pendingNet is not null) return;
+        // (Once the first proofs are drawn, the sidebar says how far reading is.)
         _core.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "loading", done, total }, Json));
     }
 

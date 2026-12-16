@@ -139,7 +139,8 @@ public sealed class MissumAiDatabase : IDisposable
         {
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
+            command.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout="
+                + Math.Max(1, _options.DatabaseBusyTimeoutMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture) + ";";
             _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             return connection;
         }

@@ -168,6 +168,7 @@ public sealed partial class NativeAssistantPage
 
     private void ShowChatView()
     {
+        CloseCompanySetup(result: false);
         HideWorkingPlanView();
         HideCompanyView();
         HidePlanModeTab();

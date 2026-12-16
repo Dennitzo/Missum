@@ -197,6 +197,48 @@ public sealed class LeanProofNetTests : IDisposable
     }
 
     [Fact]
+    public void TheWebGrowsWhileItIsReadProofsFirstThenTheirChecks()
+    {
+        var kern = Header("Kern", 1, "keine", "Der Kern.") + "theorem kern : True := trivial\n";
+        Write("work/lean/Basis/Kern.lean", kern);
+        Write("work/lean/Feld/Energie.lean", Header("Energie", 2, "Basis/Kern", "Energie.") + "theorem energie : True := trivial\n");
+        Write("work/lean/Feld/Impuls.lean", Header("Impuls", 3, "Feld/Energie", "Impuls.") + "theorem impuls : True := trivial\n");
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(kern)));
+        for (var i = 0; i < 3; i++)
+            Write($"work/lean/.missum/receipts/receipt-{i}.json", JsonSerializer.Serialize(new
+            {
+                operation = "check", success = true, formalVerification = "KernelAccepted", axiomAudit = "passed",
+                source = "lean/Basis/Kern.lean", sourceSha256 = hash, sourceFileSha256 = hash,
+                proofs = new[] { new { declaration = "kern", statement = "True", axioms = Array.Empty<string>() } },
+            }));
+
+        var seen = new List<LeanNetSnapshot>();
+        var finished = LeanProofNet.Build(_root, null, seen.Add, TimeSpan.Zero);
+
+        // Every web handed on while reading is marked as such; the last one is the finished web, unmarked.
+        Assert.True(seen.Count >= 3);
+        Assert.All(seen[..^1], snapshot => Assert.True(snapshot.Loading));
+        Assert.Same(finished, seen[^1]);
+        Assert.False(finished.Loading);
+        Assert.Contains("\"loading\":true", seen[0].ToPayload().Outline, StringComparison.Ordinal);
+        Assert.Contains("\"loading\":false", finished.ToPayload().Outline, StringComparison.Ordinal);
+        // Proofs come first and grow in number: the web stands before any check is read, then it is coloured in.
+        var counts = seen.Select(static snapshot => snapshot.Nodes.Count).ToArray();
+        Assert.Equal(counts.Order(), counts);
+        // A foundation that is not read yet is no gap while the web grows.
+        Assert.All(seen[..^1], snapshot => Assert.DoesNotContain(snapshot.Nodes, static node => node.Status == LeanNetStatus.Missing));
+        var structure = seen.First(snapshot => snapshot.Nodes.Count == 3);
+        Assert.Equal(LeanNetStatus.Unchecked, structure.Nodes.Single(node => node.Id == "Basis/Kern").Status);
+        Assert.Equal(LeanNetStatus.Verified, finished.Nodes.Single(node => node.Id == "Basis/Kern").Status);
+        Assert.Equal(finished.Edges.Count, structure.Edges.Count);
+        // Without a receiver the web is built in one piece, as before.
+        var whole = LeanProofNet.Build(_root);
+        Assert.False(whole.Loading);
+        Assert.Equal(finished.Nodes.Select(static node => (node.Id, node.Status, node.Ring)), whole.Nodes.Select(static node => (node.Id, node.Status, node.Ring)));
+        Assert.Equal(finished.Edges, whole.Edges);
+    }
+
+    [Fact]
     public void RepeatedBuildsReuseWhatWasReadButSeeEveryChange()
     {
         var kern = "theorem kern : True := trivial\n";

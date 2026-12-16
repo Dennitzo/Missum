@@ -1273,8 +1273,9 @@ public sealed partial class RunProcessor : BackgroundService
                         && liveTextGate.Flush() is { Length: > 0 } pendingVisibleDelta)
                         await PublishVisibleDeltaAsync(codingText is null ? new TextDeltaEvent(pendingVisibleDelta)
                             : codingText.Push(pendingVisibleDelta), token).ConfigureAwait(false);
+                    // Progress only: a locked database skips the event instead of ending the model's answer.
                     if (reasoningActivity.Observe(progress) is { } reasoningPhase)
-                        await _repository.AppendEventAsync(runId, RunEventTypes.ModelGeneration,
+                        await _repository.TryAppendProgressEventAsync(runId, RunEventTypes.ModelGeneration,
                             reasoningPhase, token).ConfigureAwait(false);
                     if (progress.State == "reasoningDelta")
                     {
@@ -1285,7 +1286,7 @@ public sealed partial class RunProcessor : BackgroundService
                             interruptedReasoning.Append(progress.ReasoningDelta);
                             // "Denkprozess anzeigen": the client asked to see the reasoning text itself.
                             if (request.IncludeReasoningText == true && request.Subagent is null)
-                                await _repository.AppendEventAsync(runId, RunEventTypes.ReasoningDelta,
+                                await _repository.TryAppendProgressEventAsync(runId, RunEventTypes.ReasoningDelta,
                                     new ReasoningDeltaEvent(progress.ReasoningDelta, (int)roundCount), token).ConfigureAwait(false);
                         }
                         return;
@@ -1316,7 +1317,7 @@ public sealed partial class RunProcessor : BackgroundService
                         exactNativeTailRecovered = false;
                     }
 
-                    await _repository.AppendEventAsync(
+                    await _repository.TryAppendProgressEventAsync(
                         runId,
                         RunEventTypes.ModelGeneration,
                         new ModelGenerationEvent(
@@ -3066,7 +3067,7 @@ public sealed partial class RunProcessor : BackgroundService
         var started = System.Diagnostics.Stopwatch.StartNew();
         do
         {
-            await _repository.AppendEventAsync(runId, RunEventTypes.ModelGeneration,
+            await _repository.TryAppendProgressEventAsync(runId, RunEventTypes.ModelGeneration,
                 new ModelGenerationEvent(state, Attempt: (int)Math.Min(round, int.MaxValue), ElapsedSeconds: (int)started.Elapsed.TotalSeconds),
                 cancellationToken).ConfigureAwait(false);
             await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
