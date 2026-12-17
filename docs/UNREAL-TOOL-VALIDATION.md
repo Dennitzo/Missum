@@ -255,3 +255,47 @@ auch wenn der Pfad die offene Karte selbst nannte. Bei einem anderen Namen melde
 obwohl die bestehende gespeichert wurde. Jetzt kommt der Hinweis nur bei einem anderen Namen, mit
 `requestedAssetPath`, und berichtet wird immer die tatsächlich gespeicherte Datei. Live im Editor
 geprüft: ohne Pfad, mit gleichem Paket- und Objektpfad, mit anderem Namen.
+
+## Ausbaustufe 0.5.1: Assets, Szene, Sichtprüfung (Läufe vom 16.12.2026)
+
+Modell war Claude über die Modell-Brücke (`docs/MODEL-BRIDGE.md`), portables Missum im isolierten
+Profil, Werkzeug „Unreal Engine“ über das echte Werkzeugmenü, Unreal Engine 5.8.4, Projekt
+MissumPlay mit vorhandenen Asset-Paketen. Testkarten liegen unter `/Game/MissumTest`.
+
+**Lauf L1 „Waldlichtung“ (19 Modellrunden).** Auftrag: neue Karte, großer Felsen in der Mitte,
+Baumring mit freier Mitte, kleine Felsen und Büsche, Sichtprüfung aus mehreren Blickwinkeln.
+- `asset overview`, drei `asset search` und eine `asset preview` genügten, um Bäume, Felsen und
+  Büsche mit Maßen zu wählen; der Bildbefund der Vorschau stand im selben Werkzeugergebnis.
+- `actor place` (Felsen, 2,2-fach) und drei `actor scatter` (14 Eichen im Ring, 9 Felsen, 12 Büsche).
+- `view.capture` lieferte je Aufruf vier bis fünf Einzelbilder und den Befund mit `review.verdict`;
+  der Abschluss wurde nach `verified` ohne weiteren Schritt angenommen.
+
+Im Lauf gefunden und behoben:
+- **Gestreutes landete in Baumkronen.** Die Bodensuche nahm die erste Fläche von oben; ein Felsen und
+  drei Büsche lagen 14 m hoch auf `Baum_007`. Pflanzen und schlanke Objekte gelten jetzt nicht als
+  Boden (`notGround` im Ergebnis, `onlyOn` setzt bewusst darauf). Die Sichtprüfung allein fand das
+  nicht: Kronen verdecken es von oben und von der Seite, das Urteil war zu Recht `unclear`.
+- **Augenhöhe stand auf dem Wipfel** (Kamera 23 m hoch, „170 cm über dem Boden“): dieselbe Regel gilt
+  jetzt für den Standort des Betrachters.
+- **Nahansicht steckte in einer Krone.** Die Schrägsicht auf den Felsen zeigte nur Blätter. Ansichten
+  von außen prüfen jetzt fünf Sichtlinien zum Ziel und weichen seitlich oder nach oben aus
+  („Ausweichsicht“, mit Grund im Ergebnis und in der Bildunterschrift).
+- **Ziel füllte ein Drittel des Bildes.** Mit 90° Blickfeld muss die Kamera weit zurück; Ansichten
+  von außen nutzen jetzt 50°.
+- `actorNames` nannte nur die ersten 12 Gestreuten ohne Hinweis auf den Rest.
+
+**Lauf L2 „Farne“ (11 Modellrunden).** Karte öffnen, Felsen als Vorschau mit Frage, fünf Farne um
+den Felsen (`scatter` mit `actorName` als Mitte), Aufnahme mit `expect`, speichern; `verified`.
+
+Im Lauf gefunden und behoben:
+- **Vorschauen wurden wie eine Szene geprüft** (Boden, Beleuchtung, `URTEIL`). Der Adapter kennzeichnet
+  sie jetzt als `sight.kind: catalog`; das Gateway lässt sie beschreiben und meldet `seen`.
+- **Synonymliste fand nichts.** `query: "fern farn plant flower grass"` verlangte alle Wörter zugleich
+  und ergab 0 Treffer bei 90 Farnen. Findet die strenge Suche nichts, zählt jetzt jedes Wort einzeln
+  (`note` und `hitsPerWord` im Ergebnis).
+- **Gleiche Version wird nicht neu aktiviert.** Ein neu gepacktes Paket mit unveränderter Version
+  bleibt in `pending` liegen und der alte Adapter aktiv; Inhaltsänderungen brauchen eine neue Version.
+
+Nicht live geprüft: `computer.act` mit `drag`, `button` und `modifiers` (echte Maus, der Rechner war
+in Benutzung; Einheitentests decken Validierung und Tastenfolge ab) und der Rückfall ohne
+`EditorAppToolset`.

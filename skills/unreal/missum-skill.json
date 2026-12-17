@@ -1,9 +1,9 @@
 {
   "id": "unreal",
   "title": "Unreal Engine",
-  "description": "Einen laufenden Unreal Editor steuern: Projekt öffnen, Sicherheitsregeln, Blueprint-Graphen, Editor-Toolsets, Python und Bildprüfung.",
+  "description": "Einen laufenden Unreal Editor steuern: Landschaft aus Höhenkarten, PCG-Verteilung, Materialien und Megascans aus Fab, Assets setzen, Blueprints, Spielmenüs mit Test im Spiel, Editorbedienung, Sichtprüfung und Python.",
   "icon": "code",
-  "marker": "MISSUM_UNREAL_SKILL_V2",
+  "marker": "MISSUM_UNREAL_SKILL_V4",
   "entry": "SKILL.md",
   "tools": ["unreal.*"],
   "modes": ["codex"],

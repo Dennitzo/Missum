@@ -526,6 +526,7 @@ public sealed partial class AgentToolExecutor
 
         var imagePaths = new List<string>();
         var referenceCount = 0;
+        var additionalCount = 0;
         context.Stage = "artifact_resolution";
         if (upload.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
         {
@@ -549,12 +550,29 @@ public sealed partial class AgentToolExecutor
                 referenceCount++;
             }
             imagePaths.Add(await ResolveVisionInputAsync(processed, cancellationToken).ConfigureAwait(false));
+            // Further pictures of the same thing (other viewpoints, details) follow the inspected image
+            // and are judged together with it: one request instead of one analysis per view.
+            foreach (var additionalId in ReadUploadIds(arguments, "additionalUploadIds"))
+            {
+                if (string.Equals(additionalId, uploadId, StringComparison.Ordinal)) continue;
+                context.Stage = "reference_resolution";
+                var additional = await _uploads.GetCompletedAsync(additionalId, cancellationToken).ConfigureAwait(false)
+                    ?? throw new KeyNotFoundException($"Completed upload {additionalId} not found.");
+                if (!additional.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("additionalUploadIds must reference image uploads.");
+                context.Stage = "reference_processing";
+                var normalizedAdditional = await _workers.InspectMediaAsync(
+                    new WorkerMediaRequest(additionalId, additional.MediaType), runId, additional.FileName, cancellationToken).ConfigureAwait(false);
+                context.Stage = "artifact_resolution";
+                imagePaths.Add(await ResolveVisionInputAsync(normalizedAdditional, cancellationToken).ConfigureAwait(false));
+                additionalCount++;
+            }
         }
 
         else
         {
-            if (ReadReferenceUploadIds(arguments).Count > 0)
-                throw new InvalidDataException("referenceUploadIds are only supported for image uploads.");
+            if (ReadReferenceUploadIds(arguments).Count > 0 || ReadUploadIds(arguments, "additionalUploadIds").Count > 0)
+                throw new InvalidDataException("referenceUploadIds and additionalUploadIds are only supported for image uploads.");
             foreach (var descriptor in processed.Artifacts
                 .Where(static item => item.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
                 .Take(48))
@@ -619,6 +637,8 @@ public sealed partial class AgentToolExecutor
         var prompt = GetString(arguments, "prompt") ?? GeneralAgentPolicies.DefaultMediaAnalysis;
         if (referenceCount > 0)
             prompt = GeneralAgentPolicies.VisualComparisonInstruction(referenceCount) + "\n\n" + prompt;
+        if (additionalCount > 0)
+            prompt = GeneralAgentPolicies.SeveralViewsInstruction(additionalCount + 1, referenceCount) + "\n\n" + prompt;
         if (transcription is not null && !string.IsNullOrWhiteSpace(transcription.Text))
         {
             var transcript = transcription.Text.Length <= 64_000
@@ -675,6 +695,7 @@ public sealed partial class AgentToolExecutor
             visualReview = CreateVisualReviewReceipt(upload, requestedUploadId,
                 context.ModelId ?? visionModel, analysis),
             referenceImages = referenceCount,
+            analyzedImages = additionalCount + 1,
             visionModelId = visionModel,
             visionReasoningEffort = _modelRuntime.ResolveMediaReasoningEffort(visionModel, "vision", reasoningEffort),
             modelId = hasVideoTranscript ? fusionModel : visionModel,
@@ -730,9 +751,12 @@ public sealed partial class AgentToolExecutor
             item.Metadata is { } metadata && metadata.TryGetValue(key, out var value) ? value : null;
     }
 
-    internal static IReadOnlyList<string> ReadReferenceUploadIds(JsonElement arguments)
+    internal static IReadOnlyList<string> ReadReferenceUploadIds(JsonElement arguments) =>
+        ReadUploadIds(arguments, "referenceUploadIds");
+
+    internal static IReadOnlyList<string> ReadUploadIds(JsonElement arguments, string property)
     {
-        if (!arguments.TryGetProperty("referenceUploadIds", out var references) || references.ValueKind != JsonValueKind.Array)
+        if (!arguments.TryGetProperty(property, out var references) || references.ValueKind != JsonValueKind.Array)
             return [];
         return references.EnumerateArray()
             .Where(static item => item.ValueKind == JsonValueKind.String)

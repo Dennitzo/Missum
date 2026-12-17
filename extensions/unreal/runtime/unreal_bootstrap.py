@@ -103,8 +103,9 @@ try:
     sys.dont_write_bytecode = True
     import unreal_ops as ops
     # Zusatzmodule tragen sich in dasselbe Register ein; fehlt eines, arbeitet der Kern weiter.
-    for optional_module in ("unreal_materials", "unreal_graph", "unreal_toolsets", "unreal_capture", "unreal_light",
-                            "unreal_blueprint", "unreal_python"):
+    for optional_module in ("unreal_materials", "unreal_graph", "unreal_toolsets", "unreal_views", "unreal_assets",
+                            "unreal_scene", "unreal_capture", "unreal_light", "unreal_blueprint", "unreal_python",
+                            "unreal_ui", "unreal_landscape", "unreal_project", "unreal_pcg", "unreal_widgets", "unreal_surface"):
         try:
             __import__(optional_module)
         except BaseException as module_error:
@@ -148,7 +149,7 @@ def _resolve_project_path():
         if unreal.Paths.is_project_file_path_set():
             reported = unreal.Paths.get_project_file_path()
             if reported and os.path.isfile(str(reported)):
-                return os.path.normpath(str(reported))
+                return os.path.abspath(str(reported))
     except BaseException:
         pass
     if DECLARED_PROJECT and os.path.isfile(DECLARED_PROJECT):
@@ -162,7 +163,7 @@ def _resolve_project_path():
     except OSError:
         return DECLARED_PROJECT
     if matches:
-        return os.path.normpath(os.path.join(directory, matches[0]))
+        return os.path.abspath(os.path.join(directory, matches[0]))
     return DECLARED_PROJECT
 
 
@@ -244,7 +245,7 @@ def _initialize_blank_project():
     except ops.OpsError as error:
         return error.message
     directory = os.path.dirname(map_file)
-    receipt_directory = os.path.join(str(unreal.Paths.project_saved_dir()), "Missum")
+    receipt_directory = os.path.join(os.path.abspath(str(unreal.Paths.project_saved_dir())), "Missum")
     intent_path = os.path.join(receipt_directory, "blank-main.intent")
     digest_path = os.path.join(receipt_directory, "blank-main.md5")
     os.makedirs(receipt_directory, exist_ok=True)
@@ -282,7 +283,7 @@ def _initialize_blank_project():
             return "Die leere Startkarte wurde gespeichert, ist aber nicht auf der Platte nachweisbar."
         _write_text(digest_path, ops.file_digest(map_file))
 
-    config = os.path.join(str(unreal.Paths.project_config_dir()), "DefaultEngine.ini")
+    config = os.path.join(os.path.abspath(str(unreal.Paths.project_config_dir())), "DefaultEngine.ini")
     full_map = f"{BLANK_MAP_ASSET}.{os.path.basename(BLANK_MAP_ASSET)}"
     _ini_write(config, "/Script/EngineSettings.GameMapsSettings",
                {"EditorStartupMap": full_map, "GameDefaultMap": full_map})
@@ -522,7 +523,7 @@ def start():
     except BaseException:
         CONTEXT["engineVersion"] = ""
     try:
-        CONTEXT["projectDirectory"] = os.path.normpath(str(unreal.Paths.project_dir()))
+        CONTEXT["projectDirectory"] = os.path.abspath(str(unreal.Paths.project_dir()))
     except BaseException:
         CONTEXT["projectDirectory"] = ""
     CONTEXT["projectPath"] = _resolve_project_path()

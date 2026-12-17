@@ -76,12 +76,17 @@ public sealed partial class NativeAssistantPage
             Require(false, "Projektordner abgelehnt: " + error);
         await UntilAsync(() => _companyWorkspace is not null && _companyState.ValueKind == JsonValueKind.Object, "Das Unternehmen wurde nicht geladen.");
 
-        // Projektauswahl: the user's project is offered unticked, the copy of Missum not at all; a tick releases it.
+        // Projektauswahl: the user's project is offered unticked, the copy of Missum not at all; a tick releases it
+        // only with „Speichern“.
         ShowCompanyView(SessionViewKind.CompanySettings);
         await UntilAsync(() => Choice("Nutzerprojekt") is not null, "Das Projekt des Nutzers fehlt in der Auswahl.");
         Require(Choice("Nutzerprojekt") is { IsChecked: false, IsEnabled: true }, "Das Projekt des Nutzers ist schon angehakt oder gesperrt.");
         Require(Choice("Kopie") is null, "Eine Kopie von Missum wird zur Auswahl angeboten.");
         Choice("Nutzerprojekt")!.IsChecked = true;
+        await Task.Delay(600, _lifetime.Token);
+        Require(_companySettingsSave is { IsEnabled: true } && _companySettingsStatus?.Text == "Nicht gespeichert"
+            && (await Companies.ListProjectsForAsync(folder, _lifetime.Token)).Count == 0, "Ein Haken gibt das Projekt schon vor „Speichern“ frei.");
+        Require(await SaveCompanySettingsAsync(), "Die Projektauswahl ließ sich nicht speichern.");
         await UntilAsync(() => _companyProjects.Any(static project => project is { Name: "Nutzerprojekt", Mode: ChatMode.Coding, IsOwned: false })
             && Group("Codex") is not null, "Das freigegebene Projekt erscheint nicht in der Seitenleiste.");
         var released = _companyProjects.Single(static project => project.Name == "Nutzerprojekt");

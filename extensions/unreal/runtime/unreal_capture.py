@@ -24,6 +24,7 @@ import uuid
 import unreal
 
 import unreal_ops as ops
+import unreal_views as views
 
 
 CAPTURE_TIMEOUT_SECONDS = 120.0
@@ -142,6 +143,164 @@ def camera_field_of_view(component):
 
 
 # ---------------------------------------------------------------------------
+# Viewport: Pose, Größe, Darstellung
+# ---------------------------------------------------------------------------
+
+VIEW_MODES = {
+    "lit": "VMI_LIT", "unlit": "VMI_UNLIT", "wireframe": "VMI_BRUSH_WIREFRAME", "detaillighting": "VMI_LIT_DETAIL_LIGHTING",
+    "lightingonly": "VMI_LIGHTING_ONLY", "reflections": "VMI_REFLECTION_OVERRIDE", "lightcomplexity": "VMI_LIGHT_COMPLEXITY",
+    "shadercomplexity": "VMI_SHADER_COMPLEXITY", "collision": "VMI_COLLISION_VISIBILITY",
+    "playercollision": "VMI_COLLISION_PAWN", "lod": "VMI_LOD_COLORATION", "pathtracing": "VMI_PATH_TRACING",
+}
+VIEW_MODE_ALIASES = {
+    "beleuchtet": "lit", "unbeleuchtet": "unlit", "draht": "wireframe", "drahtgitter": "wireframe",
+    "lighting": "lightingonly", "nurlicht": "lightingonly", "kollision": "collision", "default": "lit",
+}
+
+
+def _toolsets():
+    try:
+        import unreal_toolsets as toolsets
+        return toolsets
+    except BaseException:
+        return None
+
+
+def _editor_tool(tool, payload=None):
+    toolsets = _toolsets()
+    if toolsets is None:
+        return False, None
+    try:
+        return toolsets.editor_tool(tool, payload)
+    except BaseException:
+        return False, None
+
+
+def viewport_pose():
+    """((x, y, z), (pitch, yaw, roll)) des aktiven Level-Viewports oder None."""
+    available, value = _editor_tool("GetCameraTransform")
+    if available and isinstance(value, dict):
+        try:
+            place, facing = value.get("location") or value["translation"], value["rotation"]
+            return ((float(place["x"]), float(place["y"]), float(place["z"])),
+                    (float(facing["pitch"]), float(facing["yaw"]), float(facing.get("roll", 0.0))))
+        except (KeyError, TypeError, ValueError):
+            pass
+    info = viewport_camera_info()
+    if info is None:
+        return None
+    return ((info[0].x, info[0].y, info[0].z), (info[1].pitch, info[1].yaw, info[1].roll))
+
+
+def set_viewport_pose(position, rotation):
+    """Legt den aktiven Level-Viewport auf eine Pose; (True, "") oder (False, Grund)."""
+    toolsets = _toolsets()
+    if toolsets is not None:
+        try:
+            available, _ = toolsets.editor_tool("SetCameraTransform", toolsets.camera_transform_payload(position, rotation))
+            if available:
+                return True, ""
+        except BaseException as error:
+            return False, f"{type(error).__name__}: {error}"
+    return set_viewport_camera_info(ops.make_vector(position), ops.make_rotator(rotation))
+
+
+def _active_key():
+    handler = ops.level_subsystem()
+    try:
+        return handler.get_active_viewport_config_key()
+    except BaseException:
+        return viewport_key()
+
+
+def viewport_size():
+    """(Breite, Höhe) des Level-Viewports in Pixeln oder None."""
+    try:
+        size = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_level_viewport_size()
+        if size is not None and size.x > 0 and size.y > 0:
+            return int(size.x), int(size.y)
+    except BaseException:
+        pass
+    return None
+
+
+def viewport_aspect():
+    size = viewport_size()
+    return size[0] / float(size[1]) if size else views.DEFAULT_ASPECT
+
+
+def active_fov(default=90.0):
+    handler = ops.level_subsystem()
+    try:
+        value = handler.get_level_viewport_fov(_active_key())
+        return float(value) if value else default
+    except BaseException:
+        return viewport_fov(default)
+
+
+def set_active_fov(value):
+    try:
+        ops.level_subsystem().set_level_viewport_fov(float(value), _active_key())
+        return True
+    except BaseException:
+        return False
+
+
+def game_view():
+    try:
+        return bool(ops.level_subsystem().editor_get_game_view(_active_key()))
+    except BaseException:
+        return None
+
+
+def set_game_view(enabled):
+    try:
+        ops.level_subsystem().editor_set_game_view(bool(enabled), _active_key())
+        return True
+    except BaseException:
+        return False
+
+
+def view_mode_name(index=None):
+    try:
+        index = index if index is not None else unreal.AutomationLibrary.get_editor_active_viewport_view_mode()
+        text = str(index).rpartition(".")[2].split(":")[0].strip("<> ")
+    except BaseException:
+        return ""
+    for name, constant in VIEW_MODES.items():
+        if constant == text:
+            return name
+    return text.replace("VMI_", "").lower()
+
+
+def resolve_view_mode(value):
+    """Der Engine-Wert einer Darstellung (lit, unlit, wireframe …) mit seinem Namen."""
+    key = str(value or "").strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+    key = VIEW_MODE_ALIASES.get(key, key)
+    constant = VIEW_MODES.get(key)
+    index = getattr(unreal.ViewModeIndex, constant, None) if constant else None
+    if index is None:
+        raise ops.OpsError("unreal.view_mode_unknown",
+                           f"Unbekannte Darstellung {value}. Möglich: " + ", ".join(sorted(VIEW_MODES)) + ".")
+    return index, key
+
+
+def set_view_mode(index):
+    try:
+        unreal.AutomationLibrary.set_editor_viewport_view_mode(index)
+        return True
+    except BaseException:
+        return False
+
+
+def invalidate_viewports():
+    try:
+        ops.level_subsystem().editor_invalidate_viewports()
+    except BaseException:
+        pass
+
+
+# ---------------------------------------------------------------------------
 # Aufnahme
 # ---------------------------------------------------------------------------
 
@@ -231,11 +390,17 @@ def _complete(record, output_path, route):
     })
 
 
-@ops.operation("view.capture", "Nimmt den Editor-Viewport oder eine benannte Kamera auf, mit Quellekennung.")
-def op_view_capture(arguments, context):
-    operation_id = ops.text(arguments, "operationId")
-    if not operation_id:
-        raise ops.OpsError("unreal.operation_id_required", "Eine Aufnahme braucht eine operationId.")
+def _public(record):
+    return {key: value for key, value in record.items()
+            if not key.startswith("_") and key not in ("startedAt", "startedWall")}
+
+
+def _shows_text(shows):
+    """Actors im Blickfeld als kurze Zeilen: Name (Bildlage, Entfernung)."""
+    return [f"{item['actor']} ({item['at']}, {item['distance'] / 100.0:.0f} m)" for item in shows or []]
+
+
+def _output_path(arguments, context):
     root = ops.capture_root(context)
     if not root:
         raise ops.OpsError("unreal.capture_root_missing",
@@ -254,66 +419,396 @@ def op_view_capture(arguments, context):
     os.makedirs(root, exist_ok=True)
     if os.path.exists(output_path):
         raise ops.OpsError("unreal.capture_path", "Das Bildziel existiert bereits.")
+    return output_path
 
-    if ops.in_play_session():
-        raise ops.OpsError("unreal.pie_running",
-                           "Die Spielvorschau läuft; der Editor hat währenddessen keine aufnehmbare Editorwelt. "
-                           "Beende die Vorschau (unreal.python: LevelEditorSubsystem.editor_request_end_play()) "
-                           "oder nimm das Spielfenster mit image.input operation=capture auf.")
+
+SOURCE_ALIASES = {"": "viewport", "view": "viewport", "level": "viewport", "scene": "viewport", "kamera": "camera",
+                  "window": "editor", "ui": "editor", "fenster": "editor", "screen": "editor", "screenshot": "editor"}
+TARGET_ARGUMENTS = ("actorName", "actorNames", "folder", "center", "selected", "scope")
+# So viele Bilder rendert der Viewport an einer neuen Pose, bevor aufgenommen wird: zeitliche Glättung,
+# Lumen und nachgeladene Texturen brauchen nach einem Kamerasprung einige Bilder.
+WARM_FRAMES = 8
+WARM_SECONDS = 0.2
+
+
+@ops.operation("view.capture", "Nimmt die Szene aus einer oder mehreren Ansichten auf, eine Kamera oder das Editorfenster.")
+def op_view_capture(arguments, context):
+    operation_id = ops.text(arguments, "operationId")
+    if not operation_id:
+        raise ops.OpsError("unreal.operation_id_required", "Eine Aufnahme braucht eine operationId.")
+    output_path = _output_path(arguments, context)
+    source = ops.text(arguments, "source", "viewport").strip().lower()
+    source = SOURCE_ALIASES.get(source, source)
+    if source not in ("viewport", "camera", "editor"):
+        raise ops.OpsError("unreal.capture_source", "source ist viewport (Standard), camera oder editor.")
     world = ops.current_world()
-    if world is None:
-        raise ops.OpsError("unreal.world_missing", "Es ist keine Editorwelt geöffnet.")
-
-    source = ops.text(arguments, "source", "viewport")
-    if source not in ("viewport", "camera"):
-        raise ops.OpsError("unreal.capture_source", "Quelle muss viewport oder camera sein.")
-
     record = {
         "state": "pending",
         "operationId": operation_id,
         "projectPath": context.get("projectPath", ""),
         "instanceId": context.get("instanceId", ""),
-        "world": world.get_path_name(),
+        "world": world.get_path_name() if world is not None else "",
         "source": source,
         "cameraRequest": ops.text(arguments, "cameraName"),
         "path": output_path,
         "startedAt": _now(),
         "startedWall": time.time(),
-        "route": "highResShot",
-        "token": "MissumShot_" + uuid.uuid4().hex[:16],
         "attempts": [],
         "_restore": None,
     }
+    if source == "editor":
+        return _editor_capture(record, output_path, context)
+    if ops.in_play_session():
+        raise ops.OpsError("unreal.pie_running",
+                           "Die Spielvorschau läuft; der Editor hat währenddessen keine aufnehmbare Editorwelt. "
+                           "Beende die Vorschau (unreal.python: LevelEditorSubsystem.editor_request_end_play()) "
+                           "oder nimm das Editorfenster mit source=editor auf.")
+    if world is None:
+        raise ops.OpsError("unreal.world_missing", "Es ist keine Editorwelt geöffnet.")
+
+    wanted = arguments.get("views", arguments.get("view"))
+    targeted = any(arguments.get(key) not in (None, "", [], False) for key in TARGET_ARGUMENTS)
+    if source == "camera" or (record["cameraRequest"] and wanted in (None, "", [])):
+        record["source"] = source = "camera"
+        expanded = views.expand_views([{"cameraName": record["cameraRequest"] or "?"}])
+        if not record["cameraRequest"]:
+            expanded[0]["camera"] = ""
+    elif wanted in (None, "", []):
+        # Ohne Vorgabe: was geändert oder genannt wurde, aus vier Blickwinkeln; sonst der Viewport, wie er steht.
+        changed = bool(views.touched_actors(world, context) or views.touched_areas(world, context))
+        expanded = views.expand_views("check" if (targeted or changed) else None)
+        record["viewsDefault"] = "check" if (targeted or changed) else "current"
+    else:
+        expanded = views.expand_views(wanted)
+    needs_target = targeted or any(view["kind"] in ("orbit", "eye", "inside") and not view.get("target")
+                                   or view["kind"] == "relative" and view.get("orbit") and not view.get("target")
+                                   or view["kind"] == "pose" and view.get("lookAt") == "target"
+                                   for view in expanded)
+    target = None
+    try:
+        target = views.resolve_target(world, arguments, context)
+    except ops.OpsError:
+        if needs_target:
+            raise
+    current = viewport_pose()
+    aspect = viewport_aspect()
+    fov = active_fov()
+    # Ein hochkant oder sehr schmal angedockter Viewport gäbe hochkant Bilder, in denen eine Landschaft oder
+    # Szene nur ein Viertel füllt. Dann ohne Viewport über SceneCapture im Breitformat aufnehmen.
+    portrait_viewport = None
+    if aspect < 1.1 and source != "camera" and not ops.text(arguments, "viewMode"):
+        portrait_viewport = viewport_size()
+        aspect = views.DEFAULT_ASPECT
+    poses = views.build_poses(world, expanded, target, fov, aspect, current, context)
+    content = [actor for actor in ops.actors_in_world(world) if views.shows_content(actor)][:4000]
+    for pose in poses:
+        pose["shows"], pose["showsCount"] = views.visible_actors(world, pose, aspect, 8, content)
+    record["views"] = poses
+    record["_marksCaptured"] = bool(target is not None and target["kind"] == "changed" and needs_target)
+    if target is not None and needs_target:
+        record["target"] = {"kind": target["kind"], "description": target["description"],
+                            "center": {"x": round(target["center"][0], 1), "y": round(target["center"][1], 1),
+                                       "z": round(target["center"][2], 1)},
+                            "radius": round(target["radius"], 1)}
+    if source == "camera":
+        pose = poses[0]
+        record["cameraName"] = views.find_camera(world, expanded[0].get("camera")).get_path_name()
+        record["position"], record["rotation"], record["fieldOfView"] = pose["position"], pose["rotation"], pose["fieldOfView"]
     context.setdefault("operations", {})[operation_id] = record
 
-    if source == "camera":
-        camera = _find_camera(world, record["cameraRequest"])
-        component = _camera_component(camera)
-        position = camera.get_actor_location()
-        rotation = camera.get_actor_rotation()
-        record["cameraName"] = camera.get_path_name()
-        record["position"] = ops.vector_dict(position)
-        record["rotation"] = ops.rotation_dict(rotation)
-        record["fieldOfView"] = camera_field_of_view(component)
-        transform = {"location": ops.vector_dict(position), "rotation": ops.rotation_dict(rotation),
-                     "scale": {"x": 1.0, "y": 1.0, "z": 1.0}}
-        if _toolset_capture(record, output_path, transform, ops.flag(arguments, "annotate", False)):
-            return _public(record)
-        before = viewport_camera_info()
-        if before is not None:
-            record["_restore"] = (before[0], before[1])
-        moved, reason = set_viewport_camera_info(position, rotation)
+    view_mode = None
+    if ops.text(arguments, "viewMode"):
+        view_mode = resolve_view_mode(ops.text(arguments, "viewMode"))
+    job = {
+        "index": 0, "frames": 0, "since": 0.0, "moved": False, "files": [],
+        "annotate": ops.flag(arguments, "annotate", False),
+        "keepView": ops.flag(arguments, "keepView", False),
+        "gameView": ops.flag(arguments, "gameView", True),
+        "viewMode": view_mode,
+        "aspect": aspect, "viewportFov": fov,
+        "restorePose": current, "restoreGame": None, "restoreMode": None, "fovChanged": False,
+        "width": int(ops.number(arguments, "width", 1920)), "height": int(ops.number(arguments, "height", 1080)),
+    }
+    if portrait_viewport:
+        record["attempts"].append(f"Viewport {portrait_viewport[0]}x{portrait_viewport[1]} hochkant: SceneCapture 16:9")
+        return _scene_capture_views(record, world, job, context)
+    toolsets = _toolsets()
+    ready = False
+    try:
+        ready = (toolsets is not None and toolsets.viewport_capture_route() is not None
+                 and toolsets.editor_tool("GetCameraTransform")[0])
+    except BaseException:
+        ready = False
+    if not ready:
+        record["attempts"].append("Epics Viewport-Aufnahme nicht geladen")
+        if len(poses) == 1:
+            return _legacy_capture(record, arguments, world, poses[0], current)
+        return _scene_capture_views(record, world, job, context)
+    record["_job"] = job
+    record["route"] = "editorToolsetCapture"
+    _begin_job(record)
+    _advance_job(record, context)
+    if record.get("state") == "pending":
+        return {"state": "pending", "operationId": operation_id, "route": record["route"], "views": len(poses)}
+    return _public(record)
+
+
+def _editor_capture(record, output_path, context):
+    """Das ganze Editorfenster mit Menüs, Outliner, Details und allen offenen Asset-Editoren."""
+    toolsets = _toolsets()
+    raw = None
+    try:
+        raw = toolsets.capture_editor_image() if toolsets is not None else None
+    except BaseException as error:
+        raise ops.OpsError("unreal.capture_failed", f"Das Editorfenster ließ sich nicht aufnehmen: {error}")
+    if raw is None:
+        raise ops.OpsError("unreal.capture_route_unavailable",
+                           "source=editor braucht das EditorToolset (UE 5.8+). Ersatz: image.input operation=windows "
+                           "und capture mit der Fensterkennung des Editors.")
+    with open(output_path, "wb") as stream:
+        stream.write(raw)
+    size = views.png_size(output_path) or (0, 0)
+    record.update({"layout": "editor", "width": size[0], "height": size[1], "views": [],
+                   "images": [{"index": 1, "label": "Editorfenster", "path": output_path}],
+                   "sightPrompt": "Bildschirmfoto des gesamten Unreal-Editors: Menüs, Werkzeugleiste, Viewport, "
+                                  "Outliner, Details und offene Asset-Editoren. Ränder ohne Fenster sind schwarz."})
+    record["attempts"].append("EditorAppToolset.CaptureEditorImage")
+    context.setdefault("operations", {})[record["operationId"]] = record
+    _complete(record, output_path, "editorWindowCapture")
+    return _public(record)
+
+
+def _begin_job(record):
+    """Stellt den Viewport für die Aufnahmen ein; _end_job macht jede dieser Änderungen rückgängig."""
+    job = record["_job"]
+    if job["gameView"]:
+        before = game_view()
+        if before is False and set_game_view(True):
+            job["restoreGame"] = False
+    if job["viewMode"] is not None:
+        try:
+            before = unreal.AutomationLibrary.get_editor_active_viewport_view_mode()
+        except BaseException:
+            before = None
+        if set_view_mode(job["viewMode"][0]):
+            job["restoreMode"] = before
+            record["viewMode"] = job["viewMode"][1]
+
+
+def _end_job(record):
+    job = record.get("_job")
+    if not job or job.get("ended"):
+        return
+    job["ended"] = True
+    if job["restoreGame"] is not None:
+        set_game_view(job["restoreGame"])
+    if job["restoreMode"] is not None:
+        set_view_mode(job["restoreMode"])
+    if job["fovChanged"]:
+        set_active_fov(job["viewportFov"])
+    if job["moved"] and not job["keepView"] and job["restorePose"] is not None:
+        set_viewport_pose(job["restorePose"][0], job["restorePose"][1])
+    if job["moved"] and job["keepView"]:
+        record["viewportMoved"] = True
+    invalidate_viewports()
+
+
+def _pose_tuple(pose):
+    return ((pose["position"]["x"], pose["position"]["y"], pose["position"]["z"]),
+            (pose["rotation"]["pitch"], pose["rotation"]["yaw"], pose["rotation"]["roll"]))
+
+
+def _advance_job(record, context):
+    """Eine Runde eines Aufnahmeauftrags: Viewport an die nächste Pose legen, einige Bilder rendern lassen,
+    aufnehmen. Liegen alle Ansichten vor, werden sie beschriftet und zum Bogen gesetzt."""
+    job = record["_job"]
+    poses = record["views"]
+    ops.stay_awake(context, 2.0)
+    try:
+        while job["index"] < len(poses):
+            pose = poses[job["index"]]
+            position, rotation = _pose_tuple(pose)
+            in_place = pose["kind"] == "current" and not job["moved"]
+            if job["frames"] == 0 and not in_place:
+                moved, reason = set_viewport_pose(position, rotation)
+                if not moved:
+                    raise ops.OpsError("unreal.capture_viewport_uncontrolled",
+                                       "Der Editor-Viewport ließ sich nicht an die Ansicht legen: " + reason)
+                job["moved"] = True
+                if abs(pose["fieldOfView"] - job["viewportFov"]) > 0.5 or job["fovChanged"]:
+                    job["fovChanged"] = set_active_fov(pose["fieldOfView"]) or job["fovChanged"]
+                job["frames"], job["since"] = 1, _now()
+                invalidate_viewports()
+                return
+            if not in_place and (job["frames"] < WARM_FRAMES or _now() - job["since"] < WARM_SECONDS):
+                job["frames"] += 1
+                invalidate_viewports()
+                return
+            toolsets = _toolsets()
+            transform = None if in_place else {
+                "location": pose["position"], "rotation": pose["rotation"], "scale": {"x": 1.0, "y": 1.0, "z": 1.0}}
+            captured = toolsets.capture_viewport(transform, job["annotate"])
+            if captured is None:
+                raise ops.OpsError("unreal.capture_failed", "Epics Viewport-Aufnahme lieferte kein Bild.")
+            raw, meta = captured
+            stem = os.path.splitext(record["path"])[0]
+            raw_path = f"{stem}-raw{job['index'] + 1}.png"
+            with open(raw_path, "wb") as stream:
+                stream.write(raw)
+            job["files"].append(raw_path)
+            used = (meta or {}).get("cameraFOV")
+            if in_place and isinstance((meta or {}).get("cameraLocation"), dict):
+                pose["position"] = {key: round(float(value), 1) for key, value in meta["cameraLocation"].items()}
+            try:
+                if used is not None and abs(float(used) - float(pose["fieldOfView"])) > 0.5:
+                    pose["capturedFieldOfView"] = float(used)
+            except (TypeError, ValueError):
+                pass
+            job["index"] += 1
+            job["frames"] = 0
+        _end_job(record)
+        _finish_views(record, context)
+    except ops.OpsError as error:
+        _end_job(record)
+        _discard(job["files"])
+        _fail(record, error.code, error.message)
+    except BaseException as error:
+        _end_job(record)
+        _discard(job["files"])
+        _fail(record, "unreal.capture_failed", f"{type(error).__name__}: {error}"[:600])
+
+
+def _discard(paths):
+    for path in paths:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _caption(pose):
+    text = f"{pose['index']} {pose['label']} · {pose['direction']}"
+    return text + (f" · {pose['note']}" if pose.get("note") else "")
+
+
+def _finish_views(record, context, route="editorToolsetCapture"):
+    """Aus den Rohbildern der Ansichten werden die Ergebnisbilder: eines allein bleibt, wie es ist;
+    mehrere bekommen ihre Beschriftung ins Bild und stehen zusätzlich gemeinsam auf einem Bogen."""
+    job = record.get("_job") or {}
+    files = job.get("files") or []
+    poses = record["views"]
+    world = ops.current_world()
+    stem = os.path.splitext(record["path"])[0]
+    size = views.png_size(files[0]) or (1920, 1080)
+    if len(files) == 1:
+        os.replace(files[0], record["path"])
+        poses[0]["path"] = record["path"]
+        record.update({"layout": "single", "width": size[0], "height": size[1]})
+    else:
+        try:
+            width = min(size[0], views.VIEW_MAX_WIDTH)
+            height = int(round(width * size[1] / float(size[0])))
+            for pose, raw_path in zip(poses, files):
+                pose["path"] = f"{stem}-{pose['index']}.jpg"
+                views.compose_sheet(world, [{"file": raw_path, "label": _caption(pose)}], pose["path"],
+                                    width, height, 1, 1.3)
+            tile = views.SHEET_TILE_WIDTH if len(files) <= 4 else 800
+            sheet = stem + ".jpg"
+            sheet_size = views.compose_sheet(
+                world, [{"file": raw_path, "label": _caption(pose)} for pose, raw_path in zip(poses, files)],
+                sheet, tile, int(round(tile * size[1] / float(size[0]))), None, 1.1)
+        finally:
+            _discard(files)
+        record.update({"layout": f"sheet {views.grid_columns(len(files))} Spalten", "path": sheet,
+                       "width": sheet_size[0], "height": sheet_size[1]})
+    record["images"] = [{"index": pose["index"], "label": pose["label"], "path": pose["path"]} for pose in poses]
+    record["sightPrompt"] = _sight_prompt(record, world)
+    for pose in poses:
+        pose["shows"] = _shows_text(pose.get("shows"))
+    if job.get("annotate"):
+        record["annotated"] = True
+        # Epics Beschriftungen liegen genau auf den Actors und verdecken kleine Objekte.
+        record["annotationNote"] = ("Raster und Namen dienen der Orientierung und können kleine Objekte verdecken; "
+                                    "das Aussehen mit einer Aufnahme ohne annotate prüfen.")
+    for pose in poses:
+        if pose.get("capturedFieldOfView"):
+            record["fieldOfViewNote"] = (f"Aufgenommen mit dem Viewport-Blickwinkel {pose['capturedFieldOfView']:g}° statt "
+                                         f"{pose['fieldOfView']:g}°: Position und Richtung stimmen, der Bildausschnitt weicht ab.")
+    if record.get("viewsDefault") == "current":
+        record["viewsHint"] = ("Aufgenommen wurde der Viewport, wie er steht. Mit views (check, around, top, eye4, overview, "
+                               "inside4 oder eigenen Posen) und einem Ziel (actorName, actorNames, folder, center+radius) "
+                               "zeigt ein Aufruf mehrere Blickwinkel.")
+    record["attempts"].append(".".join(_toolsets().viewport_capture_route() or ("Epic", "Viewport-Aufnahme")).rpartition("Toolset.")[2] if route == "editorToolsetCapture" else route)
+    if record.pop("_marksCaptured", False) and world is not None:
+        views.mark_captured(world, context)
+    _complete(record, record["path"], route)
+
+
+def _sight_prompt(record, world):
+    """Was das Bild zeigt, in Worten: die Grundlage der Sichtprüfung durch ein Bildmodell."""
+    poses = record["views"]
+    target = record.get("target") or {}
+    package = record.get("world", "").split(".")[0]
+    lines = [f"Aufnahme aus dem Unreal-Editor, Karte {package}."
+             + (f" Ziel: {target['description']}." if target.get("description") else "")]
+    if len(poses) > 1:
+        lines.append(f"{len(poses)} Ansichten derselben Szene, jede unten im Bild beschriftet:")
+    for pose in poses:
+        place = pose["position"]
+        line = (f"{pose['index']} {pose['label']}: {pose['direction']}, Kamera bei "
+                f"({place['x']:.0f}, {place['y']:.0f}, {place['z']:.0f})")
+        if pose.get("note"):
+            line += f", {pose['note']}"
+        if pose.get("shows"):
+            line += ". Im Blickfeld: " + ", ".join(f"{item['actor']} ({item['at']})" for item in pose["shows"][:6])
+            if pose.get("showsCount", 0) > 6:
+                line += f" und {pose['showsCount'] - 6} weitere"
+        lines.append(line + ".")
+    lines.append("Achsen: X vorne, Y rechts, Z oben; 100 Einheiten sind 1 m. Die Liste im Blickfeld prüft keine Verdeckung.")
+    return "\n".join(lines)
+
+
+def _scene_capture_views(record, world, job, context):
+    """Ohne EditorToolset: jede Ansicht über ein SceneCapture2D, ohne den Viewport zu bewegen."""
+    record["_job"] = job
+    stem = os.path.splitext(record["path"])[0]
+    width = max(320, min(job["width"], views.VIEW_MAX_WIDTH))
+    height = int(round(width / max(job["aspect"], 0.1)))
+    try:
+        for pose in record["views"]:
+            position, rotation = _pose_tuple(pose)
+            path = _scene_capture(world, ops.make_vector(position), ops.make_rotator(rotation), pose["fieldOfView"],
+                                  width, height, os.path.dirname(record["path"]),
+                                  f"{os.path.basename(stem)}-raw{pose['index']}")
+            job["files"].append(path)
+        record["route"] = "sceneCapture"
+        _finish_views(record, context, "sceneCapture")
+    except BaseException as error:
+        _discard(job["files"])
+        _fail(record, "unreal.capture_failed",
+              f"Keine Editoraufnahme möglich ({type(error).__name__}: {error}). "
+              "Als Rückfall steht die Fensteraufnahme über image.input offen.")
+    return _public(record)
+
+
+def _legacy_capture(record, arguments, world, pose, current):
+    """Editoren ohne EditorToolset: HighResShot auf den Viewport, danach die übrigen Rückfallwege."""
+    operation_id = record["operationId"]
+    record["route"] = "highResShot"
+    record["token"] = "MissumShot_" + uuid.uuid4().hex[:16]
+    record["_pose"] = pose
+    if pose["kind"] != "current":
+        if current is not None:
+            record["_restore"] = current
+        position, rotation = _pose_tuple(pose)
+        moved, reason = set_viewport_pose(position, rotation)
         if not moved:
             _fail(record, "unreal.capture_viewport_uncontrolled",
-                  "Der Editor-Viewport ließ sich nicht auf die Kamera legen: " + reason + ". "
+                  "Der Editor-Viewport ließ sich nicht auf die Ansicht legen: " + reason + ". "
                   "Als Rückfall steht die Fensteraufnahme über image.input offen.")
             return {"state": "failed", "operationId": operation_id,
                     "errorCode": "unreal.capture_viewport_uncontrolled",
                     "errorMessage": record.get("errorMessage", ""), "route": "viewportMove"}
-
-    if source == "viewport" and _toolset_capture(record, output_path, None, ops.flag(arguments, "annotate", False)):
-        return _public(record)
-
     directories = _screenshot_directories()
     record["directories"] = directories
     record["_known"] = _snapshot_pngs(directories)
@@ -333,72 +828,34 @@ def op_view_capture(arguments, context):
     return {"state": "pending", "operationId": operation_id, "route": record["route"]}
 
 
-def _public(record):
-    return {key: value for key, value in record.items() if not key.startswith("_")}
-
-
-def _toolset_capture(record, output_path, transform, annotate):
-    """Erster Aufnahmeweg ab UE 5.8: Epics CaptureViewport rendert synchron ein PNG.
-
-    Für eine Kamera wird ihre Pose übergeben; der Editor-Viewport bleibt unverändert. Fehlt das
-    Toolset oder scheitert es, folgen HighResShot und die übrigen Rückfallwege.
-    """
-    try:
-        import unreal_toolsets as toolsets
-        captured = toolsets.capture_viewport(transform, annotate)
-    except BaseException as error:
-        record["attempts"].append(f"EditorAppToolset.CaptureViewport fehlgeschlagen ({type(error).__name__}: {error})")
-        return False
-    if captured is None:
-        record["attempts"].append("EditorAppToolset.CaptureViewport nicht geladen")
-        return False
-    raw, meta = captured
-    try:
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, "wb") as stream:
-            stream.write(raw)
-    except OSError as error:
-        record["attempts"].append(f"CaptureViewport-Bild nicht schreibbar ({error})")
-        return False
-    record["route"] = "editorToolsetCapture"
-    record["attempts"].append("EditorAppToolset.CaptureViewport" + (" mit Raster und Beschriftung" if annotate else ""))
-    record["captureMeta"] = meta
-    _note_field_of_view(record, meta)
-    if annotate:
-        record["annotated"] = True
-        # Epics Beschriftungen liegen genau auf den Actors und verdecken kleine Objekte.
-        record["annotationNote"] = ("Raster und Namen dienen der Orientierung und können kleine Objekte verdecken; "
-                                    "das Aussehen mit einer Aufnahme ohne annotate prüfen.")
-    _complete(record, output_path, "editorToolsetCapture")
-    return True
-
-
-def _note_field_of_view(record, meta):
-    """CaptureViewport rendert mit dem Blickwinkel des Viewports; weicht die Kamera ab, wird das benannt."""
-    wanted = record.get("fieldOfView")
-    used = (meta or {}).get("cameraFOV")
-    try:
-        wanted, used = float(wanted), float(used)
-    except (TypeError, ValueError):
-        return
-    if abs(wanted - used) > 0.5:
-        record["capturedFieldOfView"] = used
-        record["fieldOfViewNote"] = (f"Aufgenommen mit dem Viewport-Blickwinkel {used:g}° statt {wanted:g}° der Kamera: "
-                                     "Position und Richtung stimmen, der Bildausschnitt ist "
-                                     + ("weiter." if used > wanted else "enger."))
-
-
 def _restore_viewport(record):
     restore = record.pop("_restore", None)
     if restore is None:
         return
-    set_viewport_camera_info(restore[0], restore[1])
+    set_viewport_pose(restore[0], restore[1])
+
+
+def _complete_legacy(record, output_path, route):
+    size = views.png_size(output_path) or (record.get("width", 0), record.get("height", 0))
+    pose = record.get("_pose")
+    if pose is not None:
+        pose["path"] = output_path
+        record["images"] = [{"index": 1, "label": pose["label"], "path": output_path}]
+        record["sightPrompt"] = _sight_prompt(record, ops.current_world())
+        pose["shows"] = _shows_text(pose.get("shows"))
+    record.update({"layout": "single", "width": size[0], "height": size[1]})
+    _complete(record, output_path, route)
 
 
 def advance_captures(context):
     """Rückt laufende Aufträge weiter; wird vom Pump in jeder Runde gerufen."""
     for record in list((context.get("operations") or {}).values()):
         if record.get("state") != "pending":
+            continue
+        if record.get("_job") is not None:
+            _advance_job(record, context)
+            continue
+        if "token" not in record:
             continue
         output_path = record.get("path", "")
         found = _newer_png(record.get("directories", []), record.get("_known") or {},
@@ -411,7 +868,7 @@ def advance_captures(context):
                 _fail(record, "unreal.capture_copy_failed", str(error))
             record["engineFile"] = found[0] if found else ""
             _restore_viewport(record)
-            _complete(record, output_path, record.get("route", "highResShot"))
+            _complete_legacy(record, output_path, record.get("route", "highResShot"))
             continue
         if _try_next_route(record):
             continue
@@ -447,12 +904,15 @@ def _try_next_route(record):
         record["route"] = "sceneCapture"
         record["routeStartedAt"] = _now()
         try:
-            path = _scene_capture(world, record, width, height)
-            os.makedirs(os.path.dirname(record["path"]), exist_ok=True)
-            shutil.copyfile(path, record["path"])
-            record["engineFile"] = path
+            pose = record.get("_pose")
+            position, rotation = _pose_tuple(pose) if pose is not None else viewport_pose()
+            path = _scene_capture(world, ops.make_vector(position), ops.make_rotator(rotation),
+                                  (pose or {}).get("fieldOfView"), width, height, os.path.dirname(record["path"]),
+                                  "missum-scene-" + record.get("operationId", "x")[:12])
+            if os.path.normcase(path) != os.path.normcase(record["path"]):
+                os.replace(path, record["path"])
             _restore_viewport(record)
-            _complete(record, record["path"], "sceneCapture")
+            _complete_legacy(record, record["path"], "sceneCapture")
         except BaseException as error:
             record["attempts"].append(f"SceneCapture2D fehlgeschlagen ({type(error).__name__}: {error})")
             # Der letzte Weg ist gescheitert: sofort melden statt bis zur Zeitgrenze zu warten.
@@ -464,42 +924,39 @@ def _try_next_route(record):
     return False
 
 
-def _scene_capture(world, record, width, height):
-    """Rendert die Ansicht des Viewports (oder der Kamera) über ein SceneCapture2D in eine PNG."""
-    info = viewport_camera_info()
-    if record.get("source") == "camera" and record.get("position"):
-        # position/rotation liegen als Wörterbücher im Auftrag; make_* nimmt beide Formen.
-        location = ops.make_vector(record["position"])
-        rotation = ops.make_rotator(record["rotation"])
-    elif info is not None:
-        location, rotation = info[0], info[1]
-    else:
-        raise RuntimeError("Die Viewport-Kamera ist nicht lesbar.")
+def _scene_capture(world, location, rotation, field_of_view, width, height, directory, name):
+    """Rendert eine Pose über ein SceneCapture2D in eine PNG-Datei und gibt deren Pfad zurück."""
     target = unreal.RenderingLibrary.create_render_target2d(
         world, width, height, unreal.TextureRenderTargetFormat.RTF_RGBA8)
-    # The temporary capture actor must not leave the map "changed" (that would trigger
-    # Unreal's modal save prompt later), so remember the state and restore it afterwards.
+    # Der Hilfs-Actor ist flüchtig (transient) und darf die Karte nicht als geändert zurücklassen:
+    # das löste später Unreals Speicherabfrage aus.
     package_name = world.get_outermost().get_name()
     dirty_before = package_name in ops.dirty_package_names()
-    actor = unreal.EditorLevelLibrary.spawn_actor_from_class(unreal.SceneCapture2D, location, rotation)
+    handler = ops.actor_subsystem()
+    actor, _ = ops.call_any(handler, "spawn_actor_from_class",
+                            [(unreal.SceneCapture2D, location, rotation, True), (unreal.SceneCapture2D, location, rotation)])
     try:
         component = actor.get_component_by_class(unreal.SceneCaptureComponent2D)
         component.set_editor_property("texture_target", target)
         component.set_editor_property("capture_source", unreal.SceneCaptureSource.SCS_FINAL_COLOR_LDR)
-        if record.get("fieldOfView"):
-            component.set_editor_property("fov_angle", float(record["fieldOfView"]))
+        if field_of_view:
+            component.set_editor_property("fov_angle", float(field_of_view))
+        # Eine einzelne Aufnahme hat keine Vorgeschichte: Lumen-Spiegelungen und Belichtung zeigten dann flache
+        # Böden als Spiegel mit kopfstehenden Bäumen. Zustand behalten und zweimal vorlaufen lassen.
+        try:
+            component.set_editor_property("always_persist_rendering_state", True)
+        except Exception:
+            pass
+        for _ in range(2):
+            component.capture_scene()
         component.capture_scene()
-        directory = os.path.dirname(record["path"])
-        name = "missum-scene-" + record.get("operationId", "x")[:12]
-        unreal.RenderingLibrary.export_render_target(world, target, directory, name)
-        for candidate in (os.path.join(directory, name + ".png"), os.path.join(directory, name)):
-            if os.path.exists(candidate) and os.path.getsize(candidate) > 8:
-                return candidate
-        raise RuntimeError("Das Render-Target wurde nicht als Bild geschrieben.")
+        path = os.path.join(directory, name + ".png")
+        views.write_target(world, target, path)
+        return path
     finally:
         actor.destroy_actor()
         # A saved map that was clean before goes back to clean: its content is unchanged again.
-        if not dirty_before and not package_name.startswith("/Temp/"):
+        if not dirty_before and package_name in ops.dirty_package_names() and not package_name.startswith("/Temp/"):
             try:
                 handler = ops.level_subsystem()
                 if handler is not None:
@@ -511,76 +968,6 @@ def _scene_capture(world, record, width, height):
 # ---------------------------------------------------------------------------
 # Schauspieler: nachlesen, ändern, entfernen, prüfen
 # ---------------------------------------------------------------------------
-
-@ops.operation("actor.set", "Ändert Ort, Drehung, Maßstab, Beschriftung, Sichtbarkeit oder ein Feld.")
-def op_actor_set(arguments, context):
-    world = ops.current_world()
-    if world is None:
-        raise ops.OpsError("unreal.world_missing", "Es ist keine Editorwelt geöffnet.")
-    actor = ops.find_actor(world, ops.text(arguments, "actorName") or ops.text(arguments, "name"))
-    changed = []
-    if "position" in arguments:
-        actor.set_actor_location(ops.make_vector(ops.vector_from(arguments, "position")), False, False)
-        changed.append("position")
-    if "rotation" in arguments:
-        actor.set_actor_rotation(ops.make_rotator(ops.angles_from(arguments, "rotation")), False)
-        changed.append("rotation")
-    if "scale" in arguments:
-        actor.set_actor_scale3d(ops.make_vector(ops.vector_from(arguments, "scale", 1.0)))
-        changed.append("scale")
-    if ops.text(arguments, "label"):
-        actor.set_actor_label(ops.text(arguments, "label"))
-        changed.append("label")
-    if "visible" in arguments:
-        if ops.set_actor_visible(actor, ops.flag(arguments, "visible", True)) is None:
-            raise ops.OpsError("unreal.actor_visibility_refused", "Die Sichtbarkeit des Actors ließ sich nicht setzen.")
-        changed.append("visible")
-    property_name = ops.text(arguments, "property")
-    if property_name:
-        raw = arguments.get("value")
-        target = actor
-        component_path = ops.text(arguments, "componentPath")
-        if component_path:
-            for component in actor.get_components(True):
-                if component.get_name() == component_path:
-                    target = component
-                    break
-        try:
-            target.set_editor_property(property_name, raw)
-            changed.append(property_name)
-        except BaseException as error:
-            raise ops.OpsError("unreal.actor_property_rejected",
-                               f"{property_name}: {type(error).__name__}: {error}")
-    ops.mark_world_dirty(world)
-    result = ops.actor_report(actor)
-    result["changed"] = changed
-    result["operationId"] = ops.text(arguments, "operationId")
-    return result
-
-
-@ops.operation("actor.remove", "Entfernt einen benannten Schauspieler aus der offenen Welt.")
-def op_actor_remove(arguments, context):
-    world = ops.current_world()
-    if world is None:
-        raise ops.OpsError("unreal.world_missing", "Es ist keine Editorwelt geöffnet.")
-    actor = ops.find_actor(world, ops.text(arguments, "actorName") or ops.text(arguments, "name"))
-    label = actor.get_actor_label()
-    path = actor.get_path_name()
-    handler = ops.actor_subsystem()
-    try:
-        removed = bool(handler.destroy_actor(actor))
-    except BaseException as error:
-        raise ops.OpsError("unreal.actor_remove_failed", f"{type(error).__name__}: {error}")
-    if removed:
-        ops.mark_world_dirty(world)
-    return {
-        "removed": removed,
-        "label": label,
-        "path": path,
-        "actorCount": len(ops.actors_in_world(world)),
-        "operationId": ops.text(arguments, "operationId"),
-    }
-
 
 @ops.operation("actor.verify", "Prüft Lage, Ausdehnung, Materialfelder und Blickfeldzugehörigkeit.")
 def op_actor_verify(arguments, context):
@@ -679,23 +1066,7 @@ def op_actor_verify(arguments, context):
 
 
 def _find_camera(world, wanted):
-    if not wanted:
-        raise ops.OpsError("unreal.camera_name_required", "Für eine Kameraangabe fehlt cameraName.")
-    matches = []
-    for actor in ops.actors_in_world(world):
-        try:
-            if not isinstance(actor, unreal.CameraActor):
-                continue
-        except BaseException:
-            continue
-        if wanted in (actor.get_name(), actor.get_actor_label(), actor.get_path_name()):
-            matches.append(actor)
-    if not matches:
-        raise ops.OpsError("unreal.camera_missing", f"Die Kamera {wanted} wurde nicht gefunden.")
-    if len(matches) > 1:
-        raise ops.OpsError("unreal.camera_ambiguous",
-                           f"{len(matches)} Kameras entsprechen {wanted}; vollständigen Pfad verwenden.")
-    return matches[0]
+    return views.find_camera(world, wanted)
 
 
 def _camera_component(camera):
@@ -799,31 +1170,7 @@ def op_camera_set(arguments, context):
     return result
 
 
-# Himmel, Wolken, Nebel, Licht und Weltverwaltung haben riesige oder gar keine Ausdehnung. Mit ihnen
-# rückte frame die Kamera kilometerweit über die Wolken; die Karte selbst war dann nicht mehr zu sehen.
-FRAME_SKIPPED_CLASSES = {
-    "SkyAtmosphere", "VolumetricCloud", "ExponentialHeightFog", "SkyLight", "DirectionalLight",
-    "PostProcessVolume", "WorldDataLayers", "WorldPartitionMiniMap", "WorldSettings", "CameraActor",
-    "BP_Sky_Sphere_C", "AtmosphericFog", "LightmassImportanceVolume", "SphereReflectionCapture",
-    "PlayerStart", "NavMeshBoundsVolume", "RecastNavMesh", "AbstractNavData", "GameplayDebuggerPlayerManager",
-}
-FRAME_MAX_EXTENT = 500000.0  # 5 km halbe Kantenlänge
-
-
-def _frames_scene_content(actor):
-    try:
-        name = actor.get_class().get_name()
-    except BaseException:
-        return False
-    if name in FRAME_SKIPPED_CLASSES or name.endswith("Volume") or name.startswith("Light"):
-        return False
-    try:
-        return bool(actor.get_components_by_class(unreal.PrimitiveComponent))
-    except BaseException:
-        return True
-
-
-@ops.operation("camera.frame", "Richtet eine Kamera auf die Ausdehnung einer Auswahl, eines Bereichs oder einer Karte.")
+@ops.operation("camera.frame", "Richtet eine Kamera oder den Viewport auf Actors, einen Ordner, einen Bereich oder die Karte.")
 def op_camera_frame(arguments, context):
     world = ops.current_world()
     if world is None:
@@ -831,61 +1178,108 @@ def op_camera_frame(arguments, context):
     # Ohne cameraName wird der Editor-Viewport selbst ausgerichtet; der Agent wollte im Livetest
     # genau das ("Karte ins Bild rücken") und bekam nur camera_name_required.
     camera = _find_camera(world, ops.text(arguments, "cameraName")) if ops.text(arguments, "cameraName") else None
-    wanted = ops.text(arguments, "actorName")
-    actors = []
-    if wanted:
-        actors = [ops.find_actor(world, wanted)]
-    elif ops.flag(arguments, "selected", False):
-        handler = ops.actor_subsystem()
-        try:
-            actors = list(handler.get_selected_level_actors())
-        except BaseException:
-            actors = []
-    if not actors:
-        actors = [actor for actor in ops.actors_in_world(world) if _frames_scene_content(actor)]
-    points = []
-    for actor in actors:
-        try:
-            origin, extent = actor.get_actor_bounds(False)
-            if max(abs(extent.x), abs(extent.y), abs(extent.z)) > FRAME_MAX_EXTENT and len(actors) > 1:
-                continue
-            points.append((origin.x - extent.x, origin.y - extent.y, origin.z - extent.z))
-            points.append((origin.x + extent.x, origin.y + extent.y, origin.z + extent.z))
-        except BaseException:
-            continue
-    if not points:
-        raise ops.OpsError("unreal.frame_empty", "Die angegebene Menge hat keine Ausdehnung.")
-    minimum = [min(item[axis] for item in points) for axis in range(3)]
-    maximum = [max(item[axis] for item in points) for axis in range(3)]
-    center = unreal.Vector(*[(minimum[axis] + maximum[axis]) / 2.0 for axis in range(3)])
-    radius = 0.5 * math.sqrt(sum((maximum[axis] - minimum[axis]) ** 2 for axis in range(3)))
-    fov = camera_field_of_view(_camera_component(camera)) if camera is not None else viewport_fov()
-    distance = radius / math.tan(math.radians(fov / 2.0)) * 1.15
+    target = views.resolve_target(world, arguments, context)
+    fov = camera_field_of_view(_camera_component(camera)) if camera is not None else active_fov()
+    aspect = viewport_aspect()
     pitch = float(ops.number(arguments, "pitch", -25.0))
-    yaw = float(ops.number(arguments, "yaw", 135.0))
-    rotation = ops.make_rotator((pitch, yaw, 0.0))
-    forward = rotation.get_forward_vector()
-    position = unreal.Vector(center.x - forward.x * distance,
-                             center.y - forward.y * distance,
-                             center.z - forward.z * distance)
+    yaw = float(ops.number(arguments, "yaw", 225.0))
+    position, angles, distance = views.orbit_pose(target["center"], target["radius"], yaw, pitch, fov, aspect, 1.0,
+                                                  ops.number(arguments, "distance"),
+                                                  (target["minimum"], target["maximum"]))
     if camera is None:
-        moved, reason = set_viewport_camera_info(position, rotation)
+        moved, reason = set_viewport_pose(position, angles)
         if not moved:
             raise ops.OpsError("unreal.viewport_uncontrolled", "Der Editor-Viewport ließ sich nicht ausrichten: " + reason)
-        result = {"target": "editorViewport", "position": ops.vector_dict(position),
-                  "rotation": ops.rotation_dict(rotation)}
+        invalidate_viewports()
+        result = {"target": "editorViewport", "position": ops.vector_dict(ops.make_vector(position)),
+                  "rotation": ops.rotation_dict(ops.make_rotator(angles))}
     else:
-        camera.set_actor_location(position, False, False)
-        camera.set_actor_rotation(rotation, False)
+        camera.set_actor_location(ops.make_vector(position), False, False)
+        camera.set_actor_rotation(ops.make_rotator(angles), False)
         ops.mark_world_dirty(world)
         result = ops.actor_report(camera)
     result["frame"] = {
-        "center": ops.vector_dict(center),
-        "radius": radius,
+        "center": {"x": target["center"][0], "y": target["center"][1], "z": target["center"][2]},
+        "radius": target["radius"],
         "distance": distance,
         "fieldOfView": fov,
-        "actorCount": len(actors),
+        "actorCount": target["actorCount"],
+        "aimedAt": target["description"],
     }
+    result["operationId"] = ops.text(arguments, "operationId")
+    return result
+
+
+NAVIGATION_KEYS = ("position", "location", "rotation", "lookAt", "move", "turn", "orbit", "preset", "yaw", "pitch",
+                   "distance")
+
+
+@ops.operation("camera.view", "Liest oder steuert den Editor-Viewport: Ort, Blick, Bewegen, Kreisen, Darstellung.")
+def op_camera_view(arguments, context):
+    """Der Viewport wie von Hand: hinfliegen, umsehen, um ein Ziel kreisen, Darstellung wechseln.
+
+    Ohne Angaben meldet der Aufruf nur, wo der Viewport steht und was er zeigt. Der Viewport gehört
+    nicht zur Karte: nichts hieran ändert die Karte oder verlangt eine Sichtprüfung.
+    """
+    world = ops.current_world()
+    if world is None:
+        raise ops.OpsError("unreal.world_missing", "Es ist keine Editorwelt geöffnet.")
+    current = viewport_pose()
+    if current is None:
+        raise ops.OpsError("unreal.viewport_unreadable", "Die Pose des Editor-Viewports ist nicht lesbar.")
+    changed = []
+    aspect = viewport_aspect()
+    if ops.number(arguments, "fieldOfView") is not None and set_active_fov(ops.number(arguments, "fieldOfView")):
+        changed.append("fieldOfView")
+    fov = active_fov()
+    targeted = any(arguments.get(key) not in (None, "", [], False) for key in TARGET_ARGUMENTS)
+    navigates = targeted or any(key in arguments for key in NAVIGATION_KEYS)
+    target = None
+    if navigates:
+        try:
+            target = views.resolve_target(world, arguments, context)
+        except ops.OpsError:
+            if targeted or "orbit" in arguments:
+                raise
+        entry = {key: arguments[key] for key in NAVIGATION_KEYS if key in arguments}
+        if targeted and not entry:
+            entry = {"preset": "iso"}
+        view = views.expand_views([entry])[0]
+        # Der Viewport behält sein Blickfeld; die Pose wird dafür berechnet, nicht für das der Aufnahmen.
+        view.setdefault("fieldOfView", fov)
+        pose = views.build_poses(world, [view], target, fov, aspect, current, context)[0]
+        position, rotation = _pose_tuple(pose)
+        moved, reason = set_viewport_pose(position, rotation)
+        if not moved:
+            raise ops.OpsError("unreal.viewport_uncontrolled", "Der Editor-Viewport ließ sich nicht bewegen: " + reason)
+        changed.append("pose")
+    if ops.text(arguments, "viewMode"):
+        index, name = resolve_view_mode(ops.text(arguments, "viewMode"))
+        if set_view_mode(index):
+            changed.append("viewMode")
+    if "gameView" in arguments and set_game_view(ops.flag(arguments, "gameView", False)):
+        changed.append("gameView")
+    if changed:
+        invalidate_viewports()
+    now = viewport_pose() or current
+    pose = {"position": {"x": round(now[0][0], 1), "y": round(now[0][1], 1), "z": round(now[0][2], 1)},
+            "rotation": {"pitch": round(now[1][0], 2), "yaw": round(now[1][1] % 360.0, 2), "roll": round(now[1][2], 2)},
+            "fieldOfView": active_fov()}
+    shows, total = views.visible_actors(world, pose, aspect, 12)
+    size = viewport_size()
+    result = {
+        "target": "editorViewport",
+        "position": pose["position"], "rotation": pose["rotation"], "fieldOfView": pose["fieldOfView"],
+        "direction": views.describe_direction(pose["rotation"]["yaw"], pose["rotation"]["pitch"]),
+        "viewMode": view_mode_name(), "gameView": game_view(),
+        "size": {"width": size[0], "height": size[1]} if size else None,
+        "changed": changed,
+        "shows": _shows_text(shows), "showsCount": total,
+        "showsNote": "Actors im Blickfeld, die größten zuerst; Verdeckung ist nicht geprüft.",
+        "nextStep": "unreal.view.capture mit views=current nimmt genau diese Ansicht auf.",
+    }
+    if target is not None and navigates:
+        result["aimedAt"] = target["description"]
     result["operationId"] = ops.text(arguments, "operationId")
     return result
 

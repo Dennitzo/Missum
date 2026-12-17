@@ -128,7 +128,13 @@ internal static class UnrealApplicationLauncher
     }
 
     /// <summary>Epic's toolset plugins Missum switches on per launch; extra names via MISSUM_UNREAL_TOOLSET_PLUGINS.</summary>
-    internal static readonly string[] DefaultToolsetPlugins = ["ToolsetRegistry", "EditorToolset", "AutomationTestToolset"];
+    // Editorbedienung (Slate), PCG, Widgets (UMG), Plugins und Projekteinstellungen gehören zum Werkzeug (Fab bringt
+    // sein Toolset im immer aktiven Fab-Plugin mit); ohne sie fehlen unreal.ui, die PCG-Verteilung und Teile von unreal.project.
+    // UE 5.9 hat UMGToolSet entfernt (die Widget-Werkzeuge liegen dort im Engine-Subsystem) und Graph-DSL,
+    // Viewport-Aufnahme und Widget-Beschreibung in eigene Plugins gelegt; fehlende Namen überspringt der Start.
+    internal static readonly string[] DefaultToolsetPlugins = ["ToolsetRegistry", "EditorToolset", "AutomationTestToolset",
+        "SlateInspectorToolset", "PCGToolset", "UMGToolSet", "PluginToolset", "ConfigSettingsToolset",
+        "BlueprintToolsets", "SceneCaptureToolset", "WidgetStaticAnalysisToolset"];
 
     /// <summary>
     /// The toolset plugins that this engine actually ships. They exist from UE 5.8 on; an older or

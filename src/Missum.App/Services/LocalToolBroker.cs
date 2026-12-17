@@ -132,6 +132,8 @@ public sealed partial class LocalToolBroker(
                     workspaceRoot,
                     extensionTool.ModelToolName,
                     cancellationToken).ConfigureAwait(false);
+                extensionResult = await AttachSightUploadsAsync(extensionResult, workspaceRoot, gatewayOverride,
+                    cancellationToken).ConfigureAwait(false);
                 return Result(proposal, "completed", Bounded(extensionResult));
             }
 

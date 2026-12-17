@@ -39,10 +39,17 @@ DENIED_TOOLSETS = {
     "ProgrammaticToolset": "führt beliebiges Python ohne die Sperrliste aus; dafür gibt es unreal.python",
     "MCPClientToolset": "verbindet den Editor mit fremden MCP-Servern",
     "PluginToolset": "schaltet Engine-Plugins des Projekts um",
+    # Neu in UE 5.9 und dort ohne eigene Grenzen:
+    "ShellToolset": "startet beliebige Prozesse und Shell-Befehle außerhalb von Missums Freigaben",
+    "FileSystemToolset": "liest, schreibt und löscht Dateien außerhalb des Arbeitsbereichs und lädt aus dem Netz; "
+                         "dafür gibt es Missums Dateiwerkzeuge",
 }
 # Einzelne Werkzeuge mit derselben Begründung.
+# Konsolenvariablen sind kein Fall dafür: unreal.python erreicht sie ohnehin, und Einstellungen wie
+# r.ScreenPercentage gehören zur normalen Arbeit im Editor.
 DENIED_TOOLS = {
-    ("ConfigSettingsToolset", "SetConsoleVariable"): "setzt beliebige Konsolenvariablen",
+    ("PythonScriptingTools", "execute_python"): "führt beliebiges Python ohne die Sperrliste aus; dafür gibt es unreal.python",
+    ("EditorAppToolset", "ExitEditor"): "beendet den Editor an Missum vorbei; Missum schließt ihn selbst",
 }
 # Diese Werkzeuge arbeiten mit Knotenkennungen in englischen Kategorien ("Development|PrintString");
 # sie laufen deshalb für die Dauer des Aufrufs mit englischer Editorsprache.
@@ -51,6 +58,7 @@ ENGLISH_NODE_TOOLS = {
     "write_graph_dsl", "get_graph_dsl_docs", "get_node_infos", "find_nodes", "get_connected_subgraph",
 }
 LISTED_KEYS = ("name", "version", "description", "tools")
+EDITOR_APP_TOOLSET = "EditorToolset.EditorAppToolset"
 
 _CACHE = {"schemas": None, "loadedAt": 0.0}
 
@@ -398,23 +406,80 @@ def advance_toolset_calls(context):
 ops.TICK_HANDLERS["toolsets"] = advance_toolset_calls
 
 
-def capture_viewport(capture_transform=None, annotate=False):
-    """Epics CaptureViewport: PNG-Bytes und Kamerametadaten oder None, wenn das Toolset fehlt."""
+def editor_tool(tool, payload=None):
+    """Ruft ein sofort antwortendes Werkzeug aus EditorAppToolset: (True, Rückgabewert) oder (False, None),
+    wenn Toolset oder Werkzeug in diesem Editor fehlen. Ein Fehler des Werkzeugs wird zur Ausnahme."""
     library = registry()
     if library is None:
-        return None
-    toolset = "EditorToolset.EditorAppToolset"
+        return False, None
     try:
-        entry = find_toolset(toolset)
-        find_tool(entry, "CaptureViewport")
+        find_tool(find_toolset(EDITOR_APP_TOOLSET), tool)
     except ops.OpsError:
+        return False, None
+    result = library.execute_tool(EDITOR_APP_TOOLSET, tool, json.dumps(payload or {}))
+    if result is None or not _is_complete(result):
+        return False, None
+    if str(result.error or ""):
+        raise RuntimeError(str(result.error))
+    try:
+        return True, json.loads(str(result.value or "{}")).get("returnValue")
+    except ValueError:
+        return True, None
+
+
+def capture_editor_image():
+    """Epics CaptureEditorImage: alle sichtbaren Editorfenster als ein PNG oder None ohne Toolset."""
+    available, image = editor_tool("CaptureEditorImage")
+    if not available or not isinstance(image, dict):
         return None
-    annotations = None
-    if annotate:
-        annotations = {"gridSpacing": 500.0, "gridExtent": 5000.0, "gridHeight": 0.0,
-                       "maxLabelDistance": 20000.0, "classFilter": None, "maxLabels": 24}
-    payload = {"captureTransform": capture_transform, "annotations": annotations, "bShowUI": False}
-    result = library.execute_tool(toolset, "CaptureViewport", json.dumps(payload))
+    raw = base64.b64decode(image.get("data") or "")
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise RuntimeError("CaptureEditorImage lieferte kein PNG.")
+    return raw
+
+
+SCENE_CAPTURE_TOOLSET = "SceneCaptureToolset.SceneCaptureToolset"
+
+
+def has_tool(toolset, tool):
+    try:
+        find_tool(find_toolset(toolset), tool)
+        return True
+    except BaseException:
+        return False
+
+
+def tool_parameters(toolset, tool):
+    """Parameternamen eines Werkzeugs laut Schema; leer, wenn es fehlt."""
+    try:
+        item = find_tool(find_toolset(toolset), tool)
+    except BaseException:
+        return set()
+    return set(((item.get("inputSchema") or {}).get("properties") or {}).keys())
+
+
+def viewport_capture_route():
+    """Wo die Viewport-Aufnahme liegt: UE 5.8 EditorAppToolset.CaptureViewport, ab UE 5.9
+    SceneCaptureToolset.CaptureEditorViewport. (Toolset, Werkzeug) oder None."""
+    if registry() is None:
+        return None
+    if has_tool(EDITOR_APP_TOOLSET, "CaptureViewport"):
+        return EDITOR_APP_TOOLSET, "CaptureViewport"
+    if has_tool(SCENE_CAPTURE_TOOLSET, "CaptureEditorViewport"):
+        return SCENE_CAPTURE_TOOLSET, "CaptureEditorViewport"
+    return None
+
+
+def camera_transform_payload(position, rotation):
+    """Argumente für SetCameraTransform: UE 5.8 nimmt transform, UE 5.9 translation und rotation."""
+    place = {"x": position[0], "y": position[1], "z": position[2]}
+    facing = {"pitch": rotation[0], "yaw": rotation[1], "roll": rotation[2] if len(rotation) > 2 else 0.0}
+    if "translation" in tool_parameters(EDITOR_APP_TOOLSET, "SetCameraTransform"):
+        return {"translation": place, "rotation": facing}
+    return {"transform": {"location": place, "rotation": facing, "scale": {"x": 1.0, "y": 1.0, "z": 1.0}}}
+
+
+def _png_result(result, tool):
     if result is None or not _is_complete(result):
         return None
     if str(result.error or ""):
@@ -423,6 +488,112 @@ def capture_viewport(capture_transform=None, annotate=False):
     image = data.get("image") or {}
     raw = base64.b64decode(image.get("data") or "")
     if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise RuntimeError("CaptureViewport lieferte kein PNG.")
+        warnings = "; ".join(str(item) for item in (data.get("warnings") or [])[:3])
+        raise RuntimeError(f"{tool} lieferte kein PNG." + (f" {warnings}" if warnings else ""))
     meta = {key: value for key, value in data.items() if key != "image"}
+    # UE 5.9 legt die Kamera unter metadata.camera ab; die Aufnahme liest sie wie in UE 5.8.
+    camera = (data.get("metadata") or {}).get("camera") or {}
+    if camera:
+        meta.setdefault("cameraLocation", camera.get("location"))
+        meta.setdefault("cameraRotation", camera.get("rotation"))
+        meta.setdefault("cameraFOV", camera.get("fOV"))
     return raw, meta
+
+
+def capture_viewport(capture_transform=None, annotate=False):
+    """Epics Viewport-Aufnahme: PNG-Bytes und Kamerametadaten oder None, wenn das Toolset fehlt.
+    capture_transform: {location, rotation, scale} (wird für UE 5.9 umbenannt)."""
+    library = registry()
+    route = viewport_capture_route()
+    if library is None or route is None:
+        return None
+    toolset, tool = route
+    annotations = None
+    if annotate:
+        annotations = {"gridSpacing": 500.0, "gridExtent": 5000.0, "gridHeight": 0.0,
+                       "maxLabelDistance": 20000.0, "classFilter": None, "maxLabels": 24}
+    if capture_transform is not None and tool == "CaptureEditorViewport":
+        capture_transform = {"translation": capture_transform.get("location"), "rotation": capture_transform.get("rotation"),
+                             "scale3D": capture_transform.get("scale") or {"x": 1.0, "y": 1.0, "z": 1.0}}
+    payload = {"captureTransform": capture_transform, "annotations": annotations, "bShowUI": False}
+    return _png_result(library.execute_tool(toolset, tool, json.dumps(payload)), tool)
+
+
+def capture_game_viewport(max_resolution=1920):
+    """UE 5.9: Spielbild samt UMG/Slate aus dem laufenden PIE; None ohne SceneCaptureToolset."""
+    library = registry()
+    if library is None or not has_tool(SCENE_CAPTURE_TOOLSET, "CaptureGameViewport"):
+        return None
+    world = ops.playing_world()
+    if world is None:
+        return None
+    payload = {"world": {"refPath": world.get_path_name()}, "maxResolution": int(max_resolution)}
+    result = library.execute_tool(SCENE_CAPTURE_TOOLSET, "CaptureGameViewport", json.dumps(payload))
+    return _png_result(result, "CaptureGameViewport")
+
+
+# ---------------------------------------------------------------------------
+# Interner Aufruf für Missums eigene Werkzeuge (Projekt, Fab, PCG, Oberfläche)
+# ---------------------------------------------------------------------------
+
+def parse_value(result):
+    """Rückgabewert eines fertigen Registry-Ergebnisses als Python-Wert; JSON in Texten wird mitgelesen."""
+    error = ""
+    try:
+        error = str(result.error or "")
+    except BaseException:
+        error = ""
+    if error:
+        raise ops.OpsError("unreal.toolset_call_failed", error[:4000])
+    raw = ""
+    try:
+        raw = str(result.value or "")
+    except BaseException:
+        raw = ""
+    try:
+        value = json.loads(raw) if raw else None
+    except ValueError:
+        return raw
+    if isinstance(value, dict) and list(value) == ["returnValue"]:
+        value = value["returnValue"]
+    if isinstance(value, str) and value[:1] in ("{", "["):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    return value
+
+
+def start(toolset, tool, arguments=None):
+    """Startet ein Werkzeug ohne die Sperrliste (nur für Missums eigene, geprüfte Abläufe).
+    Liefert das Registry-Ergebnis; fertig ist es, wenn is_complete(result) wahr ist."""
+    library = _require()
+    entry = find_toolset(toolset)
+    item = find_tool(entry, tool)
+    payload = json.dumps(_fill_optional(item, dict(arguments or {})), ensure_ascii=False)
+    result = library.execute_tool(entry["name"], short_name(item["name"]), payload)
+    if result is None:
+        raise ops.OpsError("unreal.toolset_call_failed", f"{tool}: die Registry lieferte kein Ergebnis.")
+    return result
+
+
+def is_complete(result):
+    return _is_complete(result)
+
+
+def call_now(toolset, tool, arguments=None):
+    """Ein sofort antwortendes Werkzeug; ein asynchrones meldet unreal.toolset_pending."""
+    result = start(toolset, tool, arguments)
+    if not _is_complete(result):
+        raise ops.OpsError("unreal.toolset_pending", f"{tool} antwortet asynchron; über einen Ablauf aufrufen.")
+    return parse_value(result)
+
+
+def has_toolset(name):
+    try:
+        find_toolset(name)
+        return True
+    except ops.OpsError:
+        return False
+    except BaseException:
+        return False

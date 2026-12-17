@@ -532,7 +532,7 @@ public sealed partial class AgentToolCatalog
         """);
 
     private static JsonElement MediaSchema() => Parse("""
-        {"type":"object","properties":{"uploadId":{"type":"string","description":"Zu prüfendes Bild oder Video, etwa das aktuelle Renderbild."},"prompt":{"type":"string","description":"Konkrete Prüffrage: Ansicht, Anforderungen, Referenzmerkmale und zu vergleichende Bauteile."},"referenceUploadIds":{"type":"array","maxItems":6,"uniqueItems":true,"items":{"type":"string"},"description":"Nur Bilder: bis zu sechs Referenz-Uploads (Vorlagen, Fotos, Maßblätter), die Vision im selben Aufruf mit uploadId vergleicht. Die Antwort beschreibt jede Abweichung als konkrete Änderungsanweisung."},"detailWindows":{"type":"array","maxItems":3,"items":{"type":"object","properties":{"start":{"type":"number","minimum":0},"end":{"type":"number","exclusiveMinimum":0,"maximum":3600}},"required":["start","end"],"additionalProperties":false}}},"required":["uploadId"],"additionalProperties":false}
+        {"type":"object","properties":{"uploadId":{"type":"string","description":"Zu prüfendes Bild oder Video, etwa das aktuelle Renderbild."},"prompt":{"type":"string","description":"Konkrete Prüffrage: Ansicht, Anforderungen, Referenzmerkmale und zu vergleichende Bauteile."},"referenceUploadIds":{"type":"array","maxItems":6,"uniqueItems":true,"items":{"type":"string"},"description":"Nur Bilder: bis zu sechs Referenz-Uploads (Vorlagen, Fotos, Maßblätter), die Vision im selben Aufruf mit uploadId vergleicht. Die Antwort beschreibt jede Abweichung als konkrete Änderungsanweisung."},"additionalUploadIds":{"type":"array","maxItems":6,"uniqueItems":true,"items":{"type":"string"},"description":"Nur Bilder: bis zu sechs weitere Uploads derselben Sache (andere Blickwinkel, Ausschnitte), die Vision gemeinsam mit uploadId in einem Aufruf auswertet."},"detailWindows":{"type":"array","maxItems":3,"items":{"type":"object","properties":{"start":{"type":"number","minimum":0},"end":{"type":"number","exclusiveMinimum":0,"maximum":3600}},"required":["start","end"],"additionalProperties":false}}},"required":["uploadId"],"additionalProperties":false}
         """);
 
     private static JsonElement MathSchema() => Parse("""
@@ -635,17 +635,23 @@ public sealed partial class AgentToolCatalog
 
     private static void OptionalReferenceUploads(JsonElement value, string toolName)
     {
-        if (!value.TryGetProperty("referenceUploadIds", out var references))
+        OptionalUploadList(value, toolName, "referenceUploadIds");
+        OptionalUploadList(value, toolName, "additionalUploadIds");
+    }
+
+    private static void OptionalUploadList(JsonElement value, string toolName, string property)
+    {
+        if (!value.TryGetProperty(property, out var references))
         {
             return;
         }
         if (toolName != "media.analyze")
         {
-            throw new ArgumentException("Property 'referenceUploadIds' is only supported by media.analyze.");
+            throw new ArgumentException($"Property '{property}' is only supported by media.analyze.");
         }
         if (references.ValueKind != JsonValueKind.Array || references.GetArrayLength() is < 1 or > 6)
         {
-            throw new ArgumentException("Property 'referenceUploadIds' must list one to six upload ids.");
+            throw new ArgumentException($"Property '{property}' must list one to six upload ids.");
         }
         var primary = value.GetProperty("uploadId").GetString();
         var seen = new HashSet<string>(StringComparer.Ordinal);

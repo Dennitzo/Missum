@@ -732,6 +732,22 @@ public sealed partial class RunRepository
         _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Stores what the gateway added to a client result it already holds (the visual finding of a
+    /// capture). Only an existing receipt of this run is rewritten.
+    /// </summary>
+    internal async Task ReplaceClientToolResultAsync(string runId, ClientToolResult result,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE client_tool_results SET result_json = $result WHERE proposal_id = $proposal AND run_id = $run;";
+        command.Parameters.AddWithValue("$proposal", result.ProposalId);
+        command.Parameters.AddWithValue("$run", runId);
+        command.Parameters.AddWithValue("$result", JsonSerializer.Serialize(result, _database.JsonOptions));
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<ClientToolResult?> GetClientToolResultAsync(
         string proposalId,
         CancellationToken cancellationToken = default)

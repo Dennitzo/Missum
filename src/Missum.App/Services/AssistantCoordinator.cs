@@ -657,6 +657,10 @@ public sealed partial class AssistantCoordinator(
                 await emit("session.grouped", await BuildSessionSidebarSnapshotAsync(false, cancellationToken), envelope.RequestId).ConfigureAwait(false);
                 break;
             }
+            case "company.settings":
+                await ApplyCompanySettingsAsync(GetRequiredString(envelope.Payload, "workspace", 1024), GetRequiredString(envelope.Payload, "name", 200),
+                    GetOptionalString(envelope.Payload, "goal", 20_000) ?? "", CompanyProjectChanges(envelope.Payload), emit, envelope.RequestId, cancellationToken).ConfigureAwait(false);
+                break;
             case "company.reset":
                 await ResetCompanyAsync(GetRequiredString(envelope.Payload, "workspace", 1024), emit, envelope.RequestId, cancellationToken).ConfigureAwait(false);
                 break;

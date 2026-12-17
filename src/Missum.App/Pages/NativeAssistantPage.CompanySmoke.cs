@@ -190,8 +190,8 @@ public sealed partial class NativeAssistantPage
         const string savedGoal = "Neues allgemeines Ziel\n- Punkt eins\n- Punkt zwei";
         await UntilAsync(() => S(_companyState, "name") == "Smoke Werk" && S(_companyState, "goal") == savedGoal, "Name oder Ziel mit Zeilenumbrüchen wurden nicht übernommen.");
         for (var attempt = 0; attempt < 100 && !(_companyGoalBox is { } shown && CompanyBoxText(shown) == savedGoal && _companySettingsSave is { IsEnabled: false }
-            && _companySettingsStatus?.Text == "Gespeichert."); attempt++) await Task.Delay(50, _lifetime.Token);
-        Require(_companyGoalBox is { } saved && CompanyBoxText(saved) == savedGoal && _companySettingsSave is { IsEnabled: false } && _companySettingsStatus?.Text == "Gespeichert.",
+            && _companySettingsStatus?.Text?.StartsWith("Gespeichert", StringComparison.Ordinal) == true); attempt++) await Task.Delay(50, _lifetime.Token);
+        Require(_companyGoalBox is { } saved && CompanyBoxText(saved) == savedGoal && _companySettingsSave is { IsEnabled: false } && _companySettingsStatus?.Text?.StartsWith("Gespeichert", StringComparison.Ordinal) == true,
             "Nach dem Speichern zeigt die Seite Ziel oder Hinweis nicht: " + JsonSerializer.Serialize(new { goal = _companyGoalBox?.Text, name = _companyNameBox?.Text,
                 save = _companySettingsSave?.IsEnabled, status = _companySettingsStatus?.Text, baseline = new[] { _companySettingsBaseline.Name, _companySettingsBaseline.Goal } }));
         Require((await Companies.BuildRunContextAsync(folder, _lifetime.Token)).Contains("Name: Smoke Werk", StringComparison.Ordinal), "Der nächste Lauf bekäme den alten Namen.");

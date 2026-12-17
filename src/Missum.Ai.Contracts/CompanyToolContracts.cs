@@ -121,7 +121,7 @@ public static class CompanyToolContracts
                 properties = new
                 {
                     action = new { type = "string", @enum = new[] { "start", "stop", "status" } },
-                    root = new { type = "string", maxLength = 260, description = "Ordner mit index.html relativ zum Unternehmensordner, z. B. Codex/Webseite oder website." },
+                    root = new { type = "string", maxLength = 260, description = "Ordner mit index.html: relativ zum Unternehmensordner (z. B. Codex/Webseite oder website), als absoluter Pfad in einem freigegebenen Projekt (auch außerhalb des Unternehmensordners) oder als Projektname/Unterordner eines freigegebenen Projekts." },
                 },
                 required = new[] { "action" }, additionalProperties = false,
             }),

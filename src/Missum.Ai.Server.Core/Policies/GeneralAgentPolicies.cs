@@ -211,6 +211,12 @@ public static class GeneralAgentPolicies
         + "Nenne konkrete Bildbefunde als Beleg und trenne Beobachtung (sichtbar), Schlussfolgerung (abgeleitet) und Unsicherheit (verdeckt, unscharf, nicht beurteilbar). Behaupte keine exakten Maße aus perspektivischen Bildern; Verhältnisse sind erlaubt. "
         + "Formuliere für jeden Unterschied eine konkrete Änderungsanweisung mit Richtung, Achse und geschätztem Betrag relativ zu einem sichtbaren Bezugsmaß und nenne die betroffene Baugruppe. "
         + "Schließe mit einer priorisierten Liste der Änderungen (größte Abweichung zuerst) und einer kurzen Einschätzung, welche Merkmale bereits übereinstimmen.";
+    /// <summary>Prepended to media.analyze prompts when several pictures of the same thing are judged together.</summary>
+    public static string SeveralViewsInstruction(int viewCount, int referenceCount) =>
+        (referenceCount > 0 ? $"Abweichend davon: Nach den {referenceCount} Referenzen folgen " : "Es folgen ")
+        + $"{viewCount} Bilder derselben Sache in fester Reihenfolge (Bild 1 bis Bild {viewCount}: andere Blickwinkel, Abstände oder Ausschnitte). "
+        + "Werte sie gemeinsam aus: Was ein Bild verdeckt, kann ein anderes zeigen. Nenne bei jedem Befund die Bildnummer "
+        + "und sage ausdrücklich, wenn sich zwei Bilder widersprechen oder etwas in keinem Bild beurteilbar ist.";
     public const string DefaultVideoAnalysis = "Analysiere die sichtbaren Vorgänge und vorhandenen Audioinhalte dieses Videos. Fasse die relevanten Beobachtungen zusammen und benenne Unsicherheiten.";
 
     public const string FinalResponseContract = """

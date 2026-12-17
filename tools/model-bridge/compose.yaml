@@ -1,0 +1,97 @@
+# A second Missum gateway whose model runtime is the model bridge (tools/model-bridge/bridge.py)
+# instead of llama.cpp. Separate compose project, container names, port, image tag and data folder:
+# the installed stack "missum-ai-stack" (gateway behind Caddy on 8080, llama on 8081/8082) is never
+# touched, and the app's stack lifecycle ignores this project because it reads only its own labels.
+#
+# Start it with tools/model-bridge/start.ps1, which sets the variables below.
+name: missum-ai-bridge
+
+x-common: &common
+  restart: "no"
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  gateway:
+    <<: *common
+    # Built from the working tree, so gateway changes are tested here before the installed stack gets them.
+    image: missum-ai/gateway-bridge:dev
+    build:
+      context: ../..
+      dockerfile: src/Missum.Ai.Gateway/Dockerfile
+    container_name: missum-ai-bridge-gateway
+    read_only: true
+    cap_drop: [ALL]
+    ports:
+      - "127.0.0.1:${MISSUM_BRIDGE_GATEWAY_PORT:-18090}:8080"
+    volumes:
+      - ${MISSUM_BRIDGE_DATA_ROOT:?MISSUM_BRIDGE_DATA_ROOT is required}/data:/data
+    environment:
+      MISSUM_AI_DATA_DIRECTORY: /data
+      MISSUM_AI_GATEWAY_PORT: "8080"
+      MISSUM_AI_PUBLIC_URL: http://127.0.0.1:${MISSUM_BRIDGE_GATEWAY_PORT:-18090}
+      MISSUM_AI_EXPECTED_LAN_IP: 127.0.0.1
+      MISSUM_AI_MODEL_RUNTIME_URL: http://host.docker.internal:${MISSUM_BRIDGE_RUNTIME_PORT:-18191}
+      MISSUM_AI_CODING_MODEL_ROOT: model-bridge
+      # Search, speech and image generation are not part of this stack; their tools fail when called.
+      MISSUM_AI_SEARXNG_URL: http://searxng:8080
+      MISSUM_AI_SPEECH_WORKER_URL: http://speech:8080
+      MISSUM_AI_MEDIA_WORKER_URL: http://media:8080
+      MISSUM_AI_IMAGE_WORKER_URL: http://image:8080
+      MISSUM_AI_WORKER_DATA_DIRECTORY: /data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    depends_on:
+      media:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - /bin/bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf 'GET /v1/health/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '200 OK' <&3
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    networks: [edge, backend]
+
+  # media.analyze decodes every picture here before the model sees it; no GPU, no models.
+  media:
+    <<: *common
+    image: missum-ai/media:${MISSUM_AI_IMAGE_VERSION:-2.0.0}
+    container_name: missum-ai-bridge-media
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    volumes:
+      - ${MISSUM_BRIDGE_DATA_ROOT:?MISSUM_BRIDGE_DATA_ROOT is required}/data/uploads:/data/uploads:ro
+      - ${MISSUM_BRIDGE_DATA_ROOT:?MISSUM_BRIDGE_DATA_ROOT is required}/data/artifacts/worker:/data/artifacts/worker
+    mem_limit: 8g
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=6g,mode=1777
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    networks: [backend]
+
+networks:
+  edge:
+    driver: bridge
+  backend:
+    driver: bridge
+    internal: true

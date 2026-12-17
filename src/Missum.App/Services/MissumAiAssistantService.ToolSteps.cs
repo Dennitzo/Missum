@@ -93,7 +93,7 @@ public sealed partial class MissumAiAssistantService
     private static readonly string[] BlenderReviewMutations = ["blender.scene.edit", "blender.custom.run", "blender.skill"];
     private static readonly string[] UnrealReviewMutations =
         ["unreal.actor", "unreal.material", "unreal.level", "unreal.blueprint", "unreal.camera",
-         "unreal.light", "unreal.sky", "unreal.asset", "unreal.python", "unreal.toolset"];
+         "unreal.light", "unreal.asset", "unreal.python", "unreal.toolset", "unreal.landscape", "unreal.ui"];
 
     internal static bool BlenderReviewHasVisionReceipt(JsonElement arguments,
         IReadOnlyList<AssistantToolStep> steps, DateTimeOffset runStartedAt) =>
@@ -116,13 +116,20 @@ public sealed partial class MissumAiAssistantService
     private static readonly Dictionary<string, string[]> UnrealViewNeutralOperations = new(StringComparer.Ordinal)
     {
         ["unreal.level"] = ["list", "read", "save"],
-        ["unreal.asset"] = ["list", "read"],
+        ["unreal.asset"] = ["overview", "search", "list", "read", "preview"],
+        // Der Editor-Viewport gehört nicht zur Karte; ihn zu bewegen ändert kein Bild der Szene.
+        ["unreal.camera"] = ["view"],
         ["unreal.material"] = ["read"],
         ["unreal.actor"] = ["read", "verify"],
-        ["unreal.light"] = ["read"],
-        ["unreal.sky"] = ["read"],
-        ["unreal.blueprint"] = ["read", "compile", "save"],
+        ["unreal.light"] = ["read", "skyRead"],
+        ["unreal.blueprint"] = ["read", "compile", "save", "classes"],
         ["unreal.toolset"] = ["list", "describe"],
+        ["unreal.landscape"] = ["read", "generate", "pcgRead"],
+        // Projekt, Plugins und Fab ändern die Karte nicht; Neustart und Installation zeigt erst die nächste Aufnahme.
+        ["unreal.project"] = ["read", "plugin", "restart", "launcher", "fabSearch", "fabLibrary", "fabDetails",
+            "fabSignin", "fabInstall", "fabStatus"],
+        // Widgets und Editorbedienung prüft ui.preview/look im Bild; nur attach setzt etwas in die Karte.
+        ["unreal.ui"] = ["create", "read", "preview", "snapshot", "act", "look"],
     };
 
     private static readonly string[] UnrealViewNeutralBlueprintEdits = ["node.types", "dsl.read", "dsl.docs"];
@@ -272,6 +279,12 @@ public sealed partial class MissumAiAssistantService
             if (step.Tool != "media.analyze") continue;
 
             var analysis = ReadToolOutputObject(step.OutputJson);
+            // The gateway analysed the views of a capture itself and names the capture it belongs to.
+            if (analysis.GetValueOrDefault("captureSha256") is { ValueKind: JsonValueKind.String } reviewedCapture
+                && reviewedCapture.GetString() is { Length: > 0 } reviewedHash
+                && analysis.GetValueOrDefault("analysis") is { ValueKind: JsonValueKind.String } reviewedFindings
+                && !string.IsNullOrWhiteSpace(reviewedFindings.GetString()))
+                analyzed.Add(reviewedHash);
             var upload = analysis.GetValueOrDefault("primaryUpload");
             if (upload.ValueKind == JsonValueKind.Object
                 && upload.TryGetProperty("exactRequestedUpload", out var exact) && exact.ValueKind == JsonValueKind.True

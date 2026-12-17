@@ -55,7 +55,7 @@ ProgramData). Seit dem Launcher-Update vom Dezember 2026 liegt er je Benutzer un
 `%LOCALAPPDATA%\Epic Games\Launcher`; registrierte Pfade ohne Datei fallen weg. Ein
 laufender Prozess gewinnt, sonst die neueste Datei (die Versionsnummer des neuen
 Launchers beginnt wieder bei 0.x und taugt nicht als erstes Kriterium). Das Werkzeug
-`unreal.launcher.start` öffnet ihn, falls er nicht läuft, und meldet Ausführungspfad,
+`unreal.project` mit `operation=launcher` öffnet ihn, falls er nicht läuft, und meldet Ausführungspfad,
 Erkennungsquelle (z. B. „Protokoll-Handler (HKCU)“) und ob ein Fenster aktiv ist.
 Der Launcher wird bewusst in einem Missum-Lauf geöffnet: ein Lauf mit
 Computersteuerung darf nur die beiden Steuerwerkzeuge enthalten und kann ihn deshalb
@@ -77,11 +77,17 @@ Karten: `unreal.level.list`, `unreal.level.create`, `unreal.level.open`,
 `unreal.level.save`, `unreal.level.read`. Das Aufzählen unterscheidet Karten mit
 Welt-Partition an den External-Actors-Ordnern.
 
-Assets: `unreal.asset.list`, `unreal.asset.read`, `unreal.asset.import`. Importiert
-werden FBX, obj und glTF aus Dateien innerhalb des Projektordners; Verknüpfungen im
-Pfad werden aufgelöst, bevor die Grenze geprüft wird. Die Ablageverabredung für
-Blender: das Blender-Werkzeug schreibt nach `Import/Blender` im Projektordner, von
-dort holt `unreal.asset.import` die Datei.
+Assets: `unreal.asset` mit overview, search, list, read, preview und import. `overview` zeigt
+den Aufbau des Projektinhalts (Pakete, Anzahl je Klasse, Karten), `search` findet Assets nach
+Wörtern (deutsch oder englisch, `|` für ODER, `-wort` schließt aus), Klasse, Ordner und Größe,
+`read` liefert den Steckbrief (Maße, Pivot, Materialfelder, Kollision, Verwendung) und `preview`
+einen beschrifteten Bildbogen von bis zu 16 Assets, damit nach Aussehen statt nach Dateinamen
+gewählt wird. Assetangaben sind tolerant: Paketpfad, Objektpfad, `Content/…`, Dateipfad oder der
+bloße Name; bei mehreren gleichnamigen Assets nennt der Fehler alle Pfade, bei einem Tippfehler
+die ähnlichsten. Der Adapter sperrt nur Pfade mit `..`. Importiert werden FBX, obj und glTF aus
+Dateien innerhalb des Projektordners; Verknüpfungen im Pfad werden aufgelöst, bevor die Grenze
+geprüft wird. Die Ablageverabredung für Blender: das Blender-Werkzeug schreibt nach
+`Import/Blender` im Projektordner, von dort holt `import` die Datei.
 
 Materialien: `unreal.material` mit den Operationen create, read, edit und assign.
 Erzeugt werden Materialien mit Parameterausdrücken und
@@ -89,17 +95,27 @@ Instanzen auf einem Elternmaterial; `read` nennt Parameter, Ausdrucksknoten, die
 Zuordnungen auf Basiseigenschaften und welche Schauspieler das Material in welchem
 Feld verwenden.
 
-Schauspieler: `unreal.actor` mit den Operationen place, read, set, remove und verify.
-`verify` ist die datenbasierte
-Gegenseite der Bildprüfung: tatsächliche Lage, Ausdehnung, umschlossene Grenzen,
-belegte Materialfelder, Abstand zu Kamera oder Referenz und die Frage, ob der
-Begrenzungsrahmen im Blickfeld liegt.
+Schauspieler: `unreal.actor` mit place, scatter, read, set, remove und verify. `place` setzt
+ein Asset, eine Grundform oder eine Klasse, einzeln oder als `items`; ohne Höhenangabe steht das
+Objekt auf der Fläche darunter, der Pivot wird berücksichtigt. `scatter` verteilt Assets
+wiederholbar (`seed`) über Kreis oder Rechteck, mit Mindestabstand, Maßstabsspanne, Hangneigung
+und freier Mitte; ein FoliageType wird als Foliage gestreut. Als Boden gilt, was trägt: Pflanzen
+und schlanke Objekte werden bei der Bodensuche durchdrungen (`notGround` im Ergebnis, `onlyOn`
+setzt bewusst darauf), sonst landet Gestreutes in Baumkronen. `set` ändert einen oder mehrere
+Actors (Ort, `offset`, Drehung, Maßstab, Ordner, `snapToGround`, Eigenschaften), `remove`
+entfernt Actors, Ordner oder gestreutes Foliage. `verify` ist die datenbasierte Gegenseite der
+Bildprüfung: tatsächliche Lage, Ausdehnung, belegte Materialfelder, Abstand zu Kamera oder
+Referenz und die Frage, ob der Begrenzungsrahmen im Blickfeld liegt. Actors werden über Name,
+Beschriftung oder einen eindeutigen Teil davon gefunden.
 
-Licht, Himmel und Kamera: `unreal.light` mit create, set und read, `unreal.sky`
-mit create und read, `unreal.camera` mit create, set und frame.
+Licht, Himmel und Kamera: `unreal.light` mit create, set und read sowie sky und skyRead für den
+Himmel, `unreal.camera` mit view, create, set und frame. `view` steuert den Editor-Viewport wie von
+Hand (Ort und Blickpunkt, `move`, `turn`, `orbit`, Vorgabe mit Ziel, `viewMode`) und meldet, was
+er zeigt; das zählt nicht als Änderung der Karte. `frame` rückt ein Ziel ins Bild, passend zum
+Quader des Ziels statt zu einer Kugel darum.
 
-Blueprints und Klassen: `unreal.class` mit search sowie `unreal.blueprint` mit
-create, read, edit, compile, save und template. Die Baupläne decken Spielmodus,
+Blueprints und Klassen: `unreal.blueprint` mit create, read, edit, compile, save, template und
+classes (Suche nach Elternklassen). Die Baupläne decken Spielmodus,
 Spielfigur, NPC, Aufgabendaten und Aufgabenbauteil ab; beim Spielmodus setzt das
 Werkzeug den Standardeintrag in `Config/DefaultEngine.ini` und liest ihn zurück.
 `create` mit `replace` verwendet einen vorhandenen Blueprint weiter und setzt nur die
@@ -121,34 +137,139 @@ Objekt überschreiben“, der den Kanal anhielt.
 Knoten werden über ihre Kennung (`id`, z. B. `K2Node_CallFunction_0`) oder einen
 eindeutigen Titel (`Event BeginPlay`, `PrintString`) angesprochen; jede Antwort nennt Kennung,
 Lage und alle Pins mit Richtung, Typ, Wert und Verbindungen. `blueprint.read` liefert die
-Graphen in derselben Form, mit `dsl=true` zusätzlich als DSL.
+Graphen in derselben Form, mit `dsl=true` zusätzlich als DSL. Fehler beim DSL-Schreiben meldet
+Epics Bibliothek nur im Output-Log; die Laufzeit liest die neuen Logzeilen und gibt sie als
+`unreal.dsl_not_applied` zurück, statt einen unveränderten Graphen als Erfolg zu melden.
+
+### Gelände, PCG, Oberflächen, Projekt und Oberflächen (0.6.0)
+
+| Werkzeug | Operationen | Umsetzung |
+| --- | --- | --- |
+| `unreal.landscape` | generate, create, heightmap, material, read | Höhenkarte rechnet der Adapter (`Heightmaps.cs`, eigener PNG-Codec, Vorschau mit Schummerung). create bedient den Landschaftsmodus über Slate, heightmap importiert über ein Render-Target und ruft danach `force_layers_full_update()` (Edit-Layers). material baut ein Automaterial nach Hang (`VertexNormalWS.z`) und Höhe |
+| `unreal.landscape` | scatter, regenerate, pcgRead | PCG-Graph über die Python-API (GetLandscape → SurfaceSampler → Hangfilter → SelfPruning → TransformPoints → StaticMeshSpawner) in einem PCG-Volumen |
+| `unreal.material` | surface (neu) | PBR aus Texturen, Bilddateien (Import mit passender Kompression und sRGB) oder einem vorhandenen Material |
+| `unreal.project` | read, plugin, restart, launcher, fab… | PluginToolset und FabToolset; Fab-Vorschaubilder als Bogen mit Sichtprüfung (`kind=catalog`); Installation wartet auf neue Pakete |
+| `unreal.ui` | create, read, preview, attach, snapshot, act, look | UMGToolSet für Widget-Bäume, Klick-Aktionen als DSL, Spielvorschau im PIE mit Bild (`kind=ui`). Epics synthetische Slate-Klicks erreichen UMG-Buttons im PIE nicht; Spiel-Buttons löst die Laufzeit über ihr `OnClicked` aus. Editorbedienung über SlateInspectorToolset |
+
+Während das Spiel im Editor läuft, lehnt die Laufzeit Änderungen ab (`unreal.play_running`): eine
+Asset-Änderung legte sonst Spielobjekte in den Undo-Puffer, und das Spielende brach den Editor mit
+„Old GameInstance not cleaned up by GC“ ab.
+
+### Gesamtlauf über die Modellbrücke (0.6.2)
+
+Ein kompletter Kartenablauf als Agent (Gelände, Material, PCG, Blender-Hütte, Hebel-Blueprint, Hauptmenü) brachte
+folgende Korrekturen:
+
+- PCG-Drehung nur mit Schlüsselwörtern (`Rotator(roll, pitch, yaw)`): vorher stand die Hälfte der Instanzen kopf.
+- Augenhöhe-Ansicht misst die Reichweite entlang der Blickachse; sie stand sonst jenseits des Landschaftsrandes.
+- `landscape read` misst `points` in Metern wie Heightmap und PCG; `terrain.waterLevel` setzt bei `create` eine
+  Wasserfläche, statt nur die Vorschau blau zu färben.
+- Graph-DSL: manche Kategorien bleiben auch bei englischer Editorsprache übersetzt („Benutzeroberfläche|CreateWidget“).
+  `write_dsl` ordnet unbekannte Knotenkennungen über den Endabschnitt der echten Kennung zu; `ui.create` meldet
+  Buttons ohne Logik unter `buttonsWithoutLogic`.
+- `ui.preview` mit `moveTo` und `observe` testet Spiellogik (Überlappungen, Lichter, Variablen vorher/nachher). Ohne
+  PlayerStart entsteht keine Figur; `moveTo` startet sie dann am Ziel. PlayerStart und Figuren stehen beim Setzen
+  mit der Kapsel auf dem Boden.
+- `actor read` listet Bauteile und eigene Blueprint-Variablen; `componentPath` findet „LightComponent0“ auch als
+  „LightComponent“ oder über die Klasse; `actor set` nimmt `properties`.
+- `status` meldet `playing`; ein quit-Button in `preview` liefert kein Bild statt eines Fehlers. Die Inhalts-Schublade,
+  die Importe offen lassen, wird vor Spielbildern geschlossen.
+- Streuen (PCG `landscape scatter` und `actor scatter`) hält ein Höhenband ein: `minHeight`/`maxHeight` in Metern
+  (Weltkoordinaten). Liegt Wasser in der Karte (Actor „Wasser“ aus `waterLevel` oder ein Wasserkörper des
+  Water-Plugins), bleibt alles darunter und `shore` Meter darüber frei (Vorgabe 1 m; `avoidWater=false` hebt das
+  auf). Im PCG-Graphen ist das ein Knoten *Filter Attribute Elements By Range* auf `$Position.Z`.
+
+### Unreal Engine 5.9 (0.7.1)
+
+Die Laufzeit erkennt am geladenen Editor, welche Schnittstelle gilt, und bedient UE 5.8 und UE 5.9 aus
+demselben Paket. Geprüft im Projekt MissumPlay unter UE 5.9.0 (CL 61469031, Python 3.13).
+
+| Bereich | UE 5.8 | UE 5.9 |
+| --- | --- | --- |
+| Viewport-Aufnahme | `EditorAppToolset.CaptureViewport` | `SceneCaptureToolset.CaptureEditorViewport`; Kamera unter `metadata.camera` |
+| Kamera setzen | `SetCameraTransform(transform)` | `SetCameraTransform(translation, rotation)` |
+| Widgets bauen | Plugin `UMGToolSet` (`AddWidget`) | `WidgetBlueprintEditorSubsystem` (`CreateAndAddWidget`, Klassen als `{refPath}`) |
+| Widget lesen | `GetWidgetDescription` | `WidgetStaticAnalysisToolset.DescribeWidget` |
+| Graph-DSL | Python-Paket `editor_toolset`, Palettenkennungen `Development\|PrintString` | Toolset `BlueprintDslToolset` (`Read`, `Write`, `Docs`), Namen in Backticks als `Owner.Member`; Schreiben ändert nur die genannten Einträge und ist transaktional |
+| Slate `Click`/`Hover`/`Drag` | Zusätze auf oberster Ebene | Zusätze in `params` |
+| PCG erzeugen | `PCGComponent.generate` | `PCGEditorSubsystem.ExecuteGraphInstance` |
+| Landschaft anlegen | Dialog „Neue Landschaft“ über Slate (rund 20 s) | `LandscapeEditorSubsystem.create_landscape` + `import_heightmap_from_file` (rund 1,5 s, kein Moduswechsel) |
+| Spielvorschau-Bild | Slate-Bildschirmfoto | `SceneCaptureToolset.CaptureGameViewport`, Slate als Ersatz |
+
+`capabilities.editorFeatures.graphDslDialect` nennt die DSL-Schreibweise (`palette` oder `reference`).
+`ui.create` und `ui.attach` erzeugen ihre Klick- und BeginPlay-Logik in der passenden Schreibweise; ein
+`dsl.write` mit alter Schreibweise wird unter UE 5.9 mit `unreal.dsl_syntax_outdated` und einem Beispiel
+abgewiesen.
+
+UE 5.9 lädt rund 120 Toolsets ohne Zusatz. Über `unreal.toolset` gesperrt sind dort zusätzlich
+`ShellToolset` (beliebige Prozesse), `FileSystemToolset` (Dateien außerhalb des Arbeitsbereichs, Downloads),
+`PythonScriptingTools.execute_python` (Python ohne Sperrliste) und `EditorAppToolset.ExitEditor`. Während
+das Spiel im Editor läuft, sind Toolsets zum Bedienen und Messen erlaubt (`InputToolset`,
+`WidgetExecutorSubsystem`, `WidgetFinderSubsystem`, `SceneCaptureToolset`, Konsole, Log, Profiler).
+
+Nicht übernommen: Epics eigener MCP-Server (Plugin `ModelContextProtocol`, Port 8000, ohne Anmeldung;
+Missum bleibt bei seinem gesicherten Python-Kanal), Unreal Canvas (experimentell, braucht Schlüssel
+fremder Dienste und legt sie im Klartext unter `Intermediate/MerlinKeys.json` ab) und der Web-Export
+(diese Installation enthält weder `Engine/Binaries/Wasm` noch das Emscripten-SDK).
 
 ## Aufnahmen und Sichtprüfung
 
-`unreal.view.capture` nutzt ab UE 5.8 zuerst Epics `EditorAppToolset.CaptureViewport`:
-das PNG entsteht synchron (unter einer Sekunde), für eine Kamera wird deren Pose übergeben,
-der Viewport bleibt unverändert. Mit `annotate` zeichnet die Engine ein Bodenraster in Metern
-und Actor-Beschriftungen ein, was Bildmodellen die räumliche Zuordnung erleichtert. Fehlt das
-Toolset, arbeitet die Aufnahme wie bisher über den Editorweg `HighResShot` auf den aktiven
-Viewport; für eine Kameraaufnahme wird der Viewport zuvor auf die Kamera gelegt und
-danach wiederhergestellt. Das fertige PNG liegt im Projektordner der Sitzung unter
-`Captures\Unreal\unreal-<Datum>-<Zeit>-<Kennung>.png` (Bilder aus Epics Toolsets ebenso als
-`toolset-*.png`), nie in einem temporären Ordner; Starter, Adapter und Editorlaufzeit nutzen
-dieselbe Regel, und die Laufzeit nimmt kein Ziel außerhalb dieses Ordners an. Ein Editor, den
-eine ältere Missum-Version mit dem früheren temporären Ordner startete, meldet das mit dem
-Hinweis, ihn neu zu öffnen. Das Bild wird auf gültige PNG-Form, Größe und Identität von Projekt,
-Welt und Editorinstanz geprüft. Jede Antwort nennt ihren Aufnahmezweig. Steht der Editorweg
-nicht zur Verfügung oder läuft die Aufnahme nicht fristgerecht zu Ende, meldet das
-Werkzeug das ausdrücklich; dann ist die Fensteraufnahme über `image.input` mit der
-Fensterkennung des Editors der vorgesehene Rückfall. Eine Fensteraufnahme wird nie
-als Editoraufnahme ausgegeben.
+Eine Aufnahme ist eine Sichtprüfung. `unreal.view.capture` nimmt in einem Aufruf bis zu sechs
+Blickwinkel auf (`views`) und liefert den Bildbefund im selben Ergebnis:
 
-Das geladene PNG prüft `media.analyze`; der Befund geht mit `unreal.status` und
-`visionReview` unter Angabe von Operation und Bildhash zurück. Fehlt der Bildhash, ergänzt
-Missum ihn aus der Aufnahme mit dieser Operation; `media.analyze` muss genau dieses Bild nach der
-letzten Änderung ausgewertet haben. Lesen, Prüfen, Speichern und Kompilieren gelten nicht als
-Änderung. Eine Aufnahme, die nicht zur offenen Änderung gehört, wird mit dem konkreten Grund
-abgelehnt.
+1. **Editor:** Die Laufzeit berechnet die Posen (Vorgaben wie `check`, `around`, `top`, `eye4`,
+   eigene Posen, relative Schritte `move`/`turn`/`orbit`, Kameras der Karte, eigene Ziele je
+   Ansicht), setzt den Viewport je Ansicht, wartet einige Bilder und nimmt über Epics
+   `EditorAppToolset.CaptureViewport` auf. Danach stellt sie Pose, Sichtmodus, Blickfeld und
+   Game-View wieder her (außer mit `keepView`). Ansichten von außen nutzen 50° Blickfeld, damit
+   das Ziel das Bild füllt, und prüfen mit fünf Sichtlinien, ob etwas zwischen Kamera und Ziel
+   steht; dann weichen sie seitlich oder nach oben aus („Ausweichsicht“ mit Grund im Ergebnis).
+   Augenhöhe steht auf dem tragenden Boden, nicht auf einer Baumkrone. Ohne `views` gilt: das seit der letzten Aufnahme
+   Geänderte aus vier Richtungen, sonst der aktuelle Viewport. Solange ein Auftrag läuft, setzt
+   die Laufzeit die Hintergrunddrossel des Editors (3 Bilder je Sekunde) aus und stellt sie
+   danach wieder her; der Editor muss dafür nicht im Vordergrund sein.
+2. **Dateien:** Eine einzelne Ansicht ist ein PNG, mehrere sind je ein beschriftetes JPEG
+   (höchstens 1600 Pixel breit) und ein Bogen. Alles liegt unter
+   `Captures\Unreal\unreal-<Datum>-<Zeit>-<Kennung>` im Projektordner, nie in einem temporären
+   Ordner. Jede Ansicht nennt Standort, Blickrichtung und die Actors im Blickfeld.
+3. **Adapter:** prüft jedes Bild (Aufnahmeordner, PNG- oder JPEG-Form, Größe, Projekt, Welt,
+   Editorinstanz), berechnet die Hashes und legt den Prüfauftrag `sight` bei (`expect`,
+   `question`, Bildbeschreibung). `analyze=false` schaltet die Auswertung ab.
+4. **Missum:** lädt die Einzelbilder hoch (nur Dateien im Projektordner, Hash muss stimmen) und
+   trägt je Bild `uploadId` ein.
+5. **Gateway:** wertet alle Ansichten in einer Bildanfrage aus, journalisiert das als
+   `media.analyze`-Schritt und schreibt `analysis` und `review.verdict` in das Ergebnis der
+   Aufnahme: `verified` oder `deviation` gegen `expect`, `seen` als Durchsicht ohne `expect`,
+   `unclear`, wenn die Bilder nicht reichen, `unavailable` bei einem technischen Fehler.
+
+Die Abschlussprüfung eines Laufs verlangt nach der letzten sichtbaren Änderung
+(`visualCheck.required`) einen Befund: entweder eine spätere Aufnahme mit `review.verdict` oder
+den früheren Weg (`image.input`, `media.analyze`, `unreal.status` mit `visionReview`), der
+weiter gilt und den automatischen Befund überstimmen kann. `deviation` verlangt Nacharbeit,
+`unclear` andere Blickwinkel; nach drei solchen Befunden darf der Lauf mit offenem Befund enden.
+Lesen, Suchen, Vorschau, Speichern, Kompilieren und das Bewegen des Viewports gelten nicht als
+Änderung.
+
+`viewMode` (unlit, wireframe, lightingonly, collision …) trennt Material- von Lichtfehlern,
+`annotate` zeichnet Bodenraster und Actor-Namen ein, `source=editor` nimmt das ganze
+Editorfenster auf (Outliner, Details, offene Asset-Editoren), `source=camera` eine Kamera der
+Karte. Fehlt das Toolset (vor UE 5.8), nimmt ein transienter SceneCapture die Ansichten auf; als
+letzter Weg bleibt `HighResShot` mit einer Ansicht. Schlägt die Aufnahme fehl, meldet das
+Werkzeug das ausdrücklich; eine Fensteraufnahme über `image.input` wird nie als Editoraufnahme
+ausgegeben.
+
+`media.analyze` nimmt mit `additionalUploadIds` bis zu sechs weitere Bilder derselben Sache in
+einem Aufruf; die `uploadId`s der Ansichten stehen dafür im Ergebnis der Aufnahme.
+
+Editor-Python (`unreal.python`) sperrt Prozessstarts und das Löschen von Dateien. Geprüft wird
+der Syntaxbaum (Importe und Aufrufe), nicht der Text: ein Kommentar, der `subprocess` nennt, ist
+erlaubt. Von Epics Toolsets bleiben nur `ProgrammaticToolset`, `MCPClientToolset` und
+`PluginToolset` gesperrt.
+
+Epics Plugin „Unreal MCP“ (`Engine\Plugins\Experimental\ModelContextProtocol`) wird nicht
+verwendet: es bietet dieselbe `ToolsetRegistry` wie `unreal.toolset` an, aber über einen
+HTTP-Dienst auf 127.0.0.1:8000 ohne Authentifizierung. Der tokengesicherte Kanal von Missum
+erreicht dieselben Werkzeuge.
 
 ## Knoten, Pins und Typen über Epics Python (UE 5.8)
 
@@ -225,10 +346,10 @@ Werkzeuge weg.
 .\windows\package-unreal-integration.ps1 -PortableBuild -Install -DataDirectory "$env:LOCALAPPDATA\Missum"
 ```
 
-Der Befehl veröffentlicht den Adapter, kopiert die Python-Laufzeit
-(`unreal_bootstrap.py`, `unreal_ops.py`, `unreal_materials.py`, `unreal_graph.py`,
-`unreal_toolsets.py`, `unreal_capture.py`, `unreal_light.py`, `unreal_blueprint.py`,
-`unreal_python.py`) in das Paket, prüft deren Vorhandensein und
+Der Befehl veröffentlicht den Adapter, kopiert die Python-Laufzeit (alle `unreal_*.py`,
+darunter seit 0.6.0 `unreal_landscape.py`, `unreal_pcg.py`, `unreal_project.py`,
+`unreal_ui.py`, `unreal_widgets.py` und `unreal_surface.py`) in das Paket, prüft deren
+Vorhandensein und
 signiert das `.aext` unter `artifacts\unreal-integration\package`. Ein Plugin-Binary
 ist nicht mehr Teil des Pakets.
 
@@ -248,7 +369,7 @@ Missum startet den Editor mit Epics eigenem `PythonScriptPlugin` (`-ExecutePytho
 
 | Weg | Werkzeug | Zweck |
 | --- | --- | --- |
-| Editor-Werkzeuge | `unreal.level`, `unreal.asset`, `unreal.actor`, `unreal.material`, `unreal.camera`, `unreal.light`, `unreal.sky`, `unreal.class`, `unreal.blueprint` | Strukturierte, quittierte Änderungen mit `operationId` |
+| Editor-Werkzeuge | `unreal.level`, `unreal.asset`, `unreal.actor`, `unreal.material`, `unreal.landscape`, `unreal.camera`, `unreal.light`, `unreal.blueprint`, `unreal.ui`, `unreal.project` | Strukturierte, quittierte Änderungen mit `operationId` |
 | Editor-Python | `unreal.python` | Beliebiger Python-Code mit dem Modul `unreal` (Assets, Actors, Subsysteme, Projekteinstellungen, Imports). `print` und `result` kommen zurück, Änderungen laufen in einer Editor-Transaktion (Strg+Z). Prozessstarts und rekursives Löschen sind gesperrt. |
 | Vision | `unreal.view.capture` + `image.input` + `media.analyze` | Aufnahme über `HighResShot`; liefert der Editor nach 12 s keine Datei, folgen `AutomationLibrary.take_high_res_screenshot` und ein `SceneCapture2D`-Render-Target. Scheitert alles, wird die Sichtprüfung als ausstehend gemeldet. |
 | Computersteuerung | – | Nicht im Unreal-Lauf: Das Gateway erlaubt `computer.observe`/`computer.act` nur in einem isolierten Computersteuerungs-Lauf mit genau diesen beiden Werkzeugen (sonst `run.failed`). Klicks im Epic Games Launcher (`unreal.launcher.start` öffnet ihn) oder im Blueprint-Editor laufen im Modus Computersteuerung. |

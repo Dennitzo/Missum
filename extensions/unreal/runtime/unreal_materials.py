@@ -390,7 +390,8 @@ def op_material_create(arguments, context):
     created = None
     kind = "Material"
     if parent_path:
-        ops.valid_asset_path(parent_path)
+        parent_path = ops.resolve_asset_path(parent_path, prefer=("Material", "MaterialInstanceConstant"),
+                                             what="Das Elternmaterial")
         parent = ops.load_asset(parent_path)
         if parent is None:
             raise ops.OpsError("unreal.material_parent_missing",
@@ -470,10 +471,16 @@ def op_material_create(arguments, context):
                 refused.append(f"emissive: {error}")
         texture_path = ops.text(arguments, "texture")
         if texture_path:
-            ops.valid_asset_path(texture_path)
-            texture = ops.load_asset(texture_path)
+            texture = None
+            try:
+                texture_path = ops.resolve_asset_path(texture_path, prefer=("Texture2D",), what="Die Textur")
+                texture = ops.load_asset(texture_path)
+            except ops.OpsError as error:
+                refused.append(error.message)
+                texture_path = ""
             if texture is None:
-                refused.append(f"Textur {texture_path} nicht gefunden")
+                if texture_path:
+                    refused.append(f"Textur {texture_path} lädt nicht")
             else:
                 expression = create_expression(created, "texture", -420, -220, "BaseColorTexture")
                 ops.set_if_present(expression, "texture", texture)
@@ -572,7 +579,7 @@ def op_material_read(arguments, context):
 
 @ops.operation("material.edit", "Setzt Parameter, ergänzt Ausdrucksknoten, verdrahtet und recompiliert.")
 def op_material_edit(arguments, context):
-    asset_path = ops.require_asset_path(arguments)
+    asset_path = ops.require_asset_path(arguments, project_only=True, prefer=("Material", "MaterialInstanceConstant"))
     asset = ops.load_asset(asset_path)
     if asset is None:
         raise ops.OpsError("unreal.material_missing", f"Das Material {asset_path} wurde nicht gefunden.")
@@ -705,7 +712,7 @@ def op_material_edit(arguments, context):
 
 @ops.operation("material.assign", "Weist ein Material einem Feld, allen Feldern oder einem Blueprint zu.")
 def op_material_assign(arguments, context):
-    material_path = ops.require_asset_path(arguments, "materialPath")
+    material_path = ops.require_asset_path(arguments, "materialPath", prefer=("Material", "MaterialInstanceConstant"))
     material = ops.load_asset(material_path)
     if material is None:
         raise ops.OpsError("unreal.material_missing", f"Das Material {material_path} wurde nicht gefunden.")
@@ -750,7 +757,7 @@ def op_material_assign(arguments, context):
                     refused.append(f"{component.get_name()}[{index}]: {type(error).__name__}")
         ops.mark_world_dirty(world)
     elif mesh_path:
-        ops.valid_asset_path(mesh_path)
+        mesh_path = ops.resolve_asset_path(mesh_path, project_only=True, prefer=("StaticMesh",), what="Das Netz")
         mesh = ops.load_asset(mesh_path)
         if mesh is None:
             raise ops.OpsError("unreal.asset_missing", f"Das Netz {mesh_path} wurde nicht gefunden.")
@@ -767,7 +774,8 @@ def op_material_assign(arguments, context):
             applied.append({"ziel": mesh_path, "slot": index, "form": str(used)})
         ops.save_asset(mesh_path, mesh)
     elif blueprint_path:
-        ops.valid_asset_path(blueprint_path)
+        blueprint_path = ops.resolve_asset_path(blueprint_path, project_only=True, prefer=("Blueprint",),
+                                                what="Der Blueprint")
         blueprint = ops.load_asset(blueprint_path)
         if blueprint is None:
             raise ops.OpsError("unreal.blueprint_missing", f"Der Blueprint {blueprint_path} wurde nicht gefunden.")

@@ -116,7 +116,7 @@ public sealed class UnrealPythonChannelTests(ITestOutputHelper output)
 
         var adapter = File.ReadAllText(AdapterSource);
         var unmapped = tools
-            .Where(tool => tool is not ("unreal.status" or "unreal.connect" or "unreal.launcher.start"))
+            .Where(tool => tool is not ("unreal.status" or "unreal.connect"))
             .Where(tool => !adapter.Contains($"\"{tool}\"", StringComparison.Ordinal))
             .ToArray();
         Assert.True(unmapped.Length == 0, "Werkzeuge ohne Zuordnung im Adapter: " + string.Join(", ", unmapped));

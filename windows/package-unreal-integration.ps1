@@ -39,7 +39,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Unreal-Adapter konnte nicht veröffentlicht we
 Copy-Item -Path (Join-Path $runtimeSource '*.py') -Destination $runtime -Force
 if (-not (Test-Path -LiteralPath (Join-Path $runtime 'unreal_bootstrap.py'))) { throw 'Python-Laufzeit fehlt im Paket.' }
 if (-not (Test-Path -LiteralPath (Join-Path $runtime 'unreal_ops.py'))) { throw 'Operationsregister fehlt im Paket.' }
-foreach ($module in @('unreal_graph.py', 'unreal_toolsets.py', 'unreal_blueprint.py', 'unreal_capture.py')) {
+foreach ($module in @('unreal_graph.py', 'unreal_toolsets.py', 'unreal_blueprint.py', 'unreal_capture.py', 'unreal_views.py', 'unreal_assets.py', 'unreal_scene.py',
+        'unreal_ui.py', 'unreal_landscape.py', 'unreal_project.py', 'unreal_pcg.py', 'unreal_widgets.py', 'unreal_surface.py')) {
     if (-not (Test-Path -LiteralPath (Join-Path $runtime $module))) { throw "Laufzeitmodul $module fehlt im Paket." }
 }
 dotnet build $packager --configuration Release --nologo

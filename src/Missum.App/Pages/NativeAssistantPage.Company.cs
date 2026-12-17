@@ -104,6 +104,7 @@ public sealed partial class NativeAssistantPage
         {
             _companySession = _session;
             _companyState = default;
+            _companyProjectPending.Clear();
             _companyProcessDetail = null;
             // A running company is best followed in the chat; otherwise the overview is the home of the mode.
             if (_running) ShowChatView();
@@ -199,7 +200,8 @@ public sealed partial class NativeAssistantPage
             };
             _companyHost.Content = _companyScroll;
         }
-        if (_activeCompanyView != view) { _companyProcessDetail = null; _companyScroll?.ChangeView(null, 0, null, disableAnimation: true); }
+        // Opening a tab anew drops what was changed in the settings but not saved, the project ticks included.
+        if (_activeCompanyView != view) { _companyProcessDetail = null; _companyProjectPending.Clear(); _companyScroll?.ChangeView(null, 0, null, disableAnimation: true); }
         _activeCompanyView = view;
         // Opening a tab always builds it anew.
         _companyShownProcess = null; _companyDatabaseSignature = null;
@@ -400,6 +402,27 @@ public sealed partial class NativeAssistantPage
     }
 
     private long _companyPromptEpoch;
+
+    /// <summary>Where saved settings went: the note beside „Speichern“ says it, and the receiving chat shows the prompt.</summary>
+    private void ObserveCompanySettingsApplied(JsonElement data)
+    {
+        if (_companyWorkspace is not { } workspace || !string.Equals(CompanyService.Normalize(S(data, "workspace")), workspace, StringComparison.OrdinalIgnoreCase)) return;
+        var delivered = data.TryGetProperty("delivered", out var flag) && flag.ValueKind == JsonValueKind.True;
+        var changed = !data.TryGetProperty("changed", out var change) || change.ValueKind != JsonValueKind.False;
+        var project = S(data, "project");
+        _companySettingsNote = !changed ? NativeText.Get("Gespeichert.")
+            : delivered ? (project.Length > 0
+                ? NativeText.Select("Gespeichert und sofort an den laufenden Auftrag in „" + project + "“ übergeben.", "Saved and handed to the running order in “" + project + "” at once.")
+                : NativeText.Get("Gespeichert und sofort an den laufenden AI-Lauf übergeben."))
+            : S(data, "error") is { Length: > 0 } error
+                ? NativeText.Select("Gespeichert. Der laufende AI-Lauf nahm die Änderung nicht an: ", "Saved. The running AI run did not take the change: ") + error
+                : NativeText.Select("Gespeichert. Der nächste AI-Lauf übernimmt es.", "Saved. The next AI run takes it over.");
+        UpdateCompanySettingsState();
+        _ = RefreshCompanyAsync();
+        // Released or withdrawn projects: the ticks show what is stored now, the sidebar the company's projects.
+        _ = LoadCompanyProjectChoicesAsync();
+        _ = RefreshCompanyProjectsAsync(workspace);
+    }
 
     /// <summary>
     /// „Unternehmen fortsetzen“ continued an interrupted run instead of sending a new prompt: no prompt is pending in
@@ -809,7 +832,7 @@ public sealed partial class NativeAssistantPage
         box.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
 
     private bool CompanySettingsDirty => _companyNameBox is { } name && _companyGoalBox is { } goal
-        && (name.Text.Trim(), CompanyBoxText(goal)) != _companySettingsBaseline;
+        && ((name.Text.Trim(), CompanyBoxText(goal)) != _companySettingsBaseline || _companyProjectPending.Count > 0);
 
     /// <summary>Save button, note beside it and the character count follow what is typed.</summary>
     private void UpdateCompanySettingsState()
@@ -888,20 +911,23 @@ public sealed partial class NativeAssistantPage
         var baseline = _companySettingsBaseline;
         try
         {
-            var changed = name != S(_companyState, "name") || goal != S(_companyState, "goal");
             // Saved is what the boxes hold now: the refresh that follows the save may rebuild the page.
             _companySettingsBaseline = (name, goal);
-            await Companies.UpdateSettingsAsync(workspace, name, goal, _lifetime.Token);
-            // A running run learns about the change at once; later runs read it from their context block.
-            var steered = changed && _running && !_disposed;
-            if (steered)
-                await CommandAsync("chat.steer", new
-                {
-                    sessionId = _session, inputId = Guid.NewGuid().ToString("N"), attachmentIds = Array.Empty<Guid>(),
-                    prompt = $"Die Einstellungen des Unternehmens wurden geändert. Name: {name}. Allgemeines Ziel:{(goal.Length == 0 ? " (keines)" : goal.Contains('\n', StringComparison.Ordinal) ? "\n" + goal + "\n" : " " + goal + ".")} Richte deine Arbeit ab jetzt danach aus.",
-                });
-            _companySettingsNote = NativeText.Get(steered ? "Gespeichert und an den laufenden AI-Lauf übergeben." : "Gespeichert.");
+            _companySettingsNote = NativeText.Get("Wird gespeichert …");
             UpdateCompanySettingsState();
+            // The host saves and hands a change at once to the run working for the company right now (its own run or
+            // the project run it gave an order to); company.settingsApplied says where it went.
+            var projects = PendingCompanyProjects();
+            var pending = new Dictionary<(Missum.Core.Models.ChatMode Mode, string Path), bool>(_companyProjectPending);
+            _companyProjectPending.Clear();
+            if (!await CommandAsync("company.settings", new { workspace, name, goal, projects }))
+            {
+                foreach (var item in pending) _companyProjectPending[item.Key] = item.Value;
+                _companySettingsBaseline = baseline;
+                _companySettingsNote = "";
+                UpdateCompanySettingsState();
+                return false;
+            }
             return true;
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { _companySettingsBaseline = baseline; return false; }

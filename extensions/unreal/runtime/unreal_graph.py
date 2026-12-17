@@ -16,6 +16,7 @@ Kategorien; sie läuft deshalb für die Dauer des Aufrufs mit englischer Editors
 
 import contextlib
 import json
+import os
 import re
 
 import unreal
@@ -131,7 +132,16 @@ def resolve_class(name):
             if isinstance(value, type) and hasattr(value, "static_class"):
                 return value.static_class()
     raise ops.OpsError("unreal.class_missing",
-                       f"Die Klasse {raw} ist unbekannt. unreal.class operation=search findet verfügbare Klassen.")
+                       f"Die Klasse {raw} ist unbekannt. unreal.blueprint operation=classes (query) findet verfügbare Klassen.")
+
+
+def _bare_class(raw):
+    if not raw or not raw[0].isalpha() or not raw.replace("_", "").isalnum():
+        return None
+    try:
+        return resolve_class(raw)
+    except ops.OpsError:
+        return None
 
 
 def pin_type(kind, container="", key_kind="string"):
@@ -148,6 +158,9 @@ def pin_type(kind, container="", key_kind="string"):
         resolved = resolve_class(target if separator else raw)
         result = (library.get_class_reference_type(resolved) if prefix.lower() == "class"
                   else library.get_object_reference_type(resolved))
+    elif _bare_class(raw) is not None:
+        # Ein bloßer Klassenname (Actor, PointLight, StaticMeshActor) meint eine Objektreferenz.
+        result = library.get_object_reference_type(_bare_class(raw))
     else:
         raise ops.OpsError(
             "unreal.variable_type_unsupported",
@@ -630,7 +643,16 @@ def add_variable(blueprint, arguments):
         raise ops.OpsError("unreal.variable_exists", f"Die Variable {name} existiert bereits.")
     if not _library().add_member_variable(blueprint, name, variable_type):
         raise ops.OpsError("unreal.variable_add_failed", f"Die Variable {name} wurde nicht angenommen.")
-    return f"Variable {name} ({type_label(kind, container)}) angelegt"
+    # Pro Instanz einstellbar (Auge im Blueprint-Editor), damit gesetzte Actors sie mit der Welt verbinden
+    # können: unreal.actor operation=set properties={Name: "AndererActor"}. instanceEditable=false schaltet ab.
+    editable = ops.flag(arguments, "instanceEditable", True)
+    setter = getattr(_library(), "set_blueprint_variable_instance_editable", None)
+    if setter is not None:
+        try:
+            setter(blueprint, name, editable)
+        except BaseException:
+            editable = False
+    return f"Variable {name} ({type_label(kind, container)}) angelegt" + (", pro Instanz einstellbar" if editable else "")
 
 
 def remove_variable(blueprint, arguments):
@@ -835,12 +857,49 @@ def set_component(blueprint, arguments):
 # Epics Graph-DSL (EditorToolset) mit englischen Knotennamen
 # ---------------------------------------------------------------------------
 
-def dsl_available():
+DSL_TOOLSET = "BlueprintToolsets.BlueprintDslToolset"
+
+
+def _dsl_registry():
+    """UE 5.9: Die Graph-DSL ist ein natives Toolset (Read, Write, Edit, Docs, Schema). None davor."""
+    try:
+        import unreal_toolsets as toolsets
+        return toolsets if toolsets.registry() is not None and toolsets.has_tool(DSL_TOOLSET, "Read") else None
+    except BaseException:
+        return None
+
+
+def dsl_dialect():
+    """"reference" (UE 5.9: `Owner.Member` in Backticks), "palette" (UE 5.8: Kategorie|Name) oder ""."""
+    if _dsl_registry() is not None:
+        return "reference"
     try:
         import editor_toolset.toolsets.blueprint  # noqa: F401
-        return True
+        return "palette"
     except BaseException:
-        return False
+        return ""
+
+
+def dsl_available():
+    return bool(dsl_dialect())
+
+
+def _dsl_call(tool, arguments):
+    toolsets = _dsl_registry()
+    try:
+        return toolsets.call_now(DSL_TOOLSET, tool, arguments)
+    except ops.OpsError as error:
+        if error.code != "unreal.toolset_call_failed":
+            raise
+        raise ops.OpsError("unreal.dsl_failed" if tool != "Write" else "unreal.dsl_not_applied",
+                           f"{tool}: {error.message[:1800]}")
+
+
+def _dsl_target(graph):
+    blueprint = unreal.Blueprint.cast(graph.get_outer())
+    path = blueprint.get_path_name()
+    # Ein Level Blueprint wird mit vollem Objektpfad angesprochen, jedes andere über den Paketpfad.
+    return (path if ":" in path else path.split(".")[0]), str(graph.get_name())
 
 
 def _clear_epic_cache():
@@ -870,10 +929,11 @@ def english_node_names():
 
 
 def _require_dsl():
-    if not dsl_available():
+    if dsl_dialect() != "palette":
         raise ops.OpsError("unreal.dsl_unavailable",
-                           "Die Graph-DSL braucht Epics Plugin EditorToolset (UE 5.8+). Missum aktiviert es beim "
-                           "Editorstart, wenn die Engine es mitbringt; ohne es gelten node.add und pin.connect.")
+                           "Die Graph-DSL braucht Epics Toolsets (UE 5.8: Plugin EditorToolset, ab UE 5.9: "
+                           "BlueprintToolsets). Missum aktiviert sie beim Editorstart, wenn die Engine sie mitbringt; "
+                           "ohne sie gelten node.add und pin.connect.")
     from editor_toolset.toolsets.blueprint import BlueprintTools
     return BlueprintTools
 
@@ -889,6 +949,10 @@ def read_dsl(graph):
     """Liest einen Graphen als DSL. Epics Decompiler legt dabei Probeknoten an und entfernt sie
     wieder; das markiert den Blueprint als geändert. Ein Lesen soll keinen Änderungszustand
     hinterlassen: war der Blueprint vorher übersetzt, wird er danach erneut kompiliert."""
+    if dsl_dialect() == "reference":
+        path, scope = _dsl_target(graph)
+        value = _dsl_call("Read", {"assetPath": path, "scope": scope})
+        return str(value.get("dsl") or "") if isinstance(value, dict) else str(value or "")
     tools = _require_dsl()
     blueprint = None
     try:
@@ -907,18 +971,125 @@ def read_dsl(graph):
 
 
 def dsl_docs():
+    if dsl_dialect() == "reference":
+        return str(_dsl_call("Docs", {}) or "")
     tools = _require_dsl()
     with english_node_names():
         return tools.get_graph_dsl_docs()
 
 
+def _log_path():
+    try:
+        folder = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_log_dir())
+        name = os.path.splitext(os.path.basename(unreal.Paths.get_project_file_path()))[0]
+        path = os.path.join(folder, name + ".log")
+        return path if os.path.isfile(path) else ""
+    except BaseException:
+        return ""
+
+
+def _log_size(path):
+    try:
+        unreal.SystemLibrary.execute_console_command(None, "FLUSHLOG")
+        return os.path.getsize(path) if path else 0
+    except BaseException:
+        return 0
+
+
+def _script_errors(path, offset):
+    """Fehler, die Epics DSL beim Schreiben nur ins Output-Log meldet (LogScript: Warning …)."""
+    if not path:
+        return []
+    try:
+        unreal.SystemLibrary.execute_console_command(None, "FLUSHLOG")
+        with open(path, "rb") as stream:
+            stream.seek(offset)
+            text = stream.read(400000).decode("utf-8", "replace")
+    except BaseException:
+        return []
+    errors, current = [], None
+    for line in text.splitlines():
+        if "LogScript: Warning:" in line:
+            current = line.split("LogScript: Warning:", 1)[1].strip()
+            errors.append(current)
+        elif current is not None and line.startswith("  in: ") and len(errors[-1]) < 600:
+            errors[-1] += " | " + line.strip()
+        elif not line.startswith(("\t", "  ")):
+            current = None
+    return errors
+
+
+NODE_ID_TOKEN = re.compile(r'\((?=[^\s()"]*\|)([^\s()"]+)')
+
+
+def canonical_node_ids(graph, code):
+    """Ersetzt Knotenkennungen, die es so nicht gibt, durch die echte Kennung mit gleichem Endabschnitt.
+
+    Manche Kategorien bleiben auch bei englischer Editorsprache übersetzt (CreateWidget heißt im deutschen
+    Editor "Benutzeroberfläche|CreateWidget"). Bei mehreren Kandidaten gewinnt die Kategorie mit den meisten
+    gleichen Abschnitten; ein Gleichstand bleibt unverändert und meldet sich als DSL-Fehler.
+    """
+    try:
+        from editor_toolset.toolsets.blueprint import _BlueprintCache
+        ids = [str(item) for item in _BlueprintCache.list_nodes(graph)]
+    except BaseException:
+        return code, {}
+    known = set(ids)
+    by_tail = {}
+    for item in ids:
+        by_tail.setdefault(_norm(item.split("|")[-1]), []).append(item)
+    replaced = {}
+
+    def fix(match):
+        token = match.group(1)
+        if token in known:
+            return match.group(0)
+        parts = [_norm(part) for part in token.split("|")]
+        candidates = by_tail.get(parts[-1], [])
+        if not candidates:
+            return match.group(0)
+        scored = sorted(((len(set(parts[:-1]) & {_norm(part) for part in item.split("|")[:-1]}), item)
+                         for item in candidates), reverse=True)
+        if len(scored) > 1 and scored[0][0] == scored[1][0]:
+            return match.group(0)
+        replaced[token] = scored[0][1]
+        return "(" + scored[0][1]
+
+    return NODE_ID_TOKEN.sub(fix, code), replaced
+
+
 def write_dsl(blueprint, graph, code):
-    tools = _require_dsl()
     if not str(code or "").strip():
         raise ops.OpsError("unreal.dsl_empty", "Für dsl.write fehlt code.")
+    if dsl_dialect() == "reference":
+        # UE 5.9 schreibt in einer Transaktion: Ein Fehler lässt den Graphen unverändert und kommt als
+        # Fehlertext mit Kennung ([unknown-pin] …) zurück. Nicht genannte Einträge bleiben erhalten.
+        path, scope = _dsl_target(graph)
+        if "`" not in code and "|" in code:
+            raise ops.OpsError("unreal.dsl_syntax_outdated",
+                               "Dieser Editor (UE 5.9+) nimmt keine Palettenkennungen wie Development|PrintString mehr. "
+                               "Namen stehen in Backticks und heißen Owner.Member, z. B. "
+                               "(event `self.ReceiveBeginPlay` (`KismetSystemLibrary.PrintString` \"Hallo\")). "
+                               "Erst edit=dsl.read und edit=dsl.docs lesen.")
+        value = _dsl_call("Write", {"assetPath": path, "dsl": code, "scope": scope})
+        if isinstance(value, dict) and not value.get("bDslOmitted") and value.get("dsl"):
+            return str(value["dsl"])
+        return read_dsl(graph)
+    tools = _require_dsl()
     with english_node_names():
+        code, _ = canonical_node_ids(graph, code)
+        log = _log_path()
+        offset = _log_size(log)
         try:
             tools.write_graph_dsl(graph, code)
         except BaseException as error:
             raise ops.OpsError("unreal.dsl_failed", f"{type(error).__name__}: {str(error)[:1500]}")
+        # Ein falscher Pin- oder Knotenname lässt den Graphen ohne Ausnahme unverändert; der Fehler steht nur
+        # im Output-Log. Ohne diese Prüfung hielte der Aufrufer leere Logik für geschrieben.
+        errors = _script_errors(log, offset)
+        if errors:
+            raise ops.OpsError("unreal.dsl_not_applied",
+                               "Die DSL wurde nicht übernommen: " + " || ".join(errors[:4])[:1800]
+                               + ". Knotenkennungen mit operation=edit edit=node.types prüfen; Pins mit :Name ansprechen "
+                                 "(bool-Pins oft mit b-Präfix, Ziel mit :self).")
         return tools.read_graph_dsl(graph)

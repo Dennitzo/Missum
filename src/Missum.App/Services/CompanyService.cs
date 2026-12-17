@@ -86,6 +86,34 @@ public sealed partial class CompanyService(ICompanyRepository repository, IChatR
         return saved;
     }
 
+    /// <summary>The steering prompt that hands changed settings to a running run of the company or of one of its projects.</summary>
+    public static string SettingsChangedPrompt(CompanyProfile company, CompanyProject? project, IReadOnlyList<string>? projectChanges = null)
+    {
+        var goal = company.Goal.Length == 0 ? " (keines)" : company.Goal.Contains('\n', StringComparison.Ordinal) ? "\n" + company.Goal + "\n" : " " + company.Goal;
+        var projects = projectChanges is { Count: > 0 } ? "\nProjekte:\n- " + string.Join("\n- ", projectChanges) : "";
+        return project is null
+            ? $"Die Einstellungen des Unternehmens wurden gerade geändert. Name: {company.Name}. Allgemeines Ziel:{goal}{projects}\nRichte deine Arbeit ab jetzt danach aus: prüfe deine Ziele (company.goals) und deinen Plan und passe sie an, bevor du weitermachst."
+            : $"Das Unternehmen „{company.Name}“, für das du diesen Auftrag ausführst, hat sein allgemeines Ziel gerade geändert. Allgemeines Ziel:{goal}\nRichte den laufenden Auftrag danach aus, soweit er davon betroffen ist, und nenne in deiner Antwort, was du deshalb anders machst.";
+    }
+
+    /// <summary>Records a change of name or goal in the process log, with where it was handed on.</summary>
+    public async Task LogSettingsChangeAsync(CompanyProfile? before, CompanyProfile after, IReadOnlyList<string> projectChanges, string? deliveredTo,
+        CancellationToken cancellationToken = default)
+    {
+        var summary = new StringBuilder();
+        if (before is not null && !string.Equals(before.Name, after.Name, StringComparison.Ordinal))
+            summary.Append("Name: ").Append(before.Name).Append(" → ").Append(after.Name).Append('\n');
+        if (before is null || !string.Equals(before.Goal, after.Goal, StringComparison.Ordinal))
+            summary.Append("Allgemeines Ziel:\n").Append(after.Goal.Length == 0 ? "(keines)" : after.Goal).Append('\n');
+        foreach (var change in projectChanges) summary.Append("Projekt ").Append(change).Append('\n');
+        summary.Append(deliveredTo is null
+            ? "Gerade lief kein AI-Lauf des Unternehmens; der nächste Lauf übernimmt die Einstellungen."
+            : $"Sofort an den laufenden AI-Lauf übergeben ({deliveredTo}).");
+        await repository.AppendProcessAsync(after.Id, "Einstellungen geändert", "Vom Nutzer im Tab „Einstellungen“ gespeichert.",
+            Clean(summary.ToString(), 4000), "", "", null, cancellationToken).ConfigureAwait(false);
+        Changed?.Invoke(after.WorkspacePath);
+    }
+
     public async Task SetRunningAsync(string workspace, bool running, CancellationToken cancellationToken = default)
     {
         var company = await EnsureAsync(workspace, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -333,11 +361,9 @@ public sealed partial class CompanyService(ICompanyRepository repository, IChatR
                 return new { running = false };
             case "start":
             {
-                var relative = root.Replace('\\', '/').Trim().Trim('/');
-                var full = Path.GetFullPath(Path.Combine(company.WorkspacePath, relative));
-                if (!IsInside(company.WorkspacePath, full)) throw new UnauthorizedAccessException("Die Webseite muss im Projektordner liegen.");
+                var (full, relative) = await ResolveSiteRootAsync(company, root, cancellationToken).ConfigureAwait(false);
                 HarnessGuard.Default.Demand(full);
-                if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"Der Ordner „{relative}“ existiert im Projekt nicht. Lege die Webseite zuerst an.");
+                if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"Der Ordner „{relative}“ existiert nicht. Lege die Webseite zuerst an.");
                 if (running is not null && string.Equals(running.Root, full, StringComparison.OrdinalIgnoreCase))
                     return new { running = true, url = running.Url, root = running.RelativeRoot, note = "Die Webseite läuft bereits; geänderte Dateien sind sofort sichtbar." };
                 if (_sites.TryRemove(company.Id, out var previous)) await previous.DisposeAsync().ConfigureAwait(false);
@@ -609,6 +635,48 @@ public sealed partial class CompanyService(ICompanyRepository repository, IChatR
         text.Append("- ").Append(label).Append(": ").Append(string.Join(", ", paths.Take(30)));
         if (paths.Count > 30) text.Append(CultureInfo.InvariantCulture, $" und {paths.Count - 30} weitere");
         text.Append('\n');
+    }
+
+    /// <summary>
+    /// The folder a site is hosted from: relative to the company folder, an absolute path in the company folder or in
+    /// one of its released projects (which may lie anywhere), or a released project's name with an optional subfolder.
+    /// Returns the full path and the name shown for it.
+    /// </summary>
+    internal async Task<(string Full, string Shown)> ResolveSiteRootAsync(CompanyProfile company, string root, CancellationToken cancellationToken)
+    {
+        var text = root.Trim();
+        var projects = await ListProjectsAsync(company, cancellationToken).ConfigureAwait(false);
+        if (Path.IsPathFullyQualified(text))
+        {
+            var full = Path.GetFullPath(text);
+            if (IsInside(company.WorkspacePath, full))
+                return (full, Path.GetRelativePath(company.WorkspacePath, full).Replace('\\', '/'));
+            if (projects.FirstOrDefault(project => IsInside(project.WorkspacePath, full)) is { } owner)
+                return (full, Shown(owner, full));
+            throw new UnauthorizedAccessException("Die Webseite muss im Unternehmensordner oder in einem freigegebenen Projekt liegen. Gib den Ordner relativ zum Unternehmensordner, als absoluten Pfad eines freigegebenen Projekts oder als „Projektname/Unterordner“ an.");
+        }
+        var relative = text.Replace('\\', '/').Trim('/');
+        var inCompany = Path.GetFullPath(Path.Combine(company.WorkspacePath, relative));
+        if (IsInside(company.WorkspacePath, inCompany) && (relative.Length == 0 || Directory.Exists(inCompany)))
+            return (inCompany, relative.Length == 0 ? "." : relative);
+        // „Projektname/Unterordner“ of a released project outside the company folder.
+        var first = relative.Split('/', 2);
+        if (projects.FirstOrDefault(project => string.Equals(project.Name, first[0], StringComparison.OrdinalIgnoreCase)
+                || string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(project.WorkspacePath)), first[0], StringComparison.OrdinalIgnoreCase)) is { } named)
+        {
+            var full = Path.GetFullPath(Path.Combine(named.WorkspacePath, first.Length > 1 ? first[1] : ""));
+            if (!IsInside(named.WorkspacePath, full)) throw new UnauthorizedAccessException("Der Ordner verlässt das Projekt „" + named.Name + "“.");
+            return (full, Shown(named, full));
+        }
+        if (!IsInside(company.WorkspacePath, inCompany))
+            throw new UnauthorizedAccessException("Der Ordner verlässt den Unternehmensordner. Ein freigegebenes Projekt gibst du mit seinem absoluten Pfad oder als „Projektname/Unterordner“ an.");
+        return (inCompany, relative);
+
+        static string Shown(CompanyProject project, string full)
+        {
+            var inner = Path.GetRelativePath(project.WorkspacePath, full).Replace('\\', '/');
+            return inner == "." ? project.Name : project.Name + "/" + inner;
+        }
     }
 
     private static bool IsInside(string root, string path)

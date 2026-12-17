@@ -159,6 +159,13 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        // Held for the whole pointer action and always released, also when it is cancelled midway.
+        var held = (ComputerDesktopBroker.PointerModifiers(action.Modifiers) ?? []).Select(static key => new ComputerKey(key, false)).ToArray();
+        var down = new List<ComputerKey>();
+        try
+        {
+        foreach (var key in held) { KeyDown(key); down.Add(key); }
+        if (down.Count > 0) await Task.Delay(30, cancellationToken).ConfigureAwait(false);
         switch (kind)
         {
             case "move": Move(x, y, desktop); break;
@@ -171,9 +178,15 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
                 var endX = ToScreenCoordinate(action.EndX!.Value, view.Width, dragRegion.X, dragRegion.Width);
                 var endY = ToScreenCoordinate(action.EndY!.Value, view.Height, dragRegion.Y, dragRegion.Height);
                 if (IsMissumPoint(endX, endY)) throw new UnauthorizedAccessException("Missum kann sich nicht selbst steuern.");
-                Move(x, y, desktop); Mouse(0x0002);
+                var (press, release) = action.Button?.ToLowerInvariant() switch
+                {
+                    "right" => (0x0008u, 0x0010u), "middle" => (0x0020u, 0x0040u), _ => (0x0002u, 0x0004u),
+                };
+                Move(x, y, desktop); Mouse(press);
                 try
                 {
+                    // A 3D viewport only starts navigating once it has seen the button go down.
+                    await Task.Delay(40, cancellationToken).ConfigureAwait(false);
                     // Interpolated moves: sliders, viewports and drag-and-drop need intermediate positions.
                     for (var step = 1; step <= 24; step++)
                     {
@@ -182,7 +195,7 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
                         await Task.Delay(12, cancellationToken).ConfigureAwait(false);
                     }
                 }
-                finally { Mouse(0x0004); }
+                finally { Mouse(release); }
                 break;
             case "scroll":
                 Move(x, y, desktop);
@@ -190,6 +203,11 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
                 if (action.ScrollX is { } horizontal and not 0) Mouse(0x1000, unchecked((uint)horizontal));
                 break;
             default: throw new ArgumentException("Nicht unterstützte Computeraktion.");
+        }
+        }
+        finally
+        {
+            foreach (var key in down.AsEnumerable().Reverse()) KeyUp(key);
         }
     }
 

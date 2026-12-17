@@ -317,6 +317,8 @@ public static class BuiltInExtensionCatalog
                     x = new { type = "number", description = "Horizontale Bildkoordinate, wenn kein elementIndex passt." },
                     y = new { type = "number", description = "Vertikale Bildkoordinate, wenn kein elementIndex passt." },
                     endX = new { type = "number", description = "Zielpunkt bei drag." }, endY = new { type = "number", description = "Zielpunkt bei drag." },
+                    button = new { type = "string", @enum = new[] { "left", "right", "middle" }, description = "Maustaste bei drag (Standard left). In 3D-Viewports: right schaut sich um, middle verschiebt die Sicht." },
+                    modifiers = new { type = "string", description = "Gehaltene Tasten bei Mausaktionen: ctrl, shift, alt, verbunden mit + (alt+drag kreist im 3D-Viewport um das Ziel, ctrl+click wählt mehrere aus)." },
                     imageWidth = new { type = "integer" }, imageHeight = new { type = "integer" },
                     text = new { type = "string", description = "Text für type oder set_value (set_value ersetzt den Inhalt des Elements)." },
                     key = new { type = "string", description = "Taste oder Kombination, z. B. enter, ctrl+s, alt+f4, ctrl+shift+esc, win, win+r, f2, f5." },

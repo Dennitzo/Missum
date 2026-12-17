@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "com.missum.unreal",
-  "version": "0.4.1",
+  "version": "0.7.1",
   "displayName": "Unreal Engine",
   "publisher": "Missum",
   "groups": [
@@ -106,22 +106,124 @@
     },
     {
       "actionId": "com.missum.unreal/edit",
-      "modelToolName": "unreal.launcher.start",
-      "description": "Findet den Epic Games Launcher ohne festen Pfad und öffnet ihn, falls er nicht läuft. Gemeldet werden Ausführungspfad, Erkennungsquelle und ob ein Fenster läuft.",
+      "modelToolName": "unreal.project",
+      "description": "Projekt und Fab: read (Plugins mit query), plugin (ein/aus, dann restart), restart, launcher. fabSearch und fabLibrary suchen im Katalog bzw. in der eigenen Bibliothek mit Vorschaubogen, fabInstall lädt ins Projekt, fabSignin/fabStatus für die Anmeldung des Nutzers.",
       "inputSchema": {
         "type": "object",
-        "properties": {},
-        "required": [],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "read",
+              "plugin",
+              "restart",
+              "launcher",
+              "fabSearch",
+              "fabLibrary",
+              "fabDetails",
+              "fabSignin",
+              "fabInstall",
+              "fabStatus"
+            ]
+          },
+          "query": {
+            "type": "string",
+            "description": "read: Plugins filtern; fab: Suchwörter."
+          },
+          "name": {
+            "type": "string"
+          },
+          "plugin": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "save": {
+            "type": "boolean",
+            "description": "restart: vorher speichern; ohne bricht ein Neustart bei ungespeicherten Änderungen ab."
+          },
+          "types": {
+            "type": "string",
+            "description": "fab: Komma-Liste aus 3d-model, material, decal, brush, hdri, vfx, audio, ui, animation, game-system, tool-and-plugin …"
+          },
+          "formats": {
+            "type": "string"
+          },
+          "categories": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "string"
+          },
+          "licenses": {
+            "type": "string"
+          },
+          "sellers": {
+            "type": "string"
+          },
+          "megascans": {
+            "type": "boolean",
+            "description": "fab: nur Quixel-Megascans (Oberflächen mit types=material)."
+          },
+          "free": {
+            "type": "boolean"
+          },
+          "sort": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "preview": {
+            "type": "boolean"
+          },
+          "listingId": {
+            "type": "string",
+            "description": "fabDetails/fabInstall: Kennung aus fabSearch oder fabLibrary."
+          },
+          "format": {
+            "type": "string"
+          },
+          "wait": {
+            "type": "number",
+            "description": "fabInstall: Sekunden, die auf neue Assets gewartet wird (Standard 120)."
+          },
+          "installId": {
+            "type": "string"
+          },
+          "expect": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "analyze": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "requireVisualReview": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "operation"
+        ],
         "additionalProperties": false
       },
-      "timeoutSeconds": 60,
-      "maximumOutputBytes": 65536,
+      "timeoutSeconds": 600,
+      "maximumOutputBytes": 262144,
       "riskClass": "localMutation"
     },
     {
       "actionId": "com.missum.unreal/edit",
       "modelToolName": "unreal.level",
-      "description": "Karten bearbeiten: list, create, open, save, read. Meldet Assetpfade, Dateinachweis auf der Platte und Schauspieler je Klasse mit Ort und Ausdehnung.",
+      "description": "Karten: list, create, open, save, read. read fasst die offene Karte zusammen (Klassen, Ordner, Netze, Ausdehnung) und filtert Actors nach nameFilter, classFilter, folder oder near+radius. Kartenname oder Pfad genügt.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -140,16 +242,22 @@
             "minimum": 1,
             "maximum": 400
           },
+          "offset": {
+            "type": "integer"
+          },
           "levelName": {
+            "type": "string"
+          },
+          "name": {
             "type": "string"
           },
           "folder": {
             "type": "string",
-            "description": "Zielordner unter /Game/, Standard /Game/Maps."
+            "description": "Bei create: Zielordner unter /Game/, Standard /Game/Maps. Bei read: Outliner-Ordner."
           },
           "template": {
             "type": "string",
-            "description": "Vorlagenpaket, zum Beispiel /Engine/Maps/Templates/Template_Default."
+            "description": "empty (leer), basic (Boden, Licht, Himmel), openWorld, timeOfDay oder ein Vorlagenpfad."
           },
           "save": {
             "type": "boolean"
@@ -166,8 +274,20 @@
           "classFilter": {
             "type": "string"
           },
+          "nameFilter": {
+            "type": "string"
+          },
           "labelledOnly": {
             "type": "boolean"
+          },
+          "near": {
+            "description": "{x, y, z} in cm; auch [x, y, z]."
+          },
+          "actorName": {
+            "type": "string"
+          },
+          "radius": {
+            "type": "number"
           }
         },
         "required": [
@@ -182,37 +302,72 @@
     {
       "actionId": "com.missum.unreal/edit",
       "modelToolName": "unreal.asset",
-      "description": "Assetkatalog und Import: list, read, import. Holt FBX, obj oder glTF aus dem Projektordner nach /Game/ und nennt Materialfelder, Stufenzahl und Texturgroesse.",
+      "description": "Inhalt unter Content: overview (Pakete, Klassen, Karten), search (query, classFilter, Größe), list (Ordner), read (Maße, Pivot, Material, Verwendung), preview (Bildbogen bis 16 Assets mit Befund), import (FBX, obj, glTF). assetPath nimmt auch bloße Namen und Dateipfade.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "operation": {
             "type": "string",
             "enum": [
+              "overview",
+              "search",
               "list",
               "read",
+              "preview",
               "import"
             ]
           },
+          "query": {
+            "type": "string",
+            "description": "Suchwörter (deutsch oder englisch); Leerzeichen = UND, | = ODER, -wort schließt aus."
+          },
+          "classFilter": {
+            "type": "string",
+            "description": "mesh, blueprint, material, texture, foliage, map, sound, effect, placeable oder ein Klassenname."
+          },
           "folder": {
-            "type": "string"
+            "type": "string",
+            "description": "Ordner, z. B. /Game/Paket/Meshes; auch Content/… oder ein Dateipfad."
           },
           "recursive": {
             "type": "boolean"
           },
-          "classFilter": {
-            "type": "string"
+          "depth": {
+            "type": "integer"
           },
           "limit": {
             "type": "integer",
             "minimum": 1,
             "maximum": 400
           },
+          "offset": {
+            "type": "integer"
+          },
+          "sort": {
+            "type": "string",
+            "description": "relevance, name, size, triangles oder path."
+          },
+          "minSizeCm": {
+            "type": "number"
+          },
+          "maxSizeCm": {
+            "type": "number"
+          },
           "assetPath": {
             "type": "string"
           },
+          "assetPaths": {
+            "description": "Liste von Assets für preview oder read."
+          },
           "actorName": {
             "type": "string"
+          },
+          "question": {
+            "type": "string",
+            "description": "Bei preview: Frage an den Bildbogen."
+          },
+          "analyze": {
+            "type": "boolean"
           },
           "operationId": {
             "type": "string"
@@ -258,7 +413,7 @@
     {
       "actionId": "com.missum.unreal/edit",
       "modelToolName": "unreal.material",
-      "description": "Materialien: create, read, edit, assign. edit=values (oder nur Werte wie baseColor/metallic) setzt Startwerte; replace=true überschreibt sie bei create. Liest Parameter, Knoten und Nutzer.",
+      "description": "Materialien: create, read, edit, assign, surface. surface baut ein PBR-Material aus Texturen oder Bilddateien (maps) oder einem vorhandenen Material (from), etwa Megascans. edit setzt Werte oder Knoten; read liest Parameter und Nutzer.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -268,7 +423,8 @@
               "create",
               "read",
               "edit",
-              "assign"
+              "assign",
+              "surface"
             ]
           },
           "assetName": {
@@ -458,6 +614,47 @@
               "usage",
               "recompile"
             ]
+          },
+          "maps": {
+            "type": "object",
+            "description": "surface: albedo, normal, roughness, metallic, ao oder orm (R=AO, G=Rauheit, B=Metall); Wert ist ein Texturpfad (/Game/…) oder eine Bilddatei im Projektordner.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "from": {
+            "type": "string",
+            "description": "surface: vorhandenes Material oder Instanz (etwa eine heruntergeladene Megascans-Oberfläche), dessen Texturen übernommen werden."
+          },
+          "color": {
+            "description": "surface ohne Albedo: Grundfarbe #RRGGBB oder [r,g,b]."
+          },
+          "tint": {
+            "description": "surface: Tönung #RRGGBB oder [r,g,b] (multipliziert)."
+          },
+          "tiling": {
+            "type": "number"
+          },
+          "worldAligned": {
+            "type": "number",
+            "description": "surface: Meter je Kachel, Projektion von oben (Böden, Gelände); für Wände tiling verwenden."
+          },
+          "variation": {
+            "type": "number",
+            "description": "surface: 0–1 großflächige Helligkeitsflecken gegen sichtbare Kachelmuster."
+          },
+          "normalStrength": {
+            "type": "number"
+          },
+          "twoSided": {
+            "type": "boolean"
+          },
+          "assignTo": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "surface: Actors, die das Material gleich bekommen."
           }
         },
         "required": [
@@ -472,7 +669,7 @@
     {
       "actionId": "com.missum.unreal/edit",
       "modelToolName": "unreal.actor",
-      "description": "Schauspieler: place (Mesh, Blueprint, Grundform oder Klasse), read, set, remove, verify. verify meldet Lage, Ausdehnung, Materialfelder, Abstand und ob der Rahmen im Blickfeld liegt.",
+      "description": "Actors: place (Asset, Grundform oder Klasse; einzeln oder items[]; steht auf dem Boden), scatter (Assets oder Foliage in einem Bereich streuen), read, set (auch actorNames, offset, snapToGround), remove (Actor, folder, foliageType), verify (Lage, Maße, Material, im Blickfeld).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -480,6 +677,7 @@
             "type": "string",
             "enum": [
               "place",
+              "scatter",
               "read",
               "set",
               "remove",
@@ -488,84 +686,95 @@
           },
           "assetPath": {
             "type": "string",
-            "description": "Bei place: Mesh- oder Blueprint-Asset, z. B. /Game/Ordner/BP_Name, setzt eine Instanz davon."
+            "description": "Mesh, Blueprint oder FoliageType: Pfad oder bloßer Name."
+          },
+          "assetPaths": {
+            "description": "Bei scatter: mehrere Assets, zufällig gemischt."
           },
           "primitive": {
             "type": "string",
-            "enum": [
-              "cube",
-              "sphere",
-              "plane",
-              "cylinder",
-              "cone"
-            ]
+            "description": "cube, sphere, plane, cylinder, cone."
           },
           "actorClass": {
             "type": "string",
-            "description": "Bei place: Klassenpfad, z. B. /Script/Engine.PointLight oder /Game/Ordner/BP_Name.BP_Name_C."
+            "description": "Klasse, z. B. PointLight oder /Game/Ordner/BP_Name.BP_Name_C."
+          },
+          "items": {
+            "description": "Bei place: Liste von Einträgen {assetPath|primitive|actorClass, position, rotation, scale, label}; gemeinsame Felder stehen außen."
           },
           "label": {
             "type": "string"
           },
+          "labelPrefix": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string",
+            "description": "Outliner-Ordner für die Actors."
+          },
           "position": {
-            "type": "object",
-            "properties": {
-              "x": {
-                "type": "number"
-              },
-              "y": {
-                "type": "number"
-              },
-              "z": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "x",
-              "y",
-              "z"
-            ],
-            "additionalProperties": false
+            "description": "{x, y, z} in cm; auch [x, y, z]."
+          },
+          "location": {
+            "description": "{x, y, z} in cm; auch [x, y, z]."
+          },
+          "offset": {
+            "description": "{x, y, z} in cm; auch [x, y, z]."
           },
           "rotation": {
-            "type": "object",
-            "properties": {
-              "pitch": {
-                "type": "number"
-              },
-              "yaw": {
-                "type": "number"
-              },
-              "roll": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "pitch",
-              "yaw",
-              "roll"
-            ],
-            "additionalProperties": false
+            "description": "{pitch, yaw, roll} in Grad; eine Zahl allein ist yaw."
           },
           "scale": {
-            "type": "object",
-            "properties": {
-              "x": {
-                "type": "number"
-              },
-              "y": {
-                "type": "number"
-              },
-              "z": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "x",
-              "y",
-              "z"
-            ],
-            "additionalProperties": false
+            "description": "Zahl für alle Achsen oder {x, y, z}."
+          },
+          "snapToGround": {
+            "type": "boolean",
+            "description": "Auf die Fläche darunter stellen (place ohne z: Standard)."
+          },
+          "groundOffset": {
+            "type": "number"
+          },
+          "alignToGround": {
+            "type": "boolean"
+          },
+          "onlyOn": {
+            "description": "Nur diese Actors gelten als Boden (Name oder Liste)."
+          },
+          "count": {
+            "type": "integer"
+          },
+          "center": {
+            "description": "{x, y, z} in cm; auch [x, y, z]."
+          },
+          "radius": {
+            "type": "number"
+          },
+          "innerRadius": {
+            "type": "number"
+          },
+          "areaSize": {
+            "description": "Rechteck statt Kreis: {x, y} in cm."
+          },
+          "minDistance": {
+            "type": "number"
+          },
+          "scaleMin": {
+            "type": "number"
+          },
+          "scaleMax": {
+            "type": "number"
+          },
+          "randomYaw": {
+            "type": "boolean"
+          },
+          "maxSlope": {
+            "type": "number"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "foliageType": {
+            "type": "string"
           },
           "visible": {
             "type": "boolean"
@@ -578,6 +787,9 @@
           },
           "actorName": {
             "type": "string"
+          },
+          "actorNames": {
+            "description": "Liste von Actor-Namen."
           },
           "property": {
             "type": "string"
@@ -593,68 +805,36 @@
             "type": "string"
           },
           "referencePosition": {
-            "type": "object",
-            "properties": {
-              "x": {
-                "type": "number"
-              },
-              "y": {
-                "type": "number"
-              },
-              "z": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "x",
-              "y",
-              "z"
-            ],
-            "additionalProperties": false
+            "description": "{x, y, z} in cm; auch [x, y, z]."
           },
           "expectLocation": {
-            "type": "object",
-            "description": "Bei verify: erwartete Actor-Position (Pivot wie bei place/set); die Mitte der Begrenzung meldet boundsCenterDelta.",
-            "properties": {
-              "x": {
-                "type": "number"
-              },
-              "y": {
-                "type": "number"
-              },
-              "z": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "x",
-              "y",
-              "z"
-            ],
-            "additionalProperties": false
+            "description": "{x, y, z} in cm; auch [x, y, z]."
           },
           "expectExtent": {
-            "type": "object",
-            "properties": {
-              "x": {
-                "type": "number"
-              },
-              "y": {
-                "type": "number"
-              },
-              "z": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "x",
-              "y",
-              "z"
-            ],
-            "additionalProperties": false
+            "description": "{x, y, z} in cm; auch [x, y, z]."
           },
           "tolerance": {
             "type": "number"
+          },
+          "properties": {
+            "type": "object",
+            "description": "Bei set: mehrere Felder auf einmal, z. B. {\"intensity\": 1200, \"light_color\": \"#FFC680\"}; mit componentPath am Bauteil."
+          },
+          "minHeight": {
+            "type": "number",
+            "description": "Meter (Weltkoordinaten); tiefer bleibt frei."
+          },
+          "maxHeight": {
+            "type": "number",
+            "description": "Meter (Weltkoordinaten); höher bleibt frei."
+          },
+          "avoidWater": {
+            "type": "boolean",
+            "description": "Vorgabe true: unter Wasser und am Ufer nichts setzen."
+          },
+          "shore": {
+            "type": "number",
+            "description": "Uferabstand in Metern über dem Wasser (Vorgabe 1)."
           }
         },
         "required": [
@@ -668,14 +848,208 @@
     },
     {
       "actionId": "com.missum.unreal/edit",
-      "modelToolName": "unreal.camera",
-      "description": "Kameras: create, set, frame. frame richtet eine Kamera (cameraName) oder ohne cameraName den Editor-Viewport auf Auswahl, Bereich oder ganze Karte aus. Drehungen als pitch/yaw/roll in Grad.",
+      "modelToolName": "unreal.landscape",
+      "description": "Gelände: generate rechnet eine Höhenkarte aus terrain mit Vorschau (ohne Editor), create legt die Landschaft an, heightmap formt um, material baut ein Automaterial nach Hang und Höhe, scatter verteilt Meshes prozedural (PCG), read misst Höhen.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "operation": {
             "type": "string",
             "enum": [
+              "read",
+              "create",
+              "heightmap",
+              "material",
+              "generate",
+              "scatter",
+              "regenerate",
+              "pcgRead"
+            ],
+            "description": "generate zuerst: Vorschau prüfen, dann dieselbe terrain-Beschreibung an create oder heightmap. scatter streut Meshes per PCG, regenerate verteilt neu (seed) oder räumt ab (cleanup), pcgRead listet PCG-Graphen und -Actors."
+          },
+          "terrain": {
+            "type": "object",
+            "description": "sizeMeters, cellMeters, heightMeters, seed, style, noise{amplitude,wavelength,octaves,persistence,ridged,warp}, features[{type, at:[x,y] m, radius, height, points:[[x,y],…], width, depth}], erosion{iterations,talus}, smooth, terraces, edge."
+          },
+          "heightmapPath": {
+            "type": "string",
+            "description": "create/heightmap: PNG (16 Bit Graustufen), R16 oder RAW im Projektordner statt terrain."
+          },
+          "landscape": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "location": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "xyScale": {
+            "type": "number"
+          },
+          "zScale": {
+            "type": "number"
+          },
+          "material": {
+            "type": "string"
+          },
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "material: [{name, color|texture|material, tint, tiling, slopeMin (Grad), heightMin/heightMax (m), amount}], unterste Schicht zuerst."
+          },
+          "roughness": {
+            "type": "number"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            },
+            "description": "read: Punkte [x, y] in Metern; liefert z (m) und zCm."
+          },
+          "expect": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "analyze": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "requireVisualReview": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "meshes": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "[{mesh: Asset-Pfad, weight}]"
+          },
+          "density": {
+            "type": "number",
+            "description": "Punkte je m² (0.002 = ein Objekt je 500 m²)."
+          },
+          "spacing": {
+            "type": "number",
+            "description": "Mindestabstand in m."
+          },
+          "maxSlope": {
+            "type": "number",
+            "description": "Grad; steilere Hänge bleiben frei."
+          },
+          "scale": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "[min, max] Zufallsskalierung."
+          },
+          "randomYaw": {
+            "type": "boolean"
+          },
+          "alignToSurface": {
+            "type": "boolean"
+          },
+          "tilt": {
+            "type": "number"
+          },
+          "sink": {
+            "type": "number"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "looseness": {
+            "type": "number"
+          },
+          "center": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "scatter: Bereich statt ganzer Landschaft, Mitte in Metern."
+          },
+          "size": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "scatter: Bereichsgröße in Metern."
+          },
+          "actor": {
+            "type": "string"
+          },
+          "graph": {
+            "type": "string"
+          },
+          "cleanup": {
+            "type": "boolean"
+          },
+          "replace": {
+            "type": "boolean"
+          },
+          "minHeight": {
+            "type": "number",
+            "description": "Meter (Weltkoordinaten); tiefer bleibt frei."
+          },
+          "maxHeight": {
+            "type": "number",
+            "description": "Meter (Weltkoordinaten); höher bleibt frei."
+          },
+          "avoidWater": {
+            "type": "boolean",
+            "description": "Vorgabe true: unter Wasser und am Ufer nichts setzen."
+          },
+          "shore": {
+            "type": "number",
+            "description": "Uferabstand in Metern über dem Wasser (Vorgabe 1)."
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": false
+      },
+      "timeoutSeconds": 600,
+      "maximumOutputBytes": 262144,
+      "riskClass": "localMutation"
+    },
+    {
+      "actionId": "com.missum.unreal/edit",
+      "modelToolName": "unreal.camera",
+      "description": "view steuert den Editor-Viewport wie von Hand und meldet, was er zeigt: position, lookAt, move, turn, orbit, Ziel (actorName, folder), viewMode. create, set und frame arbeiten mit Kamera-Actors; frame ohne cameraName richtet den Viewport aus.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "view",
               "create",
               "set",
               "frame"
@@ -685,44 +1059,36 @@
             "type": "string"
           },
           "position": {
-            "type": "object",
-            "properties": {
-              "x": {
-                "type": "number"
-              },
-              "y": {
-                "type": "number"
-              },
-              "z": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "x",
-              "y",
-              "z"
-            ],
-            "additionalProperties": false
+            "description": "{x, y, z} in cm; auch [x, y, z]."
+          },
+          "location": {
+            "description": "{x, y, z} in cm; auch [x, y, z]."
           },
           "rotation": {
-            "type": "object",
-            "properties": {
-              "pitch": {
-                "type": "number"
-              },
-              "yaw": {
-                "type": "number"
-              },
-              "roll": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "pitch",
-              "yaw",
-              "roll"
-            ],
-            "additionalProperties": false
+            "description": "{pitch, yaw, roll} in Grad; eine Zahl allein ist yaw."
+          },
+          "lookAt": {
+            "description": "Punkt {x, y, z} oder Actor-Name, auf den geblickt wird."
+          },
+          "move": {
+            "description": "Bei view: {forward, right, up} in cm relativ zur Blickrichtung; eine Zahl ist vorwärts."
+          },
+          "turn": {
+            "description": "Bei view: {yaw, pitch} in Grad umsehen; eine Zahl ist yaw."
+          },
+          "orbit": {
+            "description": "Bei view: {yaw, pitch} in Grad um das Ziel kreisen."
+          },
+          "preset": {
+            "type": "string",
+            "description": "Bei view mit Ziel: iso, top, front, back, left, right, eye, overview."
+          },
+          "viewMode": {
+            "type": "string",
+            "description": "lit, unlit, wireframe, lightingonly, detaillighting, reflections, collision."
+          },
+          "gameView": {
+            "type": "boolean"
           },
           "operationId": {
             "type": "string"
@@ -748,13 +1114,31 @@
           "actorName": {
             "type": "string"
           },
+          "actorNames": {
+            "description": "Liste von Actor-Namen als Ziel."
+          },
+          "folder": {
+            "type": "string"
+          },
+          "center": {
+            "description": "{x, y, z} in cm; auch [x, y, z]."
+          },
+          "radius": {
+            "type": "number"
+          },
           "selected": {
             "type": "boolean"
+          },
+          "scope": {
+            "type": "string"
           },
           "pitch": {
             "type": "number"
           },
           "yaw": {
+            "type": "number"
+          },
+          "distance": {
             "type": "number"
           }
         },
@@ -770,7 +1154,7 @@
     {
       "actionId": "com.missum.unreal/edit",
       "modelToolName": "unreal.light",
-      "description": "Lichtquellen: create, set, read. Gerichtetes, Punkt-, Spot-, Rechteck-, Himmels-, Nebel- und Postprozesslicht mit Intensitaet, Farbe, Temperatur und Schatten.",
+      "description": "Licht und Himmel: create, set, read für Gerichtetes-, Punkt-, Spot-, Rechteck-, Himmels-, Nebel- und Postprozesslicht. sky setzt Sonne, Atmosphäre, Nebel und Wolken aus timeOfDay oder Sonnenstand, skyRead meldet die Werte.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -779,7 +1163,9 @@
             "enum": [
               "create",
               "set",
-              "read"
+              "read",
+              "sky",
+              "skyRead"
             ]
           },
           "kind": {
@@ -891,30 +1277,6 @@
           },
           "requireVisualReview": {
             "type": "boolean"
-          }
-        },
-        "required": [
-          "operation"
-        ],
-        "additionalProperties": false
-      },
-      "timeoutSeconds": 300,
-      "maximumOutputBytes": 262144,
-      "riskClass": "localMutation"
-    },
-    {
-      "actionId": "com.missum.unreal/edit",
-      "modelToolName": "unreal.sky",
-      "description": "Himmel: create, read. Setzt Sonne, Himmelslicht, Atmosphaere, Nebel und Wolken aus Tageszeit oder Sonnenstand und meldet die berechneten Werte.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string",
-            "enum": [
-              "create",
-              "read"
-            ]
           },
           "timeOfDay": {
             "type": "number",
@@ -941,12 +1303,6 @@
           },
           "fogDensity": {
             "type": "number"
-          },
-          "operationId": {
-            "type": "string"
-          },
-          "requireVisualReview": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -960,39 +1316,8 @@
     },
     {
       "actionId": "com.missum.unreal/edit",
-      "modelToolName": "unreal.class",
-      "description": "Klassen: search. Findet verfuegbare Elternklassen nach Suchwort samt Pfad und Mitgliedern.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string",
-            "enum": [
-              "search"
-            ]
-          },
-          "query": {
-            "type": "string"
-          },
-          "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 300
-          }
-        },
-        "required": [
-          "operation"
-        ],
-        "additionalProperties": false
-      },
-      "timeoutSeconds": 90,
-      "maximumOutputBytes": 262144,
-      "riskClass": "readOnly"
-    },
-    {
-      "actionId": "com.missum.unreal/edit",
       "modelToolName": "unreal.blueprint",
-      "description": "Blueprints: create, read, edit, compile, save, template. edit (Feld edit) bearbeitet Variablen, Graphen, Knoten, Pins, Bauteile und Epics Graph-DSL. Knotenkennungen (id) stehen in jeder Antwort und in read. Nach Änderungen kompilieren.",
+      "description": "Blueprints: create, read, edit, compile, save, template. edit (Feld edit) bearbeitet Variablen, Graphen, Knoten, Pins, Bauteile und Epics Graph-DSL. Knotenkennungen (id) stehen in jeder Antwort und in read. Nach Änderungen kompilieren. classes (query) findet Elternklassen samt Pfad und Mitgliedern.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1004,7 +1329,8 @@
               "edit",
               "compile",
               "save",
-              "template"
+              "template",
+              "classes"
             ]
           },
           "assetPath": {
@@ -1150,7 +1476,7 @@
           },
           "code": {
             "type": "string",
-            "description": "S-Ausdrücke für dsl.write; Syntax mit edit=dsl.docs. Knotennamen englisch, z. B. (Development|PrintString \"Hi\")."
+            "description": "S-Ausdrücke für dsl.write; Syntax vorher mit edit=dsl.read und edit=dsl.docs lesen, sie hängt von der Engine ab. UE 5.9+: (event `self.ReceiveBeginPlay` (`KismetSystemLibrary.PrintString` \"Hi\")). UE 5.8: (Development|PrintString \"Hi\")."
           },
           "dsl": {
             "type": "boolean",
@@ -1204,6 +1530,11 @@
           },
           "requireVisualReview": {
             "type": "boolean"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300
           }
         },
         "required": [
@@ -1213,6 +1544,160 @@
       },
       "timeoutSeconds": 600,
       "maximumOutputBytes": 524288,
+      "riskClass": "localMutation"
+    },
+    {
+      "actionId": "com.missum.unreal/edit",
+      "modelToolName": "unreal.ui",
+      "description": "Oberflächen: create baut Menüs/HUDs aus tree mit Klick-Aktionen, preview zeigt sie im laufenden Spiel und löst Buttons aus (press), attach zeigt sie beim Spielstart. snapshot, act und look bedienen und zeigen den Editor wie mit Maus und Tastatur.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "create",
+              "read",
+              "preview",
+              "attach",
+              "snapshot",
+              "act",
+              "look"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "tree": {
+            "type": "object",
+            "description": "{type canvas|vbox|hbox|overlay|border|button|text|image|progress|slider|checkbox|input|spacer|size|scroll|grid|combo, name, text, fontSize, color, background, slot{anchor (center, fill, top-left …), position, size, padding, hAlign, vAlign, fill}, onClick: close|quit|open:Karte|show:W|hide:W|toggle:W|text:W=Neu|print:Text|dsl:…, children}"
+          },
+          "widget": {
+            "type": "string"
+          },
+          "press": {
+            "description": "preview: Name oder Beschriftung eines Buttons (oder Liste) auslösen, danach Bild."
+          },
+          "stop": {
+            "type": "boolean",
+            "description": "preview: Spiel beenden."
+          },
+          "uiOnly": {
+            "type": "boolean"
+          },
+          "mouse": {
+            "type": "boolean"
+          },
+          "settle": {
+            "type": "number"
+          },
+          "fullEditor": {
+            "type": "boolean"
+          },
+          "replace": {
+            "type": "boolean"
+          },
+          "query": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "description": "act: click, double, right, type, key, select, hover, drag, window oder wait."
+          },
+          "ref": {
+            "type": "string",
+            "description": "act/look: ref aus snapshot oder preview.elements."
+          },
+          "target": {
+            "type": "string",
+            "description": "act/look: sichtbare Beschriftung statt ref."
+          },
+          "text": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "toRef": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "window": {
+            "type": "string"
+          },
+          "verb": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "gone": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": "number"
+          },
+          "submit": {
+            "type": "boolean"
+          },
+          "modifiers": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "within": {
+            "type": "string"
+          },
+          "expect": {
+            "type": "string",
+            "description": "act: Text, der danach sichtbar sein soll; preview/look: was die Sichtprüfung bestätigen soll."
+          },
+          "question": {
+            "type": "string"
+          },
+          "analyze": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "requireVisualReview": {
+            "type": "boolean"
+          },
+          "moveTo": {
+            "type": "string",
+            "description": "preview: Spielfigur an diesen Actor stellen (löst Überlappungen aus)."
+          },
+          "observe": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "preview: Actors, deren Zustand (Licht, Sichtbarkeit, Variablen) vorher/nachher gemeldet wird."
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": false
+      },
+      "timeoutSeconds": 300,
+      "maximumOutputBytes": 262144,
       "riskClass": "localMutation"
     },
     {
@@ -1299,35 +1784,80 @@
     {
       "actionId": "com.missum.unreal/edit",
       "modelToolName": "unreal.view.capture",
-      "description": "Nimmt den Editor-Viewport oder eine benannte Projektkamera als PNG auf. annotate legt Raster (Meter) und Actor-Beschriftungen darüber. Das Bild mit image.input laden und mit media.analyze prüfen.",
+      "description": "Sichtprüfung in einem Schritt: nimmt die Szene aus mehreren Blickwinkeln auf (views) und liefert den Bildbefund mit (analysis, review). Ohne Angaben: das zuletzt Geänderte aus vier Ansichten. Ziel: actorName(s), folder oder center+radius. expect nennt, was zu sehen sein soll.",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "views": {
+            "description": "Vorgaben, einzeln oder als Liste (höchstens 6 Bilder): check (Standard), around, around6, top, iso, overview, front, back, left, right, eye, eye4, inside4, current. Oder eigene: {position, lookAt|rotation}, {yaw, pitch, distance}, {move, turn, orbit} ab der vorigen Ansicht, {cameraName}, {preset, actorName}."
+          },
+          "actorName": {
+            "type": "string"
+          },
+          "actorNames": {
+            "description": "Liste von Actor-Namen als gemeinsames Ziel."
+          },
+          "folder": {
+            "type": "string",
+            "description": "Outliner-Ordner als Ziel."
+          },
+          "center": {
+            "description": "{x, y, z} in cm; auch [x, y, z]."
+          },
+          "radius": {
+            "type": "number"
+          },
+          "selected": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string",
+            "description": "Ohne Ziel: changed (seit der letzten Aufnahme Geändertes, Standard), session oder scene."
+          },
+          "expect": {
+            "type": "string",
+            "description": "Was zu sehen sein soll; daran misst die Sichtprüfung ihr Urteil."
+          },
+          "question": {
+            "type": "string",
+            "description": "Zusätzliche Frage an das Bild."
+          },
+          "analyze": {
+            "type": "boolean",
+            "description": "false: nur aufnehmen, ohne Bildbefund."
+          },
           "source": {
             "type": "string",
-            "enum": [
-              "viewport",
-              "camera"
-            ]
+            "description": "viewport (Standard), camera (cameraName) oder editor (ganzes Editorfenster mit Outliner und Details)."
           },
           "cameraName": {
             "type": "string"
           },
-          "operationId": {
-            "type": "string"
+          "viewMode": {
+            "type": "string",
+            "description": "lit, unlit, wireframe, lightingonly, detaillighting, reflections, collision."
+          },
+          "gameView": {
+            "type": "boolean",
+            "description": "false zeigt Editor-Symbole (Lichter, Kameras, Volumen)."
           },
           "annotate": {
             "type": "boolean",
-            "description": "Bodenraster und Actor-Namen einzeichnen (Orientierung). Verdeckt kleine Objekte: Aussehen ohne annotate prüfen."
+            "description": "Bodenraster mit Koordinaten und Actor-Namen einzeichnen."
+          },
+          "keepView": {
+            "type": "boolean",
+            "description": "Viewport bleibt an der letzten Ansicht stehen."
+          },
+          "operationId": {
+            "type": "string"
           }
         },
-        "required": [
-          "source"
-        ],
+        "required": [],
         "additionalProperties": false
       },
       "timeoutSeconds": 240,
-      "maximumOutputBytes": 131072,
+      "maximumOutputBytes": 262144,
       "riskClass": "localMutation"
     }
   ]

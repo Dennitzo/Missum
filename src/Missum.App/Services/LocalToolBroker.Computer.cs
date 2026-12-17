@@ -24,7 +24,7 @@ public sealed partial class LocalToolBroker
         }
         ValidateProperties(arguments, ["observationId", "kind"],
             ["observationId", "kind", "elementIndex", "x", "y", "endX", "endY", "imageWidth", "imageHeight", "text", "key",
-                "scrollY", "scrollX", "windowId", "windowAction", "target", "arguments", "coordinateSpace"]);
+                "scrollY", "scrollX", "windowId", "windowAction", "target", "arguments", "coordinateSpace", "button", "modifiers"]);
         _ = ValidateString(arguments, "observationId", 1, 128);
         _ = ValidateString(arguments, "kind", 1, 32);
         if (arguments.TryGetProperty("text", out _)) _ = ValidateString(arguments, "text", 0, 10_000);
@@ -34,6 +34,8 @@ public sealed partial class LocalToolBroker
         if (arguments.TryGetProperty("target", out _)) _ = ValidateString(arguments, "target", 1, 1024);
         if (arguments.TryGetProperty("arguments", out _)) _ = ValidateString(arguments, "arguments", 0, 2048);
         if (arguments.TryGetProperty("coordinateSpace", out _)) _ = ValidateString(arguments, "coordinateSpace", 1, 32);
+        if (arguments.TryGetProperty("button", out _)) _ = ValidateString(arguments, "button", 1, 16);
+        if (arguments.TryGetProperty("modifiers", out _)) _ = ValidateString(arguments, "modifiers", 1, 32);
         _ = JsonSerializer.Deserialize<ComputerAction>(arguments, JsonOptions)
             ?? throw new InvalidDataException("Die Computeraktion ist ungültig.");
     }

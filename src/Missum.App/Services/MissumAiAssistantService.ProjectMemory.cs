@@ -288,8 +288,10 @@ public sealed partial class MissumAiAssistantService
         projectMemory is not null && userMemory is not null && !UserMemoryService.Disabled && action != PromptTriggerAction.PlanMode
         && await userMemory.KnowledgeScopeAsync(session, cancellationToken).ConfigureAwait(false) is not null;
 
+    // Das Gateway nimmt höchstens 16 dynamische Werkzeuge; die Notiz ist eine Zugabe und weicht, wenn eine
+    // Programmintegration das Limit schon ausschöpft, statt den ganzen Lauf abzulehnen.
     private static List<ToolDescriptor>? WithMemoryNote(List<ToolDescriptor>? tools, bool offered) =>
-        offered ? [.. tools ?? [], ToClientToolDescriptor(ProjectMemoryNoteTool.Descriptor)] : tools;
+        offered && (tools?.Count ?? 0) < 16 ? [.. tools ?? [], ToClientToolDescriptor(ProjectMemoryNoteTool.Descriptor)] : tools;
 
     /// <summary>Adds recalled entries to the personal section, creating an empty one when needed.</summary>
     internal static UserProfileSection? WithRecall(UserProfileSection? section, string? recall) =>

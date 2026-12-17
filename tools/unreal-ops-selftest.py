@@ -99,14 +99,37 @@ class UnrealStub(types.ModuleType):
         MP_ROUGHNESS = "MP_ROUGHNESS"
         MP_EMISSIVE_COLOR = "MP_EMISSIVE_COLOR"
 
+    # Der Projektinhalt des Selbsttests: Paketpfad -> Klasse.
+    SELFTEST_ASSETS = {
+        "/Game/Test/M_Rot": "Material", "/Game/A": "StaticMesh", "/Game/B": "Material",
+        "/Game/Wald/Meshes/SM_Eiche": "StaticMesh", "/Game/Wald/Meshes/SM_Fels": "StaticMesh",
+        "/Game/Stadt/SM_Fels": "StaticMesh", "/Game/Wald/BP_Tor": "Blueprint", "/Game/Wald/Tor": "Texture2D",
+        "/Game/Wald/BP_Tor2": "Blueprint",
+    }
+
     class EditorAssetLibrary:
         @staticmethod
         def does_asset_exist(path):
-            return False
+            return path in UnrealStub.SELFTEST_ASSETS
 
         @staticmethod
         def save_asset(path):
             return True
+
+    class AssetRegistryHelpers:
+        @staticmethod
+        def get_asset_registry():
+            class _Data:
+                def __init__(self, path, kind):
+                    self.package_name, self.asset_name = path, path.rpartition("/")[2]
+                    self.asset_class_path = types.SimpleNamespace(asset_name=kind)
+
+            class _Registry:
+                @staticmethod
+                def get_assets_by_path(folder, recursive):
+                    return [_Data(path, kind) for path, kind in UnrealStub.SELFTEST_ASSETS.items()]
+            return _Registry()
+
 
     class AssetToolsHelpers:
         @staticmethod
@@ -209,11 +232,31 @@ def main():
     check(not ops.valid_asset_path("/Game/../Secret"), "Pfad mit Punkt-Punkt-Doppelpunkt abgelehnt")
     check(not ops.valid_asset_path("/Script/Engine.World"), "Fremder Mount abgelehnt")
     check(not ops.valid_asset_path("/Game/Back\\slash"), "Rückstrich abgelehnt")
-    try:
-        ops.require_asset_path({"assetPath": "OhneSchraegstrich"}, "assetPath")
-        check(False, "ungültiger Assetpfad wirft")
-    except ops.OpsError as error:
-        check(error.code == "unreal.invalid_asset", "ungültiger Assetpfad meldet unreal.invalid_asset")
+    # Assetangaben: so, wie Modelle sie schreiben. Abgelehnt wird nur, was es nicht gibt oder hinausführt.
+    def refused(value, **options):
+        try:
+            ops.resolve_asset_path(value, **options)
+        except ops.OpsError as error:
+            return error
+        return None
+    missing = refused("OhneSchraegstrich")
+    check(missing is not None and missing.code == "unreal.asset_missing", "unbekannter Name meldet unreal.asset_missing")
+    for written in ("/Game/Wald/Meshes/SM_Eiche", "/Game/Wald/Meshes/SM_Eiche.SM_Eiche", "Game/Wald/Meshes/SM_Eiche",
+                    "Content/Wald/Meshes/SM_Eiche.uasset", "StaticMesh'/Game/Wald/Meshes/SM_Eiche.SM_Eiche'",
+                    "C:\\Projekt\\Content\\Wald\\Meshes\\SM_Eiche.uasset", "SM_Eiche", "sm_eiche",
+                    "/Game/Falsch/SM_Eiche"):
+        check(ops.resolve_asset_path(written) == "/Game/Wald/Meshes/SM_Eiche", f"Assetangabe {written} aufgelöst")
+    twice = refused("SM_Fels")
+    check(twice is not None and twice.code == "unreal.asset_ambiguous" and "/Game/Stadt/SM_Fels" in str(twice),
+          "gleicher Name in zwei Ordnern nennt beide Pfade")
+    guess = refused("/Game/Nirgendwo/SM_Fels")
+    check(guess is not None and guess.code == "unreal.asset_ambiguous", "falscher Ordner bei doppeltem Namen rät nicht")
+    check(ops.resolve_asset_path("Stadt/SM_Fels") == "/Game/Stadt/SM_Fels", "der genannte Ordner entscheidet")
+    near = refused("SM_Eich")
+    check(near is not None and "/Game/Wald/Meshes/SM_Eiche" in str(near), "Tippfehler nennt den ähnlichen Namen")
+    check(refused("/Game/../Secret") is not None and refused("/Game/../Secret").code == "unreal.invalid_asset",
+          "Pfad mit .. wird abgelehnt")
+    check(ops.resolve_asset_path("BP_Tor", prefer=ops.PLACEABLE_ASSET_CLASSES) == "/Game/Wald/BP_Tor", "bloßer Blueprint-Name")
 
     # Ordnerumrechnung und Aufteilung
     check(ops.map_folder_for("") == "/Game/Maps", "leerer Kartenordner wird /Game/Maps")
@@ -389,6 +432,7 @@ def main():
           f"Sonne 8 Uhr im Osten ({morning:.1f}°, {morning_azimuth:.0f}°)")
     check(midnight < 0.0, f"Mitternacht unter dem Horizont ({midnight:.1f}°)")
 
+    _check_views_and_python()
     _check_graph_and_toolsets(ops)
 
     print(f"\nSelbsttest: {_checks} Prüfungen, {len(_failures)} fehlerhaft.")
@@ -397,6 +441,158 @@ def main():
             print(f"  - {failure}")
         return 1
     return 0
+
+
+def _check_views_and_python():
+    """Blickwinkel (unreal_views) und die Sperre des Editor-Pythons ohne Engine."""
+    import math
+    import unreal_assets  # noqa: F401  (lädt und registriert)
+    import unreal_scene  # noqa: F401
+    import unreal_python as python
+    import unreal_views as views
+    import unreal_ops as ops
+
+    for command in ("asset.overview", "asset.search", "asset.preview", "actor.place", "actor.scatter", "actor.set",
+                    "camera.view", "camera.frame", "level.read"):
+        check(command in ops.OPERATIONS, f"Kommando {command} ist registriert")
+    check(not any(ops.is_mutating(command) for command in ("camera.view", "asset.search", "asset.overview",
+                                                           "asset.preview", "level.read"))
+          and ops.is_mutating("actor.scatter") and ops.is_mutating("actor.place"),
+          "Ansehen und Suchen gelten als lesend, Setzen und Streuen als Änderung")
+
+    def close(left, right, tolerance=0.5):
+        return all(abs(a - b) <= tolerance for a, b in zip(left, right))
+
+    forward, right, up = views.view_basis(0.0, 0.0)
+    check(close(forward, (1, 0, 0), 1e-6) and close(right, (0, 1, 0), 1e-6) and close(up, (0, 0, 1), 1e-6),
+          "Blick nach +X: rechts ist +Y, oben ist +Z")
+    forward, right, up = views.view_basis(-89.0, 0.0)
+    check(up[0] > 0.99 and right[1] > 0.99, "Draufsicht: Bildoben ist +X, rechts ist +Y")
+
+    # Ein flacher Boden (20 m × 20 m) und ein hoher Turm füllen das Bild, statt klein in der Mitte zu stehen.
+    def fills(minimum, maximum, pitch, yaw, fov=90.0, aspect=1.4):
+        distance = views.fit_distance(minimum, maximum, pitch, yaw, fov, aspect, margin=1.0)
+        forward, right, up = views.view_basis(pitch, yaw)
+        center = [(low + high) / 2.0 for low, high in zip(minimum, maximum)]
+        eye = [center[i] - forward[i] * distance for i in range(3)]
+        tan_h = math.tan(math.radians(fov) / 2.0)
+        widest = 0.0
+        for x in (minimum[0], maximum[0]):
+            for y in (minimum[1], maximum[1]):
+                for z in (minimum[2], maximum[2]):
+                    offset = [x - eye[0], y - eye[1], z - eye[2]]
+                    depth = sum(offset[i] * forward[i] for i in range(3))
+                    if depth <= 0:
+                        return 9.0
+                    widest = max(widest,
+                                 abs(sum(offset[i] * right[i] for i in range(3))) / (depth * tan_h),
+                                 abs(sum(offset[i] * up[i] for i in range(3))) / (depth * tan_h / aspect))
+        return widest
+    for name, low, high, pitch, yaw in (("Boden schräg", (-1000, -1000, 0), (1000, 1000, 10), -30, 225),
+                                        ("Turm von vorn", (-100, -100, 0), (100, 100, 2000), 0, 180),
+                                        ("Würfel von oben", (0, 0, 0), (200, 200, 200), -89, 0)):
+        share = fills(low, high, pitch, yaw)
+        check(0.97 <= share <= 1.001, f"Einpassung {name}: Ziel füllt das Bild ({share:.3f})")
+
+    # Den Viewport bewegen wie von Hand
+    position, rotation = views.relative_pose((0, 0, 100), (0, 0, 0), move=(300, 0, 0))[:2]
+    check(close(position, (300, 0, 100)) and close(rotation[:2], (0, 0)), "vorwärts gehen folgt der Blickrichtung")
+    position, rotation = views.relative_pose((0, 0, 100), (0, 90, 0), move=(0, 200, 50))[:2]
+    check(close(position, (-200, 0, 150)), "rechts ist bei Blick nach +Y die Richtung -X; hoch ist +Z")
+    position, rotation = views.relative_pose((0, 0, 100), (0, 0, 0), turn=(90, -10))[:2]
+    check(close(position, (0, 0, 100)) and close(rotation[:2], (-10, 90)), "umsehen dreht, ohne den Standort zu ändern")
+    position, rotation = views.relative_pose((-500, 0, 100), (0, 0, 0), orbit=(90, 0), pivot=(0, 0, 100))[:2]
+    check(close(position, (0, -500, 100), 1.0) and abs(rotation[1] - 90) < 0.5, "kreisen hält Abstand und Blick zum Ziel")
+
+    # Vorgaben und eigene Ansichten
+    check([item["name"] for item in views.expand_views("around")] == ["front", "right", "back", "left"]
+          or len(views.expand_views("around")) == 4, "around ergibt vier Seiten")
+    check(len(views.expand_views(["top", {"position": [0, 0, 500], "lookAt": [0, 0, 0]}, {"move": 300}])) == 3,
+          "Vorgabe, Pose und relative Ansicht in einer Liste")
+    check(views.expand_views(None)[0]["kind"] == "current", "ohne views gilt der aktuelle Viewport")
+    try:
+        views.expand_views("gibtsnicht")
+        check(False, "unbekannte Vorgabe wirft")
+    except ops.OpsError as error:
+        check("around" in str(error), "unbekannte Vorgabe nennt die Auswahl")
+    try:
+        views.expand_views(["around6", "around"])
+        check(False, "zu viele Ansichten werfen")
+    except ops.OpsError:
+        check(True, "zu viele Ansichten werfen")
+
+    # Editor-Python: gesperrt ist, was der Code tut, nicht welche Wörter in ihm stehen.
+    check(python.blocked_uses('# subprocess wäre falsch\ntext = "ctypes"\nimport os\nos.path.join("a", "b")') == [],
+          "Wörter in Kommentar und Text sind erlaubt")
+    check(python.blocked_uses("import subprocess as s") == ["subprocess"], "Import von subprocess gesperrt")
+    check(python.blocked_uses("import os\nos.remove('x')") == ["os.remove"], "os.remove gesperrt")
+    check(python.blocked_uses("from shutil import rmtree") == ["shutil.rmtree"], "from shutil import rmtree gesperrt")
+    check(python.blocked_uses("__import__('ctypes')") == ["ctypes"], "__import__ gesperrt")
+    check(python.blocked_uses("import shutil\nshutil.copy('a', 'b')\nopen('x', 'w').write('1')") == [],
+          "Dateien schreiben und kopieren ist erlaubt")
+
+    # Eine Liste von Synonymen findet, was eines der Wörter trifft, statt mit null Treffern zu enden.
+    both, _, info = unreal_assets.search({"query": "eiche fels"})
+    check(info["loosened"] and {hit[1] for hit in both} == {"SM_Eiche", "SM_Fels"},
+          "Suche ohne gemeinsamen Treffer fällt auf einzelne Wörter zurück")
+    strict, _, info = unreal_assets.search({"query": "wald fels"})
+    check(not info["loosened"] and [hit[2] for hit in strict] == ["/Game/Wald/Meshes/SM_Fels"],
+          "Suche mit gemeinsamem Treffer bleibt streng")
+
+    # Was selbst auf dem Boden steht, trägt nichts: Bäume und Masten sind kein Boden, Felsen und Flächen schon.
+    class Extent:
+        def __init__(self, x, y, z):
+            self.x, self.y, self.z = x, y, z
+
+    class Thing:
+        def __init__(self, label, extent, class_name="StaticMeshActor"):
+            self.label, self.extent, self.class_name = label, Extent(*extent), class_name
+
+        def get_name(self):
+            return self.label
+
+        def get_actor_label(self):
+            return self.label
+
+        def get_path_name(self):
+            return "/Game/Map." + self.label
+
+        def get_class(self):
+            return type("C", (), {"get_name": lambda _self, name=self.class_name: name})()
+
+        def get_component_by_class(self, _kind):
+            return None
+
+        def get_actor_bounds(self, _colliding):
+            return Extent(0, 0, 0), self.extent
+
+    check(views.stands_on_ground(Thing("Baum_007", (900, 900, 1100))), "ein Baum gilt nicht als Boden")
+    check(views.stands_on_ground(Thing("Mast", (20, 20, 400))), "ein schlanker Mast gilt nicht als Boden")
+    check(not views.stands_on_ground(Thing("Fels_Mitte", (550, 480, 150))), "ein Felsen trägt")
+    check(not views.stands_on_ground(Thing("Floor", (4000, 4000, 200))), "eine Bodenplatte trägt")
+    check(not views.stands_on_ground(Thing("Berg", (500, 500, 5000), "Landscape")), "Gelände trägt immer")
+
+    # Ansichten von außen weichen aus, wenn etwas die Sicht verdeckt, und sagen es.
+    aim = {"center": (0.0, 0.0, 100.0), "radius": 300.0, "minimum": (-200.0, -200.0, 0.0),
+           "maximum": (200.0, 200.0, 200.0), "actors": [object()]}
+    original = views.sight_blockers
+    try:
+        views.sight_blockers = lambda _world, position, _aim: {"Baum_001": 3} if position[0] > 0 else {}
+        yaw, pitch, note = views.clear_orbit(None, aim, 180.0, -30.0,
+                                             lambda yaw, pitch: views.orbit_pose(aim["center"], 300.0, yaw, pitch)[0])
+        check((yaw, pitch) != (180.0, -30.0) and "Baum_001" in note and "ausgewichen" in note,
+              "verdeckte Ansicht weicht aus und nennt den Grund")
+        views.sight_blockers = lambda _world, _position, _aim: {}
+        check(views.clear_orbit(None, aim, 180.0, -30.0, lambda yaw, pitch: (0, 0, 0)) == (180.0, -30.0, ""),
+              "freie Ansicht bleibt, wie sie verlangt wurde")
+        views.sight_blockers = lambda _world, _position, _aim: {"Wand": 5}
+        check(views.clear_orbit(None, aim, 0.0, -30.0, lambda yaw, pitch: (0, 0, 0))[2].startswith("Sicht teilweise"),
+              "ohne freie Richtung bleibt die Ansicht und meldet die Verdeckung")
+    finally:
+        views.sight_blockers = original
+    poses = views.build_poses(None, views.expand_views(["iso"]), dict(aim, kind="actors", description="Ziel",
+                                                                     actorCount=1, actors=[]))
+    check(poses[0]["fieldOfView"] == views.ORBIT_FOV, "Ansichten von außen nutzen das engere Blickfeld")
 
 
 def _check_graph_and_toolsets(ops):

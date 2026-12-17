@@ -9,7 +9,7 @@ using System.Text.Json.Nodes;
 
 namespace Missum.UnrealAdapter;
 
-internal static class Program
+internal static partial class Program
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private const string Action = "com.missum.unreal/edit";
@@ -19,16 +19,33 @@ internal static class Program
         new Dictionary<string, string[]>
         {
             ["unreal.level"] = ["list", "create", "open", "save", "read"],
-            ["unreal.asset"] = ["list", "read", "import"],
-            ["unreal.material"] = ["create", "read", "edit", "assign"],
-            ["unreal.actor"] = ["place", "read", "set", "remove", "verify"],
-            ["unreal.camera"] = ["create", "set", "frame"],
-            ["unreal.light"] = ["create", "set", "read"],
-            ["unreal.sky"] = ["create", "read"],
-            ["unreal.class"] = ["search"],
-            ["unreal.blueprint"] = ["create", "read", "edit", "compile", "save", "template"],
+            ["unreal.asset"] = ["overview", "search", "list", "read", "preview", "import"],
+            ["unreal.material"] = ["create", "read", "edit", "assign", "surface"],
+            ["unreal.actor"] = ["place", "scatter", "read", "set", "remove", "verify"],
+            ["unreal.camera"] = ["view", "create", "set", "frame"],
+            ["unreal.light"] = ["create", "set", "read", "sky", "skyRead"],
+            ["unreal.blueprint"] = ["create", "read", "edit", "compile", "save", "template", "classes"],
             ["unreal.toolset"] = ["list", "describe", "call"],
+            ["unreal.landscape"] = ["read", "create", "heightmap", "material", "generate", "scatter", "regenerate", "pcgRead"],
+            ["unreal.project"] = ["read", "plugin", "restart", "launcher", "fabSearch", "fabLibrary", "fabDetails",
+                "fabSignin", "fabInstall", "fabStatus"],
+            ["unreal.ui"] = ["create", "read", "preview", "attach", "snapshot", "act", "look"],
         };
+
+    // Operationen, deren Editorbefehl nicht <Werkzeug>.<Operation> heißt: zusammengelegte Werkzeuge
+    // (Himmel unter Licht, Klassen unter Blueprint, Fab unter Projekt, Editorbedienung unter UI).
+    private static readonly Dictionary<string, string> CommandAliases = new()
+    {
+        ["unreal.light:sky"] = "sky.create", ["unreal.light:skyRead"] = "sky.read",
+        ["unreal.blueprint:classes"] = "class.search",
+        // PCG gehört zum Gelände: ein eigenes Werkzeug sprengte das Limit von 16 Werkzeugen je Lauf.
+        ["unreal.landscape:scatter"] = "pcg.scatter", ["unreal.landscape:regenerate"] = "pcg.generate",
+        ["unreal.landscape:pcgRead"] = "pcg.read",
+        ["unreal.project:fabSearch"] = "fab.search", ["unreal.project:fabLibrary"] = "fab.library",
+        ["unreal.project:fabDetails"] = "fab.details", ["unreal.project:fabSignin"] = "fab.signin",
+        ["unreal.project:fabInstall"] = "fab.install", ["unreal.project:fabStatus"] = "fab.status",
+        ["unreal.ui:snapshot"] = "editor.snapshot", ["unreal.ui:act"] = "editor.act", ["unreal.ui:look"] = "editor.look",
+    };
 
     // Teiloperationen von unreal.blueprint mit operation=edit. Sie laufen alle über blueprint.edit;
     // die Laufzeit liest die Teiloperation aus dem Argument operation.
@@ -54,6 +71,11 @@ internal static class Program
         if (Array.IndexOf(verbs, verb) < 0)
             throw new ToolException("unreal.operation_unknown", $"Die Operation '{verb}' gehört nicht zu {tool}.");
         var prefix = tool[(tool.IndexOf('.') + 1)..];
+        if (CommandAliases.TryGetValue(tool + ":" + verb, out var aliased))
+        {
+            args.Remove("operation");
+            return aliased;
+        }
         if (verb != "edit")
         {
             args.Remove("operation");
@@ -167,11 +189,11 @@ internal static class Program
                 // Knoten und Pins (UE 5.8+), Epics Graph-DSL und die geladenen Toolsets dieses Editors.
                 ["editorFeatures"] = editor?["editorFeatures"]?.DeepClone(),
                 ["launcher"] = launcher?.DeepClone(),
-                ["visionPending"] = state["visionPending"]?.DeepClone(),
+                ["visionPending"] = OpenReview(state["visionPending"])?.DeepClone(),
                 ["nextStep"] = editor is null
                     ? "Mit unreal.connect ein Arbeitsfenster öffnen. Bereits geöffnete Fenster werden nur beobachtet."
-                    : "Fähigkeiten des Editors stehen in editorCapabilities und editorFeatures; Aufnahmen mit unreal.view.capture, "
-                      + "Epics Editor-Toolsets über unreal.toolset (list, describe, call).",
+                    : "Inhalt des Projekts: unreal.asset operation=overview. Sichtprüfung: unreal.view.capture mit views "
+                      + "(mehrere Blickwinkel in einem Aufruf, Befund im Ergebnis). Epics Editor-Toolsets über unreal.toolset.",
                 ["channel"] = editor is not null
                     ? $"{String(editor["channel"], "type", "unknown")} über {String(editor["channel"], "pump", "unbekannt")}"
                     : launchChannel is null ? "kein laufender Editor" : $"{String(launchChannel, "channel", "unknown")} über {String(launchChannel, "pump", "unbekannt")}",
@@ -179,7 +201,7 @@ internal static class Program
             WriteStatus(editor, windows.Count, state);
             return result;
         }
-        if (tool == "unreal.launcher.start")
+        if (tool == "unreal.project" && String(args, "operation") == "launcher")
         {
             // Works without a running editor: it prepares the machine for the Fab download run.
             if (launcher is not JsonObject found)
@@ -191,6 +213,13 @@ internal static class Program
                 : "Der Launcherpfad ist bekannt, das Fenster wurde aber nicht beobachtet.";
             WriteStatus(editor, 0, state);
             return found;
+        }
+        if (tool == "unreal.landscape" && String(args, "operation") == "generate")
+        {
+            // Höhenkarte nur rechnen und ansehen: braucht keinen Editor.
+            var generated = GenerateTerrain(args);
+            WriteStatus(editor, 0, state);
+            return generated;
         }
         if (editor is null) throw new ToolException("unreal.not_connected", "Unreal ist nicht verbunden. Zuerst unreal.connect aufrufen.");
         ValidateAssetPath(args);
@@ -205,73 +234,123 @@ internal static class Program
             "unreal.python" => "python.run",
             _ => throw new ToolException("unreal.tool_unknown", "Unbekanntes Unreal-Werkzeug."),
         };
+        TerrainOutcome? terrain = null;
+        if (command is "landscape.create" or "landscape.heightmap")
+        {
+            terrain = await PrepareLandscapeAsync(command[(command.IndexOf('.') + 1)..], args, endpoint!, token).ConfigureAwait(false);
+            if (command == "landscape.create" && terrain is null)
+                throw new ToolException("unreal.landscape_heightmap_missing",
+                    "Für operation=create fehlt terrain (Beschreibung der Form) oder heightmapPath (Datei im Projektordner).");
+        }
+        var landscapeSight = (Expect: String(args, "expect").Trim(), Question: String(args, "question").Trim(), Analyze: args["analyze"]?.DeepClone());
+        if (command.StartsWith("landscape.", StringComparison.Ordinal)) { args.Remove("expect"); args.Remove("question"); args.Remove("analyze"); }
         var visual = Boolean(args, "requireVisualReview");
         args.Remove("requireVisualReview");
+        // Aufnahme und Assetvorschau liefern Bilder. Was geprüft werden soll (expect, question) und ob
+        // das Gateway das Bild gleich auswertet (analyze), geht den Editor nichts an.
+        // Editorbild (look), Spielvorschau (preview) und Fab-Bogen liefern ebenfalls Bilder; die Fab-Suche nur,
+        // wenn Treffer Vorschaubilder haben, und preview stop=true gar keines.
+        var pictures = command is "view.capture" or "asset.preview" or "editor.look" or "fab.search" or "fab.library"
+            || (command == "ui.preview" && !Boolean(args, "stop"));
+        var optionalPicture = command is "fab.search" or "fab.library";
+        var expect = String(args, "expect").Trim();
+        var question = String(args, "question").Trim();
+        var analyze = args["analyze"] is not JsonValue analyzeValue || !analyzeValue.TryGetValue<bool>(out var wanted) || wanted;
+        if (pictures)
+        {
+            args.Remove("expect"); args.Remove("question"); args.Remove("analyze");
+            var directory = CaptureDirectory;
+            Directory.CreateDirectory(directory);
+            args["outputPath"] = Path.Combine(directory, (command switch
+                {
+                    "view.capture" => "unreal-", "asset.preview" => "assets-", "editor.look" => "editor-",
+                    "ui.preview" => "game-ui-", _ => "fab-",
+                })
+                + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)
+                + "-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)[..8] + ".png");
+        }
         if (command == "view.capture")
         {
             // A change that still waits for its picture claims the capture, whatever the caller named
             // it: the capture shows the current state either way. A capture that already exists does
             // not block the next one; the new picture simply replaces the pending review.
             if (PendingCaptureOperation(state["visionPending"]) is { } pendingId) operationId = pendingId;
-            var directory = CaptureDirectory;
-            Directory.CreateDirectory(directory);
-            args["outputPath"] = Path.Combine(directory, "unreal-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)
-                + "-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)[..8] + ".png");
             captureOperationId = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
         }
         args["operationId"] = captureOperationId ?? operationId;
         JsonObject output;
         try { output = await SendAsync(endpoint!, command, args, token).ConfigureAwait(false); }
-        catch (ToolException exception) when (command == "view.capture" && exception.Code is "unreal.capture_path" or "unreal.capture_root_missing")
+        catch (ToolException exception) when (pictures && exception.Code is "unreal.capture_path" or "unreal.capture_root_missing")
         {
             // Kein Rückfall in einen temporären Ordner: die Aufnahme gehört in den Projektordner.
             throw new ToolException(exception.Code, exception.Message + " " + OlderEditorHint);
         }
-        if (command == "toolset.call")
+        // Aufträge über mehrere Bilder (Aufnahmen, Vorschauen, Epic-Werkzeuge, Tests) meldet der Editor
+        // erst über operation.status fertig; das gilt für jedes Kommando, das pending antwortet.
+        var polled = String(output, "state") == "pending";
+        while (String(output, "state") == "pending")
         {
-            // Epic tools may answer asynchronously (tests, captures); the editor reports them through operation.status.
-            while (String(output, "state") == "pending")
-            {
-                await Task.Delay(150, token).ConfigureAwait(false);
-                output = await SendAsync(endpoint!, "operation.status", new JsonObject { ["operationId"] = String(args, "operationId") }, token).ConfigureAwait(false);
-            }
-            if (String(output, "state") == "failed")
-                throw new ToolException(String(output, "errorCode", "unreal.toolset_call_failed"),
-                    String(output, "errorMessage", "Das Toolset-Werkzeug meldete einen Fehler."));
-            VerifyToolsetImages(output);
+            await Task.Delay(command == "toolset.call" ? 150 : 80, token).ConfigureAwait(false);
+            output = await SendAsync(endpoint!, "operation.status", new JsonObject { ["operationId"] = String(args, "operationId") }, token).ConfigureAwait(false);
+        }
+        if (String(output, "state") == "failed" && (polled || pictures || command == "toolset.call"))
+            throw new ToolException(String(output, "errorCode", pictures ? "unreal.capture_failed" : "unreal.operation_failed"),
+                String(output, "errorMessage", pictures
+                    ? "Die Editoraufnahme schlug fehl. Als Rückfall steht die Fensteraufnahme über image.input offen."
+                    : "Der Editor meldete einen Fehler."));
+        if (command == "toolset.call") VerifyToolsetImages(output);
+        if (pictures && optionalPicture && String(output, "path").Length == 0) pictures = false;
+        // Ein Button wie "Beenden" (quit) beendet das Spiel: dann gibt es kein Spielbild, und das ist das Ergebnis.
+        if (pictures && command == "ui.preview" && String(output, "path").Length == 0
+            && output["playing"] is JsonValue playingValue && playingValue.TryGetValue<bool>(out var playing) && !playing)
+            pictures = false;
+        if (pictures)
+        {
+            if (!string.Equals(String(output, "projectPath", String(editor, "projectPath")), String(editor, "projectPath"), StringComparison.OrdinalIgnoreCase)
+                || String(output, "world", String(editor, "world")) != String(editor, "world")
+                || String(output, "instanceId", String(editor, "instanceId")) != String(editor, "instanceId"))
+                throw new ToolException("unreal.capture_changed", "Projekt oder Welt änderte sich während der Aufnahme.");
+            var (path, hash, mediaType) = VerifyCapture(String(output, "path", String(args, "outputPath")));
+            output.Remove("path"); output.Remove("startedAt"); output.Remove("startedWall");
+            output["imagePath"] = path; output["sha256"] = hash; output["mediaType"] = mediaType;
+            // Einzelbilder der Ansichten: dieselbe Prüfung, damit nur echte Aufnahmen weitergehen.
+            if (output["images"] is JsonArray images)
+                foreach (var image in images.OfType<JsonObject>())
+                {
+                    var (viewPath, viewHash, viewType) = string.Equals(String(image, "path"), path, StringComparison.OrdinalIgnoreCase)
+                        ? (path, hash, mediaType) : VerifyCapture(String(image, "path"));
+                    image.Remove("path");
+                    image["imagePath"] = viewPath; image["sha256"] = viewHash; image["mediaType"] = viewType;
+                }
+            if (output["views"] is JsonArray views)
+                foreach (var view in views.OfType<JsonObject>()) view.Remove("path");
+            var prompt = String(output, "sightPrompt");
+            output.Remove("sightPrompt");
+            // sight ist der Auftrag an die Sichtprüfung: Missum lädt die Bilder hoch und das Gateway
+            // wertet sie in demselben Schritt aus. Das Ergebnis steht dann als analysis und review dabei.
+            // kind sagt, was die Bilder sind: eine Szene wird auf Mängel geprüft, ein Katalog (Asset-Vorschauen)
+            // nur beschrieben, denn dort gibt es weder Boden noch Beleuchtung zu beurteilen.
+            output["sight"] = new JsonObject { ["analyze"] = analyze, ["prompt"] = prompt,
+                ["expect"] = expect, ["question"] = question,
+                ["kind"] = command switch
+                {
+                    "asset.preview" or "fab.search" or "fab.library" => "catalog",
+                    "editor.look" or "ui.preview" => "ui",
+                    _ => "scene",
+                } };
         }
         if (command == "view.capture")
         {
-            while (String(output, "state") == "pending")
-            {
-                await Task.Delay(100, token).ConfigureAwait(false);
-                output = await SendAsync(endpoint!, "operation.status", new JsonObject { ["operationId"] = captureOperationId }, token).ConfigureAwait(false);
-            }
-            if (String(output, "state") == "failed")
-                throw new ToolException(String(output, "errorCode", "unreal.capture_failed"),
-                    String(output, "errorMessage", "Die Editoraufnahme schlug fehl. "
-                        + "Als Rückfall steht die Fensteraufnahme über image.input offen."));
-            var path = String(args, "outputPath");
-            if (!File.Exists(path) || new FileInfo(path).Length is <= 8 or > 25 * 1024 * 1024)
-                throw new ToolException("unreal.capture_missing", "Die Unreal-Aufnahme wurde nicht als gültige PNG-Datei gespeichert.");
-            var header = new byte[8];
-            using (var input = File.OpenRead(path)) { _ = input.Read(header); }
-            if (!header.AsSpan().SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
-                throw new ToolException("unreal.capture_invalid", "Die Unreal-Aufnahme ist keine PNG-Datei.");
-            if (!string.Equals(String(output, "projectPath"), String(editor, "projectPath"), StringComparison.OrdinalIgnoreCase)
-                || String(output, "world") != String(editor, "world")
-                || String(output, "instanceId") != String(editor, "instanceId")
-                || String(output, "source") != String(args, "source")
-                || String(args, "source") == "camera" && String(output, "cameraRequest") != String(args, "cameraName"))
-                throw new ToolException("unreal.capture_changed", "Projekt oder Welt änderte sich während der Aufnahme.");
-            var hash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(path, token).ConfigureAwait(false))).ToLowerInvariant();
-            output["imagePath"] = path; output["sha256"] = hash; output["mediaType"] = "image/png";
             output["operationId"] = operationId;
-            state["visionPending"] = new JsonObject { ["operationId"] = operationId, ["sha256"] = hash,
+            state["visionPending"] = new JsonObject { ["operationId"] = operationId, ["sha256"] = String(output, "sha256"),
                 ["projectPath"] = String(editor, "projectPath"), ["world"] = String(editor, "world"),
-                ["instanceId"] = String(editor, "instanceId"), ["capturePath"] = path };
+                ["instanceId"] = String(editor, "instanceId"), ["capturePath"] = String(output, "imagePath"),
+                ["serverReview"] = analyze };
             output["vision"] = new JsonObject { ["loadTool"] = "image.input", ["analyzeTool"] = "media.analyze",
-                ["instruction"] = "Dieses Bild laden, mit media.analyze prüfen und den Befund an unreal.status als visionReview melden." };
+                ["instruction"] = analyze
+                    ? "Der Sichtbefund steht in analysis und review, wenn die Auswertung gelang. Für eine weitere Frage "
+                      + "an dasselbe Bild: imagePath mit image.input laden und mit media.analyze fragen."
+                    : "Dieses Bild mit image.input laden, mit media.analyze prüfen und den Befund an unreal.status als visionReview melden." };
             SaveState(state);
         }
         else if (IsVisualMutation(command, args))
@@ -285,6 +364,13 @@ internal static class Program
                     ["instanceId"] = String(editor, "instanceId") };
                 SaveState(state);
             }
+        }
+        if (terrain is not null)
+        {
+            foreach (var (key, value) in terrain.Report) output[key] = value?.DeepClone();
+            // Die Vorschau zeigt die gerechnete Form; ob sie in der Karte stimmt, zeigt erst unreal.view.capture.
+            AttachSight(output, terrain.PreviewPath, new JsonObject { ["expect"] = landscapeSight.Expect,
+                ["question"] = landscapeSight.Question, ["analyze"] = landscapeSight.Analyze }, analyzeByDefault: false);
         }
         if (command == "python.run" && String(args, "code").Contains("HighResShot", StringComparison.OrdinalIgnoreCase))
             output["captureNotice"] = HighResShotNotice;
@@ -307,6 +393,10 @@ internal static class Program
         + "nicht sicher diese Aufnahme. Für eine belegte Aufnahme unreal.view.capture verwenden; sie meldet "
         + "imagePath und sha256 des tatsächlichen Bildes.";
 
+    /// <summary>The pending review the model still has to deliver; a capture the gateway analyses itself is none.</summary>
+    internal static JsonNode? OpenReview(JsonNode? pending) =>
+        pending is JsonObject open && !Boolean(open, "serverReview") ? open : null;
+
     /// <summary>The operation of a visible change that has no picture yet, or null.</summary>
     internal static string? PendingCaptureOperation(JsonNode? pending) =>
         String(pending, "operationId") is { Length: > 0 } id && String(pending, "sha256").Length == 0 ? id : null;
@@ -317,7 +407,10 @@ internal static class Program
     /// </summary>
     internal static bool IsVisualMutation(string command, JsonObject? args = null) => command switch
     {
-        "camera.create" or "camera.set" or "camera.frame" or "view.capture" or "python.run" or "toolset.call" => true,
+        // Der Viewport gehört nicht zur Karte: ihn zu bewegen oder auszurichten ändert nichts Sichtbares an ihr.
+        "camera.view" => false,
+        "camera.frame" => String(args, "cameraName").Length > 0,
+        "camera.create" or "camera.set" or "view.capture" or "python.run" or "toolset.call" => true,
         "blueprint.edit" => Array.IndexOf(ReadOnlyBlueprintEdits, String(args, "operation")) < 0,
         // Speichern schreibt nur den sichtbaren Stand auf die Platte und verändert das Bild nicht.
         _ when command.StartsWith("blueprint.", StringComparison.Ordinal)
@@ -325,12 +418,16 @@ internal static class Program
         _ when command.StartsWith("level.", StringComparison.Ordinal)
             => command is not ("level.read" or "level.list" or "level.save"),
         _ when command.StartsWith("asset.", StringComparison.Ordinal)
-            => command is not ("asset.read" or "asset.list"),
+            => command is not ("asset.read" or "asset.list" or "asset.overview" or "asset.search" or "asset.preview"),
         _ when command.StartsWith("actor.", StringComparison.Ordinal)
             => command is not ("actor.read" or "actor.verify"),
         _ when command.StartsWith("material.", StringComparison.Ordinal) => command != "material.read",
         _ when command.StartsWith("light.", StringComparison.Ordinal) => command != "light.read",
         _ when command.StartsWith("sky.", StringComparison.Ordinal) => command != "sky.read",
+        _ when command.StartsWith("landscape.", StringComparison.Ordinal) => command != "landscape.read",
+        _ when command.StartsWith("pcg.", StringComparison.Ordinal) => command != "pcg.read",
+        // Ein Menü in die Karte zu hängen setzt einen Actor; Widgets selbst prüft ui.preview im Spiel.
+        "ui.attach" => true,
         _ => false,
     };
 
@@ -338,6 +435,26 @@ internal static class Program
     /// Images that an Epic tool returned were written by the editor into Missum's capture folder.
     /// Only a PNG/JPEG inside that folder whose hash matches the report is handed to the model.
     /// </summary>
+    /// <summary>
+    /// A capture the editor reports must be a PNG or JPEG inside the project's capture folder. Returns
+    /// its full path, SHA-256 and media type; the adapter computes the hash itself.
+    /// </summary>
+    internal static (string Path, string Sha256, string MediaType) VerifyCapture(string reported, string? captureDirectory = null)
+    {
+        var root = (captureDirectory ?? CaptureDirectory) + Path.DirectorySeparatorChar;
+        if (reported.Length == 0) throw new ToolException("unreal.capture_missing", "Der Editor meldete kein Bild.");
+        var path = Path.GetFullPath(reported);
+        if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            throw new ToolException("unreal.capture_path", "Die Aufnahme liegt nicht im Aufnahmeordner des Projekts. " + OlderEditorHint);
+        if (!File.Exists(path) || new FileInfo(path).Length is <= 8 or > 25 * 1024 * 1024)
+            throw new ToolException("unreal.capture_missing", "Die Unreal-Aufnahme wurde nicht als gültige Bilddatei gespeichert.");
+        var bytes = File.ReadAllBytes(path);
+        var mediaType = bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ? "image/png"
+            : bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF ? "image/jpeg"
+            : throw new ToolException("unreal.capture_invalid", "Die Unreal-Aufnahme ist weder PNG noch JPEG.");
+        return (path, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), mediaType);
+    }
+
     private static void VerifyToolsetImages(JsonObject output)
     {
         if (output["images"] is not JsonArray images) return;
@@ -386,13 +503,19 @@ internal static class Program
             throw new ToolException("unreal.project_outside_workspace", "Das Unreal-Projekt liegt außerhalb des Projektordners.");
     }
 
-    private static void ValidateAssetPath(JsonObject args)
+    /// <summary>
+    /// Asset references may be a name, an object path, a Content-relative or a full file path: the
+    /// editor resolves them against its asset registry and says what it found. Only a path that climbs
+    /// out of its root is refused here.
+    /// </summary>
+    internal static void ValidateAssetPath(JsonObject args)
     {
-        var asset = String(args, "assetPath");
-        if (asset.Length == 0) return;
-        if (!asset.StartsWith("/Game/", StringComparison.Ordinal) || asset.Contains("..", StringComparison.Ordinal)
-            || asset.Contains('\\') || asset.Contains("//", StringComparison.Ordinal))
-            throw new ToolException("unreal.invalid_asset_path", "Assetpfade müssen unter /Game/ liegen.");
+        foreach (var key in new[] { "assetPath", "assetFolder", "folder" })
+        {
+            var asset = String(args, key).Replace('\\', '/');
+            if (asset.Split('/').Any(static part => part == ".."))
+                throw new ToolException("unreal.invalid_asset_path", $"{key} darf nicht mit .. aus dem Inhaltsordner führen.");
+        }
     }
 
     private static readonly string[] ImportExtensions = [".fbx", ".obj", ".gltf", ".glb", ".usda", ".abc"];
@@ -552,7 +675,7 @@ internal static class Program
             array.Add(new JsonObject { ["actionId"] = Action, ["extensionId"] = "com.missum.unreal",
                 ["connected"] = editor is not null, ["sceneName"] = String(editor, "world"),
                 ["projectName"] = Path.GetFileName(String(editor, "projectPath")), ["updatedAt"] = DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture),
-                ["observedCount"] = count, ["visionState"] = state["visionPending"] is null ? "" : "pending" });
+                ["observedCount"] = count, ["visionState"] = OpenReview(state["visionPending"]) is null ? "" : "pending" });
             WriteFile(path, array.ToJsonString(Json));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }

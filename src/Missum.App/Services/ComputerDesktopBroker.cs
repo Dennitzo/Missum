@@ -31,7 +31,7 @@ public sealed record ComputerAction(string ObservationId, string Kind, double? X
     double? EndX = null, double? EndY = null, int? ImageWidth = null, int? ImageHeight = null,
     string? Text = null, string? Key = null, int? ScrollY = null, string? WindowId = null,
     string? CoordinateSpace = null, int? ElementIndex = null, int? ScrollX = null, string? Target = null,
-    string? Arguments = null, string? WindowAction = null);
+    string? Arguments = null, string? WindowAction = null, string? Button = null, string? Modifiers = null);
 
 public sealed record ComputerElement(string Name, int ControlType, int ProcessId, bool IsEnabled, bool IsPassword, string RuntimeId = "");
 
@@ -241,6 +241,19 @@ public sealed class ComputerDesktopBroker : IDisposable
         "type", "set_value", "keypress", "focus", "window", "launch", "wait",
     ];
 
+    /// <summary>Virtual keys of the modifiers held during a pointer action, or null when the text names anything else.</summary>
+    internal static IReadOnlyList<ushort>? PointerModifiers(string? modifiers)
+    {
+        var keys = new List<ushort>();
+        foreach (var part in (modifiers ?? "").Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            ushort key = part.ToLowerInvariant() switch { "ctrl" or "control" or "strg" => 0x11, "shift" or "umschalt" => 0x10, "alt" => 0x12, _ => 0 };
+            if (key == 0) return null;
+            if (!keys.Contains(key)) keys.Add(key);
+        }
+        return keys;
+    }
+
     internal static void ValidateAction(ComputerAction action, ComputerObservation frame, int targetCount = 0)
     {
         var kind = action.Kind?.ToLowerInvariant();
@@ -261,6 +274,13 @@ public sealed class ComputerDesktopBroker : IDisposable
         }
         if (kind == "drag" && (!Within(action.EndX, frame.Width) || !Within(action.EndY, frame.Height)))
             throw new ArgumentOutOfRangeException(nameof(action), "Das Drag-Ziel endX/endY liegt außerhalb der Beobachtung.");
+        // 3D viewports and canvases navigate with the other mouse buttons and held keys (right drag
+        // looks around, alt+drag orbits, middle drag pans); lists select ranges with shift or ctrl.
+        if (action.Button is not null && (kind != "drag" || action.Button.ToLowerInvariant() is not ("left" or "right" or "middle")))
+            throw new ArgumentException("button gilt für drag und muss left, right oder middle sein.");
+        if (action.Modifiers is not null && (kind is not ("drag" or "click" or "double_click" or "right_click" or "middle_click" or "scroll")
+            || PointerModifiers(action.Modifiers) is null))
+            throw new ArgumentException("modifiers gilt für Mausaktionen und nennt ctrl, shift und alt, verbunden mit +.");
         if (kind == "type" && (string.IsNullOrEmpty(action.Text) || action.Text.Length > 4096))
             throw new ArgumentException("Texteingabe muss zwischen 1 und 4096 Zeichen lang sein.");
         if (kind == "set_value" && (!byElement || action.Text is null || action.Text.Length > 4096))

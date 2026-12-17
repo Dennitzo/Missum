@@ -864,6 +864,11 @@ public sealed partial class RunProcessor : BackgroundService
                             continue;
                         }
                         pendingDetachAt = null;
+                        // Pictures a tool took of its own work are looked at before the model sees the result.
+                        clientResult = await ReviewSightAsync(runId, clientResult,
+                            CreateServerToolOperationId(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call.Id + ":sight"),
+                            selection.ModelId, request.ReasoningEffort, request.UploadIds, request.Subagent?.RuntimeInstanceId,
+                            cancellationToken).ConfigureAwait(false);
                         var rawResult = SerializeClientToolResult(clientResult);
                         var observedCall = WithOperationIdentity(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call);
                         // Screen metadata belongs to a single observation, not to the

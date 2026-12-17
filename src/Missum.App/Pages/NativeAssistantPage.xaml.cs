@@ -295,6 +295,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         }
         if (type == "host.error") { ShowError(ErrorWithSession(data)); return; }
         if (type == "queue.changed") { UpdateSidebarActivity(data); ObserveContinuationQueue(data); return; }
+        if (type == "company.settingsApplied") { ObserveCompanySettingsApplied(data); return; }
         if (type == "session.workspaceMoved")
         {
             if (Guid.TryParse(S(data, "sessionId"), out var movedSession)) { _chatStatuses[movedSession] = S(data, "message"); RefreshChatNotices(); }

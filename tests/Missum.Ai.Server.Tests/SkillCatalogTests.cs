@@ -25,7 +25,7 @@ public sealed class SkillCatalogTests
             else Assert.False(skill.ToolList.Length == 0, skill.Id);
         }
         // Changed skills got new markers, so continued chats receive the current text once.
-        Assert.Equal("MISSUM_UNREAL_SKILL_V2\n", SkillInjection.Marker("unreal"));
+        Assert.Equal("MISSUM_UNREAL_SKILL_V4\n", SkillInjection.Marker("unreal"));
         Assert.Equal("MISSUM_BLENDER_SKILL_V2\n", SkillInjection.Marker("blender"));
         Assert.Equal("MISSUM_IMAGE_SKILL_V1\n", SkillInjection.Marker("image"));
         Assert.Equal(["*.uproject"], SkillCatalog.Get("unreal").Detect);
@@ -81,7 +81,7 @@ public sealed class SkillCatalogTests
         var unreal = SkillInjection.Instructions("unreal");
         foreach (var phrase in new[] { "speichern", "nacheinander", "PIE", "node.add", "pin.connect", "dsl.write", "unreal.toolset",
                      "AgentSkillToolset", "visionReview", "editorFeatures", "unreal.connect", "nie über Startmenü", "EditorAssetLibrary",
-                     "unreal.Rotator(pitch=", "operation=frame", "unreal.launcher.start", "Import/Blender" })
+                     "unreal.Rotator(pitch=", "operation=frame", "operation=launcher", "Import/Blender" })
             Assert.Contains(phrase, unreal, StringComparison.Ordinal);
         Assert.DoesNotContain("nicht zuverlässig", unreal, StringComparison.Ordinal);
         foreach (var phrase in new[] { "image.edit", "upscale", "assets/images/", "projectFiles", "nichts überschreiben" })

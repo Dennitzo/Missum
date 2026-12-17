@@ -39,6 +39,15 @@ Bei Maus- und Scrollaktionen muss das Modell angeben, ob es Bildpixel oder
 normalisierte Koordinaten verwendet. Für das Scrollen bedeuten positive Werte
 eine Bewegung nach unten und negative Werte eine Bewegung nach oben.
 
+Ziehen (`drag`) kann die rechte oder mittlere Maustaste verwenden (`button`), und
+Mausaktionen können ctrl, shift oder alt gedrückt halten (`modifiers`). Damit lassen
+sich 3D-Ansichten bedienen: rechts ziehen schaut sich um, mit der mittleren Taste
+wird die Sicht verschoben, alt und links ziehen kreist um das Ziel. Gehaltene
+Tasten werden auch bei Abbruch wieder losgelassen. Im Werkzeug Unreal Engine
+wechselt `unreal.view.capture` die Blickwinkel ohne Maus und ohne dass der Editor
+im Vordergrund sein muss; die Computersteuerung bleibt ein eigener Lauf, weil sie
+die echte Maus und Tastatur des Nutzers übernimmt.
+
 Nach jeder Computeraktion fordert das Gateway eine neue Beobachtung an, bevor
 eine weitere Aktion oder eine Abschlussmeldung zugelassen wird. Wenn das Modell
 die Beobachtung wiederholt nicht ausführt, wird der Lauf mit einer Fehlermeldung

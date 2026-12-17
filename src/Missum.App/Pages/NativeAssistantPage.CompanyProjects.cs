@@ -21,7 +21,10 @@ public sealed partial class NativeAssistantPage
     private long _companyProjectChoicesAt;
     private StackPanel? _companyProjectsPanel;
     private int _companyProjectLoad;
-    private bool _companyProjectToggling;
+    // Ticks changed in the settings but not saved yet: (mode, folder) → released. „Speichern“ applies them with name
+    // and goal in one step; until then nothing changes for the company.
+    private readonly Dictionary<(ChatMode Mode, string Path), bool> _companyProjectPending = [];
+
 
     private static (string Glyph, string Palette) CompanyModeIcon(ChatMode mode) => mode switch
     {
@@ -122,7 +125,7 @@ public sealed partial class NativeAssistantPage
 
     /// <summary>
     /// „Projekte“ in the settings: per mode the user's projects with a folder, ticked when the company may give them
-    /// orders. Own projects of the company are always released and marked „eigen“. A tick applies at once.
+    /// orders. Own projects of the company are always released and marked „eigen“. A tick takes effect with „Speichern“.
     /// </summary>
     private void AppendCompanyProjectSettings()
     {
@@ -204,35 +207,29 @@ public sealed partial class NativeAssistantPage
                 Padding = new Thickness(6, 1, 6, 2), CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Center,
                 Background = ThemeBrush("MissumLayerStrongBrush", 40),
             });
-        var box = new CheckBox { Content = label, IsChecked = choice.IsApproved, IsEnabled = !choice.IsOwned, MinWidth = 0 };
+        var key = (choice.Mode, CompanyService.Normalize(choice.WorkspacePath));
+        var box = new CheckBox { Content = label, IsChecked = _companyProjectPending.TryGetValue(key, out var pending) ? pending : choice.IsApproved,
+            IsEnabled = !choice.IsOwned, MinWidth = 0 };
         ToolTipService.SetToolTip(box, choice.WorkspacePath);
         AutomationProperties.SetName(box, choice.Name);
         AutomationProperties.SetAutomationId(box, "CompanyProjectChoice_" + Path.GetFileName(choice.WorkspacePath));
-        box.Checked += async (_, _) => await ToggleCompanyProjectAsync(choice, box, approved: true);
-        box.Unchecked += async (_, _) => await ToggleCompanyProjectAsync(choice, box, approved: false);
+        box.Checked += (_, _) => MarkCompanyProject(choice, approved: true);
+        box.Unchecked += (_, _) => MarkCompanyProject(choice, approved: false);
         return box;
     }
 
-    private async Task ToggleCompanyProjectAsync(CompanyProjectChoice choice, CheckBox box, bool approved)
+    /// <summary>A tick only marks the change; the save button and the note beside it follow it.</summary>
+    private void MarkCompanyProject(CompanyProjectChoice choice, bool approved)
     {
-        if (_companyProjectToggling || _companyWorkspace is not { } workspace) return;
-        box.IsEnabled = false;
-        try
-        {
-            await Task.Run(() => Companies.SaveProjectChoicesAsync(workspace, [(choice.Mode, choice.WorkspacePath, approved)], _lifetime.Token));
-            await LoadCompanyProjectChoicesAsync();
-            await RefreshCompanyProjectsAsync(workspace);
-        }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            _companyProjectToggling = true;
-            try { box.IsChecked = !approved; }
-            finally { _companyProjectToggling = false; }
-            ShowError(exception.Message);
-        }
-        finally { box.IsEnabled = !choice.IsOwned; }
+        var key = (choice.Mode, CompanyService.Normalize(choice.WorkspacePath));
+        if (approved == choice.IsApproved) _companyProjectPending.Remove(key);
+        else _companyProjectPending[key] = approved;
+        UpdateCompanySettingsState();
     }
+
+    /// <summary>The marked ticks as the settings command takes them.</summary>
+    private object[] PendingCompanyProjects() => _companyProjectPending
+        .Select(static item => (object)new { mode = item.Key.Mode.ToString(), path = item.Key.Path, approved = item.Value }).ToArray();
 
     // ---- Einrichtung ----
 

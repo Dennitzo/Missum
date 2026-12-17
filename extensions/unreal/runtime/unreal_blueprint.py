@@ -74,7 +74,7 @@ def _parent_class(name):
     value = getattr(unreal, name, None)
     if value is None:
         raise ops.OpsError("unreal.class_missing",
-                           f"Die Elternklasse {name} ist unbekannt. unreal.class.search findet verfügbare Klassen.")
+                           f"Die Elternklasse {name} ist unbekannt. unreal.blueprint operation=classes (query) findet verfügbare Klassen.")
     return value
 
 
@@ -220,7 +220,7 @@ def _class_object(value):
 
 @ops.operation("blueprint.read", "Liest Blueprint: Variablen, Bauteile, Graphen und Kompilierstatus.")
 def op_blueprint_read(arguments, context):
-    asset_path = ops.require_asset_path(arguments)
+    asset_path = ops.require_asset_path(arguments, prefer=("Blueprint",))
     blueprint = ops.load_asset(asset_path)
     if blueprint is None:
         raise ops.OpsError("unreal.blueprint_missing", f"Der Blueprint {asset_path} wurde nicht gefunden.")
@@ -281,7 +281,7 @@ def op_blueprint_read(arguments, context):
 
 @ops.operation("blueprint.compile", "Kompiliert den Blueprint und meldet Status und Fehler.")
 def op_blueprint_compile(arguments, context):
-    asset_path = ops.require_asset_path(arguments)
+    asset_path = ops.require_asset_path(arguments, prefer=("Blueprint",))
     blueprint = ops.load_asset(asset_path)
     if blueprint is None:
         raise ops.OpsError("unreal.blueprint_missing", f"Der Blueprint {asset_path} wurde nicht gefunden.")
@@ -314,7 +314,7 @@ def op_blueprint_compile(arguments, context):
 
 @ops.operation("blueprint.save", "Speichert den Blueprint im verbundenen Projekt.")
 def op_blueprint_save(arguments, context):
-    asset_path = ops.require_asset_path(arguments)
+    asset_path = ops.require_asset_path(arguments, project_only=True, prefer=("Blueprint",))
     if not ops.asset_exists(asset_path):
         raise ops.OpsError("unreal.blueprint_missing", f"Der Blueprint {asset_path} existiert nicht.")
     stored = ops.load_asset(asset_path)
@@ -326,7 +326,7 @@ def op_blueprint_save(arguments, context):
 
 @ops.operation("blueprint.edit", "Bearbeitet Variablen, Graphen, Knoten, Pins, Bauteile und die Graph-DSL eines Blueprints.")
 def op_blueprint_edit(arguments, context):
-    asset_path = ops.require_asset_path(arguments)
+    asset_path = ops.require_asset_path(arguments, project_only=True, prefer=("Blueprint",))
     blueprint = ops.load_asset(asset_path)
     if blueprint is None:
         raise ops.OpsError("unreal.blueprint_missing", f"Der Blueprint {asset_path} wurde nicht gefunden.")
@@ -649,7 +649,7 @@ def set_as_default_game_mode(asset_path):
     """Setzt den Spielmodus in Config/DefaultEngine.ini und liest ihn zurück."""
     generated = f"{asset_path}.{os.path.basename(asset_path)}_C"
     try:
-        config = os.path.join(str(unreal.Paths.project_config_dir()), "DefaultEngine.ini")
+        config = os.path.join(os.path.abspath(str(unreal.Paths.project_config_dir())), "DefaultEngine.ini")
     except BaseException as error:
         return {"set": False, "reason": f"Konfigurationsordner nicht bestimmbar: {error}"}
     values = {"GameDefaultMap": None, "EditorStartupMap": None}

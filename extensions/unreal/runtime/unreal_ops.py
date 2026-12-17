@@ -15,30 +15,61 @@ eigene C++-Editor-Plugin geliefert hat.
 import hashlib
 import json
 import os
+import re
 import time
 
 import unreal
 
 
 PROTOCOL = 1
-RUNTIME_VERSION = "0.3.2"
+RUNTIME_VERSION = "0.7.1"
 CHANNEL = "python"
 
 # Obergrenzen, damit eine einzelne Antwort nie unbegrenzt groß wird.
 MAX_ACTORS_REPORTED = 512
 MAX_ITEMS_REPORTED = 400
+# Bis zu dieser Größe nennt der Status jeden Actor; darüber eine Zusammenfassung. Eine Karte mit
+# hunderten namenlosen StaticMeshActor füllte sonst jede Statusantwort mit 20 KB ohne Aussage.
+STATUS_ACTOR_LIST = 60
 
 # Änderungen brauchen eine Vorgangskennung und werdenquittiert, damit ein wiederholter
 # Aufruf derselben Kennung nicht noch einmal schreibt.
 MUTATING_COMMANDS = (
     "blueprint.", "camera.", "view.capture", "level.", "asset.", "material.", "actor.",
-    "light.", "sky.", "class.", "python.", "toolset.",
+    "light.", "sky.", "class.", "python.", "toolset.", "landscape.", "pcg.", "project.", "ui.", "editor.",
 )
 # camera.frame moves the camera and therefore counts as a change.
-READONLY_COMMANDS = ("read", "status", "list", "probe", "search", "verify", "describe", "types", "docs")
+READONLY_COMMANDS = ("read", "status", "list", "probe", "search", "verify", "describe", "types", "docs",
+                     "overview", "preview", "view", "snapshot", "look", "plugins", "graphs", "nodes", "skills")
 
 OPERATIONS = {}
 CAPABILITY_LIMITS = {}
+# Während das Spiel im Editor (PIE) läuft, sind nur Ansehen und Bedienen erlaubt. Eine Änderung an Assets
+# legt sonst Spielobjekte in den Undo-Puffer, und das Spielende bricht den Editor mit
+# "Old GameInstance not cleaned up by GC" ab.
+PLAY_SAFE_COMMANDS = ("editor.", "ui.preview", "view.", "camera.")
+# Epics Toolsets, die das laufende Spiel bedienen, ansehen oder messen (ab UE 5.9); alle anderen ändern Assets.
+PLAY_SAFE_TOOLSETS = {
+    "inputtoolset", "widgetexecutorsubsystem", "widgetfindersubsystem", "scenecapturetoolset", "slateinspectortoolset",
+    "umgdebuggersubsystem", "editorapptoolset", "consolesubsystem", "logsubsystem", "cheatstoolset",
+    "rewinddebuggertoolset", "rewinddebuggervlogtoolset", "csvprofilertoolset", "memorytoolset", "statstoolset",
+    "gpuprofilertoolset", "abilitysysteminspectortoolset",
+}
+
+
+def play_safe(command, arguments):
+    if command.startswith(PLAY_SAFE_COMMANDS):
+        return True
+    if command == "toolset.call":
+        return str((arguments or {}).get("toolset") or "").rpartition(".")[2].strip().lower() in PLAY_SAFE_TOOLSETS
+    return False
+
+
+def playing_world():
+    try:
+        return unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_game_world()
+    except BaseException:
+        return None
 
 
 class OpsError(Exception):
@@ -77,6 +108,14 @@ def handle(command, arguments, context):
         raise OpsError("unreal.command_unknown",
                        f"Dieser Unreal-Kanal kennt das Kommando {command} nicht. "
                        f"Verfügbare Kommandos: {', '.join(sorted(OPERATIONS))}.")
+    stay_awake(context, 1.5)
+    if is_mutating(command) and not play_safe(command, arguments) and playing_world() is not None:
+        raise OpsError("unreal.play_running",
+                       "Das Spiel läuft gerade im Editor (PIE). Während des Spiels sind nur Ansehen und Bedienen "
+                       "erlaubt (unreal.ui operation=preview mit press, moveTo und observe; operation=act; view.capture; "
+                       "unreal.toolset call für InputToolset, WidgetExecutorSubsystem, WidgetFinderSubsystem, "
+                       "SceneCaptureToolset, Konsole und Log). Erst "
+                       "beenden: unreal.ui operation=preview stop=true, dann die Änderung wiederholen.")
     if is_mutating(command):
         operation_id = text(arguments, "operationId")
         if not operation_id:
@@ -116,6 +155,57 @@ def tick(context):
 
 
 TICK_HANDLERS = {}
+
+# Im Hintergrund drosselt der Editor sich auf etwa drei Bilder je Sekunde ("Weniger CPU im Hintergrund").
+# Missum arbeitet fast immer mit einem Editor im Hintergrund: jede Antwort wartete dann bis zu 330 ms und
+# eine Aufnahme aus mehreren Blickwinkeln viele Sekunden. Solange Aufträge laufen, wird die Drossel
+# ausgesetzt und danach wieder so gesetzt, wie der Nutzer sie hatte. Gespeichert wird nichts.
+PERFORMANCE_SETTINGS = "/Script/UnrealEd.Default__EditorPerformanceSettings"
+THROTTLE_PROPERTY = "bThrottleCPUWhenNotForeground"
+
+
+def _performance_settings():
+    try:
+        return unreal.find_object(None, PERFORMANCE_SETTINGS)
+    except BaseException:
+        return None
+
+
+def stay_awake(context, seconds=1.5):
+    """Hält den Editor für die nächsten Sekunden auf voller Bildrate, auch wenn er im Hintergrund liegt."""
+    if context is None:
+        return
+    state = context.setdefault("awake", {"until": 0.0, "restore": False})
+    state["until"] = max(state["until"], time.monotonic() + float(seconds))
+    if state["restore"]:
+        return
+    settings = _performance_settings()
+    if settings is None:
+        return
+    try:
+        if bool(settings.get_editor_property(THROTTLE_PROPERTY)):
+            settings.set_editor_property(THROTTLE_PROPERTY, False)
+            state["restore"] = True
+    except BaseException:
+        pass
+
+
+def _rest_when_idle(context):
+    state = (context or {}).get("awake")
+    if not state or not state["restore"] or time.monotonic() < state["until"]:
+        return
+    if any(record.get("state") == "pending" for record in (context.get("operations") or {}).values()):
+        return
+    settings = _performance_settings()
+    try:
+        if settings is not None:
+            settings.set_editor_property(THROTTLE_PROPERTY, True)
+    except BaseException:
+        pass
+    state["restore"] = False
+
+
+TICK_HANDLERS["awake"] = _rest_when_idle
 
 
 def is_mutating(command):
@@ -300,6 +390,7 @@ def actors_in_world(world=None):
 
 
 def valid_asset_path(path):
+    """True für einen Paketpfad im Projektinhalt, so wie neue Assets ihn brauchen (/Game/Ordner/Name)."""
     return isinstance(path, str) and path.startswith("/Game/") and ".." not in path \
         and "\\" not in path and "//" not in path
 
@@ -307,16 +398,193 @@ def valid_asset_path(path):
 # Andere Werkzeugteile nennen dasselbe Asset materialPath oder blueprintPath (material assign); im
 # E2E-Lauf 5 schickte das Modell materialPath an material edit und wurde abgewiesen.
 ASSET_PATH_ALIASES = ("materialPath", "blueprintPath", "meshPath")
+ASSET_FILE_SUFFIXES = (".uasset", ".umap")
+_QUOTED_REFERENCE = re.compile(r"^[A-Za-z0-9_./]*'([^']+)'$")
+_DRIVE_PATH = re.compile(r"^[A-Za-z]:/")
+_PLUGIN_CONTENT = re.compile(r"/plugins/(?:.*/)?([^/]+)/content/", re.IGNORECASE)
 
 
-def require_asset_path(arguments, name="assetPath"):
+def normalize_asset_reference(value):
+    """Liest eine Assetangabe so, wie Modelle und Menschen sie schreiben.
+
+    Liefert ("path", "/Game/Ordner/Name") oder ("name", "SM_Fels") für einen bloßen Namen. Angenommen
+    werden Paketpfad, Objektpfad (/Game/A/B.B), Verweistext (StaticMesh'/Game/A/B.B'), Pfade ohne
+    führenden Schrägstrich (Game/A/B, Content/A/B.uasset), Rückstriche und Dateipfade auf der Platte
+    (…/Content/A/B.uasset, auch aus einem Plugin). Abgelehnt wird nur, was aus dem Inhalt hinausführt.
+    """
+    raw = str(value or "").strip().strip('"').strip()
+    quoted = _QUOTED_REFERENCE.match(raw)
+    if quoted:
+        raw = quoted.group(1).strip()
+    raw = raw.replace("\\", "/")
+    drive = bool(_DRIVE_PATH.match(raw))
+    while "//" in raw:
+        raw = raw.replace("//", "/")
+    if not raw:
+        raise OpsError("unreal.invalid_asset", "Es fehlt eine Assetangabe.")
+    if ".." in raw.split("/"):
+        raise OpsError("unreal.invalid_asset", "Assetangaben dürfen kein .. enthalten.")
+    for suffix in ASSET_FILE_SUFFIXES:
+        if raw.lower().endswith(suffix):
+            raw = raw[:-len(suffix)]
+            break
+    lowered = raw.lower()
+    marker = lowered.rfind("/content/")
+    if drive or (marker > 0 and not raw.startswith("/")):
+        # Ein Dateipfad: alles hinter Content/ ist der Paketpfad, in einem Plugin unter dessen Namen.
+        if marker < 0:
+            raise OpsError("unreal.invalid_asset",
+                           f"{value} liegt in keinem Content-Ordner. Assets heißen /Game/Ordner/Name.")
+        plugin = _PLUGIN_CONTENT.search(raw[:marker + len("/content/")])
+        raw = ("/" + plugin.group(1) if plugin else "/Game") + "/" + raw[marker + len("/content/"):]
+    elif not raw.startswith("/"):
+        head, _, rest = raw.partition("/")
+        if head.lower() in ("game", "content") and rest:
+            raw = "/Game/" + rest
+        elif "/" in raw:
+            raw = "/Game/" + raw
+        else:
+            return "name", raw.split(".", 1)[0]
+    raw = raw.rstrip("/")
+    folder, _, leaf = raw.rpartition("/")
+    name, dot, tail = leaf.partition(".")
+    # "/Game/A/B.B" und "/Game/A/BP_X.BP_X_C" nennen das Paket /Game/A/B; anderes (Unterobjekte) bleibt.
+    if dot and tail in (name, name + "_C", "Default__" + name + "_C"):
+        raw = folder + "/" + name
+    if raw.count("/") < 2:
+        raise OpsError("unreal.invalid_asset", f"{value} nennt nur einen Ordner; es fehlt der Assetname.")
+    return "path", raw
+
+
+def _asset_registry():
+    try:
+        return unreal.AssetRegistryHelpers.get_asset_registry()
+    except BaseException:
+        return None
+
+
+_NAME_INDEX = {"builtAt": 0.0, "names": None}
+NAME_INDEX_SECONDS = 20.0
+
+
+def forget_asset_names():
+    """Nach Import, Anlegen oder Löschen: der Namensindex wird beim nächsten Zugriff neu gelesen."""
+    _NAME_INDEX["names"] = None
+
+
+def asset_names():
+    """Name (klein) -> [(Paketpfad, Klasse)] aller Assets im Projektinhalt; kurz gepuffert."""
+    if _NAME_INDEX["names"] is not None and time.monotonic() - _NAME_INDEX["builtAt"] < NAME_INDEX_SECONDS:
+        return _NAME_INDEX["names"]
+    names = {}
+    registry = _asset_registry()
+    if registry is not None:
+        try:
+            found = registry.get_assets_by_path("/Game", True)
+        except BaseException:
+            found = []
+        for data in found or []:
+            try:
+                package = str(data.package_name)
+                if "/__External" in package:
+                    continue
+                names.setdefault(str(data.asset_name).lower(), []).append(
+                    (package, str(data.asset_class_path.asset_name)))
+            except BaseException:
+                continue
+    _NAME_INDEX["names"] = names
+    _NAME_INDEX["builtAt"] = time.monotonic()
+    return names
+
+
+def similar_asset_names(name, limit=6, classes=None):
+    """Vorhandene Pakete mit ähnlichem Namen, für eine Fehlermeldung, die weiterhilft."""
+    wanted = name.lower()
+    names = asset_names()
+    if classes:
+        names = {key: [item for item in items if item[1] in classes] for key, items in names.items()}
+        names = {key: items for key, items in names.items() if items}
+    hits = [key for key in names if wanted in key or key in wanted]
+    if len(hits) < limit:
+        import difflib
+        hits += [key for key in difflib.get_close_matches(wanted, list(names), n=limit, cutoff=0.6) if key not in hits]
+    hits.sort(key=lambda key: (not key.startswith(wanted), abs(len(key) - len(wanted)), key))
+    return [names[key][0][0] for key in hits[:limit]]
+
+
+# Klassen, die sich als Actor in die Karte setzen lassen; sie entscheiden bei gleichem Namen.
+PLACEABLE_ASSET_CLASSES = ("StaticMesh", "Blueprint", "SkeletalMesh", "NiagaraSystem", "ParticleSystem",
+                           "SoundWave", "SoundCue", "FoliageType_InstancedStaticMesh", "FoliageType_Actor")
+MAP_ASSET_CLASSES = ("World",)
+
+
+def resolve_asset_path(value, project_only=False, prefer=None, only=None, what="Asset"):
+    """Der Paketpfad eines vorhandenen Assets, aus jeder Schreibweise und auch aus dem bloßen Namen.
+
+    project_only gilt für Änderungen: Engine- und Plugin-Inhalte werden gelesen und verwendet, aber nie
+    verändert. prefer nennt Klassen, die bei mehreren gleichnamigen Assets gewinnen; only lässt bei der
+    Namenssuche nur diese Klassen zu (Karten für level open).
+    """
+    kind, reference = normalize_asset_reference(value)
+    if kind == "path" and asset_exists(reference):
+        path = reference
+    else:
+        name = reference.rpartition("/")[2].split(".", 1)[0]
+        matches = asset_names().get(name.lower(), [])
+        if only:
+            matches = [item for item in matches if item[1] in only]
+        if len(matches) > 1 and kind == "path":
+            # Derselbe Name in mehreren Ordnern: der genannte Ordner entscheidet, soweit er passt.
+            folder = reference.rpartition("/")[0].rpartition("/")[2].lower()
+            closer = [item for item in matches if item[0].rpartition("/")[0].lower().endswith("/" + folder)]
+            matches = closer if len(closer) == 1 else matches
+        if len(matches) > 1 and prefer:
+            preferred = [item for item in matches if item[1] in prefer]
+            matches = preferred if len(preferred) == 1 else matches
+        if len(matches) == 1:
+            path = matches[0][0]
+        elif matches:
+            raise OpsError("unreal.asset_ambiguous",
+                           f"{len(matches)} Assets heißen {name}: "
+                           + ", ".join(f"{item[0]} ({item[1]})" for item in matches[:8])
+                           + ". Den vollständigen Pfad angeben.")
+        else:
+            near = similar_asset_names(name, classes=only)
+            raise OpsError("unreal.asset_missing",
+                           f"{what} {value} gibt es im Projekt nicht."
+                           + (" Ähnlich: " + ", ".join(near) + "." if near else "")
+                           + " unreal.asset operation=search findet Assets nach Namen.")
+    if project_only and not path.startswith("/Game/"):
+        raise OpsError("unreal.asset_read_only",
+                       f"{path} gehört zur Engine oder zu einem Plugin und wird nicht verändert. "
+                       "Eine Kopie unter /Game/ anlegen (EditorAssetLibrary.duplicate_asset) und diese ändern.")
+    return path
+
+
+def require_asset_path(arguments, name="assetPath", project_only=False, prefer=None):
+    """Assetpfad aus den Argumenten: jede Schreibweise, auch nur der Name, aufgelöst auf ein vorhandenes Asset."""
     path = text(arguments, name)
     if not path and name == "assetPath":
         path = next((text(arguments, alias) for alias in ASSET_PATH_ALIASES if text(arguments, alias)), "")
-    if not valid_asset_path(path):
-        raise OpsError("unreal.invalid_asset",
-                       "assetPath muss ein gültiger /Game/-Assetpfad ohne .. und ohne Rückstrich sein.")
-    return path
+    if not path:
+        raise OpsError("unreal.invalid_asset", f"{name} fehlt (zum Beispiel /Game/Ordner/Name oder nur der Assetname).")
+    return resolve_asset_path(path, project_only, prefer)
+
+
+def new_asset_target(value, default_folder):
+    """Ordner und Name für ein neu anzulegendes Asset aus einer Angabe in beliebiger Schreibweise.
+
+    Neues entsteht immer im Projektinhalt: "/Game/A/B", "A/B", "Content/A/B" und "B" (im Standardordner)
+    sind gleichwertig; Engine- und Plugin-Ordner werden abgelehnt.
+    """
+    kind, reference = normalize_asset_reference(value)
+    if kind == "name":
+        return default_folder, reference
+    if not reference.startswith("/Game/"):
+        raise OpsError("unreal.invalid_asset_path",
+                       f"Neue Assets entstehen im Projektinhalt unter /Game/, nicht unter {reference}.")
+    folder, _, name = reference.rpartition("/")
+    return folder, name
 
 
 def load_asset(path):
@@ -328,7 +596,7 @@ def load_asset(path):
 
 def content_directory():
     try:
-        return os.path.normpath(str(unreal.Paths.project_content_dir()))
+        return os.path.abspath(str(unreal.Paths.project_content_dir()))
     except BaseException:
         return ""
 
@@ -367,13 +635,23 @@ def op_status(arguments, context):
     actors = actors_in_world(world)
     reported = []
     cameras = []
-    for actor in actors[:MAX_ACTORS_REPORTED + 1]:
+    by_class = {}
+    named = {}
+    for actor in actors:
         try:
             name = actor.get_name()
             path = class_path(actor)
         except BaseException:
             continue
         reported.append({"name": name, "classPath": path})
+        short = path.rpartition(".")[2]
+        by_class[short] = by_class.get(short, 0) + 1
+        try:
+            label = actor.get_actor_label()
+            if label and not auto_actor_label(label, short) and (label in named or len(named) < 40):
+                named[label] = named.get(label, 0) + 1
+        except BaseException:
+            pass
         try:
             if isinstance(actor, unreal.CameraActor):
                 component = attribute(actor, "camera_component")
@@ -387,16 +665,25 @@ def op_status(arguments, context):
                 })
         except BaseException:
             continue
+    # Kleine Welten vollständig; große als Zählung je Klasse und mit den benannten Actors.
+    listed = reported if len(reported) <= STATUS_ACTOR_LIST else []
     return {
         "instanceId": context["instanceId"],
         "processId": context["processId"],
         "projectPath": context["projectPath"],
         "engineVersion": context["engineVersion"],
         "world": world.get_path_name() if world is not None else "",
-        "worldActors": reported[:MAX_ACTORS_REPORTED],
+        # Läuft das Spiel im Editor, sind Änderungen gesperrt; ein quit-Button beendet es.
+        "playing": playing_world() is not None,
+        "worldActors": listed,
         "actorCount": len(actors),
-        "actorsTruncated": len(actors) > len(reported[:MAX_ACTORS_REPORTED]),
-        "cameras": cameras,
+        "actorsTruncated": len(listed) < len(actors),
+        "actorsByClass": dict(sorted(by_class.items(), key=lambda item: (-item[1], item[0]))[:24]),
+        "namedActors": [label if count == 1 else f"{label} x{count}" for label, count in named.items()],
+        "actorsNote": "" if listed or not actors else (
+            "Große Welt: Zählung je Klasse statt Liste. Einzelheiten mit unreal.level operation=read "
+            "(nameFilter, classFilter, folder)."),
+        "cameras": cameras[:24],
         "capabilities": sorted(OPERATIONS),
         "channel": {
             "type": CHANNEL,
@@ -418,6 +705,7 @@ def editor_features():
         import unreal_graph
         features["blueprintGraph"] = unreal_graph.available()
         features["graphDsl"] = unreal_graph.dsl_available()
+        features["graphDslDialect"] = unreal_graph.dsl_dialect()
     except BaseException as error:
         features["blueprintGraph"] = False
         features["graphNote"] = f"{type(error).__name__}: {error}"[:200]
@@ -590,13 +878,11 @@ def op_level_list(arguments, context):
 def op_level_create(arguments, context):
     # Ein vollständiger assetPath ("/Game/Maps/Funktionstest") nennt Ordner und Namen zugleich und geht vor;
     # früher wurde er übergangen und levelName legte im E2E-Lauf 5 eine zweite, falsch benannte Karte an.
-    explicit = text(arguments, "assetPath").split(".", 1)[0].rstrip("/")
+    explicit = text(arguments, "assetPath")
     explicit_folder = ""
     if explicit:
-        if not valid_asset_path(explicit) or explicit.count("/") < 3:
-            raise OpsError("unreal.invalid_asset_path",
-                           "assetPath einer Karte lautet /Game/<Ordner>/<Name>, z. B. /Game/Maps/Funktionstest.")
-        explicit_folder, name = split_asset_path(explicit)
+        # Jede Schreibweise: /Game/Maps/Test, Maps/Test, Content/Maps/Test.umap; nur "Test" landet in folder.
+        explicit_folder, name = new_asset_target(explicit, "")
     else:
         name = text(arguments, "levelName") or text(arguments, "name")
     if not name:
@@ -619,6 +905,17 @@ def op_level_create(arguments, context):
     partitioned = flag(arguments, "worldPartition", project_uses_world_partition())
     settled = settle_unsaved_changes(arguments)
     template = text(arguments, "template")
+    # Vorlagen auch als Wort: empty/blank/none = leere Karte, basic/default = Boden mit Licht und Himmel,
+    # openworld/timeofday = Epics Vorlagen. Ein Wort als Pfad schlug früher ohne Hinweis fehl.
+    alias = template.strip().lower().replace("-", "").replace("_", "").replace(" ", "")
+    if alias in ("empty", "blank", "none", "leer"):
+        template = ""
+    elif alias in ("basic", "default", "standard", "templatedefault"):
+        template = "/Engine/Maps/Templates/Template_Default"
+    elif alias in ("openworld", "worldpartition"):
+        template = "/Engine/Maps/Templates/OpenWorld"
+    elif alias in ("timeofday", "sky", "himmel"):
+        template = "/Engine/Maps/Templates/TimeOfDay_Default"
     if template:
         created, used = call_any(handler, "new_level_from_template", [(asset_path, template)])
     else:
@@ -630,6 +927,7 @@ def op_level_create(arguments, context):
     saved, save_form = True, "nicht gespeichert"
     if flag(arguments, "save", True):
         saved, save_form = _save_current(handler)
+    forget_asset_names()
     file_path = package_file(asset_path)
     report = {
         "unsavedChanges": settled,
@@ -647,7 +945,7 @@ def op_level_create(arguments, context):
     }
     if not template:
         # Ohne Vorlage fehlen Himmel und Sonne; Aufnahmen zeigen dann nur, was eigene Lichter beleuchten.
-        report["lightingNote"] = ("Die Karte ist leer und unbeleuchtet. Für sichtbare Aufnahmen unreal.sky create "
+        report["lightingNote"] = ("Die Karte ist leer und unbeleuchtet. Für sichtbare Aufnahmen unreal.light operation=sky "
                                   "setzen oder template /Engine/Maps/Templates/Template_Default verwenden.")
     return report
 
@@ -659,14 +957,15 @@ def _save_current(handler):
 
 @operation("level.open", "Wechselt die Editorwelt auf eine vorhandene Karte.")
 def op_level_open(arguments, context):
-    asset_path = require_asset_path(arguments, "assetPath")
-    if not asset_path.endswith(MAP_EXTENSION):
-        pass  # The editor expects the long package name without extension.
+    wanted = text(arguments, "assetPath") or text(arguments, "levelName") or text(arguments, "name")
+    if not wanted:
+        raise OpsError("unreal.invalid_asset", "assetPath fehlt (zum Beispiel /Game/Maps/Main oder nur Main). "
+                                                "unreal.level operation=list nennt die Karten.")
+    # Der Editor erwartet den langen Paketnamen ohne Endung; der Name allein genügt, wenn er eindeutig ist.
+    asset_path = resolve_asset_path(wanted, only=MAP_ASSET_CLASSES, what="Die Karte")
     handler = level_subsystem()
     if handler is None:
         raise OpsError("unreal.level_subsystem_missing", "Der Editor stellt kein LevelEditorSubsystem zur Verfügung.")
-    if not map_file_exists(asset_path):
-        raise OpsError("unreal.level_missing", f"Die Karte {asset_path} existiert nicht im Projekt.")
     settled = settle_unsaved_changes(arguments)
     loaded, used = call_any(handler, "load_level", [(asset_path,)])
     if not loaded:
@@ -794,61 +1093,6 @@ def _world_dirty(world):
     except BaseException:
         pass
     return "nicht bestimmbar"
-
-
-@operation("level.read", "Schauspieler je Klasse und beschriftete Schauspieler mit Ort und Ausdehnung.")
-def op_level_read(arguments, context):
-    world = current_world()
-    if world is None:
-        raise OpsError("unreal.world_missing", "Es ist keine Editorwelt geöffnet.")
-    actors = actors_in_world(world)
-    limit = int(number(arguments, "limit", MAX_ITEMS_REPORTED))
-    limit = max(1, min(limit, MAX_ITEMS_REPORTED))
-    wanted = text(arguments, "classFilter").lower()
-    labelled_only = flag(arguments, "labelledOnly", False)
-
-    by_class = {}
-    detailed = []
-    for actor in actors:
-        try:
-            path = class_path(actor)
-        except BaseException:
-            continue
-        if wanted and wanted not in path.lower():
-            continue
-        by_class[path] = by_class.get(path, 0) + 1
-        if labelled_only:
-            continue
-        if len(detailed) >= limit:
-            continue
-        try:
-            origin, extent = actor.get_actor_bounds(False)
-        except BaseException:
-            origin, extent = None, None
-        try:
-            label = actor.get_actor_label()
-        except BaseException:
-            label = ""
-        try:
-            hidden = bool(actor.is_hidden_ed())
-        except BaseException:
-            hidden = None
-        detailed.append({
-            "name": actor.get_name(),
-            "label": label,
-            "classPath": path,
-            "location": vector_dict(actor.get_actor_location()) if origin is None else vector_dict(origin),
-            "extent": vector_dict(extent),
-            "hiddenInEditor": hidden,
-        })
-    return {
-        "world": world.get_path_name(),
-        "actorCount": len(actors),
-        "byClass": dict(sorted(by_class.items(), key=lambda item: (-item[1], item[0]))),
-        "actors": detailed,
-        "truncated": len(actors) > len(detailed) or (labelled_only and len(detailed) == 0 and len(actors) > 0),
-        "limit": limit,
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -1009,51 +1253,13 @@ def require_new_asset_path(arguments, default_folder):
     if not name:
         given = text(arguments, "assetPath")
         if given:
-            valid_asset_path(given)
-            folder, _, name = given.rpartition("/")
-            folder = map_folder_for(folder or default_folder)
+            folder, name = new_asset_target(given, folder)
     if not name:
-        raise OpsError("unreal.asset_name_required", "Ein Assetname fehlt.")
+        raise OpsError("unreal.asset_name_required", "Ein Assetname fehlt (assetName oder assetPath).")
     if not (name[0].isalpha() or name[0] == "_"):
         raise OpsError("unreal.asset_name_invalid", "Der Assetname muss mit einem Buchstaben beginnen.")
+    forget_asset_names()
     return folder, name, f"{folder}/{name}"
-
-
-@operation("asset.list", "Inhalte eines /Game/-Ordners mit Klasse und Dateigröße.")
-def op_asset_list(arguments, context):
-    folder = map_folder_for(text(arguments, "folder", "/Game"))
-    recursive = flag(arguments, "recursive", True)
-    handler = unreal.EditorAssetLibrary
-    listed, used = call_any(handler, "list_assets",
-                            [(folder, recursive, False), (folder, recursive), (folder,)])
-    wanted = text(arguments, "classFilter").lower()
-    limit = max(1, min(int(number(arguments, "limit", MAX_ITEMS_REPORTED)), MAX_ITEMS_REPORTED))
-    entries = []
-    for path in listed or []:
-        if not isinstance(path, str):
-            path = str(path)
-        try:
-            info = os.stat(asset_disk_file(path) or "")
-            size = int(info.st_size)
-            modified = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(info.st_mtime))
-        except (OSError, OpsError):
-            size, modified = 0, ""
-        fields = asset_data_fields(path)
-        class_path = fields.get("assetClassPath", "")
-        if wanted and wanted not in class_path.lower():
-            continue
-        entries.append({"assetPath": path, "classPath": class_path, "bytes": size,
-                        "modifiedUtc": modified})
-        if len(entries) >= limit:
-            break
-    return {
-        "folder": folder,
-        "recursive": recursive,
-        "assets": entries,
-        "count": len(entries),
-        "listedByEngine": len(listed or []),
-        "listForm": str(used),
-    }
 
 
 def slot_value(entry, name):
@@ -1182,61 +1388,6 @@ def component_report(component):
     return report
 
 
-@operation("asset.read", "Klassendiagnose eines Assets: Netzaufbau, Materialfelder, Texturgröße.")
-def op_asset_read(arguments, context):
-    asset_path = require_asset_path(arguments)
-    asset = load_asset(asset_path)
-    if asset is None:
-        raise OpsError("unreal.asset_missing", f"Das Asset {asset_path} wurde nicht gefunden oder lädt nicht.")
-    report = {
-        "assetPath": asset_path,
-        "classPath": class_path(asset),
-        "assetClassName": asset.get_class().get_name(),
-    }
-    # "/Game/Import/Kiste.Kiste" liegt in Kiste.uasset, Karten in .umap.
-    file_path = asset_disk_file(asset_path)
-    report["file"] = os.path.normpath(file_path) if file_path else ""
-    report["bytes"] = os.path.getsize(file_path) if file_path else 0
-    report["existsOnDisk"] = bool(file_path)
-    if isinstance(asset, unreal.StaticMesh):
-        report["staticMesh"] = static_mesh_report(asset)
-    if isinstance(asset, unreal.Texture2D):
-        texture = {}
-        for name, call in (("sizeX", asset.blueprint_get_size_x), ("sizeY", asset.blueprint_get_size_y)):
-            value = safe_number(call)
-            if value is not None:
-                texture[name] = value
-        for name in ("pixel_format", "compression_settings", "srgb", "mip_load_options"):
-            value = attribute(asset, name)
-            if value is not None and not callable(value):
-                texture[name] = str(value)
-        report["texture"] = texture
-    if isinstance(asset, (unreal.MaterialInterface if hasattr(unreal, "MaterialInterface") else unreal.Material)):
-        report["material"] = material_summary(asset)
-    if isinstance(asset, unreal.Blueprint):
-        report["blueprint"] = blueprint_summary(asset)
-
-    # Wird ein Schauspieler mitgegeben, kommen die tatsächlich zugewiesenen Felder dazu.
-    actor_name = text(arguments, "actorName")
-    if actor_name:
-        world = current_world()
-        if world is None:
-            raise OpsError("unreal.world_missing", "Es ist keine Editorwelt geöffnet.")
-        actor = find_actor(world, actor_name)
-        report["actor"] = actor_report(actor)
-        components = []
-        try:
-            for component in actor.get_components_by_class(unreal.ActorComponent):
-                info = component_report(component)
-                if "materials" in info or "slotNames" in info:
-                    components.append(info)
-        except BaseException:
-            pass
-        report["actorComponents"] = components
-    report["operationId"] = text(arguments, "operationId")
-    return report
-
-
 @operation("asset.import", "Importiert ein Netz aus dem Missum-Arbeitsverzeichnis nach /Game/.")
 def op_asset_import(arguments, context):
     source = text(arguments, "filePath")
@@ -1292,6 +1443,7 @@ def op_asset_import(arguments, context):
 
     tools = unreal.AssetToolsHelpers.get_asset_tools()
     tools.import_asset_tasks([task])
+    forget_asset_names()
 
     imported = []
     try:
@@ -1515,16 +1667,75 @@ BASIC_SHAPES = {
 }
 
 
+_AXIS_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _triple(value, names, default, alternate=()):
+    """Drei Zahlen aus einem Objekt ({x, y, z}, Schlüssel groß oder klein), einer Liste oder einem Text
+    ("1, 2, 3", "(X=1,Y=2,Z=3)"). Fehlende Achsen bekommen default; None, wenn nichts Lesbares da ist."""
+    if isinstance(value, dict):
+        lowered = {str(key).lower(): item for key, item in value.items()}
+        found = False
+        result = []
+        for index, name in enumerate(names):
+            item = number(lowered, name)
+            if item is None and alternate:
+                item = number(lowered, alternate[index])
+            found = found or item is not None
+            result.append(float(default if item is None else item))
+        return tuple(result) if found or not value else None
+    if isinstance(value, (list, tuple)):
+        numbers = [float(item) for item in value if isinstance(item, (int, float)) and not isinstance(item, bool)]
+        if len(numbers) == len(value) and 1 <= len(numbers) <= 3:
+            return tuple(numbers + [float(default)] * (3 - len(numbers)))
+        return None
+    if isinstance(value, str):
+        labelled = {match.group(1).lower(): float(match.group(2)) for match in
+                    re.finditer(r"([A-Za-z]+)\s*[=:]\s*(" + _AXIS_NUMBER.pattern + ")", value)}
+        if labelled:
+            return _triple(labelled, names, default, alternate)
+        numbers = [float(item) for item in _AXIS_NUMBER.findall(value)]
+        if 1 <= len(numbers) <= 3:
+            return tuple(numbers + [float(default)] * (3 - len(numbers)))
+    return None
+
+
 def vector_from(dictionary, key, default=0.0):
-    source = mapping(dictionary, key)
-    value = number(source, "x", default)
-    return (float(value), float(number(source, "y", default)), float(number(source, "z", default)))
+    """Ort oder Größe als (x, y, z); das Feld darf ein Objekt, eine Liste [x, y, z] oder Text sein."""
+    value = dictionary.get(key) if isinstance(dictionary, dict) else None
+    found = _triple(value, ("x", "y", "z"), default)
+    return found if found is not None else (float(default), float(default), float(default))
 
 
 def angles_from(dictionary, key, default=0.0):
-    source = mapping(dictionary, key)
-    return (float(number(source, "pitch", default)), float(number(source, "yaw", default)),
-            float(number(source, "roll", default)))
+    """Drehung als (pitch, yaw, roll) in Grad. Eine einzelne Zahl ist die Drehung um die Hochachse (yaw),
+    eine Liste nennt [pitch, yaw, roll]; x/y/z bedeuten wie im Details-Panel roll/pitch/yaw."""
+    value = dictionary.get(key) if isinstance(dictionary, dict) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return (float(default), float(value), float(default))
+    if isinstance(value, str):
+        try:
+            return (float(default), float(value), float(default))
+        except ValueError:
+            pass
+    found = _triple(value, ("pitch", "yaw", "roll"), default, alternate=("y", "z", "x"))
+    return found if found is not None else (float(default), float(default), float(default))
+
+
+def scale_from(dictionary, key="scale", default=1.0):
+    """Maßstab als (x, y, z); eine einzelne Zahl gilt für alle Achsen."""
+    value = dictionary.get(key) if isinstance(dictionary, dict) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return (float(value), float(value), float(value))
+    if isinstance(value, str):
+        try:
+            return (float(value), float(value), float(value))
+        except ValueError:
+            pass
+    if isinstance(value, (list, tuple)) and len(value) == 1:
+        return scale_from({key: value[0]}, key, default)
+    found = _triple(value, ("x", "y", "z"), default)
+    return found if found is not None else (float(default), float(default), float(default))
 
 
 def make_vector(values):
@@ -1553,26 +1764,76 @@ def in_play_session():
         return False
 
 
-def find_actor(word, wanted):
-    """Sucht einen Schauspieler nach Name, Beschriftung oder Pfad, eindeutig."""
-    if not wanted:
-        raise OpsError("unreal.actor_name_required", "Ein Schauspielername fehlt.")
-    matches = []
-    for actor in actors_in_world(word):
-        try:
-            name = actor.get_name()
-            label = actor.get_actor_label() if hasattr(actor, "get_actor_label") else ""
-            path = actor.get_path_name()
-        except BaseException:
+_AUTO_LABEL = re.compile(r"^(.*?)_?\d*$")
+
+
+def auto_actor_label(label, class_name):
+    """True für eine Beschriftung, die der Editor selbst vergab (StaticMeshActor_12, SM_Fels2, PointLight)."""
+    if not label:
+        return True
+    stem = _AUTO_LABEL.match(label).group(1).lower()
+    return stem in (class_name.lower(), class_name.lower().removesuffix("_c"), class_name.lower().removesuffix("actor"))
+
+
+def actor_names(actor):
+    """(Name, Beschriftung, Pfad) eines Actors oder None, wenn er gerade zerstört wird."""
+    try:
+        return (actor.get_name(), actor.get_actor_label() if hasattr(actor, "get_actor_label") else "",
+                actor.get_path_name())
+    except BaseException:
+        return None
+
+
+def match_actors(candidates, wanted):
+    """Die Actors, die eine Angabe meint: zuerst genau, dann ohne Groß/Klein, dann Anfang, dann Teilwort.
+
+    candidates sind (Actor, (Name, Beschriftung, Pfad)); die erste Stufe mit Treffern entscheidet.
+    """
+    lowered = wanted.lower()
+    stages = (
+        lambda names: wanted in names,
+        lambda names: lowered in (names[0].lower(), names[1].lower(), names[2].lower()),
+        lambda names: names[1].lower().startswith(lowered) or names[0].lower().startswith(lowered),
+        lambda names: lowered in names[1].lower() or lowered in names[0].lower(),
+    )
+    for stage in stages:
+        found = [actor for actor, names in candidates if stage(names)]
+        if found:
+            return found
+    return []
+
+
+def describe_actors(actors, limit=8):
+    parts = []
+    for actor in actors[:limit]:
+        names = actor_names(actor)
+        if names is None:
             continue
-        if wanted in (name, label, path):
-            matches.append(actor)
-    if not matches:
-        raise OpsError("unreal.actor_missing", f"Kein Schauspieler namens {wanted} in der offenen Welt.")
-    if len(matches) > 1:
+        parts.append(names[1] + " (" + names[0] + ")" if names[1] and names[1] != names[0] else names[0])
+    return ", ".join(parts) + (f" und {len(actors) - limit} weitere" if len(actors) > limit else "")
+
+
+def find_actor(world, wanted):
+    """Sucht einen Schauspieler nach Name, Beschriftung oder Pfad; Groß/Klein und ein eindeutiger
+    Namensanfang oder Namensteil genügen. Mehrdeutiges und Fehlendes nennt die Kandidaten."""
+    wanted = (wanted or "").strip()
+    if not wanted:
+        raise OpsError("unreal.actor_name_required", "Ein Schauspielername fehlt (actorName).")
+    candidates = [(actor, names) for actor in actors_in_world(world)
+                  for names in (actor_names(actor),) if names is not None]
+    matches = match_actors(candidates, wanted)
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
         raise OpsError("unreal.actor_ambiguous",
-                       f"{len(matches)} Schauspieler entsprechen {wanted}; vollständigen Pfad angeben.")
-    return matches[0]
+                       f"{len(matches)} Schauspieler entsprechen {wanted}: {describe_actors(matches)}. "
+                       "Den Namen in Klammern (eindeutig) verwenden.")
+    labelled = [actor for actor, names in candidates
+                if names[1] and not auto_actor_label(names[1], actor.get_class().get_name())]
+    raise OpsError("unreal.actor_missing",
+                   f"Kein Schauspieler namens {wanted} in der offenen Welt."
+                   + (f" Benannt sind: {describe_actors(labelled, 12)}." if labelled else "")
+                   + " unreal.level operation=read mit nameFilter listet weitere.")
 
 
 def actor_report(actor):
@@ -1612,6 +1873,16 @@ def placeable_class(path):
     find_object kennt eine Blueprint-Klasse nur, solange sie geladen ist; sonst über das Asset laden.
     """
     found = None
+    path = str(path or "").strip()
+    if path and "/" not in path:
+        # Kurzname einer Engineklasse ("PointLight", "StaticMeshActor", "TriggerBox"), auch mit C++-Präfix A.
+        short = path[1:] if path[:1] == "A" and not hasattr(unreal, path) and hasattr(unreal, path[1:]) else path
+        candidate = getattr(unreal, short, None)
+        try:
+            if isinstance(candidate, type) and issubclass(candidate, unreal.Actor):
+                return candidate
+        except BaseException:
+            pass
     if hasattr(unreal, "find_object"):
         try:
             found = unreal.find_object(None, path)
@@ -1636,103 +1907,6 @@ def placeable_class(path):
     return None
 
 
-@operation("actor.place", "Setzt ein Asset, eine Grundform oder eine Klasse an Ort, Drehung und Maßstab.")
-def op_actor_place(arguments, context):
-    handler = actor_subsystem()
-    if handler is None:
-        raise OpsError("unreal.actor_subsystem_missing", "Der Editor stellt kein EditorActorSubsystem zur Verfügung.")
-    world = current_world()
-    if world is None:
-        raise OpsError("unreal.world_missing", "Es ist keine Editorwelt geöffnet.")
-
-    position = vector_from(arguments, "position")
-    angles = angles_from(arguments, "rotation")
-    size = vector_from(arguments, "scale", 1.0)
-    location = make_vector(position)
-    rotation = make_rotator(angles)
-
-    asset_path = text(arguments, "assetPath")
-    primitive = text(arguments, "primitive").strip().lower()
-    class_path_value = text(arguments, "actorClass")
-
-    if asset_path:
-        valid_asset_path(asset_path)
-        asset = load_asset(asset_path)
-        if asset is None:
-            raise OpsError("unreal.asset_missing", f"Das Asset {asset_path} wurde nicht gefunden.")
-        created, form = call_any(handler, "spawn_actor_from_object",
-                                 [(asset, location, rotation), (asset, location, rotation, None)])
-    elif primitive:
-        mesh_path = BASIC_SHAPES.get(primitive)
-        if mesh_path is None:
-            raise OpsError("unreal.primitive_unknown",
-                           "Grundformen sind " + ", ".join(sorted(BASIC_SHAPES)) + ".")
-        mesh = load_asset(mesh_path)
-        if mesh is None:
-            raise OpsError("unreal.primitive_mesh_missing", f"Die Grundform {mesh_path} fehlt in dieser Engine.")
-        created, form = call_any(handler, "spawn_actor_from_class",
-                                 [(unreal.StaticMeshActor, location, rotation)])
-        if created is not None:
-            component = attribute(created, "static_mesh_component") or next(
-                (item for item in (attribute(created, "components") or [])
-                 if isinstance(item, unreal.StaticMeshComponent)), None)
-            if component is not None:
-                assigned, last_error = False, ""
-                # call_method expects its arguments as a tuple; the property route is the fallback.
-                for attempt_name, attempt in (
-                    ("call_method SetStaticMesh", lambda: component.call_method("SetStaticMesh", (mesh,))),
-                    ("set_editor_property static_mesh", lambda: component.set_editor_property("static_mesh", mesh)),
-                ):
-                    try:
-                        attempt()
-                        assigned = True
-                        break
-                    except BaseException as error:
-                        last_error = f"{attempt_name}: {error}"
-                if not assigned:
-                    raise OpsError("unreal.primitive_mesh_unassigned",
-                                   f"Das Netz der Grundform {primitive} konnte nicht zugewiesen werden: {last_error}")
-    elif class_path_value:
-        wanted_class = placeable_class(class_path_value)
-        if wanted_class is None:
-            raise OpsError("unreal.class_missing",
-                           f"Die Klasse {class_path_value} wurde nicht gefunden. Blueprints lassen sich auch "
-                           "mit assetPath (/Game/.../BP_Name) setzen.")
-        created, form = call_any(handler, "spawn_actor_from_class", [(wanted_class, location, rotation)])
-    else:
-        raise OpsError("unreal.place_target_required",
-                       "assetPath, primitive oder actorClass ist erforderlich.")
-    if created is None:
-        raise OpsError("unreal.actor_spawn_failed", "Der Schauspieler konnte nicht gesetzt werden.")
-
-    label = text(arguments, "label")
-    if label:
-        try:
-            created.set_actor_label(label)
-        except BaseException as error:
-            raise OpsError("unreal.actor_label_failed", f"Die Beschriftung wurde nicht angenommen: {error}")
-    if size != (1.0, 1.0, 1.0):
-        try:
-            created.set_actor_scale3d(make_vector(size))
-        except BaseException:
-            pass
-    if "visible" in (arguments or {}):
-        set_actor_visible(created, flag(arguments, "visible", True))
-    try:
-        handler.set_actor_transform(created, make_vector(position), make_rotator(angles), False)
-    except BaseException:
-        pass
-
-    mark_world_dirty(world)
-    report = actor_report(created)
-    report["spawnForm"] = str(form)
-    report["world"] = world.get_path_name()
-    report["actorCount"] = len(actors_in_world(world))
-    report["operationId"] = text(arguments, "operationId")
-    report["message"] = "Schauspieler gesetzt; die Karte enthält ungespeicherte Änderungen."
-    return report
-
-
 def mark_world_dirty(world):
     try:
         world.get_outermost().mark_package_dirty()
@@ -1751,12 +1925,49 @@ def op_actor_read(arguments, context):
     report["world"] = world.get_path_name()
     components = []
     try:
-        for component in actor.get_components(True):
+        # get_components(True) gibt es in Python nicht; die Liste blieb deshalb bei jedem Actor leer.
+        for component in actor.get_components_by_class(unreal.ActorComponent):
             components.append({"name": component.get_name(), "classPath": class_path(component)})
     except BaseException:
         pass
     report["components"] = components[:MAX_ITEMS_REPORTED]
+    variables = blueprint_instance_variables(actor)
+    if variables:
+        report["variables"] = variables
     return report
+
+
+def blueprint_instance_variables(actor):
+    """Eigene Blueprint-Variablen eines gesetzten Actors mit ihrem Wert in dieser Instanz.
+
+    Objektverweise erscheinen mit dem Outliner-Namen, damit die Verbindung zur Welt prüfbar ist.
+    """
+    generated = actor.get_class()
+    path = generated.get_path_name()
+    if not path.startswith("/Game/"):
+        return {}
+    blueprint = unreal.EditorAssetLibrary.load_asset(path.split(".")[0])
+    if blueprint is None:
+        return {}
+    values = {}
+    for name in _names(unreal.BlueprintEditorLibrary.list_member_variable_names, blueprint, False)[:MAX_ITEMS_REPORTED]:
+        if name.startswith("/Script/"):
+            continue
+        try:
+            value = actor.get_editor_property(name)
+        except BaseException:
+            continue
+        if value is None:
+            values[name] = None
+        elif isinstance(value, unreal.Actor):
+            values[name] = value.get_actor_label()
+        elif isinstance(value, unreal.Object):
+            values[name] = value.get_path_name()
+        elif isinstance(value, (bool, int, float, str)):
+            values[name] = value
+        else:
+            values[name] = str(value)[:200]
+    return values
 
 
 # Kommandos, die der Adapter aus dem bestehenden Katalog kennt, aber erst in späteren

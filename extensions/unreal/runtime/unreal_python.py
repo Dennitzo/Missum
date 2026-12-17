@@ -7,6 +7,7 @@ Agenten offen. Ausgaben von print und die Variable `result` kommen zurück. Änd
 in einer Editor-Transaktion und lassen sich mit Strg+Z zurücknehmen.
 """
 
+import ast
 import contextlib
 import io
 import json
@@ -19,8 +20,43 @@ import unreal_ops as ops
 
 MAX_CODE = 65536
 MAX_OUTPUT = 120000
-# Prozessstarts und rekursives Löschen gehören nicht in den Editor; das gilt wie in Blender.
-BLOCKED = ("subprocess", "os.system", "shutil.rmtree", "os.remove(", "os.rmdir(", "webbrowser", "ctypes")
+# Prozessstarts und das Löschen von Dateien gehören nicht in den Editor; das gilt wie in Blender.
+# Geprüft wird, was der Code tut (Import, Aufruf), nicht welche Wörter in ihm vorkommen: ein Kommentar
+# oder ein Text, der "subprocess" nennt, ist erlaubt.
+BLOCKED_MODULES = ("subprocess", "webbrowser", "ctypes")
+BLOCKED_CALLS = {
+    "os": ("system", "popen", "remove", "unlink", "rmdir", "removedirs", "startfile",
+           "spawnl", "spawnv", "execl", "execv"),
+    "shutil": ("rmtree",),
+}
+BLOCKED_HINT = ("Assets löscht unreal.EditorAssetLibrary.delete_asset, Actors unreal.actor operation=remove; "
+                "Dateien anlegen und lesen ist erlaubt.")
+
+
+def blocked_uses(code):
+    """Gesperrte Importe und Aufrufe im Code; ein Syntaxfehler zeigt sich erst beim Ausführen."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += [alias.name for alias in node.names if alias.name.split(".")[0] in BLOCKED_MODULES]
+        elif isinstance(node, ast.ImportFrom):
+            module = (node.module or "").split(".")[0]
+            if module in BLOCKED_MODULES:
+                found.append(module)
+            found += [f"{module}.{alias.name}" for alias in node.names
+                      if alias.name in BLOCKED_CALLS.get(module, ())]
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.attr in BLOCKED_CALLS.get(node.value.id, ()):
+                found.append(f"{node.value.id}.{node.attr}")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "__import__":
+            name = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else ""
+            if str(name).split(".")[0] in BLOCKED_MODULES:
+                found.append(str(name))
+    return sorted(set(found))
 
 
 def _json_safe(value, depth=0):
@@ -55,11 +91,10 @@ def op_python_run(arguments, context):
         raise ops.OpsError("unreal.python_empty", "Es fehlt Python-Code.")
     if len(code) > MAX_CODE:
         raise ops.OpsError("unreal.python_too_long", "Der Python-Code ist zu lang (höchstens 64 KB).")
-    lowered = code.lower()
-    blocked = [token for token in BLOCKED if token in lowered]
+    blocked = blocked_uses(code)
     if blocked:
         raise ops.OpsError("unreal.python_blocked",
-                           "Diese Aufrufe sind im Editor gesperrt: " + ", ".join(blocked) + ".")
+                           "Diese Aufrufe sind im Editor gesperrt: " + ", ".join(blocked) + ". " + BLOCKED_HINT)
     namespace = {"unreal": unreal, "result": None, "__name__": "__missum__"}
     stdout = io.StringIO()
     description = ops.text(arguments, "description") or "Missum Python"

@@ -205,7 +205,8 @@ public sealed class ExtensionRuntimeService(
             };
         // The launcher is resolved without any fixed path. Starting it belongs to the Missum run,
         // because a computer-control run may only carry the two control tools and cannot start it.
-        var launcher = modelToolName == "unreal.launcher.start"
+        var launcher = modelToolName == "unreal.project" && arguments.TryGetProperty("operation", out var projectOperation)
+                && projectOperation.ValueKind == JsonValueKind.String && projectOperation.GetString() == "launcher"
             ? await UnrealLauncherLocator.StartOrReportAsync(cancellationToken).ConfigureAwait(false)
             : UnrealLauncherLocator.Locate();
         if (launcher is not null)

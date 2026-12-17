@@ -18,6 +18,95 @@ namespace Missum.Tests;
 public sealed class CompanyOrchestrationTests
 {
     [Fact]
+    public async Task ChangedSettingsAreSavedRecordedInTheProcessAndWordedForTheRunThatWorksForTheCompany()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        await using var companies = new CompanyService(environment.Get<ICompanyRepository>(), chats);
+        var folder = Folder(environment, "Firma");
+        var (app, _) = await UserProjectAsync(environment, chats, "App", ChatMode.Coding);
+        var company = await companies.EnsureAsync(folder, "Labor", "Altes Ziel");
+        using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
+        var coordinator = new AssistantCoordinator(chats, environment.Get<IDocumentIngestor>(), environment.Get<IContextAssembler>(),
+            environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
+            environment.Get<IConversationSnapshotRepository>(), null, settings,
+            new RecentActivityService(settings, new Missum.App.ViewModels.ShellViewModel(), Microsoft.Extensions.Logging.Abstractions.NullLogger<RecentActivityService>.Instance),
+            companies: companies);
+        var events = new List<(string Type, JsonElement Data)>();
+        Task Record(string type, object payload, string? requestId) { events.Add((type, JsonSerializer.SerializeToElement(payload))); return Task.CompletedTask; }
+
+        Assert.True(AssistantProtocol.IsIncomingTypeAllowed("company.settings"));
+        Assert.True(AssistantProtocol.IsOutgoingTypeAllowed("company.settingsApplied"));
+        await coordinator.HandleAsync(new(AssistantProtocol.ProtocolVersion, "company.settings", Guid.NewGuid().ToString("N"),
+            JsonSerializer.SerializeToElement(new { workspace = folder, name = "Labor", goal = "Neues Ziel:\n- Seite\n- Artikel" })), Record, CancellationToken.None);
+
+        Assert.Equal("Neues Ziel:\n- Seite\n- Artikel", (await companies.FindAsync(folder))!.Goal);
+        var applied = Assert.Single(events, static item => item.Type == "company.settingsApplied").Data;
+        Assert.True(applied.GetProperty("changed").GetBoolean());
+        // No run works for the company: nothing is handed on, the next run reads the new goal from its context.
+        Assert.False(applied.GetProperty("delivered").GetBoolean());
+        Assert.Contains("Neues Ziel:", await companies.BuildRunContextAsync(folder), StringComparison.Ordinal);
+        // The change is seen in the process log.
+        var entry = Assert.Single(await environment.Get<ICompanyRepository>().ListProcessAsync(company.Id));
+        Assert.Contains("Neues Ziel:", entry.Summary, StringComparison.Ordinal);
+        Assert.Equal("Einstellungen geändert", entry.Title);
+        // A project tick changes nothing until it is saved with the settings; then it is released and recorded.
+        Assert.Empty(await companies.ListProjectsForAsync(folder));
+        await coordinator.HandleAsync(new(AssistantProtocol.ProtocolVersion, "company.settings", Guid.NewGuid().ToString("N"),
+            JsonSerializer.SerializeToElement(new { workspace = folder, name = "Labor", goal = "Neues Ziel:\n- Seite\n- Artikel",
+                projects = new[] { new { mode = "Coding", path = app, approved = true } } })), Record, CancellationToken.None);
+        Assert.Equal("App", Assert.Single(await companies.ListProjectsForAsync(folder)).Name);
+        var logged = await environment.Get<ICompanyRepository>().ListProcessAsync(company.Id);
+        Assert.Equal(2, logged.Count);
+        Assert.Contains("freigegeben: Codex „App“", logged[0].Summary, StringComparison.Ordinal);
+        // Saving the same settings again records nothing new.
+        await coordinator.HandleAsync(new(AssistantProtocol.ProtocolVersion, "company.settings", Guid.NewGuid().ToString("N"),
+            JsonSerializer.SerializeToElement(new { workspace = folder, name = "Labor", goal = "Neues Ziel:\n- Seite\n- Artikel" })), Record, CancellationToken.None);
+        Assert.Equal(2, (await environment.Get<ICompanyRepository>().ListProcessAsync(company.Id)).Count);
+
+        // The prompt a running run receives: the company's own run reviews its goals, a project run its order.
+        var saved = (await companies.FindAsync(folder))!;
+        Assert.Contains("company.goals", CompanyService.SettingsChangedPrompt(saved, null), StringComparison.Ordinal);
+        var project = new CompanyProject(Guid.NewGuid(), saved.Id, ChatMode.Coding, folder, "Webseite", true, false, null, "", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        var projectPrompt = CompanyService.SettingsChangedPrompt(saved, project);
+        Assert.Contains("„Labor“", projectPrompt, StringComparison.Ordinal);
+        Assert.Contains("- Artikel", projectPrompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheWebsiteCanBeHostedFromAReleasedProjectOutsideTheCompanyFolder()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        await using var companies = new CompanyService(environment.Get<ICompanyRepository>(), chats);
+        var folder = Folder(environment, "Firma");
+        var (app, _) = await UserProjectAsync(environment, chats, "App", ChatMode.Coding);
+        Directory.CreateDirectory(Path.Combine(app, "site"));
+        await File.WriteAllTextAsync(Path.Combine(app, "site", "index.html"), "<h1>Außen</h1>");
+        await companies.EnsureAsync(folder, "Labor", "Ziel");
+        Assert.False(app.StartsWith(folder, StringComparison.OrdinalIgnoreCase));
+
+        // Not released yet: the folder is refused with a hint how to name it once it is.
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => companies.ExecuteToolAsync(folder, CompanyTools.Site,
+            JsonSerializer.SerializeToElement(new { action = "start", root = Path.Combine(app, "site") })));
+
+        await companies.SaveProjectChoicesAsync(folder, [(ChatMode.Coding, app, true)]);
+        using var http = new HttpClient();
+        // As an absolute path and as „Projektname/Unterordner“.
+        foreach (var root in new[] { Path.Combine(app, "site"), "App/site" })
+        {
+            var started = JsonSerializer.SerializeToElement(await companies.ExecuteToolAsync(folder, CompanyTools.Site,
+                JsonSerializer.SerializeToElement(new { action = "start", root })));
+            Assert.Equal("App/site", started.GetProperty("root").GetString());
+            Assert.Contains("Außen", await http.GetStringAsync(started.GetProperty("url").GetString()), StringComparison.Ordinal);
+        }
+        // Leaving the project through its name stays refused.
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => companies.ExecuteToolAsync(folder, CompanyTools.Site,
+            JsonSerializer.SerializeToElement(new { action = "start", root = "App/../.." })));
+        await companies.ExecuteToolAsync(folder, CompanyTools.Site, JsonSerializer.SerializeToElement(new { action = "stop" }));
+    }
+
+    [Fact]
     public async Task AReleasedProjectHasExactlyOneFixedSessionThatFollowsTheCompanyName()
     {
         await using var environment = await TestEnvironment.CreateAsync();

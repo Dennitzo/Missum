@@ -249,6 +249,76 @@ public sealed partial class AssistantCoordinator
     /// record (overview, goals, projects, orders, process) and every session it worked in are deleted, and what was
     /// remembered for its folders is forgotten. The files stay; the folder added again is a new company without history.
     /// </summary>
+    /// <summary>
+    /// Saves name and general goal from the settings tab and hands a change at once to the run that works for the
+    /// company right now: the company's own run, or the project run it gave an order to. The company's process log
+    /// records the change, so it is seen in the Datenbank tab, and the receiving chat shows it as a steering prompt.
+    /// </summary>
+    private async Task ApplyCompanySettingsAsync(string workspace, string name, string goal,
+        List<(ChatMode Mode, string Path, bool Approved)> projects, Func<string, object, string?, Task> emit,
+        string requestId, CancellationToken cancellationToken)
+    {
+        if (companies is null) throw new InvalidOperationException("Der Modus Unternehmen ist nicht verfügbar.");
+        var before = await companies.FindAsync(workspace, cancellationToken).ConfigureAwait(false);
+        var saved = await companies.UpdateSettingsAsync(workspace, name, goal, cancellationToken).ConfigureAwait(false);
+        // Project ticks are applied together with name and goal: only „Speichern“ changes what the company may use.
+        var projectChanges = new List<string>();
+        if (projects.Count > 0)
+        {
+            var known = await companies.ListProjectChoicesAsync(saved.WorkspacePath, cancellationToken).ConfigureAwait(false);
+            var real = projects.Where(change => known.Any(choice => choice.Mode == change.Mode && !choice.IsOwned && choice.IsApproved != change.Approved
+                && string.Equals(CompanyService.Normalize(choice.WorkspacePath), CompanyService.Normalize(change.Path), StringComparison.OrdinalIgnoreCase))).ToArray();
+            if (real.Length > 0)
+            {
+                await companies.SaveProjectChoicesAsync(saved.WorkspacePath, real, cancellationToken).ConfigureAwait(false);
+                foreach (var change in real)
+                {
+                    var choice = known.First(item => item.Mode == change.Mode
+                        && string.Equals(CompanyService.Normalize(item.WorkspacePath), CompanyService.Normalize(change.Path), StringComparison.OrdinalIgnoreCase));
+                    projectChanges.Add($"{(change.Approved ? "freigegeben" : "nicht mehr freigegeben")}: {CompanyService.ModeName(change.Mode)} „{choice.Name}“ ({choice.WorkspacePath})");
+                }
+            }
+        }
+        var changed = before is null || !string.Equals(before.Name, saved.Name, StringComparison.Ordinal) || !string.Equals(before.Goal, saved.Goal, StringComparison.Ordinal)
+            || projectChanges.Count > 0;
+        Guid? deliveredSession = null;
+        string? deliveredTo = null;
+        string? deliveryError = null;
+        if (changed && missumAi is { IsRunning: true, ActiveSessionId: { } active }
+            && await companies.FindScopeAsync(active, cancellationToken).ConfigureAwait(false) is { } scope && scope.Company.Id == saved.Id)
+        {
+            try
+            {
+                await missumAi.SteerAsync(active, CompanyService.SettingsChangedPrompt(saved, scope.Project, projectChanges), Guid.NewGuid().ToString("N"), null, cancellationToken)
+                    .ConfigureAwait(false);
+                deliveredSession = active;
+                deliveredTo = scope.Project?.Name;
+            }
+            catch (InvalidOperationException exception) { deliveryError = exception.Message; }
+        }
+        if (changed) await companies.LogSettingsChangeAsync(before, saved, projectChanges, deliveredSession is null ? null : deliveredTo ?? saved.Name, cancellationToken).ConfigureAwait(false);
+        await emit("company.settingsApplied", new
+        {
+            workspace = saved.WorkspacePath, changed, delivered = deliveredSession is not null, sessionId = deliveredSession,
+            project = deliveredTo, error = deliveryError,
+        }, requestId).ConfigureAwait(false);
+    }
+
+    /// <summary>The project ticks sent with „Speichern“: [{ mode, path, approved }].</summary>
+    private static List<(ChatMode Mode, string Path, bool Approved)> CompanyProjectChanges(JsonElement payload)
+    {
+        var result = new List<(ChatMode Mode, string Path, bool Approved)>();
+        if (!payload.TryGetProperty("projects", out var projects) || projects.ValueKind != JsonValueKind.Array) return result;
+        foreach (var item in projects.EnumerateArray().Take(500))
+        {
+            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("mode", out var mode) || !Enum.TryParse<ChatMode>(mode.GetString(), out var parsed)
+                || !item.TryGetProperty("path", out var path) || path.GetString() is not { Length: > 0 and <= 1024 } folder
+                || !item.TryGetProperty("approved", out var approved) || approved.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) continue;
+            result.Add((parsed, folder, approved.GetBoolean()));
+        }
+        return result;
+    }
+
     private async Task ResetCompanyAsync(string workspace, Func<string, object, string?, Task> emit, string requestId, CancellationToken cancellationToken)
     {
         if (companies is null) return;
