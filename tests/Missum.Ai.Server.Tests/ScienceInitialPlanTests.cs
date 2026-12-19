@@ -280,6 +280,9 @@ public sealed class ScienceInitialPlanTests
             services.AddMissumAiServerServices(_context.Options, includeHostedServices: false);
             services.AddSingleton(_context.Database);
             services.AddSingleton(new ModelRuntimeClient(_http, _context.WrappedOptions, NullLogger<ModelRuntimeClient>.Instance));
+            // Loading a model first releases the optional workers. Their default host names do not resolve in a
+            // test; the failed lookup costs seconds locally and exceeded the 20 s deadline on a loaded CI runner.
+            services.AddSingleton(new Missum.Ai.Server.Core.Workers.WorkerApiClient(_http, _context.WrappedOptions));
             _services = services.BuildServiceProvider();
             Repository = _services.GetRequiredService<RunRepository>();
             Processor = _services.GetRequiredService<RunProcessor>();
@@ -313,6 +316,7 @@ public sealed class ScienceInitialPlanTests
             if (path == "/models/load") { _loaded = true; return Response(new { success = true }); }
             if (path.StartsWith("/sessions/", StringComparison.Ordinal)) return Response(new { status = "resident" });
             if (path == "/v1/chat/completions/input_tokens") return Response(new { input_tokens = 128 });
+            if (path == "/release") return Response(new { released = true });
             if (path != "/v1/chat/completions") throw new InvalidOperationException("Unexpected native endpoint: " + path);
             Bodies.Add(JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token)));
             var calls = Responses.Dequeue();
