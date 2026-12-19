@@ -7,11 +7,11 @@ public enum ExtensionChatMode
     General = 0,
     Coding = 1,
     ClaudeScience = 2,
-    ClaudeMeetings = 3,
+    // 3 belonged to the removed Claude Meetings mode.
     // 4 belonged to the removed Claude Design mode.
     ModelHub = 5,
     // 6 belonged to the removed management mode.
-    Company = 7,
+    // 7 belonged to the removed company mode.
 }
 
 public enum ExtensionActionKind

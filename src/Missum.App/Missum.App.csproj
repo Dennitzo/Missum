@@ -35,7 +35,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\Missum.Ai.Client\Missum.Ai.Client.csproj" />
     <ProjectReference Include="..\Missum.Ai.Contracts\Missum.Ai.Contracts.csproj" />
     <ProjectReference Include="..\Missum.Skills\Missum.Skills.csproj" />
@@ -51,6 +50,7 @@
     <PackageReference Include="FlaUI.UIA3" />
     <PackageReference Include="Markdig" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
     <PackageReference Include="NAudio" />

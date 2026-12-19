@@ -8,7 +8,7 @@ namespace Missum.Infrastructure.Storage;
 
 public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
 {
-    public const int CurrentSchemaVersion = 69;
+    public const int CurrentSchemaVersion = 70;
     private static readonly Action<ILogger, string, Exception?> DatabaseInitialized = LoggerMessage.Define<string>(
         LogLevel.Information, new EventId(1000, nameof(DatabaseInitialized)), "SQLite-Datenbank {DatabasePath} wurde initialisiert.");
     private static readonly Action<ILogger, string?, Exception?> IntegrityCheckFailed = LoggerMessage.Define<string?>(
@@ -132,6 +132,8 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
             await BackupBeforeMigrationAsync(connection, 68, cancellationToken).ConfigureAwait(false);
             await ApplyMigrationSixtyEightAsync(connection, cancellationToken).ConfigureAwait(false);
             await ApplyMigrationSixtyNineAsync(connection, cancellationToken).ConfigureAwait(false);
+            await BackupBeforeMigrationAsync(connection, 70, cancellationToken).ConfigureAwait(false);
+            await ApplyMigrationSeventyAsync(connection, cancellationToken).ConfigureAwait(false);
             // A full scan belongs to migrations/recovery and explicit diagnostics, not every ordinary launch.
             if (previousVersion != CurrentSchemaVersion
                 || previousSchema != await ReadSchemaCookieAsync(connection, cancellationToken).ConfigureAwait(false))
@@ -3277,6 +3279,108 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
     /// groups are deleted together with their documents, and the mode leaves the constraint again. The deletion runs
     /// with foreign keys on (cascading messages, runs and receipts); the rebuild runs afterwards with them off.
     /// </summary>
+    /// <summary>
+    /// The modes „Claude Meetings“ and „Unternehmen“ are removed without a fallback: their sessions, the project
+    /// sessions a company created (named in company_projects and company_tasks) and their groups are deleted, with
+    /// everything that cascades from them and the stored files only they used. The company tables are dropped and
+    /// the mode constraint no longer names either mode. What lies outside the database (KV cache, change storage,
+    /// evidence, the meetings folder, the project memory of the companies' folders) is listed in
+    /// removed_mode_cleanup; the app works through that list once and empties it.
+    /// </summary>
+    private static async Task ApplyMigrationSeventyAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        const string oldCheck = "CHECK(chat_mode IN ('general','coding','claudescience','claudemeetings','webdesign','modelhub','company'))";
+        const string check = "CHECK(chat_mode IN ('general','coding','claudescience','webdesign','modelhub'))";
+        await using (var probe = connection.CreateCommand())
+        {
+            probe.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version=70;";
+            if (Convert.ToInt32(await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) != 0) return;
+        }
+
+        await using (var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('companies','company_projects','company_tasks');";
+            var companyTables = new HashSet<string>(StringComparer.Ordinal);
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) companyTables.Add(reader.GetString(0));
+            }
+            var companySessions = new List<string>();
+            if (companyTables.Contains("company_projects")) companySessions.Add("SELECT session_id FROM company_projects WHERE session_id IS NOT NULL");
+            if (companyTables.Contains("company_tasks")) companySessions.Add("SELECT session_id FROM company_tasks");
+            command.CommandText = $"""
+                CREATE TABLE IF NOT EXISTS removed_mode_cleanup(
+                    kind TEXT NOT NULL CHECK(kind IN ('session','projectMemory','meetingsFolder')),
+                    session_id TEXT,
+                    workspace_path TEXT
+                ) STRICT;
+                CREATE TEMP TABLE removed_sessions_v70 AS
+                    SELECT id, session_group_id, coding_workspace_path FROM chat_sessions
+                    WHERE chat_mode IN ('claudemeetings','company'){(companySessions.Count == 0 ? "" : " OR id IN (" + string.Join(" UNION ", companySessions) + ")")};
+                CREATE TEMP TABLE removed_blobs_v70 AS
+                    SELECT blob_id FROM documents WHERE session_id IN (SELECT id FROM removed_sessions_v70) AND blob_id IS NOT NULL
+                    UNION SELECT blob_id FROM assistant_attachments WHERE session_id IN (SELECT id FROM removed_sessions_v70) AND blob_id IS NOT NULL;
+                INSERT INTO removed_mode_cleanup(kind, session_id, workspace_path)
+                    SELECT 'session', id, coding_workspace_path FROM removed_sessions_v70;
+                INSERT INTO removed_mode_cleanup(kind, session_id, workspace_path) VALUES('meetingsFolder', NULL, NULL);
+                {(companyTables.Contains("companies") ? "INSERT INTO removed_mode_cleanup(kind, session_id, workspace_path) SELECT 'projectMemory', NULL, workspace_path FROM companies;" : "")}
+                {(companyTables.Contains("company_projects") ? "INSERT INTO removed_mode_cleanup(kind, session_id, workspace_path) SELECT 'projectMemory', NULL, workspace_path FROM company_projects WHERE is_owned=1 OR session_id IN (SELECT id FROM removed_sessions_v70);" : "")}
+                DELETE FROM chat_sessions WHERE id IN (SELECT id FROM removed_sessions_v70);
+                DELETE FROM chat_session_groups
+                    WHERE chat_mode IN ('claudemeetings','company')
+                       OR id IN (SELECT session_group_id FROM removed_sessions_v70 WHERE session_group_id IS NOT NULL)
+                          AND NOT EXISTS (SELECT 1 FROM chat_sessions WHERE chat_sessions.session_group_id=chat_session_groups.id);
+                DELETE FROM binary_objects WHERE id IN (SELECT blob_id FROM removed_blobs_v70)
+                    AND NOT EXISTS (SELECT 1 FROM documents WHERE documents.blob_id=binary_objects.id)
+                    AND NOT EXISTS (SELECT 1 FROM assistant_attachments WHERE assistant_attachments.blob_id=binary_objects.id)
+                    AND NOT EXISTS (SELECT 1 FROM chat_artifacts WHERE chat_artifacts.blob_id=binary_objects.id)
+                    AND NOT EXISTS (SELECT 1 FROM project_assets WHERE project_assets.blob_id=binary_objects.id)
+                    AND NOT EXISTS (SELECT 1 FROM project_asset_thumbnails WHERE project_asset_thumbnails.blob_id=binary_objects.id);
+                DROP TABLE removed_blobs_v70;
+                DROP TABLE removed_sessions_v70;
+                DROP TABLE IF EXISTS company_tasks;
+                DROP TABLE IF EXISTS company_projects;
+                DROP TABLE IF EXISTS company_process_entries;
+                DROP TABLE IF EXISTS companies;
+                """;
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await using (var pragma = connection.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;";
+            await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        try
+        {
+            await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            foreach (var table in new[] { "chat_session_groups", "chat_sessions" })
+            {
+                command.CommandText = "SELECT sql FROM sqlite_schema WHERE type='table' AND tbl_name=$table;";
+                command.Parameters.Clear();
+                command.Parameters.AddWithValue("$table", table);
+                if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is string sql && sql.Contains(oldCheck, StringComparison.Ordinal))
+                    await RebuildModeTableAsync(connection, transaction, table, oldCheck, check, cancellationToken, "_removed_modes_v70").ConfigureAwait(false);
+            }
+            command.Parameters.Clear();
+            command.CommandText = "INSERT INTO schema_migrations(version,applied_at) VALUES(70,$now);";
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await using var pragma = connection.CreateCommand();
+            pragma.CommandText = "PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;";
+            await pragma.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
     private static async Task ApplyMigrationSixtySixAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
         const string managementCheck = "CHECK(chat_mode IN ('general','coding','claudescience','claudemeetings','webdesign','modelhub','management'))";

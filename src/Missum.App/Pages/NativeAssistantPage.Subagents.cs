@@ -75,7 +75,6 @@ public sealed partial class NativeAssistantPage
         ToolTipService.SetToolTip(ModelButton, child is null ? NativeText.Get("Aufwand auswählen")
             : NativeText.Get(child.IsDeepResearch ? "Modell der Recherche: " : "Modell des Subagenten: ") + ModelLabel.Text);
         RefreshModelPickerTrigger();
-        UpdateMeetingModelFooter();
     }
 
     private bool IsKnownConversationMessage(string id) => _messages.ContainsKey(id)
@@ -568,7 +567,7 @@ public sealed partial class NativeAssistantPage
         SaveConversationOffset(); _activeSubagentId = null;
         _rendering = true;
         Composer.Text = _parentComposerDraft ?? S(_snapshot, "draft");
-        Composer.PlaceholderText = _parentComposerPlaceholder ?? NativeText.Get(_mode is "coding" ? "Leg einfach los" : _mode is "company" ? "Neues Ziel oder Korrektur für das Unternehmen" : "Frag etwas");
+        Composer.PlaceholderText = _parentComposerPlaceholder ?? NativeText.Get(_mode is "coding" ? "Leg einfach los" : "Frag etwas");
         _rendering = false;
         _parentComposerDraft = _parentComposerPlaceholder = null;
         RefreshConversationTab();

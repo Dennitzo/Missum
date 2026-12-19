@@ -29,7 +29,8 @@ public sealed class RunAtomicRecoveryTests
         await repository.AcceptSteeringAsync(run, new(session, "legacy-follow-up", "Starte weitere Arbeit."));
         await repository.AcceptSteeringAsync(run, new(session, "human-follow-up", "Prüfe auch die Randbedingung."));
         await ExecuteSqlAsync(context, """
-            UPDATE runs SET request_json=json_set(request_json,'$.specializedAgent',json('{"profileId":"loop"}'));
+            UPDATE runs SET request_json=json_set(request_json,'$.specializedAgent',json('{"profileId":"loop"}'),
+                '$.avatar',json('true'));
             UPDATE run_checkpoints SET checkpoint_json=json_set(checkpoint_json,'$.specializedAgent',
                 json('{"phase":"handoff","lastMainContent":"Die Herleitung ist geprüft."}'));
             UPDATE run_events SET data_json=json_set(data_json,'$.agentProfile','loop','$.agentId','old-agent')

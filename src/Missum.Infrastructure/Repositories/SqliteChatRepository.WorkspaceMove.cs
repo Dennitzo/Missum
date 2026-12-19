@@ -11,7 +11,7 @@ public sealed partial class SqliteChatRepository
     private static readonly (string Table, string Column)[] WorkspaceColumns =
     [
         ("chat_sessions", "coding_workspace_path"), ("chat_session_groups", "workspace_path"), ("missum_ai_runs", "workspace_path"),
-        ("research_projects", "workspace_path"), ("companies", "workspace_path"), ("company_projects", "workspace_path"),
+        ("research_projects", "workspace_path"),
     ];
 
     public Task<int> MoveWorkspaceAsync(string oldFolder, string newFolder, CancellationToken cancellationToken = default)
@@ -35,7 +35,6 @@ public sealed partial class SqliteChatRepository
                     await using (var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false))
                         while (await reader.ReadAsync(token).ConfigureAwait(false))
                             if (ProjectFolderMove.Rebase(reader.GetString(1), oldRoot, newRoot) is { } moved) rows.Add((reader.GetInt64(0), moved));
-                    // A company that already stands at the new place keeps it; the moved one then stays where it was.
                     command.CommandText = $"UPDATE OR IGNORE {table} SET {column}=$path WHERE rowid=$row;";
                     foreach (var (row, path) in rows)
                     {

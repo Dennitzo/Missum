@@ -1,6 +1,6 @@
 # Model Hub
 
-Der fünfte Modus neben ChatGPT, Codex, Claude Science und Claude Meetings. Er zeigt die neuesten
+Der vierte Modus neben ChatGPT, Codex und Claude Science. Er zeigt die neuesten
 **unsloth-GGUF-Modelle** von Hugging Face und lädt sie so herunter, dass Missums lokaler Modellserver sie findet.
 Es gibt kein Eingabefeld und keine Sitzungen (der Modus hält intern eine verborgene Platzhalter-Sitzung, Migration 61).
 
@@ -133,7 +133,7 @@ zählt auch der nutzbare Arbeitsspeicher (85 % abzüglich
 ## Downloads (`ModelDownloadService`)
 
 - **Hintergrunddienst:** Missum startet den Download-Dienst beim Programmstart, unabhängig vom geöffneten Modus. Downloads
-  laufen weiter, während ChatGPT, Codex, Claude Science oder Claude Meetings offen sind. Unterbrochene Downloads setzen
+  laufen weiter, während ChatGPT, Codex oder Claude Science offen sind. Unterbrochene Downloads setzen
   nach einem Neustart fort, auch wenn der Model Hub nie geöffnet wird. Kehrt man in den Model Hub zurück, zeigen
   Download-Leiste und Quantisierungsliste sofort den aktuellen Stand. Ist inzwischen ein Download fertig geworden,
   liest der Hub den Ordner neu ein.

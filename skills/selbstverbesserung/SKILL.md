@@ -64,7 +64,7 @@ Befehle laufen im Projektordner (PowerShell). Lies bei einem Fehler die erste Fe
   nie selbst eine frische Datenbank an, die alle Migrationen neu fährt: bei tausenden Tests nebeneinander
   blockiert das die Platte, und ein Test von einer halben Sekunde dauert eine Minute (so wurde die Suite von 16
   Minuten gebremst). Eigene Datenbanken von Hand bauen nur die Tests der Migrationen selbst. Braucht ein Test eine
-  weitere Datenbank (Gedächtnis, Unternehmen), gilt dasselbe: einmal je Prozess aufbauen, dann kopieren.
+  weitere Datenbank (Gedächtnis), gilt dasselbe: einmal je Prozess aufbauen, dann kopieren.
 - Ein Test, der die Umgebung des Rechners liest (Umgebungsvariablen, echte Ordner, laufende Dienste), ist falsch
   gebaut: er scheitert im Kandidaten-Build, der mit eigener Umgebung läuft. Gib den Wert im Test selbst vor.
 
@@ -129,7 +129,6 @@ UI-Smokes und sein Beleg in `windows\smoke.ps1`. Muster und Fallstricke: `refere
 - Kommentare auf Englisch, knapp, und nur wo der Grund nicht aus dem Code hervorgeht. Texte der Oberfläche auf
   Deutsch mit englischer Übersetzung in `NativeText.English.cs`.
 - Klassifizierer und Erkennungen empfehlen Werkzeuge nur; sie kürzen Werkzeuglisten nie.
-- Unternehmensläufe dürfen Missum weder ändern noch lesen: nichts, was du baust, darf diese Sperre umgehen.
 - Ändert sich ein Skill, bekommt er einen neuen Marker (`missum-skill.json`), und der Test der Skill-Liste wird
   angepasst.
 - Ändert sich, wie etwas gebaut, geprüft oder übernommen wird, steht es danach in `docs\`.

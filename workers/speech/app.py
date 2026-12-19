@@ -35,6 +35,21 @@ MODEL_ROOT = Path("/models")
 OUTPUT_ROOT = DATA_ROOT / "artifacts" / "worker"
 WHISPER_MODEL = Path(os.environ.get("MISSUM_AI_WHISPER_MODEL", MODEL_ROOT / "faster-whisper-large-v3"))
 SPEAKER_MODEL = Path(os.environ.get("MISSUM_AI_SPEAKER_MODEL", MODEL_ROOT / "spkrec-ecapa-voxceleb"))
+
+
+def _visible_cuda_device(requested: int) -> int:
+    """The configured GPU, or the last one this container can see.
+
+    Docker on Windows does not always pass every GPU of the PC into the container. A device index beyond the
+    visible ones would leave the worker without CUDA, so it falls back to a card that is there.
+    """
+    try:
+        count = torch.cuda.device_count()
+    except Exception:  # no usable CUDA at all: the loaders report that themselves
+        return requested
+    return requested if count <= 0 or requested < count else count - 1
+
+
 WHISPER_CUDA_DEVICE = max(0, int(os.environ.get("MISSUM_AI_WHISPER_CUDA_DEVICE", "0")))
 SPEAKER_CUDA_DEVICE = max(0, int(os.environ.get("MISSUM_AI_SPEAKER_CUDA_DEVICE", "0")))
 WHISPER_COMPUTE_TYPE = "float16"
@@ -72,10 +87,23 @@ WHISPER_RECENT_CONTEXT_CHARACTERS = min(
 WHISPER_FILE_TEMPERATURES = (0.0, 0.2, 0.4)
 WHISPER_LIVE_TEMPERATURES = (0.0, 0.2)
 SUPERTONIC_MODEL_ROOT = Path(os.environ.get("MISSUM_AI_SUPERTONIC_MODEL_ROOT", MODEL_ROOT / "supertonic-3"))
-SUPERTONIC_VOICE = os.environ.get("MISSUM_AI_SUPERTONIC_VOICE", "F5").strip() or "F5"
+SUPERTONIC_DEFAULT_VOICE = "F5"
+
+
+def _configured_voice(root: Path, requested: str) -> str:
+    """The configured voice style, or the preset every installation has when its file is missing."""
+    name = requested.strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name) and (root / "voice_styles" / f"{name}.json").is_file():
+        return name
+    return SUPERTONIC_DEFAULT_VOICE
+
+
+SUPERTONIC_VOICE = _configured_voice(
+    SUPERTONIC_MODEL_ROOT, os.environ.get("MISSUM_AI_SUPERTONIC_VOICE", SUPERTONIC_DEFAULT_VOICE)
+)
 SUPERTONIC_LANGUAGE = os.environ.get("MISSUM_AI_SUPERTONIC_LANGUAGE", "de").strip() or "de"
 SUPERTONIC_STEPS = min(100, max(1, int(os.environ.get("MISSUM_AI_SUPERTONIC_STEPS", "15"))))
-SUPERTONIC_CUDA_DEVICE = max(0, int(os.environ.get("MISSUM_AI_SUPERTONIC_CUDA_DEVICE", "1")))
+SUPERTONIC_CUDA_DEVICE = _visible_cuda_device(max(0, int(os.environ.get("MISSUM_AI_SUPERTONIC_CUDA_DEVICE", "1"))))
 SUPERTONIC_INTRA_OP_THREADS = max(
     1,
     int(os.environ.get("MISSUM_AI_SUPERTONIC_INTRA_OP_THREADS", "4")),

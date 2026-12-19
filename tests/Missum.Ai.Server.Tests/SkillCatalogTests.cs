@@ -12,7 +12,7 @@ public sealed class SkillCatalogTests
     [Fact]
     public void EverySkillLivesInTheCentralCatalog()
     {
-        Assert.Equal(["blender", "browser", "computer", "dokumente", "image", "lean-beweis", "science", "selbstverbesserung", "unreal", "unternehmen"],
+        Assert.Equal(["blender", "browser", "computer", "dokumente", "image", "lean-beweis", "science", "selbstverbesserung", "unreal"],
             SkillCatalog.All.Select(static skill => skill.Id).Order(StringComparer.Ordinal));
         foreach (var skill in SkillCatalog.All)
         {
@@ -30,8 +30,6 @@ public sealed class SkillCatalogTests
         Assert.Equal("MISSUM_IMAGE_SKILL_V1\n", SkillInjection.Marker("image"));
         Assert.Equal(["*.uproject"], SkillCatalog.Get("unreal").Detect);
         Assert.Equal(["*.blend"], SkillCatalog.Get("blender").Detect);
-        Assert.True(SkillCatalog.Get("unternehmen").Preload);
-        Assert.Equal(["unternehmen"], SkillCatalog.Get("unternehmen").Modes);
         // The integration brief in the skill folder is not part of the skill.
         Assert.DoesNotContain("INTEGRATION-PROMPT.md", SkillCatalog.Get("lean-beweis").Files);
         Assert.Contains("(h : (P) ∨ True)", SkillCatalog.ReadFile("lean-beweis", "scripts/lean_gegenprobe.py"), StringComparison.Ordinal);
@@ -51,10 +49,10 @@ public sealed class SkillCatalogTests
         foreach (var name in new[] { "selfimprovement.build", "selfimprovement.status", "selfimprovement.apply",
                      "selfImprovement.build", "selfImprovement.status", "selfImprovement.apply" })
             Assert.Contains(skill, SkillCatalog.ForTools([name]));
-        Assert.DoesNotContain(skill, SkillCatalog.ForTools(["coding.read", "coding.command", "company.delegate"]));
+        Assert.DoesNotContain(skill, SkillCatalog.ForTools(["coding.read", "coding.command", "coding.write"]));
         var messages = new List<LmChatMessage>();
         SkillInjection.Ensure(messages, ["coding.read", "selfImprovement.build", "selfImprovement.status", "selfImprovement.apply"]);
-        var text = Assert.Single(messages, message => message.Content?.StartsWith("MISSUM_SELBSTVERBESSERUNG_SKILL_V1\n", StringComparison.Ordinal) == true).Content!;
+        var text = Assert.Single(messages, message => message.Content?.StartsWith("MISSUM_SELBSTVERBESSERUNG_SKILL_V2\n", StringComparison.Ordinal) == true).Content!;
         foreach (var phrase in new[] { "selfimprovement.build", "waitSeconds=300", "verified", "logStep", "windows\\smoke-part.ps1",
                      "wer recht hat", "dieselbe Absicht", "windows\\smoke.ps1", "-PhysicalInput", "artifacts\\portable\\win-x64",
                      "genau einmal", "Rollback", "Datenbank immer aus der Vorlage",
@@ -169,23 +167,12 @@ public sealed class SkillCatalogTests
     }
 
     [Fact]
-    public void TheRoleOfAModeIsCompleteFromTheStart()
-    {
-        var request = new RunRequest(MissumAiProtocol.Version, RunMode.Coding, [new("user", [new("text", "Weiter.")])]);
-        var messages = RunProcessor.CreateInitialMessages(request, "coding", [.. CompanyToolContracts.All.Select(static tool => tool.Name), "coding.read"]);
-        Assert.Single(messages, static message => message.Content?.StartsWith("MISSUM_UNTERNEHMEN_SKILL_V4\n", StringComparison.Ordinal) == true);
-        // It is not listed in an index (the run has no other skill), and calling its tools never waits.
-        Assert.DoesNotContain(messages, static message => message.Content?.Contains(SkillCatalog.IndexMarker, StringComparison.Ordinal) == true);
-        Assert.Empty(SkillInjection.Unread([], [Call(CompanyToolContracts.Delegate)], [Spec(CompanyToolContracts.Delegate, ToolRiskClass.LocalMutation)]));
-    }
-
-    [Fact]
     public void CompactionKeepsSkillTextsThatFollowedACall()
     {
         Assert.Equal("MISSUM_BLENDER_SKILL_V2", SkillInjection.Identity(SkillInjection.Instructions("blender")));
         Assert.Equal(SkillCatalog.IndexMarker, SkillInjection.Identity(SkillCatalog.Index([SkillCatalog.Get("image")])));
         Assert.Null(SkillInjection.Identity("Ein Text, der MISSUM_BLENDER_SKILL_V2 nur erwähnt."));
-        Assert.Null(SkillCatalog.Index([SkillCatalog.Get("unternehmen"), SkillCatalog.Get("science")]));
+        Assert.Null(SkillCatalog.Index([SkillCatalog.Get("selbstverbesserung"), SkillCatalog.Get("science")]));
     }
 
     [Fact]
@@ -210,35 +197,6 @@ public sealed class SkillCatalogTests
             Assert.False(blender.AllowsMode("chatgpt"));
         }
         finally { Directory.Delete(folder, recursive: true); }
-    }
-
-    [Fact]
-    public void ACompanyRunGetsItsFixedToolsAndOnlyReadingToolsBesides()
-    {
-        var request = new RunRequest(MissumAiProtocol.Version, RunMode.Coding, [new("user", [new("text", "Weiter.")])],
-            AllowedServerTools: ["web.search", "web.fetch", "image.generate"],
-            ClientCapabilities: ["coding", "coding.process", "workspace", "documentIo", "documents", "image.edit", "workspace.open", CompanyToolContracts.Capability],
-            ClientTools: [new(MemoryNoteToolContract.Name, "Notizen", ToolRiskClass.LocalMutation,
-                Json(new { type = "object", properties = new { }, required = Array.Empty<string>(), additionalProperties = false }), 30, 4096)]);
-        var names = new AgentToolCatalog().GetAvailableTools(request).Select(static tool => tool.Name).ToList();
-        Assert.All(CompanyToolContracts.All, tool => Assert.Contains(tool.Name, names));
-        foreach (var kept in new[] { ClientToolNames.CodingRead, ClientToolNames.CodingSearch, ClientToolNames.CodingGitDiff, ClientToolNames.DocumentRead,
-                     MemoryNoteToolContract.Name, "web.search", "web.fetch", CodingWorkingStateTools.PlanTool })
-            Assert.Contains(kept, names);
-        foreach (var removed in new[] { ClientToolNames.CodingWrite, ClientToolNames.CodingEdit, ClientToolNames.CodingCommand, ClientToolNames.DocumentCreate,
-                     WorkspaceTools.ImageEdit, WorkspaceTools.Open, "image.generate" })
-            Assert.DoesNotContain(removed, names);
-        // Without the capability nothing changes, and the company tools stay out.
-        var codex = new AgentToolCatalog().GetAvailableTools(request with { ClientCapabilities = ["coding", "coding.process", "workspace", "documentIo"] })
-            .Select(static tool => tool.Name).ToList();
-        Assert.Contains(ClientToolNames.CodingWrite, codex);
-        Assert.DoesNotContain(CompanyToolContracts.Status, codex);
-        // A dynamic tool of the same name collides.
-        Assert.Throws<ArgumentException>(() => new AgentToolCatalog().GetAvailableTools(request with
-        {
-            ClientTools = [new(CompanyToolContracts.Status, "Doppelt", ToolRiskClass.ReadOnly,
-                Json(new { type = "object", properties = new { }, required = Array.Empty<string>(), additionalProperties = false }), 30, 4096)],
-        }));
     }
 
     [Fact]

@@ -8,7 +8,7 @@ public sealed partial class AssistantCoordinator
     /// <summary>
     /// The project folder of a session was moved or renamed outside Missum: the user names where it is now, and
     /// everything that belonged to the old place follows — the sessions with their history, the project in the
-    /// sidebar, what is remembered for it, a company and its projects. Git is made usable in the new place.
+    /// sidebar, and what is remembered for it. Git is made usable in the new place.
     /// Nothing in the folder itself is moved, copied or deleted.
     /// </summary>
     private async Task MoveProjectFolderAsync(Guid sessionId, string workspacePath, Func<string, object, string?, Task> emit, string requestId, CancellationToken cancellationToken)
@@ -23,13 +23,11 @@ public sealed partial class AssistantCoordinator
         if (Directory.Exists(from)) throw new InvalidOperationException("Der bisherige Projektordner ist noch vorhanden.");
 
         var sessions = await chats.MoveWorkspaceAsync(from, to, cancellationToken).ConfigureAwait(false);
-        if (_companyOrchestrators.TryRemove(from, out var orchestrator)) _companyOrchestrators[to] = orchestrator;
         if (projectMemory is not null)
         {
             var keys = await projectMemory.MoveProjectKeysAsync(from, to, cancellationToken).ConfigureAwait(false);
             if (userMemory is not null) await userMemory.ProjectMovedAsync(keys, cancellationToken).ConfigureAwait(false);
         }
-        companies?.FolderMoved(to);
         // Coding works on a repository and creates one when it is missing; the other modes only use one that is there.
         var git = await CodingWorkspaceGit.RepairMovedAsync(to, initialize: session.ChatMode == ChatMode.Coding, cancellationToken).ConfigureAwait(false);
         await recentActivity.RecordAsync($"Projektordner „{Path.GetFileName(to)}“ neu zugeordnet", CancellationToken.None).ConfigureAwait(false);

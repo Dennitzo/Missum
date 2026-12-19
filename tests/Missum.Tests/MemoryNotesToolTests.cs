@@ -207,62 +207,6 @@ public sealed class MemoryNotesToolTests
         Assert.False(MissumAiAssistantService.LooksLikeCorrection(null));
     }
 
-    [Fact]
-    public async Task ACompanysSessionsUseTheSameMemoryAsEveryOtherSessionOfTheFolder()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        await using var store = await StoreAsync(environment);
-        var chats = environment.Get<IChatRepository>();
-        var memory = new UserMemoryService(store, chats);
-        await using var companies = new CompanyService(environment.Get<Missum.Core.Company.ICompanyRepository>(), chats);
-        var broker = new LocalToolBroker(null!, null!, null!, chats, projectMemory: store, userMemory: memory, companies: companies);
-        var own = await ProjectSessionAsync(environment, chats, "Heizung", ChatMode.Coding);
-        var project = (await chats.GetSessionAsync(own))!.CodingWorkspacePath!;
-        var folder = Directory.CreateDirectory(Path.Combine(environment.Directory, "Firma")).FullName;
-        await companies.EnsureAsync(folder, "Labor", "Ziel");
-        await companies.SaveProjectChoicesAsync(folder, [(ChatMode.Coding, project, true)]);
-        var fixedSession = Assert.Single(await companies.ListProjectsForAsync(folder)).SessionId!.Value;
-        var orchestrator = await chats.CreateSessionAsync("Labor", ChatMode.Company);
-        await chats.SetCodingWorkspacePathAsync(orchestrator.Id, folder, activateCoding: false);
-
-        // The same project folder is the same memory, whoever started the session.
-        var ownScope = (await memory.KnowledgeScopeAsync((await chats.GetSessionAsync(own))!, CancellationToken.None))!.Value.Scope;
-        var companyScope = (await memory.KnowledgeScopeAsync((await chats.GetSessionAsync(fixedSession))!, CancellationToken.None))!.Value.Scope;
-        Assert.Equal(ownScope.ProjectKey, companyScope.ProjectKey);
-        await RunAsync(broker, own, new { action = "create", kind = "pitfall",
-            text = "Die Vorlauftemperatur steht in Zehntelgrad im Register; vor der Anzeige durch zehn teilen." }, "run-own");
-        var seen = await RunAsync(broker, fixedSession, new { action = "list", query = "Zehntelgrad" }, "run-company");
-        var pitfall = Assert.Single(seen.GetProperty("entries").EnumerateArray());
-        Assert.Equal("project", pitfall.GetProperty("scope").GetString());
-        // The company's session corrects the owner's entry and the owner's session reads the correction.
-        Assert.True((await RunAsync(broker, fixedSession, new { action = "update", id = pitfall.GetProperty("id").GetString(),
-            text = "Die Vorlauftemperatur steht in Zehntelgrad im Register 40011; vor der Anzeige durch zehn teilen." }, "run-company"))
-            .GetProperty("changed").GetBoolean());
-        Assert.Contains("40011", Assert.Single(await store.ListAsync(ownScope)).Content, StringComparison.Ordinal);
-
-        // Lessons hold everywhere: one a company's session learned reaches the owner's sessions and the orchestrator,
-        // and one the owner's session learned reaches the company.
-        var learned = await RunAsync(broker, fixedSession, new { action = "create", kind = "reasoning_error",
-            text = "Falsch: Mittelwert der Verhältnisse gleich Verhältnis der Mittelwerte. Richtig: getrennt berechnen." }, "run-company");
-        Assert.Equal("Gelerntes", learned.GetProperty("scope").GetString());
-        await RunAsync(broker, own, new { action = "create", kind = "false_assumption",
-            text = "Falsch: Modbus-Register beginnen bei null. Richtig: die Dokumentation zählt ab eins, das Protokoll ab null." }, "run-own");
-        Assert.Equal(2, (await store.ListAsync(ProjectMemoryLessons.Room)).Count);
-        foreach (var session in new[] { own, fixedSession, orchestrator.Id })
-        {
-            var general = (await RunAsync(broker, session, new { action = "list" }, "run-list-" + session.ToString("N")))
-                .GetProperty("entries").EnumerateArray().Where(static entry => entry.GetProperty("scope").GetString() == "general").ToArray();
-            Assert.Equal(2, general.Length);
-        }
-        // The orchestrator works in the company's folder: its notes are the memory of that folder.
-        var orchestratorNote = await RunAsync(broker, orchestrator.Id, new { action = "create", kind = "decision",
-            text = "Entscheidung: Die Heizungsauswertung läuft wöchentlich, weil die Zähler nur montags abgelesen werden." }, "run-orchestrator");
-        Assert.True(orchestratorNote.GetProperty("changed").GetBoolean());
-        var orchestratorScope = (await memory.KnowledgeScopeAsync((await chats.GetSessionAsync(orchestrator.Id))!, CancellationToken.None))!.Value.Scope;
-        Assert.NotEqual(ownScope.ProjectKey, orchestratorScope.ProjectKey);
-        Assert.Single(await store.ListAsync(orchestratorScope));
-    }
-
     private static async Task<JsonElement> RunAsync(LocalToolBroker broker, Guid sessionId, object arguments, string runId = "run-memory")
     {
         var proposal = new ToolProposal("memory-notes-" + Guid.NewGuid().ToString("N"), runId, MemoryNoteToolContract.Name,

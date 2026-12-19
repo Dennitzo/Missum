@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_catalog import catalog, gguf
+from test_catalog import catalog, gguf, head_tensors, target_tensors
 import kv_measurements
 
 UNSLOTH_HELP = ("--spec-type none,draft-simple,draft-eagle3,draft-mtp,draft-dflash,draft-dspark\n"
@@ -37,6 +37,12 @@ class DSparkTests(unittest.TestCase):
         coding = next(model for model in models if model["id"].startswith("coding/DeepSeek"))
         self.assertEqual(self.draft, coding["mtp"])
         self.assertEqual("draft-dspark", coding["mtpSpecType"])
+
+    def test_a_draft_is_paired_when_only_the_spelling_of_the_name_differs(self):
+        gguf(self.target, architecture="deepseek41", blocks=40, width=5120, name="DeepSeek-V4.1-Flash-1017",
+             tensor_names=["token_embd.weight"] + [f"blk.{index}.attn_q.weight" for index in range(40)])
+        coding = next(model for model in self.models() if model["id"].startswith("coding/"))
+        self.assertEqual(self.draft, coding["mtp"])
 
     def test_a_draft_of_another_width_or_name_is_not_paired(self):
         gguf(self.draft, architecture="dflash", blocks=3, width=4096, name="DeepSeek V4.1 Flash 1017",
@@ -72,6 +78,86 @@ class DSparkTests(unittest.TestCase):
         self.assertEqual("draft-dspark", block["spec-type"])
         self.assertEqual(self.draft.as_posix(), block["spec-draft-model"])
         self.assertEqual("true", block["spec-draft-cpu-moe"])
+
+    def switch_manager(self, loaded=()):
+        binary = self.root / "bin" / "llama-server.exe"
+        binary.parent.mkdir(exist_ok=True)
+        binary.touch()
+        manager = catalog.GpuLoadManager(self.root, self.root / "models.ini", self.root, 8081, binary=binary)
+        state, calls = {"loaded": set(loaded)}, []
+
+        def router(path, body=None, **_):
+            calls.append((path, body))
+            if path == "models/unload":
+                state["loaded"].discard(body["model"])
+                return {}
+            if path.startswith("v1/models"):
+                return {"data": [{"id": item, "status": {"value": "loaded"}} for item in sorted(state["loaded"])]}
+            if path.startswith("slots"):
+                return []
+            raise AssertionError(path)
+
+        manager.router = router
+        manager.sessions.save = lambda *_: None
+        manager.sessions._slots = lambda *_: []
+        return manager, state, calls
+
+    def test_the_model_switch_turns_the_dspark_draft_off_and_on_again(self):
+        with patch.object(catalog, "native_server_help", return_value=UNSLOTH_HELP):
+            catalog._MTP_CAPABILITY.clear()
+            manager, state, calls = self.switch_manager()
+            model = next(item for item in manager.refresh() if item["id"].startswith("coding/"))
+            state["loaded"].add(model["id"])
+            self.assertIn("missum-mtp:on", manager.preset.read_text())
+            self.assertEqual("external", catalog.mtp_load_options(model, binary=manager.binary)["mtpMode"])
+
+            result = manager.set_mtp(model["id"], False)
+            self.assertEqual((True, True), (result["changed"], result["unloaded"]))
+            self.assertIn(("models/unload", {"model": model["id"]}), calls)
+            disabled = next(item for item in manager.refresh() if item["id"] == model["id"])
+            self.assertEqual({}, catalog.mtp_load_options(disabled, binary=manager.binary))
+            self.assertEqual([], catalog.mtp_linked_paths(disabled))
+            preset = manager.preset.read_text()
+            self.assertIn("missum-mtp:off", preset)
+            self.assertNotIn("missum-mtp:on", preset)
+            self.assertFalse(manager.set_mtp(model["id"], False)["changed"])
+            # Neither the preset of a plain catalog nor a load policy names the draft while it is off.
+            plain = self.root / "plain.ini"
+            catalog.write_presets(self.root, plain, binary=manager.binary)
+            self.assertIn("spec-draft-model = " + self.draft.as_posix(), plain.read_text())
+            catalog.write_presets(self.root, plain, binary=manager.binary, mtp_disabled={model["id"]})
+            self.assertNotIn("spec-", plain.read_text())
+            self.assertNotIn(self.draft.name, plain.read_text())
+            policy, _ = manager._load_policy(disabled, None, None, disabled["context"], False, model["id"],
+                                             catalog.mtp_load_options(disabled, binary=manager.binary), True, None, [])
+            self.assertNotIn("mtpMode", policy)
+            self.assertEqual(catalog.model_file_bytes(disabled), self.target.stat().st_size)
+
+            # The choice survives a supervisor restart.
+            restarted, _, _ = self.switch_manager()
+            self.assertEqual({model["id"]}, restarted.mtp_disabled)
+            self.assertFalse(restarted.set_mtp(model["id"], True)["unloaded"])
+            enabled = next(item for item in restarted.refresh() if item["id"] == model["id"])
+            self.assertEqual("draft-dspark", catalog.mtp_load_options(enabled, binary=restarted.binary)["specType"])
+            self.assertIn("missum-mtp:on", restarted.preset.read_text())
+
+    def test_the_model_switch_covers_an_embedded_qwen_head_and_rejects_models_without_one(self):
+        gguf(self.snapshot / "Demo-Full-Q8_0.gguf", architecture="qwen35moe", blocks=49, nextn=1, width=4096,
+             tensor_names=target_tensors(48) + head_tensors(48))
+        gguf(self.snapshot / "Plain.gguf", architecture="qwen3")
+        manager, _, _ = self.switch_manager()
+        models = manager.refresh()
+        embedded = next(item for item in models if item.get("mtp_embedded"))
+        plain = next(item for item in models if item["path"].name == "Plain.gguf")
+        self.assertEqual({"mtpMode": "embedded"}, catalog.mtp_load_options(embedded))
+        manager.set_mtp(embedded["id"], False)
+        embedded = next(item for item in manager.refresh() if item["id"] == embedded["id"])
+        self.assertEqual({}, catalog.mtp_load_options(embedded))
+        block = manager.preset.read_text().split("[" + plain["id"] + "]", 1)[1].split("\n[")[0]
+        self.assertNotIn("missum-mtp", block)
+        for invalid in ((plain["id"], False), (embedded["id"], "off"), ("coding/missing", True)):
+            with self.assertRaises(ValueError):
+                manager.set_mtp(*invalid)
 
 
 class KvMeasurementTests(unittest.TestCase):

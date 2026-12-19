@@ -5,20 +5,12 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Missum.App.Services;
 
-/// <summary>
-/// The Missum lock for the workspace tools of a company session: paths, previews served from the project (a page over
-/// http cannot load files from elsewhere), and only the windows the session opened itself.
-/// </summary>
-public sealed record WorkspaceToolGuard(Missum.Core.Security.HarnessGuard Paths, Func<DesktopCaptureTarget, bool> ShowsWindow,
-    Func<string, string> PreviewAddress);
-
 public sealed class WorkspaceToolService(MissumAiConnectionService connection)
 {
     /// <param name="keepProjectUnchanged">Plan mode: the project stays read-only, so image.input saves nothing in it.</param>
-    /// <param name="guard">Company sessions: the Missum lock (see <see cref="WorkspaceToolGuard"/>).</param>
     public async Task<object> ExecuteAsync(ToolProposal proposal, string? workspace,
         Func<CodingCommandProgress, Task>? progress, Uri? gatewayOverride = null,
-        bool keepProjectUnchanged = false, WorkspaceToolGuard? guard = null, CancellationToken token = default)
+        bool keepProjectUnchanged = false, CancellationToken token = default)
     {
         WorkspaceTools.Validate(proposal.Name, proposal.Arguments);
         var args = proposal.Arguments;
@@ -26,7 +18,6 @@ public sealed class WorkspaceToolService(MissumAiConnectionService connection)
         {
             var openRelative = args.GetProperty("path").GetString()!;
             var full = WorkspaceFilePath.Resolve(workspace ?? "", openRelative);
-            guard?.Paths.Demand(full);
             if (!File.Exists(full)) throw new FileNotFoundException("Die Projektanwendung fehlt.", full);
             var extension = Path.GetExtension(full).ToLowerInvariant();
             ProcessStartInfo start;
@@ -34,7 +25,7 @@ public sealed class WorkspaceToolService(MissumAiConnectionService connection)
             {
                 var browser = FindBrowser() ?? throw new FileNotFoundException("Chrome oder Edge ist für die Projektvorschau erforderlich.");
                 start = new(browser) { UseShellExecute = true, WorkingDirectory = workspace! };
-                start.ArgumentList.Add("--app=" + (guard is null ? new Uri(full).AbsoluteUri : guard.PreviewAddress(full)));
+                start.ArgumentList.Add("--app=" + new Uri(full).AbsoluteUri);
                 start.ArgumentList.Add("--user-data-dir=" + Path.Combine(Path.GetTempPath(), "Missum", "AppPreviews", proposal.RunId));
                 start.ArgumentList.Add("--no-first-run");
             }
@@ -45,13 +36,13 @@ public sealed class WorkspaceToolService(MissumAiConnectionService connection)
             return new { opened = true, path = openRelative, processId = opened.Id,
                 instruction = "Anwendungsfenster ist gestartet. Für belegte Sichtprüfung image.input windows/capture und anschließend media.analyze verwenden." };
         }
-        if (proposal.Name == WorkspaceTools.ImageEdit) return EditImage(args, workspace, guard?.Paths);
+        if (proposal.Name == WorkspaceTools.ImageEdit) return EditImage(args, workspace);
         var operation = args.GetProperty("operation").GetString();
         if (proposal.Name == WorkspaceTools.ImageInput)
         {
             var capture = new DesktopScreenshotService(NullLogger<DesktopScreenshotService>.Instance);
             if (operation == "windows")
-                return new { windows = capture.ListTargets().Where(t => t.Kind == DesktopCaptureTargetKind.Window && (guard is null || guard.ShowsWindow(t)))
+                return new { windows = capture.ListTargets().Where(t => t.Kind == DesktopCaptureTargetKind.Window)
                     .Select(t => new { windowId = t.Id, title = t.DisplayName, t.Width, t.Height }),
                     instruction = "Wähle nur das zur Nutzeraufgabe gehörende Anwendungsfenster. capture lädt dessen Bild; danach media.analyze verwenden." };
             string path, mediaType;
@@ -63,8 +54,6 @@ public sealed class WorkspaceToolService(MissumAiConnectionService connection)
                 path = Path.IsPathFullyQualified(requested)
                     ? Path.GetFullPath(requested)
                     : WorkspaceFilePath.Resolve(workspace ?? "", requested);
-                guard?.Paths.Demand(path);
-                if (guard is not null && !string.IsNullOrWhiteSpace(workspace)) guard.Paths.Demand(Path.Combine(workspace, "assets", "images", "bild.png"));
                 mediaType = Path.GetExtension(path).ToLowerInvariant() switch
                 {
                     ".png" => "image/png", ".jpg" or ".jpeg" => "image/jpeg", ".webp" => "image/webp",
@@ -81,9 +70,8 @@ public sealed class WorkspaceToolService(MissumAiConnectionService connection)
             }
             else
             {
-                if (guard is not null && !string.IsNullOrWhiteSpace(workspace)) guard.Paths.Demand(Path.Combine(workspace, "assets", "images", "bild.png"));
                 var target = capture.ListTargets().SingleOrDefault(t => t.Kind == DesktopCaptureTargetKind.Window
-                    && t.Id == args.GetProperty("windowId").GetString() && (guard is null || guard.ShowsWindow(t)))
+                    && t.Id == args.GetProperty("windowId").GetString())
                     ?? throw new InvalidOperationException("Fenster nicht mehr verfügbar; windows erneut aufrufen.");
                 var screenshot = await capture.CaptureAsync(target, token).ConfigureAwait(false);
                 mediaType = screenshot.ContentType;
@@ -119,14 +107,12 @@ public sealed class WorkspaceToolService(MissumAiConnectionService connection)
     /// "Bild erstellen" for an existing project image: applies the chosen settings and writes a new version under
     /// assets/images/ (never over the original or another file).
     /// </summary>
-    internal static object EditImage(System.Text.Json.JsonElement args, string? workspace, Missum.Core.Security.HarnessGuard? guard = null)
+    internal static object EditImage(System.Text.Json.JsonElement args, string? workspace)
     {
         if (string.IsNullOrWhiteSpace(workspace) || !Directory.Exists(workspace))
             throw new InvalidOperationException("image.edit braucht einen Projektordner.");
         var relative = args.GetProperty("path").GetString()!.Replace('\\', '/').TrimStart('/');
         var source = WorkspaceFilePath.Resolve(workspace, relative);
-        guard?.Demand(source);
-        guard?.Demand(Path.Combine(workspace, "assets", "images", "bild.png"));
         if (!File.Exists(source)) throw new FileNotFoundException("Das Bild fehlt im Projekt.", relative);
         if (new FileInfo(source).Length > 64L * 1024 * 1024) throw new InvalidDataException("Das Bild überschreitet 64 MiB.");
         var settings = ImageSettings.FromArguments(args);

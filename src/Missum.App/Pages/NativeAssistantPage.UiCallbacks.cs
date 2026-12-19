@@ -39,10 +39,10 @@ public sealed partial class NativeAssistantPage
     }
 
     /// <summary>
-    /// Meeting callbacks run on the dispatcher with live media and remote operations; any
-    /// non-fatal failure there is logged with its stack and skipped instead of ending the app.
+    /// Dispatcher callbacks of live views (Model Hub downloads, theme changes); any non-fatal
+    /// failure there is logged with its stack and skipped instead of ending the app.
     /// </summary>
-    private void RunMeetingCallback(string phase, Action action)
+    private void RunGuardedCallback(string phase, Action action)
     {
         if (_disposed) return;
         try { action(); }

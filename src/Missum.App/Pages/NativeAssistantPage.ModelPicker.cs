@@ -15,7 +15,7 @@ public sealed partial class NativeAssistantPage
     private Flyout? _modelSelectionFlyout;
     private long _modelPickerGeneration;
     private string? _composerPickerOwner;
-    // The composer and the meeting chat share one picker; it opens at whichever button was clicked.
+    // The picker opens at whichever button was clicked.
     private FrameworkElement? _modelPickerAnchor;
     private FrameworkElement PickerAnchor => _modelPickerAnchor is { XamlRoot: not null } anchor ? anchor : ModelButton;
 

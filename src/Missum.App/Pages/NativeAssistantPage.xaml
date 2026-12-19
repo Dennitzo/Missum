@@ -175,10 +175,6 @@
     <StackPanel x:Name="ReviewChangesPanel" HorizontalAlignment="Left" Spacing="16"/>
    </ScrollViewer>
    <ContentControl x:Name="ResearchHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" AutomationProperties.Name="{StaticResource UiResearchProgressForThisSession}"/>
-   <Grid x:Name="MeetingsHost" Visibility="Collapsed" AutomationProperties.Name="Claude Meetings">
-    <ContentControl x:Name="MeetingsContent" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
-    <ContentControl x:Name="MeetingsOverlayHost" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,18,0" IsTabStop="False" Canvas.ZIndex="10"/>
-   </Grid>
     <!-- Liquid Glass only: the accent glow behind the right sidebar. -->
     <Grid x:Name="InspectorLightHost" Grid.Column="1" IsHitTestVisible="False"/>
     <Border x:Name="Inspector" Grid.Column="1" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Width="288" Background="{ThemeResource MissumLayerBrush}" BorderBrush="{ThemeResource MissumStrokeBrush}" BorderThickness="1,0,0,0" CornerRadius="0" Padding="16,12,16,16" AutomationProperties.Name="{StaticResource UiOutputsSidebar}">
@@ -189,7 +185,6 @@
       <StaticResource x:Key="ScrollBarButtonArrowForegroundDisabled" ResourceKey="MissumTextBrush"/>
      </Border.Resources>
      <Grid>
-     <ContentControl x:Name="MeetingChatHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" AutomationProperties.Name="{StaticResource UiMeetingChat}"/>
      <ScrollViewer x:Name="InspectorScroll" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Hidden" HorizontalContentAlignment="Stretch">
       <StackPanel x:Name="InspectorSections" Spacing="2" Margin="0,0,20,0">
        <Button x:Name="InspectorProjectRow" Click="OnInspectorWorkspaceClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" CornerRadius="4" Padding="0,6" MinHeight="32" AutomationProperties.Name="{StaticResource UiOpenWorkspaceInFileExplorer}">

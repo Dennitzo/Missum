@@ -27,7 +27,7 @@ internal static class SelfImprovementTool
         foreach (var start in new[] { Path.GetDirectoryName(Environment.ProcessPath), AppContext.BaseDirectory })
         {
             if (string.IsNullOrWhiteSpace(start)) continue;
-            if (Missum.Core.Security.HarnessGuard.FindSourceUpwards(start) is { } repository
+            if (Missum.Core.MissumSource.FindUpwards(start) is { } repository
                 && (Directory.Exists(Path.Combine(repository, ".git")) || File.Exists(Path.Combine(repository, ".git")))) return repository;
         }
         return null;

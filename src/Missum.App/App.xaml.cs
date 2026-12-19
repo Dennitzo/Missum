@@ -1,6 +1,5 @@
 using Missum.App.Services;
 using Missum.App.Services.Extensions;
-using Missum.App.Services.Meetings;
 using Missum.App.ViewModels;
 using Missum.Ai.Client;
 using Missum.Ai.Contracts;
@@ -92,9 +91,6 @@ public partial class App : Application
 
         RuntimeProfile = AssistantRuntimeProfile.Resolve();
         DataDirectory = RuntimeProfile.DataDirectory;
-        // The Missum lock for everything a company starts: besides the program folder and the repository, the data folders.
-        // The runtime state itself, not its parent: an overridden state folder may sit in any folder (a smoke root, a drive).
-        Missum.Core.Security.HarnessGuard.Configure(RuntimeProfile.DataDirectory, RuntimeProfile.NativeStateDirectory, RuntimeProfile.StackDataRoot);
         _host = Host.CreateDefaultBuilder()
             .ConfigureLogging(logging =>
             {
@@ -155,7 +151,6 @@ public partial class App : Application
                         provider.GetRequiredService<IAssistantRunScheduler>(),
                         publicationService: provider.GetRequiredService<ScientificPublicationService>(),
                         presentation: provider.GetRequiredService<ScientificPresentationCoordinator>(),
-                        companies: provider.GetRequiredService<CompanyService>(),
                         userMemory: provider.GetRequiredService<UserMemoryService>());
                 });
                 services.AddSingleton<LogsViewModel>();
@@ -174,10 +169,8 @@ public partial class App : Application
                 services.AddSingleton<PublicationSectionPreviewService>();
                 services.AddSingleton<SciencePublicationBuildService>();
                 services.AddSingleton<LocalDocumentToolService>();
-                services.AddSingleton<CompanyService>();
                 services.AddSingleton<LocalToolBroker>();
                 services.AddSingleton<MissumAiAssistantService>();
-                services.AddSingleton<MeetingHostService>();
                 services.AddSingleton(provider => new Missum.App.Services.ModelHub.ModelDownloadService(
                     provider.GetRequiredService<ILogger<Missum.App.Services.ModelHub.ModelDownloadService>>(),
                     DataDirectory,
@@ -198,11 +191,6 @@ public partial class App : Application
                         if (!Missum.App.Services.ModelHub.ModelHubCatalogId.GatewaySees(folder, settings.Current.LocalAiModelDirectory)) return;
                         await settings.UpdateAsync(current => Missum.App.Services.ModelHub.ModelHubVersionCleanup.MoveModelSettings(current, oldIds, newId), cancellationToken).ConfigureAwait(false);
                     }));
-                services.AddSingleton<MeetingCameraService>();
-                services.AddSingleton<MeetingAudioService>();
-                services.AddSingleton<MeetingSessionService>();
-                services.AddSingleton<MeetingAgentService>();
-                services.AddSingleton<MeetingTranscriptionHub>();
             })
             .Build();
     }
@@ -311,7 +299,10 @@ public partial class App : Application
             NativeText.Initialize(Resources, settings.Current.Language);
             AssistantCoordinator.ApplySettings(settings.Current);
             settings.Changed += static (_, args) => AssistantCoordinator.ApplySettings(args.Current);
+            settings.Changed += static (sender, args) => PreferenceChangeLog.Record(
+                ((SettingsCoordinator)sender!).DataDirectory, args, AssistantClientExecutionScope.ClientId);
             await MaintainUserMemoryAsync();
+            await CleanupRemovedModesAsync();
             await settings.UpdateAsync(current => ApplyRuntimeProfile(current, RuntimeProfile));
             _lifecycleGateway = Uri.TryCreate(settings.Current.MissumAiServerUrl, UriKind.Absolute, out var gateway)
                 && gateway.Scheme is "http" or "https" ? gateway : RuntimeProfile.GatewayUri;
@@ -364,10 +355,7 @@ public partial class App : Application
             sharedSettings.ResolvedThemeProvider = () => Volatile.Read(ref _resolvedAppearance)?.Theme ?? "dark";
             settings.Changed += OnSharedSettingsChanged;
             await GetService<AssistantHost>().StartAsync();
-            await StartMeetingHostAsync();
             Volatile.Write(ref _activationReady, 1);
-            if (GetMeetingLink(activationArguments) is { } launchMeeting)
-                GetService<MeetingSessionService>().RequestJoin(launchMeeting);
             while (_pendingActivationTargets.TryDequeue(out var targetSessionId))
             {
                 await ApplySessionActivationAsync(targetSessionId, navigateToAssistant: true);
@@ -427,19 +415,6 @@ public partial class App : Application
 
     private void OnAppInstanceActivated(object? sender, AppActivationArguments args)
     {
-        if (GetMeetingLink(args) is { } meetingLink)
-        {
-            // A join link from a browser, chat or mail focuses this window and opens Claude Meetings.
-            _window?.DispatcherQueue.TryEnqueue(async () =>
-            {
-                if (_window is not { } target) return;
-                await target.OpenAssistantSessionAsync(refreshSession: false);
-                target.BringToForeground();
-                GetService<MeetingSessionService>().RequestJoin(meetingLink);
-            });
-            return;
-        }
-
         var targetSessionId = GetTargetSessionId(args);
         var window = _window;
         if (Volatile.Read(ref _activationReady) == 0 || window is null)
@@ -497,38 +472,6 @@ public partial class App : Application
         return AssistantSessionUri.TryParse(protocolArgs.Uri, RuntimeProfile.Name, out var sessionId)
             ? sessionId
             : null;
-    }
-
-    private static MeetingLink? GetMeetingLink(AppActivationArguments? args)
-    {
-        if (args?.Kind != ExtendedActivationKind.Protocol
-            || args.Data is not Windows.ApplicationModel.Activation.IProtocolActivatedEventArgs protocolArgs)
-        {
-            return null;
-        }
-        return MeetingLink.TryParse(protocolArgs.Uri, out var link) ? link : null;
-    }
-
-    /// <summary>
-    /// Starts the resident Claude Meetings host together with its agent and
-    /// transcription observers. Smoke instances skip it unless a meetings smoke asks for it.
-    /// </summary>
-    private async Task StartMeetingHostAsync()
-    {
-        var smoke = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MISSUM_SMOKE_INSTANCE_KEY"));
-        if (smoke && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MEETINGS"))) return;
-        _ = GetService<MeetingAgentService>();
-        _ = GetService<MeetingTranscriptionHub>();
-        var host = GetService<MeetingHostService>();
-        host.StatusChanged += (_, _) => _window?.DispatcherQueue.TryEnqueue(() => GetService<ShellViewModel>().ApplyMeetingHostStatus(host.Status));
-        var port = int.TryParse(Environment.GetEnvironmentVariable("MISSUM_MEETING_PORT"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var configured)
-            && configured is > 0 and < 65536 ? configured : MeetingHostService.DefaultPort;
-        try { await host.StartAsync(port); }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            AppLog.ShutdownCleanupFailed(GetService<ILogger<App>>(), new InvalidOperationException("Meeting-Host konnte nicht starten", exception));
-        }
-        GetService<ShellViewModel>().ApplyMeetingHostStatus(host.Status);
     }
 
     private void TryRegisterSessionProtocol()
@@ -808,6 +751,16 @@ public partial class App : Application
 
     private CancellationTokenSource? _userMemoryBackfillCancellation;
 
+    /// <summary>Once after migration 70: what the removed modes left outside the database. A failure retries at the next start.</summary>
+    private async Task CleanupRemovedModesAsync()
+    {
+        try { await GetService<AssistantCoordinator>().CleanupRemovedModesAsync(CancellationToken.None); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            AppLog.RemovedModesCleanupFailed(GetService<ILogger<App>>(), exception);
+        }
+    }
+
     /// <summary>Start-up care of the memory; a failure only costs the care, never the start.</summary>
     private async Task MaintainUserMemoryAsync()
     {
@@ -933,13 +886,6 @@ public partial class App : Application
                 await RunShutdownStepAsync("docker", token => stack.StopAsync(gateway, token), TimeSpan.FromSeconds(45));
             await RunShutdownStepAsync("models", token => nativeRuntime.StopOwnedAsync(gateway, token), TimeSpan.FromSeconds(45));
             await RunShutdownStepAsync("final-run-drain", token => queue.WaitAsync(token), TimeSpan.FromSeconds(10));
-            await RunShutdownStepAsync("meetings", async token =>
-            {
-                await GetService<MeetingSessionService>().DisposeAsync();
-                await GetService<MeetingHostService>().StopAsync(token);
-                await GetService<MeetingTranscriptionHub>().DisposeAsync();
-                GetService<MeetingAgentService>().Dispose();
-            }, TimeSpan.FromSeconds(10));
             // Running model downloads stop here and continue from their part files on the next start.
             await RunShutdownStepAsync("modelhub", async _ =>
                 await GetService<Missum.App.Services.ModelHub.ModelDownloadService>().DisposeAsync(), TimeSpan.FromSeconds(8));

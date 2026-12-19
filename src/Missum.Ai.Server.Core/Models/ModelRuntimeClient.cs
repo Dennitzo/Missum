@@ -2364,7 +2364,6 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 || tags.Any(static tag => tag is "missum-vision:projector" or "go-vision:projector"); // Legacy running supervisors remain readable.
             var fallback = embedding ? embeddingContextLength : vision ? visionContextLength : textContextLength;
             var context = ReadNominalContextLength(item, id, fallback);
-            var permittedContext = managed && !embedding ? ReadExperimentalContextMaximum(tags, context) : context;
             var state = "unloaded";
             if (item.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.Object)
             {
@@ -2379,11 +2378,13 @@ public sealed partial class ModelRuntimeClient : IDisposable
             var isSubagent = tags.Contains("missum-agent-instance:subagent", StringComparer.Ordinal);
             var baseModelId = tags.FirstOrDefault(static tag => tag.StartsWith("missum-base-model:", StringComparison.Ordinal))?["missum-base-model:".Length..];
             models.Add(new RuntimeModel(id, embedding ? "embedding" : "llm", state, state is "loaded" or "sleeping" ? id : null,
-                permittedContext, state is ("loaded" or "sleeping") && permittedContext == context ? context : 0, name, null, null, !embedding, vision, reasoning.SupportedEfforts, reasoning.DefaultEffort, reasoning.Family,
+                context, state is "loaded" or "sleeping" ? context : 0, name, null, null, !embedding, vision, reasoning.SupportedEfforts, reasoning.DefaultEffort, reasoning.Family,
                 managed,
                 isSubagent, baseModelId, tags.Contains("missum-model-storage:network", StringComparer.Ordinal),
-                permittedContext > context ? context : 0, // Legacy catalog read alias.
-                reasoning.DisabledValue));
+                reasoning.DisabledValue,
+                // Advertised by the supervisor for every model it found a speculative head or draft for.
+                tags.Contains("missum-mtp:on", StringComparer.Ordinal) ? true
+                    : tags.Contains("missum-mtp:off", StringComparer.Ordinal) ? false : null));
         }
         return [.. models];
     }
@@ -2422,7 +2423,6 @@ public sealed partial class ModelRuntimeClient : IDisposable
         {
             if (model.IsSubagent) continue; // Replicas are agent execution instances, not selectable models.
             var context = model.LoadedContextLength > 0 ? model.LoadedContextLength
-                : model.TrainingContextLength > 0 ? model.TrainingContextLength
                 : model.MaximumContextLength > 0 ? model.MaximumContextLength : 2_048;
             var displayName = string.IsNullOrWhiteSpace(model.Quantization)
                 ? model.DisplayName ?? model.Id
@@ -2467,8 +2467,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
             model.Architecture,
             model.Quantization,
             model.MaximumContextLength,
-            model.TrainingContextLength > 0 ? model.TrainingContextLength : null,
-            loaded && model.LoadedContextLength > 0 ? model.LoadedContextLength : null);
+            loaded && model.LoadedContextLength > 0 ? model.LoadedContextLength : null,
+            model.MtpEnabled);
     }
 
     private void RememberRuntimeModels(IEnumerable<RuntimeModel> models)
@@ -2598,6 +2598,6 @@ public sealed partial class ModelRuntimeClient : IDisposable
         bool IsSubagent = false,
         string? BaseModelId = null,
         bool NetworkStorage = false,
-        int TrainingContextLength = 0,
-        string? ReasoningDisabledValue = null);
+        string? ReasoningDisabledValue = null,
+        bool? MtpEnabled = null);
 }

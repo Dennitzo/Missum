@@ -84,7 +84,7 @@ public sealed class CodingRunWorkspaceTests
     [Fact]
     public void AMovedProjectFolderIsFollowedOnlyToTheSessionFolderOfTheSameName()
     {
-        // A company sorted the project from "Webseite" into "Codex" and moved the session along; the run kept the old folder.
+        // The project was moved from "Webseite" into "Codex" with its session; the run kept the old folder.
         var root = Path.Combine(Path.GetTempPath(), "missum-moved-" + Guid.NewGuid().ToString("N"));
         var moved = Directory.CreateDirectory(Path.Combine(root, "Codex", "MissumDomain")).FullName;
         var other = Directory.CreateDirectory(Path.Combine(root, "Codex", "Anderes")).FullName;

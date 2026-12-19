@@ -41,11 +41,6 @@ NEXTN_TENSOR = re.compile(r"^blk\.(\d+)\.(.*)$")
 NON_TEXT = re.compile(r"(?:^|[-_./])(?:mmproj|ggml-vocab|embedding|embed|asr|whisper|clip|vae|diffusion|mtp)(?:[-_./]|$)", re.IGNORECASE)
 NON_TEXT_ARCHITECTURES = ("bert", "nomic-bert", "jina-bert", "embedding", "t5", "clip", "mclip", "wavtokenizer", "whisper", "dflash")
 EMBEDDING_ARCHITECTURES = ("bert", "nomic-bert", "jina-bert", "embedding")
-YARN4_TRAIN_CONTEXT = 262144
-YARN4_CONTEXT = YARN4_TRAIN_CONTEXT * 4
-# Keep the existing fingerprint for byte-compatible Flash Next cache snapshots.
-YARN4_CACHE_PROFILE = "qwen38-yarn4"
-QWEN_YARN_ARCHITECTURES = {"qwen35", "qwen35moe", "qwen4exp"}
 MTP_DRAFT_TOKENS = 2
 MOE_PROMPT_LOOKUP_TOKENS = 5
 MTP_TOKENS_ENVIRONMENT = "MISSUM_MTP_DRAFT_TOKENS"
@@ -135,20 +130,13 @@ def model_metadata(path, allow_metadata_only=False, inspect_mtp=False):
         for _ in range(count):
             key = read_string(stream)
             kind = struct.unpack("<I", read_exact(stream, 4))[0]
-            if (key in ("general.architecture", "general.type", "general.name", "tokenizer.chat_template")
-                    or key.endswith(".rope.scaling.type")) and kind == 8:
+            if key in ("general.architecture", "general.type", "general.name", "tokenizer.chat_template") and kind == 8:
                 metadata[key] = read_string(stream)
-            elif key.endswith((".rope.freq_base", ".rope.scaling.factor", ".rope.scale_linear")) and kind == 6:
-                metadata[key] = struct.unpack("<f", read_exact(stream, 4))[0]
-            elif key.endswith(".rope.scaling.finetuned") and kind == 7:
-                metadata[key] = struct.unpack("<?", read_exact(stream, 1))[0]
-            elif key.endswith(".rope.dimension_count") and kind in (4, 10):
-                metadata[key] = (u64(stream) if kind == 10 else struct.unpack("<I", read_exact(stream, 4))[0])
             elif key.endswith((".context_length", ".pooling_type", ".block_count", ".embedding_length", ".vocab_size",
                                ".attention.head_count", ".attention.head_count_kv", ".attention.key_length",
                                ".attention.value_length", ".attention.indexer.key_length", ".ssm.state_size", ".ssm.inner_size",
                                ".ssm.group_count", ".ssm.conv_kernel", ".full_attention_interval",
-                               ".nextn_predict_layers", ".expert_count", ".rope.scaling.original_context_length",
+                               ".nextn_predict_layers", ".expert_count",
                                "general.alignment")) and kind == 4:
                 metadata[key] = struct.unpack("<I", read_exact(stream, 4))[0]
             else:
@@ -402,29 +390,6 @@ def resolve_model_catalog_root(root):
     return root
 
 
-def experimental_context_maximum(metadata, architecture, context):
-    # GGUF can declare an exact 4x YaRN profile. For Qwen hybrid exports that
-    # omit scaling, use the documented family profile only with matching RoPE
-    # metadata. Context length by itself does not imply scaling support.
-    if context != YARN4_TRAIN_CONTEXT:
-        return None
-    rope = architecture + ".rope."
-    scaling = metadata.get(rope + "scaling.type")
-    factor = metadata.get(rope + "scaling.factor")
-    original = metadata.get(rope + "scaling.original_context_length")
-    if metadata.get(rope + "scale_linear") not in (None, 1.0):
-        return None
-    if scaling == "yarn" and factor == 4.0 and original == context:
-        return YARN4_CONTEXT
-    if (architecture in QWEN_YARN_ARCHITECTURES and scaling in (None, "none")
-            and factor in (None, 1.0) and original in (None, context)
-            and not metadata.get(rope + "scaling.finetuned")
-            and metadata.get(rope + "freq_base") == 10_000_000.0
-            and metadata.get(rope + "dimension_count") == 64):
-        return YARN4_CONTEXT
-    return None
-
-
 def mtp_tensor_layout(shards):
     """Measure block roles from tensor names: (base indices, head indices).
 
@@ -553,13 +518,16 @@ def matching_dflash(model, candidates):
     scope, _, metadata, _ = model
     architecture = metadata["general.architecture"]
     width = metadata.get(f"{architecture}.embedding_length")
-    name = metadata.get("general.name")
+    # Releases spell the same name with spaces in one file and hyphens in the other.
+    def normalized(value):
+        return re.sub(r"[^0-9a-z]+", "", str(value or "").casefold())
+    name = normalized(metadata.get("general.name"))
     matches = []
     for draft_scope, draft, shards, spec_type in candidates:
         draft_architecture = draft["general.architecture"]
         if draft_scope != scope or not width or draft.get(f"{draft_architecture}.embedding_length") != width:
             continue
-        if name and draft.get("general.name") and draft["general.name"] != name:
+        if name and normalized(draft.get("general.name")) not in ("", name):
             continue
         size = sum(shard.stat().st_size for shard in shards)
         experts = (draft.get(f"{draft_architecture}.expert_count") or 0) > 1
@@ -669,8 +637,6 @@ def discover_models(root):
             model_aliases = [found[-1]]
             if kind == "embedded":
                 found[-1]["mtp_embedded"] = True
-            if (maximum := experimental_context_maximum(metadata, architecture, context)) is not None:
-                found[-1]["experimentalContextMaximum"] = maximum
             projector = matching_projector(path, root)
             if projector:
                 # A matching projector makes this exact text/tool model vision
@@ -681,8 +647,6 @@ def discover_models(root):
                 found.append({"id": f"vision/{safe_name}~{digest}", "path": path, "role": "vision",
                               "context": context, "contextPolicy": "max-fit", "reasoning": reasoning, "projector": projector})
                 model_aliases.append(found[-1])
-                if found[-2].get("experimentalContextMaximum"):
-                    found[-1]["experimentalContextMaximum"] = found[-2]["experimentalContextMaximum"]
                 if kind == "embedded":
                     found[-1]["mtp_embedded"] = True
             if kind != "embedded":
@@ -875,8 +839,6 @@ def limit_context_policy(model, policy):
     # policy (including a resident legacy load) unchanged; new loads may use
     # the full model window and llama's actual fitted n_ctx is authoritative.
     ceiling = model["context"]
-    if policy.get("experimentalRope") == YARN4_CACHE_PROFILE:
-        ceiling = model.get("experimentalContextMaximum", ceiling)
     maximum = min(ceiling, policy.get("contextMaximum") or ceiling)
     context = min(policy.get("context") or maximum, maximum)
     return dict(policy, context=context, contextMaximum=maximum)
@@ -952,13 +914,15 @@ def native_mtp_support(binary):
 
 def mtp_linked_paths(model):
     """Companion files the catalog linked to this entry, draft rules applied."""
-    if model.get("role") == "embedding" or mtp_switch_disabled() or not model.get("mtp"):
+    if model.get("role") == "embedding" or mtp_switch_disabled() or model.get("mtpDisabled") or not model.get("mtp"):
         return []
     return [Path(item) for item in model.get("mtp_shards") or (model["mtp"],)]
 
 
 def mtp_load_options(model, shards=None, binary=None):
-    if model.get("role") == "embedding" or mtp_switch_disabled():
+    # "mtpDisabled" is the per-model switch of the model picker; it covers the
+    # embedded head, an external MTP head and a DSpark/DFlash draft alike.
+    if model.get("role") == "embedding" or mtp_switch_disabled() or model.get("mtpDisabled"):
         return {}
     if model.get("mtp_embedded"):
         return {"mtpMode": "embedded"}
@@ -990,7 +954,7 @@ def mtp_load_options(model, shards=None, binary=None):
 
 
 def write_presets(root, target, placements=None, managed_gpu=False, fit_target="2048", gpu_layers="auto",
-                  resolved_policies=None, agent_instances=False, binary=None):
+                  resolved_policies=None, agent_instances=False, binary=None, mtp_disabled=()):
     models = discover_models(root)
     if agent_instances:
         models += [dict(model, id=model["id"] + "@subagent", baseModel=model["id"], instance="subagent")
@@ -1008,14 +972,19 @@ def write_presets(root, target, placements=None, managed_gpu=False, fit_target="
         if any(char in str(path) for char in "\r\n"):
             continue
         tags = f"missum-context-train:{model['context']},missum-context-policy:{model['contextPolicy']}"
-        if model.get("experimentalContextMaximum"):
-            tags += f",missum-context-experimental-max:{model['experimentalContextMaximum']}"
         if is_network_model_path(path):
             tags += ",missum-model-storage:network"
         if model.get("projector"):
             tags += ",missum-vision:projector"
         if managed_gpu:
             tags += ",missum-gpu-policy:single-preferred-v1"
+        if model.get("baseModel", model_id) in mtp_disabled:
+            model["mtpDisabled"] = True
+        else:
+            model.pop("mtpDisabled", None)
+        if model["role"] != "embedding" and (model.get("mtp") or model.get("mtp_embedded")) and not mtp_switch_disabled():
+            # Advertises the switch and its state; the head or draft only loads when it is on.
+            tags += ",missum-mtp:" + ("off" if model.get("mtpDisabled") else "on")
         if model.get("instance"):
             tags += f",missum-agent-instance:{model['instance']},missum-base-model:{model['baseModel']}"
         if model["role"] != "embedding":
@@ -1061,9 +1030,6 @@ def write_presets(root, target, placements=None, managed_gpu=False, fit_target="
             lines += [f"ctx-size = {policy['context']}"]
         if policy.get("fitContext"):
             lines += [f"fit-ctx = {policy['fitContext']}"]
-        if (model.get("experimentalContextMaximum") and policy.get("experimentalRope") == YARN4_CACHE_PROFILE
-                and policy["context"] > model["context"]):
-            lines += ["rope-scaling = yarn", "rope-scale = 4", f"yarn-orig-ctx = {model['context']}"]
         if policy.get("mmprojDevice") and model.get("projector") and not placement:
             lines += [f"mmproj-device = {policy['mmprojDevice']}"]
         for setting, argument in (("batchSize", "batch-size"), ("ubatchSize", "ubatch-size")):
@@ -1073,8 +1039,6 @@ def write_presets(root, target, placements=None, managed_gpu=False, fit_target="
             lines += ["embedding = true", f"pooling = {model['pooling']}", f"batch-size = {model['context']}",
                       f"ubatch-size = {model['context']}", "cache-type-k = f16", "cache-type-v = f16", "flash-attn = off"]
         else:
-            # Training metadata stays unchanged. The narrowly scoped opt-in
-            # YaRN experiment above is the only supported extension.
             lines += ["cache-type-k = q8_0", "cache-type-v = q8_0", "flash-attn = on", "predict = -1",
                       "reasoning-budget = -1", "reasoning = on" if model["reasoning"]["enabled"] else "reasoning = auto"]
             if model["reasoning"]["effort"]:
@@ -1660,6 +1624,13 @@ class GpuLoadManager:
         self.router_cuda_graphs_disabled = "GGML_CUDA_DISABLE_GRAPHS" in os.environ
         self.lock = threading.RLock()
         self.binary = Path(binary) if binary else None
+        # Models whose MTP head or draft the user switched off; survives a supervisor restart.
+        self.mtp_switch_file = Path(state) / "mtp-switch.json"
+        try:
+            stored = json.loads(self.mtp_switch_file.read_text(encoding="utf-8")).get("disabled", [])
+            self.mtp_disabled = {item for item in stored if isinstance(item, str)}
+        except (OSError, ValueError, AttributeError):
+            self.mtp_disabled = set()
         # KV bytes per token this build really stores, per architecture, from the session snapshots it writes.
         self.kv_measurements = KvMeasurements(state, self.binary, runtime_file_identity(self.binary))
         self.sessions = NativeSessionCache(Path(state) / "session-cache", self.router, self.session_fingerprint,
@@ -1719,8 +1690,7 @@ class GpuLoadManager:
         # The window size is no part of a slot snapshot: llama.cpp stores the
         # used cells per layer, and a restore into a window that is too small
         # fails visibly and falls back to a cold prompt. Keeping it out lets a
-        # session survive loading the same model with another context limit
-        # (262k ↔ 1M). RoPE scaling, which changes the KV values, stays below.
+        # session survive loading the same model with another context limit.
         # A slot snapshot holds the KV values per layer, not per device: a single-GPU model
         # that loads on CUDA1 after a restart reuses the cache it saved on CUDA0.
         if placement is None:
@@ -1731,8 +1701,6 @@ class GpuLoadManager:
                            template=native_history_template(metadata.get("tokenizer.chat_template", "")),
                            placement=placement, fit=self.fit_target, gpuLayers=self.gpu_layers,
                            split="layer" if policy["split"] == "none" else policy["split"])
-        if policy.get("experimentalRope"):
-            fingerprint["experimentalRope"] = policy["experimentalRope"]
         if model.get("projector") and model["role"] != "embedding":
             # Default/fitted vision loads also changed their physical batching.
             # A snapshot must describe the effective decoder, not the unsafe
@@ -1807,7 +1775,50 @@ class GpuLoadManager:
         with self.lock:
             return write_presets(self.root, self.preset, self.placements, managed_gpu=True,
                                  fit_target=self.fit_target, gpu_layers=self.gpu_layers,
-                                 resolved_policies=self.policies, agent_instances=True, binary=self.binary)
+                                 resolved_policies=self.policies, agent_instances=True, binary=self.binary,
+                                 mtp_disabled=self.mtp_disabled)
+
+    def set_mtp(self, model_id, enabled):
+        """Switch a model's MTP head or draft on or off; a resident instance unloads so the next load applies it."""
+        if type(enabled) is not bool:
+            raise ValueError("MTP switch must be true or false")
+        with self.lock:
+            model = next((item for item in self.refresh() if item["id"] == model_id), None)
+            if model is None or model.get("instance") or model["role"] == "embedding":
+                raise ValueError("Model is not in the local catalog")
+            if not (model.get("mtp") or model.get("mtp_embedded")):
+                raise ValueError("Model has no MTP head or draft")
+            if enabled != (model_id in self.mtp_disabled):
+                return {"success": True, "model": model_id, "enabled": enabled, "changed": False}
+            pair = (model_id, model_id + "@subagent")
+            active = [item for item in self.router("v1/models")["data"] if item["id"] in pair
+                      and item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")]
+            if any(item.get("status", {}).get("value") == "loading" for item in active) or any(
+                    slot.get("is_processing") for item in active for slot in self.sessions._slots(item["id"])):
+                raise ValueError("Cannot change MTP while the model is loading or processing")
+            if any(item["id"] == model_id for item in active):
+                self.sessions.save(model_id, None)
+            self._unload_and_wait([item["id"] for item in active], "Previous model is still unloading")
+            (self.mtp_disabled.discard if enabled else self.mtp_disabled.add)(model_id)
+            temporary = self.mtp_switch_file.with_suffix(".new")
+            temporary.write_text(json.dumps({"disabled": sorted(self.mtp_disabled)}), encoding="utf-8")
+            temporary.replace(self.mtp_switch_file)
+            for item in pair:
+                self.policies.pop(item, None)
+            self.refresh()
+            self.router("v1/models?reload=1")
+            self.record(model_id, None, "mtp-enabled" if enabled else "mtp-disabled", {"reason": "model picker switch"})
+            return {"success": True, "model": model_id, "enabled": enabled, "changed": True, "unloaded": bool(active)}
+
+    def _unload_and_wait(self, model_ids, message):
+        for item in model_ids:
+            self.router("models/unload", {"model": item})
+        deadline = time.monotonic() + 60
+        while model_ids and any(item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")
+                                and item["id"] in model_ids for item in self.router("v1/models")["data"]):
+            if time.monotonic() > deadline:
+                raise TimeoutError(message)
+            time.sleep(.1)
 
     def router(self, path, body=None, timeout=15):
         request = urllib.request.Request(f"http://127.0.0.1:{self.port}/{path}",
@@ -2148,8 +2159,6 @@ class GpuLoadManager:
         for setting, flag in (("batchSize", "-b"), ("ubatchSize", "-ub")):
             if setting in policy:
                 arguments += [flag, str(policy[setting])]
-        if policy.get("experimentalRope") == YARN4_CACHE_PROFILE and context > model["context"]:
-            arguments += ["--rope-scaling", "yarn", "--rope-scale", "4", "--yarn-orig-ctx", str(model["context"])]
         try:
             result = subprocess.run(arguments, capture_output=True, text=True, timeout=180,
                                     env=runtime_environment(os.environ, Path(self.state)),
@@ -2166,7 +2175,7 @@ class GpuLoadManager:
         policy, _ = self._load_policy(model, None if "," in device else device, context_length, maximum, False,
                                       model_id, mtp_options, True, None, devices)
         key = json.dumps([model_id, device, str(self.binary), {name: policy.get(name) for name in (
-            "context", "batchSize", "ubatchSize", "mtpMode", "experimentalRope", "cacheK", "cacheV")}], sort_keys=True)
+            "context", "batchSize", "ubatchSize", "mtpMode", "cacheK", "cacheV")}], sort_keys=True)
         with self.projection_lock:
             projection = self.projections.get(key)
         if projection is None:
@@ -2215,7 +2224,7 @@ class GpuLoadManager:
         model = next((item for item in discover_models(self.root) if item["id"] == model_id), None)
         if model is None:
             raise ValueError("Model is not in the local catalog")
-        maximum = model.get("experimentalContextMaximum", model["context"])
+        maximum = model["context"]
         if context_length is not None and (type(context_length) is not int or not 2048 <= context_length <= maximum):
             raise ValueError("Context limit must be between 2048 and the model's supported maximum")
         plan = dict(modelId=model_id, contextLength=context_length or model["context"], placement="multi-gpu",
@@ -2252,8 +2261,6 @@ class GpuLoadManager:
         policy = forced_policy or self.resolve_load_policy(model, device)
         if context_length is not None and not replica:
             policy = dict(policy, context=context_length, contextPolicy="user-limit")
-            if context_length > model["context"]:
-                policy.update(contextMaximum=maximum, experimentalRope=YARN4_CACHE_PROFILE)
             # Fit GPU layers into available VRAM while retaining the
             # explicitly requested KV window. CPU-backed weights stay mmap'ed.
             if not device:
@@ -2264,9 +2271,6 @@ class GpuLoadManager:
             props = self.router("props?model=" + urllib.parse.quote(base, safe=""))
             policy = dict(policy, context=props["default_generation_settings"]["n_ctx"])
             parent_policy = self.policies.get(base, {})
-            if parent_policy.get("experimentalRope"):
-                policy.update(contextMaximum=parent_policy["contextMaximum"],
-                              experimentalRope=parent_policy["experimentalRope"])
             for key in ("batchSize", "ubatchSize", "promptLookup"):
                 if key in parent_policy:
                     policy[key] = parent_policy[key]
@@ -2282,7 +2286,7 @@ class GpuLoadManager:
             model = next((item for item in models if item["id"] == model_id), None)
             if model is None:
                 raise ValueError("Model is not in the local catalog")
-            maximum = model.get("experimentalContextMaximum", model["context"])
+            maximum = model["context"]
             if context_length is not None and (type(context_length) is not int or not 2048 <= context_length <= maximum):
                 raise ValueError("Context limit must be between 2048 and the model's supported maximum")
             current = self.router("v1/models")["data"]
@@ -2302,15 +2306,8 @@ class GpuLoadManager:
                     if any(slot.get("is_processing") for slot in self.sessions._slots(model_id)):
                         raise ValueError("Cannot change context while the model is processing")
                     self.sessions.save(model_id, None)
-                    for item in active:
-                        if item["id"] in (base, base + "@subagent"):
-                            self.router("models/unload", {"model": item["id"]})
-                    deadline = time.monotonic() + 60
-                    while any(item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")
-                              and item["id"] in (base, base + "@subagent") for item in self.router("v1/models")["data"]):
-                        if time.monotonic() > deadline:
-                            raise TimeoutError("Previous model context is still unloading")
-                        time.sleep(.1)
+                    self._unload_and_wait([item["id"] for item in active if item["id"] in (base, base + "@subagent")],
+                                          "Previous model context is still unloading")
                     existing = None
             if existing:
                 # Never rewrite the placement of an instance already loading.
@@ -2351,9 +2348,13 @@ class GpuLoadManager:
                     self.record(model_id, device, "mtp-unsupported", {"reason": reason})
                 elif mtp_switch_disabled():
                     self.record(model_id, device, "mtp-disabled", {"reason": f"{MTP_SWITCH_ENVIRONMENT} is set"})
+                elif model.get("mtpDisabled"):
+                    self.record(model_id, device, "mtp-disabled", {"reason": "model picker switch"})
             candidates = ([tuple(Path(item) for item in mtp_options["mtpShards"])]
                           if mtp_options.get("mtpMode") == "external" else [])
-            candidates += [tuple(Path(part) for part in group) for group in model.get("mtp_alternatives", ())]
+            if mtp_options:
+                # A switched-off or unsupported draft has no fallback companions either.
+                candidates += [tuple(Path(part) for part in group) for group in model.get("mtp_alternatives", ())]
             candidate_index = 0
             if mtp_options and not device and not replica and mtp_options.get("mtpMode") == "external":
                 # The companion can be exactly what tips the weights past the
@@ -2546,7 +2547,7 @@ def start_gpu_control(manager, host, port):
         def do_POST(self):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if self.path not in ("/models/load", "/sessions/prepare", "/sessions/save", "/sessions/fork", "/sessions/delete", "/sessions/prefill", "/sessions/barrier",
+                if self.path not in ("/models/load", "/models/mtp", "/sessions/prepare", "/sessions/save", "/sessions/fork", "/sessions/delete", "/sessions/prefill", "/sessions/barrier",
                                      "/sessions/reset-epoch", "/placement/plan",
                                      "/agents/status", "/agents/prepare") or not 0 < length <= (
                                          32 * 1024**2 if self.path == "/sessions/prefill" else 16 * 1024**2 if self.path == "/agents/prepare" else 1024**2 if self.path == "/sessions/delete" else 8192):
@@ -2576,6 +2577,8 @@ def start_gpu_control(manager, host, port):
                         result = manager.session_fork(body["sourceModel"], body["sourceSessionKey"], body["model"], body["sessionKey"])
                 elif self.path == "/agents/status":
                     result = manager.agent_status(body["model"], body.get("contextLength"))
+                elif self.path == "/models/mtp":
+                    result = manager.set_mtp(body["model"], body.get("enabled"))
                 elif self.path == "/placement/plan":
                     result = manager.placement_plan(body["model"], body.get("contextLength"))
                 elif self.path == "/agents/prepare":

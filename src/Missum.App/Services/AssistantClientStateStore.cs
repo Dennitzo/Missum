@@ -119,9 +119,7 @@ internal sealed record AssistantClientView
     public Guid? GeneralSession { get; init; }
     public Guid? CodingSession { get; init; }
     public Guid? ScienceSession { get; init; }
-    public Guid? MeetingsSession { get; init; }
     public Guid? ModelHubSession { get; init; }
-    public Guid? CompanySession { get; init; }
     public Guid? ActiveSession { get; init; }
     public Guid? ActiveProject { get; init; }
     public string? Model { get; init; }
@@ -132,8 +130,8 @@ internal sealed record AssistantClientView
     internal static AssistantClientView From(AppSettings value) => new()
     {
         Mode = value.SelectedChatMode, GeneralSession = value.ActiveGeneralSessionId,
-        CodingSession = value.ActiveCodingSessionId, ScienceSession = value.ActiveClaudeScienceSessionId, MeetingsSession = value.ActiveClaudeMeetingsSessionId,
-        ModelHubSession = value.ActiveModelHubSessionId, CompanySession = value.ActiveCompanySessionId,
+        CodingSession = value.ActiveCodingSessionId, ScienceSession = value.ActiveClaudeScienceSessionId,
+        ModelHubSession = value.ActiveModelHubSessionId,
         ActiveSession = value.ActiveSessionId, ActiveProject = value.ActiveProjectId,
         Model = value.SelectedModel, SessionPaneOpen = value.IsAssistantSessionPaneOpen,
         Reasoning = new(value.ReasoningEffortsByModel, StringComparer.OrdinalIgnoreCase),
@@ -142,7 +140,7 @@ internal sealed record AssistantClientView
     internal AppSettings Apply(AppSettings global) => global with
     {
         SelectedChatMode = Mode, ActiveGeneralSessionId = GeneralSession, ActiveCodingSessionId = CodingSession,
-        ActiveClaudeScienceSessionId = ScienceSession, ActiveClaudeMeetingsSessionId = MeetingsSession, ActiveModelHubSessionId = ModelHubSession, ActiveCompanySessionId = CompanySession, ActiveSessionId = ActiveSession, ActiveProjectId = ActiveProject,
+        ActiveClaudeScienceSessionId = ScienceSession, ActiveModelHubSessionId = ModelHubSession, ActiveSessionId = ActiveSession, ActiveProjectId = ActiveProject,
         SelectedModel = Model ?? global.SelectedModel, SelectedCodingModel = Model ?? global.SelectedModel, IsAssistantSessionPaneOpen = SessionPaneOpen,
         // Reasoning is a shared PC preference. Legacy per-tab values remain
         // readable in the cache but may not shadow newer saved server choices.
@@ -157,12 +155,12 @@ internal sealed record AssistantClientView
         foreach (var entry in Drafts ?? [])
             if (Guid.TryParse(entry.Key, out var id) && id != Guid.Empty && entry.Value is { Length: <= 100_000 })
                 drafts[id.ToString("D")] = entry.Value;
-        // Mode 4 was the removed Claude Design; a stored 4 opens Codex.
+        // Modes 3, 4 and 7 were the removed Claude Meetings, Claude Design and company modes; they open Codex.
         return this with
         {
-            Mode = Enum.IsDefined(Mode) ? Mode : (int)Mode == 4 ? ChatMode.Coding : ChatMode.General,
+            Mode = Enum.IsDefined(Mode) ? Mode : (int)Mode is 3 or 4 or 7 ? ChatMode.Coding : ChatMode.General,
             GeneralSession = NormalizeId(GeneralSession), CodingSession = NormalizeId(CodingSession),
-            ScienceSession = NormalizeId(ScienceSession), MeetingsSession = NormalizeId(MeetingsSession), CompanySession = NormalizeId(CompanySession), ActiveSession = NormalizeId(ActiveSession), ActiveProject = NormalizeId(ActiveProject),
+            ScienceSession = NormalizeId(ScienceSession), ActiveSession = NormalizeId(ActiveSession), ActiveProject = NormalizeId(ActiveProject),
             Model = IsValidText(Model, 512) ? Model : null,
             Reasoning = reasoning, Drafts = drafts,
         };
@@ -182,6 +180,10 @@ internal static class AssistantClientExecutionScope
     internal static bool IsFrozen => Current.Value?.Frozen is not null;
     internal static AppSettings Resolve(AppSettings global) => Current.Value is { } context
         ? context.Frozen ?? context.Store?.Resolve(context.ClientId, global) ?? global : global;
+
+    /// <summary>The client's settings as they are now, also inside a run that froze its input preferences.</summary>
+    internal static AppSettings ResolveLive(AppSettings global) => Current.Value is { } context
+        ? context.Store?.Resolve(context.ClientId, global) ?? global : global;
 
     internal static IDisposable Enter(AssistantClientStateStore store, string clientId)
     {

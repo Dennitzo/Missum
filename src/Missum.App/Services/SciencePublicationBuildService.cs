@@ -16,9 +16,8 @@ public sealed class SciencePublicationBuildService(ScientificPresentationCoordin
 {
     private const int MaximumReportedErrors = 20;
 
-    /// <param name="trustedRenderer">Run Missum's own renderer instead of the project's copy (company sessions: their isolated commands can reach the copy).</param>
     internal async Task<(bool Success, JsonElement Result)> BuildAsync(string workspace, Guid sessionId, bool checkOnly,
-        bool trustedRenderer, CancellationToken cancellationToken)
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspace);
         var project = Path.GetFullPath(workspace);
@@ -26,9 +25,7 @@ public sealed class SciencePublicationBuildService(ScientificPresentationCoordin
             return Report(false, "missing", 2, 0, checkOnly, [Error("content", "", "Publikation.md fehlt im Projektordner. Lege sie an und erzeuge die Publikation danach erneut.")]);
         // Installs or refreshes the project's renderer package, so a fixed renderer reaches existing projects.
         await SciencePublicationScaffold.EnsureAsync(ChatMode.ClaudeScience, project, cancellationToken).ConfigureAwait(false);
-        var renderer = trustedRenderer
-            ? ApplicationAssets.ResolvePath("Assets", "PublicationTool", "Renderer", "Missum.Publication.Cli.exe")
-            : Path.Combine(project, ".publication-renderer", "Missum.Publication.Cli.exe");
+        var renderer = Path.Combine(project, ".publication-renderer", "Missum.Publication.Cli.exe");
         if (!File.Exists(renderer))
             return Report(false, "dependency", 3, 0, checkOnly, [Error("dependency", "", "Der Publikationsrenderer (.publication-renderer) fehlt im Projektordner.")]);
 

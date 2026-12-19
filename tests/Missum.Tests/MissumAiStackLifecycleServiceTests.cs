@@ -343,6 +343,62 @@ public sealed partial class MissumAiStackLifecycleServiceTests
     public void WindowsAndDockerDesktopBindPathsAreComparedExactly(string actual, bool expected) =>
         Assert.Equal(expected, MissumAiStackLifecycleService.PathsMatch(actual, @"C:\ProgramData\Missum-AI-Stack\data"));
 
+    [Theory]
+    [InlineData(false, "docker-desktop\r\n", false, null, true)]
+    [InlineData(true, "docker-desktop\r\n", false, MissumAiStackLifecycleService.GpuProblemStackInUse, false)]
+    [InlineData(false, "docker-desktop\r\nUbuntu\r\n", false, MissumAiStackLifecycleService.GpuProblemOtherDistributions, false)]
+    [InlineData(false, "docker-desktop\r\n", true, MissumAiStackLifecycleService.GpuProblemRestartFailed, false)]
+    public async Task LostGraphicsCardRestartsDockersVmOnlyWhenNobodyElseIsAffected(
+        bool stackRunning, string runningDistributions, bool desktopStopFails, string? expectedProblem, bool expectRestart)
+    {
+        var docker = new FakeDocker(stackRunning) { GpuLost = true, DesktopStopFails = desktopStopFails };
+        var wsl = new List<string[]>();
+        using var service = new MissumAiStackLifecycleService(docker.Profile, docker.RunAsync, environment: _ => null,
+            createContainer: docker.CreateContainerAsync,
+            startDesktop: _ => { docker.DaemonReady = true; return Task.CompletedTask; }, delay: (_, _) => Task.CompletedTask,
+            runWsl: (arguments, _) =>
+            {
+                wsl.Add(arguments.ToArray());
+                if (arguments[0] == "--shutdown") docker.GpuLost = false;
+                return Task.FromResult(new MissumAiStackLifecycleService.DockerCommandResult(0, runningDistributions, ""));
+            });
+
+        await service.EnsureStartedAsync(docker.Profile.GatewayUri);
+
+        Assert.Equal(expectedProblem, service.GpuProblem);
+        Assert.Equal(expectRestart, wsl.Any(command => command[0] == "--shutdown"));
+        Assert.All(docker.Containers, container => Assert.True(container.Running));
+        if (expectRestart)
+        {
+            // Workers stop before the VM goes down, and the VM only goes down after Docker Desktop has.
+            var order = docker.Mutations.Select(command => command[0]).ToArray();
+            Assert.True(Array.IndexOf(order, "stop") < Array.IndexOf(order, "desktop"));
+            Assert.Equal("start", order[^1]);
+        }
+        // The check belongs to the start of Missum: later calls neither probe nor restart again.
+        var commands = docker.Commands.Count;
+        docker.GpuLost = true;
+        await service.EnsureStartedAsync(docker.Profile.GatewayUri);
+        await service.EnsureStartedAsync(docker.Profile.GatewayUri);
+        Assert.DoesNotContain(docker.Commands.Skip(commands), command => command.Contains("exec"));
+        Assert.Equal(expectRestart ? 1 : 0, wsl.Count(command => command[0] == "--shutdown"));
+    }
+
+    [Fact]
+    public async Task WorkersWithTheirGraphicsCardOrWithoutOneAreLeftAlone()
+    {
+        foreach (var lost in new bool?[] { false, null })
+        {
+            var docker = new FakeDocker { GpuLost = lost };
+            using var service = new MissumAiStackLifecycleService(docker.Profile, docker.RunAsync, environment: _ => null,
+                createContainer: docker.CreateContainerAsync, runWsl: (_, _) => throw new InvalidOperationException("must not run"));
+            await service.EnsureStartedAsync(docker.Profile.GatewayUri);
+            Assert.Null(service.GpuProblem);
+            Assert.DoesNotContain(docker.Mutations, command => command[0] is "desktop" or "stop");
+            Assert.Equal(lost is not null, docker.Commands.Any(command => command.Contains("exec")));
+        }
+    }
+
     private static MissumAiStackLifecycleService Create(FakeDocker docker) => new(docker.Profile, docker.RunAsync,
         environment: _ => null, createContainer: docker.CreateContainerAsync);
 
@@ -385,6 +441,9 @@ public sealed partial class MissumAiStackLifecycleServiceTests
         public bool RemoveRunnerOnStop { get; init; }
         public bool RemoveRunnerOnInspect { get; init; }
         public bool DaemonReady { get; set; } = true;
+        /// <summary>null: workers request no GPU. true: they were given one and CUDA finds none.</summary>
+        public bool? GpuLost { get; set; }
+        public bool DesktopStopFails { get; init; }
         public bool ImageUpdateAvailable { get; init; }
         public bool EquivalentImageWithDifferentIds { get; init; }
         public bool ImageMissing { get; init; }
@@ -423,9 +482,18 @@ public sealed partial class MissumAiStackLifecycleServiceTests
             cancellationToken.ThrowIfCancellationRequested();
             Commands.Add(arguments.ToArray());
             if (arguments[0] == "context") return Success(JsonSerializer.Serialize(Endpoint));
+            if (arguments[0] == "desktop")
+            {
+                Mutations.Add(arguments.ToArray());
+                if (DesktopStopFails) return Task.FromResult(new MissumAiStackLifecycleService.DockerCommandResult(1, "", "unknown command"));
+                DaemonReady = false;
+                return Success("");
+            }
             var command = arguments.Skip(2).ToArray();
             if (!DaemonReady) return Task.FromResult(new MissumAiStackLifecycleService.DockerCommandResult(1, "", "Docker engine is unavailable"));
             if (command[0] == "info") return Success("28.0.0");
+            if (command[0] == "exec")
+                return Task.FromResult(new MissumAiStackLifecycleService.DockerCommandResult(GpuLost == true ? 3 : 0, "", ""));
             if (command[0] == "image")
             {
                 if (ImageMissing) return Task.FromResult(new MissumAiStackLifecycleService.DockerCommandResult(1, "", "No such image"));
@@ -458,6 +526,7 @@ public sealed partial class MissumAiStackLifecycleServiceTests
                 State = new { Running = container.Running },
                 Mounts = new[] { new { Type = "bind", Source = GatewayDataRoot, Destination = "/data" } },
                 HostConfig = new { PortBindings = new Dictionary<string, object> { ["8080/tcp"] = new[] { new { HostPort = PublishedPort.ToString(System.Globalization.CultureInfo.InvariantCulture), HostIp = "" } } },
+                    DeviceRequests = GpuLost is not null && container.Service is "speech" or "image" ? new[] { new { Count = -1 } } : null,
                     ReadonlyRootfs = true, Binds = new[] { GatewayDataRoot + ":/data:rw" },
                     SecurityOpt = GatewaySecurityOptions, NetworkMode = "missum-ai-stack_backend" },
                 NetworkSettings = new { Networks = new Dictionary<string, object> { ["missum-ai-stack_backend"] = new {

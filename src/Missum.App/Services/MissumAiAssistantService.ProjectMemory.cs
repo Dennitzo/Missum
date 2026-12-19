@@ -144,8 +144,7 @@ public sealed partial class MissumAiAssistantService
         {
             if (await userMemory.KnowledgeScopeAsync(session, cancellationToken).ConfigureAwait(false) is not { } target) return null;
             var all = await projectMemory.ListAsync(target.Scope, cancellationToken: cancellationToken).ConfigureAwait(false);
-            // Memory follows the project folder and the mode, whoever started the session: a company's sessions recall
-            // the same lessons and project knowledge as the owner's own sessions of that folder.
+            // Memory follows the project folder and the mode.
             var lessons = await projectMemory.ListAsync(ProjectMemoryLessons.Room, cancellationToken: cancellationToken).ConfigureAwait(false);
             var ownState = ProjectMemoryLessons.StateSource(session.Id);
             var query = task + "\n" + session.Title;
@@ -200,7 +199,7 @@ public sealed partial class MissumAiAssistantService
 
     /// <summary>
     /// Keeps the lasting knowledge a summarizing compaction left as the state of this session in its project
-    /// (ChatGPT: in its room). A company's session keeps it in the memory of its project folder like any other.
+    /// (ChatGPT: in its room).
     /// </summary>
     internal async Task StoreProjectStateAsync(Guid sessionId, string? state)
     {

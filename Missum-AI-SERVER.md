@@ -67,7 +67,10 @@ aktiv, wobei die bisherige Platzierung und die angeforderte Kontextgrenze unver�
 steht als `mtp-applied`, `mtp-avoided`, `mtp-skipped-memory`, `mtp-fallback`, `mtp-unsupported` oder
 `mtp-disabled` in `gpu-placement.jsonl`. Standard sind zwei spekulierte Token pro Runde;
 `MISSUM_MTP_DRAFT_TOKENS` erhöht diesen Wert (1 bis 64) und `MISSUM_MTP_DISABLED=1` schaltet die Spekulation
-komplett ab. Der entfallene Kopf ändert weder den Fingerprint des Session-Caches noch die Kontextgrenze.
+komplett ab. Pro Modell schaltet der Schalter „MTP aktivieren“ im Modellmenü der App die Spekulation ab
+(`POST /v1/models/mtp`, Standard: an). Er gilt für jedes Modell, zu dem der Katalog einen eingebetteten Kopf,
+einen externen MTP-Kopf oder einen DSpark-/DFlash-Draft findet; ausgeschaltet wird der Draft weder geladen noch
+in der GPU-Planung mitgezählt, und ein geladenes Modell wird für den Wechsel entladen. Der entfallene Kopf ändert weder den Fingerprint des Session-Caches noch die Kontextgrenze.
 `workers/coding/verify_mtp_pairing.py` liest dafür ausschließlich Header und Tensorverzeichnisse und zeigt die
 gemessenen Werte ohne Modelladern, Schreibzugriff oder Netz.
 
@@ -80,6 +83,13 @@ Endpunkte `/v1/chat/completions` und `/v1/embeddings`. Ein bereits geladenes Mod
 Vorbereitung und Inferenz teilen eine Sperre, damit Modellwechsel keine laufende Anfrage verdrängen.
 Der verwaltete Router hält höchstens ein Modell gleichzeitig geladen; die Studio-eigenen Prozesse
 werden nicht übernommen oder beendet.
+
+### Stimme des Vorlesens
+
+Supertonic liest mit der Stimme aus `MISSUM_AI_SUPERTONIC_VOICE` (`stack.env`, Standard `F5`): eine Datei
+`<Name>.json` unter `<Modelle>\speech\supertonic-3\voice_styles`; fehlt sie, gilt `F5`. Das offene Supertonic 3
+enthält keinen Encoder für eigene Stimmen aus Aufnahmen. Eigene Stimmen entstehen deshalb als gewichtete Mischung
+der Vorgaben F1–F5/M1–M5: `python workers/speech/mix_voice.py <supertonic-3-Ordner> Mei F2=0.65 F5=0.35`.
 
 ## Persistente Daten
 

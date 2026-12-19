@@ -115,8 +115,7 @@ public sealed partial class MissumAiAssistantService(
     UserMemoryRecognitionService? userMemoryRecognition = null,
     PublicationSectionPreviewService? sectionPreviews = null,
     UserMemoryDeferredReview? deferredMemoryReview = null,
-    IProjectMemoryStore? projectMemory = null,
-    CompanyService? companies = null) : IDisposable
+    IProjectMemoryStore? projectMemory = null) : IDisposable
 {
     private const int MaximumPromptRetries = 3;
     private static readonly JsonSerializerOptions JsonOptions = MissumAiProtocol.CreateJsonOptions();
@@ -158,6 +157,9 @@ public sealed partial class MissumAiAssistantService(
     public bool IsRunning => _gate.CurrentCount == 0;
 
     private AppSettings CurrentSettings => AssistantClientExecutionScope.Resolve(settings.Current);
+    // "Denkprozess anzeigen" is a display preference, not an input of the run: a run that was queued or continued
+    // asks for the reasoning text when the switch is on now, not when its input froze.
+    private bool RequestsReasoningText => AssistantClientExecutionScope.ResolveLive(settings.Current).IsReasoningVisible;
     private string _activeRunClientId = "desktop";
     internal string ActiveRunClientId => _activeRunClientId;
     private ChatSession? _activeSubmittedSession;
@@ -392,8 +394,8 @@ public sealed partial class MissumAiAssistantService(
     }
 
     /// <summary>
-    /// The project folder a coding run was started in. When that folder was moved (a company sorts its projects into
-    /// mode folders and moves the session along), the session's current folder of the same name takes its place;
+    /// The project folder a coding run was started in. When that folder was moved along with the session, the
+    /// session's current folder of the same name takes its place;
     /// a run without a stored folder is never guessed.
     /// </summary>
     internal static string ResolvePersistedCodingWorkspace(MissumAiRunRecord run, string? sessionWorkspace = null)
@@ -1652,8 +1654,7 @@ public sealed partial class MissumAiAssistantService(
         ShouldAutoRouteComputer(action, trigger, session?.ChatMode);
 
     /// <summary>
-    /// Only the owner's ordinary Codex prompt gets automatic recommendations (desktop control, a program integration);
-    /// „Unternehmen“ orchestrates and leaves programs to its projects.
+    /// Only the owner's ordinary Codex prompt gets automatic recommendations (desktop control, a program integration).
     /// </summary>
     internal static bool ShouldAutoRouteComputer(PromptTriggerAction? action, PromptTriggerMatch? trigger, ChatMode? mode) =>
         mode is ChatMode.Coding && action == PromptTriggerAction.Coding
@@ -3407,7 +3408,7 @@ public sealed partial class MissumAiAssistantService(
 
     internal static string DisplaySpeechProvider(string? provider)
     {
-        return "Supertonic F5 Ultra";
+        return "Supertonic 3";
     }
 
     private static string CombineSpeechDetail(string? sourceDetail, string detail) =>
@@ -3784,11 +3785,6 @@ public sealed partial class MissumAiAssistantService(
         var serverCapabilities = await client.GetCapabilitiesAsync(cancellationToken).ConfigureAwait(false);
         var compactContext = serverCapabilities.ContextProfiles?.Contains("compact-v1", StringComparer.Ordinal) == true;
         var userProfileSection = await ResolveUserProfileSectionAsync(codingSession, memoryNote, cancellationToken).ConfigureAwait(false);
-        // „Unternehmen“ orchestrates: integrations, desktop control, browser and self-improvement belong to its projects.
-        // Such a choice becomes an ordinary run of the company; plan mode, deep research and the built-in actions stay.
-        if (codingSession.ChatMode == ChatMode.Company && trigger is { Trigger.ExtensionActionId: { } chosen }
-            && !PromptActionExtensionIds.TryGetPromptAction(chosen, out _))
-            trigger = trigger with { Trigger = trigger.Trigger with { ExtensionActionId = PromptActionExtensionIds.CodingRun, Action = PromptTriggerAction.Coding } };
         var action = trigger?.Trigger.Action;
         // ChatGPT: text, research and memory only. No file, workspace or desktop tools reach its runs,
         // even when the chat belongs to a project.
@@ -3819,16 +3815,8 @@ public sealed partial class MissumAiAssistantService(
         var isScienceSession = codingSession.ChatMode == ChatMode.ClaudeScience;
         var isPlanMode = action == PromptTriggerAction.PlanMode;
         var deepResearch = trigger?.DeepResearch == true;
-        // A project session of a company works in the normal environment of its mode. What keeps it inside its
-        // project and away from Missum is this rule, the path check of every tool call and the skill „Unternehmen“.
-        if (companies is not null && codingSession.ChatMode != ChatMode.Company
-            && await companies.IsFixedSessionAsync(codingSession.Id, cancellationToken).ConfigureAwait(false))
-            originalPrompt = CompanyService.ProjectSessionRule + "\n\n" + originalPrompt;
-        // Self-improvement never reaches anything a company started (its chat or a project's fixed session).
         if (!isChatGpt && !isPlanMode && !deepResearch && (extensionClientTools?.Count ?? 0) <= 13
             && trigger?.Trigger.ExtensionActionId == BuiltInActionIds.SelfImprovement
-            && codingSession.ChatMode != ChatMode.Company
-            && (companies is null || !await companies.IsFixedSessionAsync(codingSession.Id, cancellationToken).ConfigureAwait(false))
             && SelfImprovementTool.Allows(codingSession.CodingWorkspacePath)
             && extensionActions?.TryGetTools(BuiltInActionIds.SelfImprovement, out var selfImprovementTools) == true
             && selfImprovementTools is not null)
@@ -3870,10 +3858,6 @@ public sealed partial class MissumAiAssistantService(
                     : await BuildPublicationWorkspacePromptAsync(codingSession, codingPrompt, cancellationToken).ConfigureAwait(false);
             if (isPlanMode)
                 codingPrompt = BuildPlanModePrompt(codingPrompt, _activeCodingWorkspace);
-            // „Unternehmen“: every run starts with the company's facts and a fresh check of its project folder.
-            var isCompanySession = codingSession.ChatMode == ChatMode.Company && companies is not null;
-            if (isCompanySession)
-                codingPrompt = await companies!.BuildRunContextAsync(_activeCodingWorkspace, cancellationToken).ConfigureAwait(false) + "\n\n" + codingPrompt;
             var attachedDocuments = await documents.ListAsync(sessionId, cancellationToken).ConfigureAwait(false);
             if (attachedDocuments.Count > 0 && !deepResearch)
                 codingPrompt += "\n\n" + BuildCodingDocumentCatalog(attachedDocuments);
@@ -3891,18 +3875,6 @@ public sealed partial class MissumAiAssistantService(
             // Knowledge of earlier runs in this project, at the end of the context; memory.note adds to it.
             var projectRecall = await BuildProjectRecallAsync(codingSession, originalPrompt, cancellationToken).ConfigureAwait(false);
             var codingClientTools = WithMemoryNote(extensionClientTools, await OffersMemoryNoteAsync(codingSession, action, cancellationToken).ConfigureAwait(false));
-            // The company tools join every run of the mode: as fixed server tools (capability „company“, which also
-            // keeps the run to reading tools besides them), or for an older server as dynamic tools (at most 16).
-            var companyCapability = isCompanySession && !computerUse
-                && serverCapabilities.ClientTools.Contains(CompanyToolContracts.Status, StringComparer.Ordinal);
-            if (isCompanySession && !computerUse && !companyCapability)
-            {
-                var offered = codingClientTools ?? [];
-                codingClientTools = [.. offered, .. Missum.Core.Company.CompanyTools.All
-                    .Where(tool => !isPlanMode || tool.RiskClass == ExtensionToolRiskClass.ReadOnly)
-                    .Select(ToClientToolDescriptor).Take(Math.Max(0, 16 - offered.Count))];
-                if (codingClientTools.Count == 0) codingClientTools = null;
-            }
             return new RunRequest(
                 MissumAiProtocol.Version,
                 RunMode.Coding,
@@ -3910,8 +3882,7 @@ public sealed partial class MissumAiAssistantService(
                 UploadIds: uploaded.Select(item => item.Upload.UploadId).ToArray(),
                 ClientCapabilities: codingConfiguration.Capabilities.Concat(WorkspaceClientCapabilities).Concat(researchSandbox is not null ? LeanClientCapabilities : Array.Empty<string>())
                     .Concat(!computerUse && serverCapabilities.ServerTools.Contains("subagent.spawn", StringComparer.Ordinal) ? ["subagents"] : Array.Empty<string>())
-                    .Concat(computerUse ? ["computer.use"] : Array.Empty<string>())
-                    .Concat(companyCapability ? [CompanyToolContracts.Capability] : Array.Empty<string>()).Distinct().ToArray(),
+                    .Concat(computerUse ? ["computer.use"] : Array.Empty<string>()).Distinct().ToArray(),
                 Limits: CreateChatRunLimits(availableCodingModel.ContextTokens),
                 SessionId: sessionId.ToString("D"),
                 AllowedServerTools: GetAllowedServerTools(isScienceSession && !isPlanMode ? PromptTriggerAction.Coding : action),
@@ -3931,7 +3902,7 @@ public sealed partial class MissumAiAssistantService(
                 ResearchOptions: researchOptions,
                 ContextProfileVersion: compactContext ? "compact-v1" : null,
                 UserProfile: WithRecall(userProfileSection, projectRecall),
-                IncludeReasoningText: CurrentSettings.IsReasoningVisible ? true : null);
+                IncludeReasoningText: RequestsReasoningText ? true : null);
         }
         var contextProfile = SessionContextProfile.General;
         var selectedModel = CurrentSettings.SelectedModel?.Trim();
@@ -4014,7 +3985,7 @@ public sealed partial class MissumAiAssistantService(
         var generalClientTools = isChatGpt && !UserMemoryService.Disabled
             ? [.. extensionClientTools ?? [], ToClientToolDescriptor(SessionMemorySearchTool.Descriptor)]
             : extensionClientTools;
-        // ChatGPT notes into its own room, Meetings into the project; both recall from there.
+        // ChatGPT notes into its own room and recalls from there.
         generalClientTools = WithMemoryNote(generalClientTools, await OffersMemoryNoteAsync(codingSession, action, cancellationToken).ConfigureAwait(false));
         var generalRecall = await BuildProjectRecallAsync(codingSession, originalPrompt, cancellationToken).ConfigureAwait(false);
 
@@ -4041,7 +4012,7 @@ public sealed partial class MissumAiAssistantService(
             ResearchOptions: generalResearchOptions,
             ContextProfileVersion: compactContext ? "compact-v1" : null,
             UserProfile: WithRecall(userProfileSection, generalRecall),
-            IncludeReasoningText: CurrentSettings.IsReasoningVisible ? true : null);
+            IncludeReasoningText: RequestsReasoningText ? true : null);
     }
 
     internal static string? ResolvePreferredModel(AppSettings current) =>

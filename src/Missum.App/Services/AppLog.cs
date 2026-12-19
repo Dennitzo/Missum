@@ -16,6 +16,9 @@ internal static partial class AppLog
     [LoggerMessage(EventId = 1002, Level = LogLevel.Critical, Message = "Unhandled application exception: {Details}")]
     public static partial void UnhandledApplicationException(ILogger logger, Exception? exception, string details);
 
+    [LoggerMessage(EventId = 1220, Level = LogLevel.Warning, Message = "Cleanup after the removed modes could not finish; it repeats at the next start")]
+    public static partial void RemovedModesCleanupFailed(ILogger logger, Exception exception);
+
     [LoggerMessage(EventId = 1003, Level = LogLevel.Warning, Message = "Application shutdown cleanup failed")]
     public static partial void ShutdownCleanupFailed(ILogger logger, Exception exception);
 

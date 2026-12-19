@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from test_catalog import QWEN_ROPE, gguf
+from test_catalog import gguf
 
 spec = importlib.util.spec_from_file_location("gpu_catalog", Path(__file__).with_name("catalog.py"))
 catalog = importlib.util.module_from_spec(spec)
@@ -13,22 +13,18 @@ spec.loader.exec_module(catalog)
 
 
 class GpuPlacementTests(unittest.TestCase):
-    def test_qwen_experimental_context_load_is_explicit_and_scoped(self):
+    def test_context_above_the_model_maximum_is_rejected(self):
         path = self.root / "Qwen3.8-27B-UD-Q8_K_XL.gguf"
-        gguf(path, architecture="qwen35", context=262144, rope=QWEN_ROPE)
+        gguf(path, architecture="qwen35", context=262144)
         self.model = next(m for m in catalog.discover_models(self.root) if m["path"] == path)
         manager, _, _ = self.successful_manager()
         with patch.object(catalog, "gpu_inventory", return_value=[]):
-            for invalid in (1048577, True):
+            for invalid in (262145, 1048576, True):
                 with self.assertRaises(ValueError):
                     manager.load(self.model["id"], invalid)
-            manager.load(self.model["id"], 1048576)
-        policy = manager.policies[self.model["id"]]
-        self.assertEqual(policy["context"], 1048576)
-        self.assertEqual(manager.session_fingerprint(self.model["id"])["experimentalRope"], "qwen38-yarn4")
-        block = manager.preset.read_text().split("[" + self.model["id"] + "]", 1)[1].split("\n[")[0]
-        self.assertIn("ctx-size = 1048576", block)
-        self.assertIn("rope-scaling = yarn\nrope-scale = 4\nyarn-orig-ctx = 262144", block)
+            manager.load(self.model["id"], 262144)
+        self.assertEqual(manager.policies[self.model["id"]]["context"], 262144)
+        self.assertNotIn("rope-scaling", manager.preset.read_text())
 
     def test_explicit_context_keeps_both_gpu_fitting_and_reuses_padded_allocation(self):
         manager, state, calls = self.successful_manager()

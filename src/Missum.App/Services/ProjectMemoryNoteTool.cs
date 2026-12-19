@@ -8,7 +8,7 @@ namespace Missum.App.Services;
 /// <summary>
 /// <c>memory.notes</c>: the model keeps the knowledge of its project itself. It records an insight
 /// the moment it learns it ("mut ist in Lean reserviert"), corrects or deletes an entry that turned
-/// out wrong or outdated, and lists entries to find one. Codex, Science and Meetings work on the
+/// out wrong or outdated, and lists entries to find one. Codex and Science work on the
 /// project's knowledge, ChatGPT on its own room. Lessons (a corrected reasoning error, a refuted
 /// assumption of the model's training) go to the room „Gelerntes“ that every project and mode
 /// recalls; the project state is one living entry per session. The personal profile is not

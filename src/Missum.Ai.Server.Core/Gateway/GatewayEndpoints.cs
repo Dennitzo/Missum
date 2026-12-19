@@ -33,6 +33,7 @@ internal static partial class GatewayEndpoints
         endpoints.MapGet("/v1/models/coding", WriteCodingModelStatusAsync);
         endpoints.MapPost("/v1/models/prepare", PrepareModelAsync);
         endpoints.MapPost("/v1/models/placement", WriteModelPlacementAsync);
+        endpoints.MapPost("/v1/models/mtp", SetModelMtpAsync);
         endpoints.MapPost("/v1/sessions/context/compact", CompactSessionContextAsync);
         endpoints.MapGet("/v1/gpu/status", WriteGpuStatusAsync);
         endpoints.MapGet("/v1/services/status", WriteServiceStatusAsync);
@@ -130,6 +131,16 @@ internal static partial class GatewayEndpoints
             throw new ArgumentException("Ein installiertes Modell und ein gültiges Kontextlimit sind erforderlich.");
         var runtime = context.RequestServices.GetRequiredService<ModelRuntimeClient>();
         await WriteJsonAsync(context, await runtime.GetPlacementPlanAsync(request.ModelId, request.ContextLength,
+            context.RequestAborted).ConfigureAwait(false)).ConfigureAwait(false);
+    }
+
+    private static async Task SetModelMtpAsync(HttpContext context)
+    {
+        var request = await ReadJsonAsync<ModelMtpRequest>(context).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(request.ModelId) || request.ModelId.Length > 512)
+            throw new ArgumentException("Ein installiertes Modell ist erforderlich.");
+        var runtime = context.RequestServices.GetRequiredService<ModelRuntimeClient>();
+        await WriteJsonAsync(context, await runtime.SetModelMtpAsync(request.ModelId, request.Enabled,
             context.RequestAborted).ConfigureAwait(false)).ConfigureAwait(false);
     }
 

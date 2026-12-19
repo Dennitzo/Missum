@@ -205,7 +205,7 @@ public sealed partial class WorkerOrchestrator : IDisposable
         _runtime.WriteLog(
             "Information",
             "speech.warm",
-            "Supertonic F5 Ultra wurde vorgewärmt. Spracherkennung wird erst bei aktiver Sprachsteuerung, Untertiteln oder einer Transkription geladen.");
+            "Supertonic wurde vorgewärmt. Spracherkennung wird erst bei aktiver Sprachsteuerung, Untertiteln oder einer Transkription geladen.");
     }
 
     public async Task WarmAuxiliaryWorkersAsync(CancellationToken cancellationToken = default)

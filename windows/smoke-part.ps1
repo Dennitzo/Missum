@@ -26,7 +26,7 @@ param(
     [string] $Scenario,
 
     # Further switches of the smoke entry point as NAME=value; NAME stands for MISSUM_SMOKE_UI_<NAME>
-    # (for example TOOLMENU=1, MODELHUB=1, COMPANY=<empty work folder>).
+    # (for example TOOLMENU=1, MODELHUB=1, BROWSERUSE=<work folder>).
     [string[]] $Variable = @(),
 
     # The build to start. Default: the Debug build of src\Missum.App, else the portable build.

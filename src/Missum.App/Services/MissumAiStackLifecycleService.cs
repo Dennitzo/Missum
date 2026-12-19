@@ -40,15 +40,17 @@ public sealed partial class MissumAiStackLifecycleService : IDisposable
     public MissumAiStackLifecycleService(AssistantRuntimeProfile profile)
         : this(profile, RunDockerAsync, NativeModelRuntimeService.IsLocalGateway,
             static () => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASSISTANT_DISABLE_RUNTIME_AUTOSTART"))
-                || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MISSUM_SMOKE_INSTANCE_KEY"))) { }
+                || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MISSUM_SMOKE_INSTANCE_KEY")), runWsl: RunWslAsync) { }
 
     internal MissumAiStackLifecycleService(AssistantRuntimeProfile profile,
         Func<IReadOnlyList<string>, CancellationToken, Task<DockerCommandResult>> run,
         Func<Uri, bool>? isLocalGateway = null, Func<bool>? disabled = null,
         Func<string, string?>? environment = null, Func<DateTimeOffset>? now = null,
         Func<CancellationToken, Task>? startDesktop = null, Func<TimeSpan, CancellationToken, Task>? delay = null,
-        Func<string, string, JsonElement, CancellationToken, Task<string>>? createContainer = null)
+        Func<string, string, JsonElement, CancellationToken, Task<string>>? createContainer = null,
+        Func<IReadOnlyList<string>, CancellationToken, Task<DockerCommandResult>>? runWsl = null)
     {
+        _runWsl = runWsl ?? (static (_, _) => Task.FromResult(new DockerCommandResult(1, string.Empty, string.Empty)));
         _profile = profile;
         _run = run;
         _isLocalGateway = isLocalGateway ?? NativeModelRuntimeService.IsLocalGateway;
@@ -76,17 +78,12 @@ public sealed partial class MissumAiStackLifecycleService : IDisposable
             await EnsureDockerDaemonAsync(endpoint, cancellationToken).ConfigureAwait(false);
             var containers = await ReadContainersAsync(endpoint, includeRunners: false, cancellationToken).ConfigureAwait(false);
             ValidateInstalledStack(containers, gateway, requireInstalled: true);
+            var stackWasStopped = !containers.Any(static container => container.IsCompose && container.Running && container.Service == "gateway");
             containers = await RefreshStoppedGatewayAsync(endpoint, containers, cancellationToken).ConfigureAwait(false);
             // Worker models may take time to warm. Gateway readiness is checked
             // by the existing connection monitor, not replaced with a CLI delay.
-            foreach (var group in containers.Where(static container => !container.Running)
-                         .OrderBy(static container => ServiceOrder(container.Service))
-                         .ThenBy(static container => container.Id, StringComparer.Ordinal)
-                         .GroupBy(static container => ServiceOrder(container.Service)))
-            {
-                var result = await DockerAsync(endpoint, ["start", .. group.Select(static container => container.Id)], cancellationToken).ConfigureAwait(false);
-                EnsureSuccess(result, "Die Missum-Docker-Dienste konnten nicht gestartet werden");
-            }
+            await StartStoppedContainersAsync(endpoint, containers, cancellationToken).ConfigureAwait(false);
+            await RecoverLostGpuOnceAsync(endpoint, stackWasStopped, cancellationToken).ConfigureAwait(false);
             _lastFailure = null;
             _nextProbe = _now().AddSeconds(5);
         }
@@ -98,6 +95,18 @@ public sealed partial class MissumAiStackLifecycleService : IDisposable
             throw;
         }
         finally { _gate.Release(); }
+    }
+
+    private async Task StartStoppedContainersAsync(string endpoint, IReadOnlyList<StackContainer> containers, CancellationToken cancellationToken)
+    {
+        foreach (var group in containers.Where(static container => !container.Running)
+                     .OrderBy(static container => ServiceOrder(container.Service))
+                     .ThenBy(static container => container.Id, StringComparer.Ordinal)
+                     .GroupBy(static container => ServiceOrder(container.Service)))
+        {
+            var result = await DockerAsync(endpoint, ["start", .. group.Select(static container => container.Id)], cancellationToken).ConfigureAwait(false);
+            EnsureSuccess(result, "Die Missum-Docker-Dienste konnten nicht gestartet werden");
+        }
     }
 
     /// <summary>Starts only the local gateway and proxy for stored artifacts, without warming AI workers.</summary>

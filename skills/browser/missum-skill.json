@@ -6,7 +6,7 @@
   "marker": "MISSUM_BROWSER_SKILL_V1",
   "entry": "SKILL.md",
   "tools": ["browser.use"],
-  "modes": ["chatgpt", "codex", "claude-science", "claude-meetings"],
+  "modes": ["chatgpt", "codex", "claude-science"],
   "detect": [],
   "readable": []
 }

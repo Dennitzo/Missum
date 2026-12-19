@@ -168,10 +168,10 @@ public sealed partial class NativeAssistantPage
             await Task.Delay(500);
             checks.Add(await CaptureLiquidGlassVariantAsync(directory, ++step, $"{prefix}-mode-menu", expectGlass));
             // A long mode description scrolls through while its entry is hovered or keyboard-focused.
-            var meetings = VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot)
-                .Select(popup => FindSmokeButton(popup.Child, "Claude Meetings")).FirstOrDefault(button => button is not null)
-                ?? throw new InvalidOperationException("Modus-Eintrag Claude Meetings fehlt.");
-            meetings.Focus(FocusState.Keyboard);
+            var modelHub = VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot)
+                .Select(popup => FindSmokeButton(popup.Child, NativeText.Get(ModelHubTitle))).FirstOrDefault(button => button is not null)
+                ?? throw new InvalidOperationException("Modus-Eintrag Modell Hub fehlt.");
+            modelHub.Focus(FocusState.Keyboard);
             await Task.Delay(1800);
             checks.Add(await CaptureLiquidGlassVariantAsync(directory, ++step, $"{prefix}-mode-menu-marquee", expectGlass));
             foreach (var popup in Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot)) popup.IsOpen = false;

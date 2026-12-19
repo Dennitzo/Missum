@@ -28,8 +28,7 @@ public sealed partial class LocalToolBroker(
     ComputerActionApprovalService? computerApproval = null,
     SciencePublicationBuildService? publicationBuilds = null,
     Missum.Core.Memory.IProjectMemoryStore? projectMemory = null,
-    UserMemoryService? userMemory = null,
-    CompanyService? companies = null)
+    UserMemoryService? userMemory = null)
 {
     private const int MaximumResultCharacters = 4 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = MissumAiProtocol.CreateJsonOptions();
@@ -64,10 +63,6 @@ public sealed partial class LocalToolBroker(
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            // Everything a company starts works behind the Missum lock; the user's own sessions are unaffected.
-            var guarded = await FindGuardedRunAsync(sessionId, codingWorkspacePath, cancellationToken).ConfigureAwait(false);
-            if (guarded is not null && await RefuseGuardedAsync(proposal, guarded, cancellationToken).ConfigureAwait(false) is { } refusal)
-                return refusal;
             var selfImprovementName = proposal.Name switch
             {
                 "selfImprovement.build" => "selfimprovement.build",
@@ -96,24 +91,12 @@ public sealed partial class LocalToolBroker(
             }
             if (proposal.Name == BuiltInExtensionCatalog.BrowserUseToolName)
             {
-                var browserResult = await ExecuteBrowserUseAsync(proposal, sessionId, codingWorkspacePath, researchActorAgentId, cancellationToken).ConfigureAwait(false);
-                return guarded is null ? browserResult : GuardBrowserResult(proposal, browserResult);
+                return await ExecuteBrowserUseAsync(proposal, sessionId, codingWorkspacePath, researchActorAgentId, cancellationToken).ConfigureAwait(false);
             }
             if (proposal.Name == SessionMemoryToolContract.Name)
-                return await ExecuteSessionMemorySearchAsync(proposal, sessionId,
-                    await CompanySessionsAsync(guarded, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+                return await ExecuteSessionMemorySearchAsync(proposal, sessionId, cancellationToken).ConfigureAwait(false);
             if (proposal.Name == MemoryNoteToolContract.Name)
                 return await ExecuteMemoryNoteAsync(proposal, sessionId, cancellationToken).ConfigureAwait(false);
-            if (Missum.Core.Company.CompanyTools.IsCompanyTool(proposal.Name))
-            {
-                // „Unternehmen“: the tools act on the company of the session's own project folder, without approval.
-                ValidateProposal(proposal, extensionTool: Missum.Core.Company.CompanyTools.Get(proposal.Name));
-                var companySession = await chats.GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
-                if (companies is null || companySession is not { ChatMode: ChatMode.Company, CodingWorkspacePath: { Length: > 0 } companyFolder })
-                    throw new UnauthorizedAccessException("Unternehmen-Werkzeuge gibt es nur im Modus Unternehmen mit Projektordner.");
-                return Result(proposal, "completed",
-                    await companies.ExecuteToolAsync(companyFolder, proposal.Name, proposal.Arguments, cancellationToken).ConfigureAwait(false));
-            }
             ExtensionToolDescriptor? extensionTool = null;
             if (extensionActions?.TryGetToolByModelName(proposal.Name, out var registeredTool) == true
                 && registeredTool is not null
@@ -145,7 +128,6 @@ public sealed partial class LocalToolBroker(
                     commandProgress,
                     gatewayOverride,
                     keepProjectUnchanged: runAction == PromptTriggerAction.PlanMode,
-                    guard: WorkspaceGuardFor(guarded),
                     token: cancellationToken).ConfigureAwait(false);
                 var workspaceJson = JsonSerializer.SerializeToElement(workspaceResult, JsonOptions);
                 var failed = workspaceJson.TryGetProperty("success", out var ok) && ok.ValueKind == JsonValueKind.False;
@@ -158,8 +140,7 @@ public sealed partial class LocalToolBroker(
                     throw new InvalidOperationException("Die Publikation benötigt einen ausgewählten Projektordner.");
                 var builder = publicationBuilds ?? throw new InvalidOperationException("Die Publikationserzeugung ist nicht verfügbar.");
                 var checkOnly = proposal.Arguments.TryGetProperty("checkOnly", out var check) && check.ValueKind == JsonValueKind.True;
-                // A company's project runs Missum's own renderer, never the copy in its folder that its commands could reach.
-                var (built, buildResult) = await builder.BuildAsync(codingWorkspacePath, sessionId, checkOnly, guarded is not null, cancellationToken).ConfigureAwait(false);
+                var (built, buildResult) = await builder.BuildAsync(codingWorkspacePath, sessionId, checkOnly, cancellationToken).ConfigureAwait(false);
                 return Result(proposal, built ? "completed" : "failed", buildResult, built ? null : "client.publication_build_failed",
                     built ? null : "Die Publikation wurde nicht erzeugt. Behebe die gemeldeten Stellen in Publikation.md und erzeuge sie erneut.");
             }
@@ -188,7 +169,7 @@ public sealed partial class LocalToolBroker(
                 if (scientific)
                 {
                     using var scientificEvidence = evidenceStore?.BeginStep(proposal.ProposalId, proposal.Name, proposal.Arguments);
-                    var scientificResult = await new ScientificResearchToolExecutor(codingWorkspacePath!, commandProgress, scientificEvidence, IsolationFor(guarded))
+                    var scientificResult = await new ScientificResearchToolExecutor(codingWorkspacePath!, commandProgress, scientificEvidence)
                         .ExecuteAsync(proposal.Name, proposal.Arguments, cancellationToken).ConfigureAwait(false);
                     scientificEvidence?.SetResult(scientificResult);
                     if (scientificResult.TryGetProperty("success", out var scientificSuccess)
@@ -226,7 +207,7 @@ public sealed partial class LocalToolBroker(
                 if (proposal.Name == "coding.renderHtml")
                     return Result(proposal, "completed", CodingSessionTools.RenderReceipt(proposal.Arguments));
                 using var evidence = evidenceStore?.BeginStep(proposal.ProposalId, proposal.Name, proposal.Arguments);
-                var codingResult = await new LocalCodingToolExecutor(codingWorkspacePath!, commandProgress, evidence, isolation: IsolationFor(guarded))
+                var codingResult = await new LocalCodingToolExecutor(codingWorkspacePath!, commandProgress, evidence)
                     .ExecuteAsync(proposal.Name, proposal.Arguments, cancellationToken).ConfigureAwait(false);
                 if (evidence is not null)
                 {

@@ -6,7 +6,7 @@
 | --- | --- |
 | `src\Missum.App` | Die Windows-App (WinUI 3, .NET 10). `Pages\` Oberfläche (der Chat ist `NativeAssistantPage.*.cs`, viele Teil-Dateien einer Klasse), `Controls\` eigene Steuerelemente, `Services\` Logik (Läufe, Werkzeuge, Einstellungen, Selbstverbesserung) |
 | `src\Missum.Core` | Modelle, Verträge und der Katalog der Aktionen und Werkzeuge (`Extensions\ExtensionActionCatalog.cs`) |
-| `src\Missum.Infrastructure` | SQLite-Speicher (Chats, Gedächtnis, Unternehmen) |
+| `src\Missum.Infrastructure` | SQLite-Speicher (Chats, Gedächtnis) |
 | `src\Missum.Ai.Contracts` | Verträge zwischen App und AI-Server (Läufe, Ereignisse, Werkzeugnamen). Eine Änderung hier betrifft beide Seiten |
 | `src\Missum.Ai.Server.Core`, `src\Missum.Ai.Gateway` | Der Missum AI Server: Läufe (`Runs\`), Regeln der Modi (`Policies\`, `Coding\`), Werkzeugkatalog des Servers (`Runs\AgentToolCatalog.cs`) |
 | `src\Missum.Skills`, `skills\` | Die Skills; `skills\<id>\` mit `SKILL.md` und `missum-skill.json` (Beschreibung in `docs\SKILLS.md`) |
@@ -50,8 +50,7 @@ Skripte in `windows\`:
 1. Beschreibung und Schema im Katalog (`ExtensionActionCatalog.cs` für Werkzeuge der App, `AgentToolCatalog.cs` für
    Werkzeuge des Servers). Namen klein mit Punkt (`bereich.aktion`), Beschreibung höchstens 300 Zeichen.
 2. Ausführung in der App (`LocalToolBroker*.cs`) oder im Server (`AgentToolExecutor.cs`), mit Prüfung der Argumente.
-3. Sperren bedenken: ChatGPT-Läufe sind nur lesend; Unternehmensläufe bekommen nur, was ihre Liste nennt, und nie
-   etwas, das Missum liest oder ändert.
+3. Sperren bedenken: ChatGPT-Läufe sind nur lesend.
 4. Tests: Katalog (Zahl und Namen), Ausführung, Sperren. Anleitung für die KI in einem Skill, nicht im Code.
 
 **Vertrag zwischen App und Server ändern** (`Missum.Ai.Contracts`)

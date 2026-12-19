@@ -13,17 +13,17 @@ Agent-Skills-Format (`SKILL.md` mit `name`/`description` im YAML-Kopf, dazu opti
   "marker": "MISSUM_LEAN_BEWEIS_SKILL_V4",
   "entry": "SKILL.md",
   "tools": ["math.formalProof"],
-  "modes": ["codex", "claude-science", "claude-meetings"],
+  "modes": ["codex", "claude-science"],
   "detect": [],
   "readable": ["referenzen/", "beispiele/"]
 }
 ```
 
 - **Felder:** `tools` nennt die Werkzeuge des Skills, als genaue Namen oder Präfixe wie `blender.*`. `modes` nennt
-  die Modi, in denen die App diese Werkzeuge von sich aus anbietet (`chatgpt`, `codex`, `claude-science`,
-  `claude-meetings`, `unternehmen`; leer heißt alle). `detect` nennt Dateimuster direkt im Projektordner (etwa
+  die Modi, in denen die App diese Werkzeuge von sich aus anbietet (`chatgpt`, `codex`, `claude-science`;
+  leer heißt alle). `detect` nennt Dateimuster direkt im Projektordner (etwa
   `*.uproject`, `*.blend`), bei denen die App die Werkzeuge im Codex-Modus empfiehlt; das ist eine Empfehlung, nie
-  eine Einschränkung. `preload: true` lädt den vollen Text ab Start (die Rolle eines Modus, etwa `unternehmen`).
+  eine Einschränkung. `preload: true` lädt den vollen Text ab Start (die Rolle eines Modus).
   `workflowProfile` bindet einen Skill mit eigenen Laderegeln an einen Modus (Science: `claude-science-v1`).
 - **Gefunden:** Das Projekt `src/Missum.Skills` bettet den ganzen Ordner ein (`SkillCatalog`). App und Missum AI
   Server lesen dieselbe Kopie; das Gateway-Image kopiert `skills/` mit.

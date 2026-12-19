@@ -647,8 +647,8 @@ public sealed class AssistantIntegrationTests
     [Fact]
     public void NormalChatCanAutonomouslyUseImageAndMediaTools()
     {
-        // Meetings keep generating images; ChatGPT only researches and analyzes.
-        var tools = MissumAiAssistantService.GetAllowedServerTools(null, chatMode: ChatMode.ClaudeMeetings);
+        // Claude Science keeps generating images; ChatGPT only researches and analyzes.
+        var tools = MissumAiAssistantService.GetAllowedServerTools(null, chatMode: ChatMode.ClaudeScience);
         Assert.Contains("image.generate", tools);
         Assert.Contains("media.analyze", tools);
         Assert.Contains("web.search", tools);

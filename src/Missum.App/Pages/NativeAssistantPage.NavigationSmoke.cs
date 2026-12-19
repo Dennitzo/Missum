@@ -25,24 +25,9 @@ public sealed partial class NativeAssistantPage
             await NavigateAsync("session.projectCreate", new { workspacePath = Path.GetFullPath(projectDirectory), chatMode = "coding" });
             return 0;
         }
-        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPANY") is { Length: > 0 } companyDirectory)
-        {
-            await VerifyCompanySmokeAsync(companyDirectory);
-            return 0;
-        }
-        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPANYSETUP") is { Length: > 0 } companySetupDirectory)
-        {
-            await VerifyCompanySetupSmokeAsync(companySetupDirectory);
-            return 0;
-        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MOVEDPROJECT") is { Length: > 0 } movedProjectDirectory)
         {
             await VerifyMovedProjectSmokeAsync(movedProjectDirectory);
-            return 0;
-        }
-        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPANYPROJECTS") is { Length: > 0 } companyProjectsDirectory)
-        {
-            await VerifyCompanyProjectsSmokeAsync(companyProjectsDirectory);
             return 0;
         }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_BROWSERUSE") is { Length: > 0 } browserDirectory)
@@ -96,19 +81,9 @@ public sealed partial class NativeAssistantPage
             await VerifyModelHubContextSmokeAsync();
             return 0;
         }
-        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MEETINGS") is "live-host" or "live-guest")
-        {
-            await VerifyMeetingsLiveAsync(Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MEETINGS") == "live-host");
-            return 0;
-        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_LLAMACARD") == "1")
         {
             await VerifyLlamaRuntimeCardSmokeAsync();
-            return 0;
-        }
-        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MEETINGS") == "1")
-        {
-            await VerifyMeetingsSmokeAsync();
             return 0;
         }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "continuation")

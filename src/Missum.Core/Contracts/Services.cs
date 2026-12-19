@@ -107,6 +107,11 @@ public interface IChatRepository
         CancellationToken cancellationToken = default);
     Task SaveSessionContextPreparationAsync(SessionContextPreparation preparation, CancellationToken cancellationToken = default);
     Task<int> MarkStreamingMessagesInterruptedAsync(CancellationToken cancellationToken = default);
+    /// <summary>What the removal of the modes „Claude Meetings“ and „Unternehmen“ left to clean up outside the database.</summary>
+    Task<IReadOnlyList<RemovedModeCleanup>> ListRemovedModeCleanupAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<RemovedModeCleanup>>([]);
+    /// <summary>Empties that list once the app has cleaned up.</summary>
+    Task CompleteRemovedModeCleanupAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
 public interface IConversationSnapshotRepository

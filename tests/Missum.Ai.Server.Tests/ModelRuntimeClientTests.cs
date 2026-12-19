@@ -12,24 +12,18 @@ namespace Missum.Ai.Server.Tests;
 public sealed class ModelRuntimeClientTests
 {
     [Theory]
-    [InlineData("coding/Qwen3.8-Flash-Next-Q4~a", true, 1_048_576, 262_144, 1_048_576)]
-    [InlineData("coding/Qwen3.8-Flash-Next-Q8_0~q8", true, 1_048_576, 262_144, 1_048_576)]
-    [InlineData("coding/Qwen3.8-27B~q8", true, 1_048_576, 262_144, 1_048_576)]
-    [InlineData("coding/FutureArchitecture~b", true, 1_048_576, 131_072, 1_048_576)]
-    [InlineData("coding/Qwen3.8-Flash-Next~f", true, 0, 262_144, 262_144)]
-    [InlineData("coding/Qwen3.8-27B~q8", false, 1_048_576, 262_144, 262_144)]
-    [InlineData("coding/Unknown~c", true, 524_288, 262_144, 262_144)]
-    [InlineData("coding/NativeMillion~d", true, 1_048_576, 1_048_576, 1_048_576)]
-    [InlineData("embedding/Unsupported~e", true, 1_048_576, 262_144, 262_144)]
-    public void ExperimentalContextUsesOnlyTheManagedWorkerCapability(string id, bool managed, int advertised, int training, int maximum)
+    [InlineData("coding/Qwen3.8-Flash-Next-Q4~a", 262_144)]
+    [InlineData("coding/Qwen3.8-27B~q8", 262_144)]
+    [InlineData("coding/NativeMillion~d", 1_048_576)]
+    [InlineData("embedding/Other~e", 8_192)]
+    public void ModelMaximumIsTheContextTheModelFileDeclares(string id, int training)
     {
-        var tags = new List<string> { FormattableString.Invariant($"missum-context-train:{training}") };
-        if (managed) tags.Add("missum-gpu-policy:single-preferred-v1");
-        if (advertised > 0) tags.Add(FormattableString.Invariant($"missum-context-experimental-max:{advertised}"));
+        // A tag left behind by an older worker must not widen the window.
+        string[] tags = [FormattableString.Invariant($"missum-context-train:{training}"),
+            "missum-gpu-policy:single-preferred-v1", "missum-context-experimental-max:1048576"];
         var catalog = JsonSerializer.SerializeToElement(new { data = new[] { new { id, tags } } });
         var model = Assert.Single(ModelRuntimeClient.ReadRuntimeModels(catalog));
-        Assert.Equal(maximum, model.MaximumContextLength);
-        Assert.Equal(maximum > training ? training : 0, model.TrainingContextLength);
+        Assert.Equal(training, model.MaximumContextLength);
     }
 
     private const string NativeGeneralId = "coding/gpt-oss-120b~test";
@@ -64,16 +58,43 @@ public sealed class ModelRuntimeClientTests
         Assert.Single(handler.ChatBodies);
     }
 
+    [Fact]
+    public async Task MtpSwitchIsOfferedByTheSupervisorTagAndUnloadsTheResidentModel()
+    {
+        var handler = new NativeRuntimeHandler { ManagedGpuRuntime = true, MtpRuntime = true };
+        using var client = CreateClient(new HttpClient(handler));
+        async Task<bool?> StateAsync(string id) =>
+            Assert.Single((await client.GetCodingModelsAsync()).Models, model => model.Id == id).MtpEnabled;
+
+        // Any model the supervisor found a head or draft for carries the switch; it defaults to on.
+        Assert.True(await StateAsync(NativeGeneralId));
+        Assert.True(await StateAsync(NativeQwenId));
+        Assert.Null(await StateAsync("coding/qwen3-coder-next~test"));
+
+        var unchanged = await client.SetModelMtpAsync(NativeGeneralId, true);
+        Assert.Equal((true, true), (unchanged.Applied, unchanged.Enabled));
+        Assert.Empty(handler.MtpBodies);
+
+        var off = await client.SetModelMtpAsync(NativeGeneralId, false);
+        Assert.Equal((true, false, null), (off.Applied, off.Enabled, off.Reason));
+        var sent = Assert.Single(handler.MtpBodies);
+        Assert.Equal(NativeGeneralId, sent.GetProperty("model").GetString());
+        Assert.False(sent.GetProperty("enabled").GetBoolean());
+        var status = Assert.Single((await client.GetCodingModelsAsync()).Models, model => model.Id == NativeGeneralId);
+        Assert.Equal((false, false), (status.MtpEnabled, status.Loaded));
+        Assert.True(await StateAsync(NativeQwenId));
+
+        var missing = await client.SetModelMtpAsync("coding/qwen3-coder-next~test", false);
+        Assert.Equal((false, "mtp_unavailable"), (missing.Applied, missing.Reason));
+        Assert.Single(handler.MtpBodies);
+    }
+
     [Theory]
-    [InlineData("coding/Qwen3.8-Flash-Next~test", 262_144)]
-    [InlineData("coding/Qwen3.8-Flash-Next~test", 1_048_576)]
-    [InlineData("coding/Qwen3.8-Flash-Next-Q8_0~test", 262_144)]
-    [InlineData("coding/Qwen3.8-Flash-Next-Q8_0~test", 1_048_576)]
+    [InlineData(NativeQwenId, 131_072)]
     [InlineData(NativeQwenId, 262_144)]
-    [InlineData(NativeQwenId, 1_048_576)]
     public async Task QwenContextRequestReachesManagedWorkerLoad(string model, int contextLength)
     {
-        var handler = new NativeRuntimeHandler { ManagedGpuRuntime = true, ExtendedContextRuntime = true };
+        var handler = new NativeRuntimeHandler { ManagedGpuRuntime = true };
         using var client = CreateClient(new HttpClient(handler));
         await client.EnsureModelLoadedAsync(model, contextLength);
         var load = Assert.Single(handler.LoadBodies, body => body.GetProperty("model").GetString() == model);
@@ -1583,13 +1604,15 @@ public sealed class ModelRuntimeClientTests
         public List<string> RequestQueries { get; } = [];
         public List<JsonElement> CacheBodies { get; } = [];
         public List<JsonElement> LoadBodies { get; } = [];
+        public bool MtpRuntime { get; init; }
+        public List<JsonElement> MtpBodies { get; } = [];
+        private readonly HashSet<string> _mtpOff = new(StringComparer.Ordinal);
         public int ChatAttempts { get; private set; }
         public int TokenCountingAttempts { get; private set; }
         public Func<string, CancellationToken, Task>? OnCacheRequest { get; init; }
         public Func<CancellationToken, Task<HttpResponseMessage>>? OnSubagentPrepare { get; init; }
         public Action<string>? OnChatRequest { get; init; }
         public bool ManagedGpuRuntime { get; init; }
-        public bool ExtendedContextRuntime { get; init; }
         public bool MuseRuntime { get; init; }
         public int DelayedUnloadPolls { get; init; }
         public int CatalogReadsWhileUnloading { get; private set; }
@@ -1636,9 +1659,7 @@ public sealed class ModelRuntimeClientTests
                         Model("qwen3-coder-next"),
                         Model("qwen3-vl-30b-a3b-instruct"),
                         Model("text-embedding-bge-m3"),
-                    }.Concat(ExtendedContextRuntime
-                        ? new[] { Model("Qwen3.8-Flash-Next"), Model("Qwen3.8-Flash-Next-Q8_0") }
-                        : Array.Empty<object>()).Concat(MuseRuntime ? [Model(NativeMuseName)] : []).ToArray(),
+                    }.Concat(MuseRuntime ? [Model(NativeMuseName)] : []).ToArray(),
                 }));
             }
 
@@ -1654,6 +1675,15 @@ public sealed class ModelRuntimeClientTests
                 ModelOperations.Add("unload:" + instance);
                 _remainingUnloadPolls = DelayedUnloadPolls;
                 if (_remainingUnloadPolls == 0) _loadedKey = null;
+                return Json("{\"success\":true}");
+            }
+            if (request.Method == HttpMethod.Post && path == "/models/mtp")
+            {
+                using var operation = JsonDocument.Parse(body);
+                MtpBodies.Add(operation.RootElement.Clone());
+                var target = operation.RootElement.GetProperty("model").GetString()!;
+                if (operation.RootElement.GetProperty("enabled").GetBoolean()) _mtpOff.Remove(target); else _mtpOff.Add(target);
+                if (_loadedKey == target) _loadedKey = null; // The supervisor unloads a resident instance.
                 return Json("{\"success\":true}");
             }
             if (request.Method == HttpMethod.Post && path == "/models/load")
@@ -1799,8 +1829,8 @@ public sealed class ModelRuntimeClientTests
                 _ => "coding/" + key + "~test",
             };
             var tags = ManagedGpuRuntime ? new List<string> { "missum-gpu-policy:single-preferred-v1" } : new List<string>();
-            if (ExtendedContextRuntime && key is ("qwen3.8-27b" or "Qwen3.8-Flash-Next" or "Qwen3.8-Flash-Next-Q8_0"))
-                tags.AddRange(["missum-context-train:262144", "missum-context-experimental-max:1048576"]);
+            if (key == "qwen3.8-27b") tags.Add("missum-context-train:262144");
+            if (MtpRuntime && key is "gpt-oss-120b" or "qwen3.8-27b") tags.Add(_mtpOff.Contains(id) ? "missum-mtp:off" : "missum-mtp:on");
             if (MuseRuntime && key == NativeMuseName)
                 tags.AddRange(["missum-context-train:1048576", "missum-reasoning-mode:llama-native",
                     "missum-reasoning-levels:low|medium|high|xhigh", "missum-reasoning-default:xhigh"]);

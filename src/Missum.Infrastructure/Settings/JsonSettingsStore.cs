@@ -110,15 +110,22 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
             && (globalModel is not JsonValue global || !global.TryGetValue<string>(out var chosen) || string.IsNullOrWhiteSpace(chosen)))
         { root["selectedModel"] = oldModel; migrated = true; }
         RemoveDeprecated("selectedCodingModel");
-        // Claude Design ("webdesign") and the mode „Unternehmen“ ("management") were removed; their chats are gone,
-        // so Missum opens in Codex instead.
+        // Claude Design ("webdesign"), Claude Meetings ("claudeMeetings") and both versions of the mode „Unternehmen“
+        // ("management", "company") were removed; their chats are gone, so Missum opens in Codex instead.
         RemoveDeprecated("activeWebdesignSessionId");
         RemoveDeprecated("activeManagementSessionId");
+        RemoveDeprecated("activeClaudeMeetingsSessionId");
+        RemoveDeprecated("activeCompanySessionId");
+        RemoveDeprecated("meetingDisplayName");
+        RemoveDeprecated("meetingCameraDeviceId");
+        RemoveDeprecated("meetingMicrophoneDevice");
+        string[] removedModes = ["webdesign", "management", "claudeMeetings", "company"];
         foreach (var key in root.Select(pair => pair.Key)
                      .Where(key => key.Equals("selectedChatMode", StringComparison.OrdinalIgnoreCase)).ToArray())
         {
-            if (root[key] is JsonValue mode && mode.TryGetValue<string>(out var name)
-                && (string.Equals(name, "webdesign", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "management", StringComparison.OrdinalIgnoreCase)))
+            if (root[key] is JsonValue mode && (mode.TryGetValue<string>(out var name)
+                    && removedModes.Contains(name, StringComparer.OrdinalIgnoreCase)
+                || mode.TryGetValue<int>(out var number) && number is 3 or 4 or 6 or 7))
             {
                 root[key] = "coding";
                 migrated = true;

@@ -29,8 +29,7 @@ public sealed partial class LocalToolBroker
         if (await userMemory.KnowledgeScopeAsync(session, cancellationToken).ConfigureAwait(false) is not { } target)
             return Result(proposal, "completed", new { changed = false, note = "Nichts geändert: Dieser Chat gehört zu keinem Projekt." });
 
-        // Lessons hold everywhere, in a company's sessions as well: memory follows the project folder and the mode,
-        // not who started the session.
+        // Lessons hold everywhere: memory follows the project folder and the mode.
 
         if (request.Action == Action.List)
         {

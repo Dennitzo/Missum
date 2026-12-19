@@ -95,6 +95,10 @@ public sealed class MissumAiClient : IDisposable
         CancellationToken cancellationToken = default) =>
         PostAsync<ModelPreparationRequest, ModelPlacementPlan>("v1/models/placement", request, cancellationToken);
 
+    /// <summary>Switches a model's speculative head or draft; a resident instance unloads and reloads on its next use.</summary>
+    public Task<ModelMtpResponse> SetModelMtpAsync(ModelMtpRequest request, CancellationToken cancellationToken = default) =>
+        PostAsync<ModelMtpRequest, ModelMtpResponse>("v1/models/mtp", request, cancellationToken);
+
     public async Task<SessionContextCompactionResponse> CompactSessionContextAsync(SessionContextCompactionRequest request,
         CancellationToken cancellationToken = default)
     {

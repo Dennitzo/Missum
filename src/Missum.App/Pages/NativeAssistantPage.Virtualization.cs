@@ -9,6 +9,22 @@ namespace Missum.App.Pages;
 
 public sealed partial class NativeAssistantPage
 {
+    /// <summary>"Denkprozess anzeigen" in ChatGPT, Codex and Claude Science.</summary>
+    private bool ShowsReasoning => _settings.Current.IsReasoningVisible;
+
+    /// <summary>Switching "Denkprozess anzeigen" redraws the conversation with or without the reasoning text.</summary>
+    private void OnReasoningVisibilityChanged(object? sender, Missum.App.Services.SettingsChangedEventArgs e)
+    {
+        if (e.Previous.IsReasoningVisible == e.Current.IsReasoningVisible || _disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            // One render for all messages: one per message rendered a long conversation once per message in a
+            // single step. The reasoning that is already there then appears as it is (PublishMessageSections).
+            InvalidateAllMessagePresentations();
+        });
+    }
+
     private readonly Dictionary<string, VirtualMessageState> _virtualMessages = new(StringComparer.Ordinal);
     private sealed record NativeSourceAnchor(string MessageId, int Start, string Source, string? StepId = null);
     internal sealed record LogicalBlock(string Key, string Kind, string Text, int Start, JsonElement Data,

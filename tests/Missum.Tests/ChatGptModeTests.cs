@@ -156,7 +156,7 @@ public sealed class ChatGptModeTests
         MissumAiAssistantService.EnsureChatGptRunStaysReadOnly(ChatMode.General, null, null);
         MissumAiAssistantService.EnsureChatGptRunStaysReadOnly(ChatMode.General, PromptTriggerAction.WebSearch, null);
         MissumAiAssistantService.EnsureChatGptRunStaysReadOnly(ChatMode.Coding, PromptTriggerAction.Coding, computer);
-        MissumAiAssistantService.EnsureChatGptRunStaysReadOnly(ChatMode.ClaudeMeetings, PromptTriggerAction.Extension, computer);
+        MissumAiAssistantService.EnsureChatGptRunStaysReadOnly(ChatMode.ClaudeScience, PromptTriggerAction.Extension, computer);
     }
 
     [Fact]

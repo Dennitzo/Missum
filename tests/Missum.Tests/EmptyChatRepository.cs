@@ -5,8 +5,7 @@ using Missum.Core.Models;
 namespace Missum.Tests;
 
 /// <summary>
-/// A chat repository without sessions for broker tests that need no chats. The broker looks up every session for
-/// the Missum lock of company runs; here it finds none, as for a session the company did not start.
+/// A chat repository without sessions for broker tests that need no chats.
 /// </summary>
 public class EmptyChatRepository : DispatchProxy
 {

@@ -1015,7 +1015,7 @@ public sealed partial class RunProcessor : BackgroundService
                                 request.Subagent?.RuntimeInstanceId, cancellationToken).ConfigureAwait(false);
                         }
                         // Generated images belong to the open project: a fixed, readable path in assets/images/. Runs of
-                        // the other modes with a project (Meetings) carry it as WorkspacePath instead of coding options.
+                        // the other modes with a project carry it as WorkspacePath instead of coding options.
                         if (tool.Name == "image.generate" && !string.IsNullOrWhiteSpace(request.CodingOptions?.WorkspacePath ?? request.WorkspacePath))
                             result = ProjectImageFiles.Assign(result, call.Arguments, DateTimeOffset.UtcNow);
                         foreach (var artifact in result.Artifacts)

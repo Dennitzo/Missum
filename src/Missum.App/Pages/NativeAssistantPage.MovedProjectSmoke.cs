@@ -39,7 +39,8 @@ public sealed partial class NativeAssistantPage
             "Die Meldung ist nicht so breit wie das Promptfenster.");
         Require(MissingProjectNotice.TransformToVisual(LayoutRoot).TransformPoint(default).Y + MissingProjectNotice.ActualHeight
             <= ComposerSurface.TransformToVisual(LayoutRoot).TransformPoint(default).Y, "Die Meldung liegt nicht über dem Promptfenster.");
-        await SaveCompanySmokePictureAsync("moved-project-notice.png");
+        await WaitForNativePreviewFrameAsync();
+        _ = await CaptureLayoutAsync("moved-project-notice.png");
 
         await MoveProjectToAsync(after);
         await UntilAsync(() => string.Equals(S(_snapshot, "workspacePath"), after, StringComparison.OrdinalIgnoreCase)
@@ -48,7 +49,8 @@ public sealed partial class NativeAssistantPage
         var status = ChatStatus;
         Require(Directory.Exists(Path.Combine(after, ".git")), "Der neue Ordner hat kein Git-Repository.");
         Require(WorkspaceText.Text == "Lernspiel 2", "Der Inspektor zeigt den neuen Ordner nicht.");
-        await SaveCompanySmokePictureAsync("moved-project-done.png");
+        await WaitForNativePreviewFrameAsync();
+        _ = await CaptureLayoutAsync("moved-project-done.png");
 
         await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-moved-project-validation.json"),
             JsonSerializer.Serialize(new { passed = true, liquidGlass = App.Current.IsLiquidGlassEnabled, status }), _lifetime.Token);

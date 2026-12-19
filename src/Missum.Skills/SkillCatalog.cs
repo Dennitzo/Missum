@@ -130,8 +130,8 @@ public static class SkillCatalog
         return All.Where(skill => skill.WorkflowProfile is null && skill.AppliesTo(names));
     }
 
-    /// <summary>The modes a manifest may name in „modes“: ChatGPT, Codex, Claude Science, Claude Meetings, Unternehmen.</summary>
-    public static IReadOnlyList<string> ModeKeys { get; } = ["chatgpt", "codex", "claude-science", "claude-meetings", "unternehmen"];
+    /// <summary>The modes a manifest may name in „modes“: ChatGPT, Codex, Claude Science.</summary>
+    public static IReadOnlyList<string> ModeKeys { get; } = ["chatgpt", "codex", "claude-science"];
 
     /// <summary>Marker of the skill index; it never contains the marker of a skill.</summary>
     public const string IndexMarker = "MISSUM_SKILL_INDEX_V1";

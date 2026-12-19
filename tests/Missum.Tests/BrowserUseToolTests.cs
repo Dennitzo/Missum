@@ -15,8 +15,8 @@ public sealed class BrowserUseToolTests
         Assert.Equal(ExtensionActionKind.SelectableTool, action.ActionKind);
         Assert.Equal(BuiltInExtensionCatalog.GroupResearch, action.GroupId);
         Assert.Equal("browser", action.IconKey);
-        // ChatGPT, Codex, Claude Science, Claude Meetings and Unternehmen: every mode an action can be offered in.
-        Assert.Equal(5, action.SupportedChatModes.Length);
+        // ChatGPT, Codex and Claude Science: every mode an action can be offered in.
+        Assert.Equal(3, action.SupportedChatModes.Length);
         Assert.DoesNotContain("Missum", action.Description, StringComparison.OrdinalIgnoreCase);
         // Listed directly after the web search in the research group.
         var research = BuiltInExtensionCatalog.Actions.Where(item => item.GroupId == BuiltInExtensionCatalog.GroupResearch)

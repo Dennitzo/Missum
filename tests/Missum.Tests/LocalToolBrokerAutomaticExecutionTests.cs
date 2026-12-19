@@ -9,8 +9,7 @@ namespace Missum.Tests;
 public sealed class LocalToolBrokerAutomaticExecutionTests : IAsyncLifetime
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "missum-auto-tools-" + Guid.NewGuid().ToString("N"));
-    // These tests exercise only Coding branches, with the production broker and no UI or authorization callback. The
-    // broker asks the chat repository whether a session belongs to a company (the Missum lock), so it gets a real one.
+    // These tests exercise only Coding branches, with the production broker and no UI or authorization callback.
     private TestEnvironment _environment = null!;
     private LocalToolBroker _broker = null!;
 

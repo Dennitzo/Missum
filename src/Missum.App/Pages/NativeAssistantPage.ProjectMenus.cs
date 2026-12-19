@@ -30,15 +30,11 @@ public sealed partial class NativeAssistantPage
                 try
                 {
                     var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = NativeText.Get("Projekt löschen?"),
-                        Content = IsCompanyMode
-                            ? NativeText.Get("Das Unternehmen „{0}“ wird zurückgesetzt: Sitzungen, Verlauf, Wissen, Aufträge und Prozess werden aus Missum gelöscht, auch die Sitzungen seiner Projekte. Der Ordner und seine Dateien bleiben erhalten.").Replace("{0}", name, StringComparison.Ordinal)
-                            : $"„{name}“ und seine {sessions.Length} Sitzungen werden aus Missum gelöscht. Der Ordner und seine Dateien bleiben erhalten.",
+                        Content = $"„{name}“ und seine {sessions.Length} Sitzungen werden aus Missum gelöscht. Der Ordner und seine Dateien bleiben erhalten.",
                         PrimaryButtonText = NativeText.Get("Projekt löschen"), CloseButtonText = NativeText.Get("Abbrechen"), DefaultButton = ContentDialogButton.Close };
                     if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
                     foreach (var session in sessions)
                         if (!await CommandAsync("session.delete", new { sessionId = session })) return;
-                    // „Unternehmen“: the company of the folder is forgotten with it, so the folder added again starts empty.
-                    if (IsCompanyMode && !string.IsNullOrWhiteSpace(path) && !await CommandAsync("company.reset", new { workspace = path })) return;
                     await CommandAsync("session.groupDeleteEmpty", new { groupId });
                     await RefreshForExternalActivationAsync();
                 }

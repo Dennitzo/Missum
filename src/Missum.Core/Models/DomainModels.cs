@@ -3,10 +3,11 @@ namespace Missum.Core.Models;
 public enum ChatRole { System, User, Assistant }
 public enum MessageStatus { Pending, Streaming, Completed, Cancelled, Failed, Interrupted }
 /// <summary>
-/// Chat modes. The numbers are stored (settings, client state); 4 belonged to the removed Claude Design mode and
-/// stays unused so ModelHub keeps its value; 6 belonged to the removed management mode.
+/// Chat modes. The numbers are stored (settings, client state); 3 belonged to the removed Claude Meetings mode,
+/// 4 to the removed Claude Design mode, 6 to the removed management mode and 7 to the removed company mode.
+/// They stay unused so ModelHub keeps its value.
 /// </summary>
-public enum ChatMode { General = 0, Coding = 1, ClaudeScience = 2, ClaudeMeetings = 3, ModelHub = 5, Company = 7 }
+public enum ChatMode { General = 0, Coding = 1, ClaudeScience = 2, ModelHub = 5 }
 // Stored profiles; 'audiobook' belonged to the removed audiobook tool (migration 64 converts it to 'general').
 public enum MessageContentProfile { General }
 public enum SessionContextProfile { General }
@@ -25,6 +26,13 @@ public sealed record ChatSession(
     long ConversationRevision = 0,
     string? CodingWorkspacePath = null,
     Guid? SessionGroupId = null);
+
+/// <summary>
+/// What migration 70 left to clean up outside the database after removing „Claude Meetings“ and „Unternehmen“:
+/// a removed session (Kind "session"), a folder whose project memory is forgotten ("projectMemory") or the old
+/// meetings folder ("meetingsFolder").
+/// </summary>
+public sealed record RemovedModeCleanup(string Kind, Guid? SessionId, string? WorkspacePath);
 
 public sealed record ChatSessionGroup(
     Guid Id,
@@ -341,14 +349,9 @@ public sealed record AppSettings
     public Guid? ActiveGeneralSessionId { get; init; }
     public Guid? ActiveCodingSessionId { get; init; }
     public Guid? ActiveClaudeScienceSessionId { get; init; }
-    public Guid? ActiveClaudeMeetingsSessionId { get; init; }
     public Guid? ActiveModelHubSessionId { get; init; }
-    public Guid? ActiveCompanySessionId { get; init; }
     /// <summary>Model Hub download folder; null means %USERPROFILE%\.cache\huggingface.</summary>
     public string? ModelHubDownloadDirectory { get; init; }
-    public string? MeetingDisplayName { get; init; }
-    public string? MeetingCameraDeviceId { get; init; }
-    public string? MeetingMicrophoneDevice { get; init; }
     // Compatibility alias for call sites that have not yet moved to the two
     // mode-specific pointers. The coordinator keeps it synchronized.
     public Guid? ActiveSessionId { get; init; }

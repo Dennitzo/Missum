@@ -6,7 +6,7 @@
   "marker": "MISSUM_IMAGE_SKILL_V1",
   "entry": "SKILL.md",
   "tools": ["image.generate", "image.edit"],
-  "modes": ["codex", "claude-science", "claude-meetings"],
+  "modes": ["codex", "claude-science"],
   "detect": [],
   "readable": []
 }

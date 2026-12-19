@@ -192,23 +192,23 @@ public sealed partial class NativeAssistantPage
         };
         Grid.SetRow(scroll, 1);
         _hubHost.Children.Add(scroll);
-        var parent = (Panel)MeetingsHost.Parent;
+        var parent = (Panel)ResearchHost.Parent;
         parent.Children.Add(_hubHost);
-        Grid.SetRow(_hubHost, Grid.GetRow(MeetingsHost));
-        Grid.SetColumn(_hubHost, Grid.GetColumn(MeetingsHost));
+        Grid.SetRow(_hubHost, Grid.GetRow(ResearchHost));
+        Grid.SetColumn(_hubHost, Grid.GetColumn(ResearchHost));
 
         // Theme and background colour (Settings › Darstellung) restyle the model card.
-        App.Current.ThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(() => RunMeetingCallback("ModelHub.Theme", RefreshHubReadmeColors));
-        _hubHost.ActualThemeChanged += (_, _) => RunMeetingCallback("ModelHub.Theme", RefreshHubReadmeColors);
+        App.Current.ThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(() => RunGuardedCallback("ModelHub.Theme", RefreshHubReadmeColors));
+        _hubHost.ActualThemeChanged += (_, _) => RunGuardedCallback("ModelHub.Theme", RefreshHubReadmeColors);
 
         _hubPanel = new ContentControl { Visibility = Visibility.Collapsed, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, IsTabStop = false };
         AutomationProperties.SetName(_hubPanel, "Downloads");
-        ((Panel)MeetingChatHost.Parent).Children.Add(_hubPanel);
+        ((Panel)InspectorScroll.Parent).Children.Add(_hubPanel);
 
         if (!_hubDownloadsHooked)
         {
             _hubDownloadsHooked = true;
-            Downloads.Changed += () => DispatcherQueue.TryEnqueue(() => RunMeetingCallback("ModelHub.Downloads", () =>
+            Downloads.Changed += () => DispatcherQueue.TryEnqueue(() => RunGuardedCallback("ModelHub.Downloads", () =>
             {
                 if (!IsModelHubMode) return;
                 var completed = Downloads.Jobs.Count(j => j.State == ModelDownloadState.Completed);
@@ -237,7 +237,6 @@ public sealed partial class NativeAssistantPage
         ReviewScroll.Visibility = Visibility.Collapsed;
         // No prompt window: the composer lives in BodyGrid.
         BodyGrid.Visibility = Visibility.Collapsed;
-        MeetingsHost.Visibility = Visibility.Collapsed;
         _hubHost!.Visibility = Visibility.Visible;
         UpdateHubFolderHeader();
     }
@@ -656,7 +655,7 @@ public sealed partial class NativeAssistantPage
         if (_hubReadme is null)
         {
             _hubReadme = new ModelHubReadmeView();
-            _hubReadme.WheelScrolled += delta => RunMeetingCallback("ModelHub.Wheel", () =>
+            _hubReadme.WheelScrolled += delta => RunGuardedCallback("ModelHub.Wheel", () =>
             {
                 if (_hubScroll is { } scroll) scroll.ChangeView(null, Math.Clamp(scroll.VerticalOffset + delta, 0, scroll.ScrollableHeight), null, disableAnimation: true);
             });

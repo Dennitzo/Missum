@@ -15,8 +15,7 @@ public sealed partial class NativeAssistantPage
     private DispatcherTimer? _researchRefreshTimer;
     private long _researchTabSelectionVersion;
 
-    // Claude Meetings picks its model like Codex does.
-    private string ModelRole => _mode is "coding" or "claudescience" or "claudemeetings" or "company" ? "coding" : "general";
+    private string ModelRole => _mode is "coding" or "claudescience" ? "coding" : "general";
 
     private NativeResearchSession ResearchState(Guid sessionId)
     {

@@ -37,7 +37,7 @@ public sealed partial class NativeAssistantPage
         if (_leanPanel is not null) return;
         _leanPanel = new ContentControl { Visibility = Visibility.Collapsed, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, IsTabStop = false };
         AutomationProperties.SetName(_leanPanel, NativeText.Get("Lean-Beweisnetz: Übersicht und Details"));
-        ((Panel)MeetingChatHost.Parent).Children.Add(_leanPanel);
+        ((Panel)InspectorScroll.Parent).Children.Add(_leanPanel);
 
         _leanHeading = new TextBlock { FontSize = 15, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = ThemeBrush("MissumTextBrush", 242) };
         _leanSummary = LeanText("", muted: true);

@@ -295,7 +295,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         }
         if (type == "host.error") { ShowError(ErrorWithSession(data)); return; }
         if (type == "queue.changed") { UpdateSidebarActivity(data); ObserveContinuationQueue(data); return; }
-        if (type == "company.settingsApplied") { ObserveCompanySettingsApplied(data); return; }
         if (type == "session.workspaceMoved")
         {
             if (Guid.TryParse(S(data, "sessionId"), out var movedSession)) { _chatStatuses[movedSession] = S(data, "message"); RefreshChatNotices(); }
@@ -335,7 +334,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 _mode = newMode;
                 _running = _changeReceiptState.IsPromptPending(_session)
                     || (S(data, "isRunning") == "True" && !_finishedSessions.Contains(_session));
-                ModeLabel.Text = _mode switch { "coding" => "Codex", "claudescience" => "Claude Science", "claudemeetings" => "Claude Meetings", "company" => NativeText.Get("Unternehmen"), "modelhub" => NativeText.Get(ModelHubTitle), _ => "ChatGPT" };
+                ModeLabel.Text = _mode switch { "coding" => "Codex", "claudescience" => "Claude Science", "modelhub" => NativeText.Get(ModelHubTitle), _ => "ChatGPT" };
                 ChatStatus = _running && !S(data, "runStatus").StartsWith("Modell generiert", StringComparison.Ordinal) ? S(data, "runStatus") + "  " + S(data, "runDetail") : "";
                 _persistentAction = S(data, "selectedExtensionActionId");
                 if (_persistentAction == BuiltInActionIds.DeepResearch) _persistentAction = null;
@@ -353,8 +352,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 {
                     "coding" => "Leg einfach los",
                     "claudescience" => "Stelle eine Forschungsfrage",
-                    "claudemeetings" => "Nachricht an alle oder @Missum",
-                    "company" => "Neues Ziel oder Korrektur für das Unternehmen",
                     _ => "Frag etwas",
                 });
                 _rendering = true;
@@ -379,9 +376,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 if (data.TryGetProperty("changesSummary", out var changes)) RenderChanges(changes);
                 SetRunning();
                 SyncResearchSession();
-                SyncMeetingsSession();
                 SyncModelHubSession();
-                SyncCompanySession(changed);
                 // Closed tool details and older pages intentionally omit URLs.
                 // Load only the compact source index, independently of the tab.
                 if (!_selectionInputSmokeActive && (changed || type == "state.snapshot"))
@@ -390,12 +385,11 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             return;
         }
         var eventSession = S(data, "sessionId", S(data, "activeSessionId"));
-        // A run that starts in a session that is not shown (an order of a company, a queued prompt) ends its
+        // A run that starts in a session that is not shown (a queued prompt) ends its
         // "finished" mark; otherwise the session would count as idle when it is opened during that run.
         if (type is "chat.started" or "chat.queued" && Guid.TryParse(eventSession, out var startedSession)) _finishedSessions.Remove(startedSession);
         if (eventSession.Length > 0 && !string.Equals(eventSession, _session.ToString(), StringComparison.OrdinalIgnoreCase)) return;
         if (type == "workingPlan.changed") { ObserveWorkingPlan(data); return; }
-        if (type == "company.resumed") { ObserveCompanyResumed(data); return; }
         if (type == "conversation.toolStepChanged") { ApplyNativeMessageDelta(data); ObserveThinkingProgress(data); return; }
         UpdateContext(data);
         ObserveThinkingProgress(data);
@@ -436,13 +430,11 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         if (type is "chat.started" or "chat.queued")
         {
             _finishedSessions.Remove(_session); _running = true; SetRunning();
-            if (IsCompanyMode) RenderCompanyView();
         }
         if (type is "chat.completed" or "chat.cancelled" or "chat.failed")
         {
             // A prompt that was removed from the queue or failed before its turn began is not pending any more.
             if (type == "chat.failed" || type == "chat.cancelled" && S(data, "queued") == "True") _changeReceiptState.ClearPrompt(_session);
-            if (IsCompanyMode) _ = RefreshCompanyAsync();
             _finishedSessions.Add(_session); _running = false; SetRunning(); ChatStatus = "";
             ClearConversationThinkingState(); RefreshThinkingIndicators();
             _ = RefreshForExternalActivationAsync();
@@ -814,14 +806,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             UpdateResponsiveLayout();
             return;
         }
-        if (IsMeetingsMode)
-        {
-            // In Claude Meetings the right sidebar is the meeting chat.
-            _meetingChatRequested = Inspector.Visibility != Visibility.Visible;
-            UpdateResponsiveLayout();
-            MarkMeetingsDirty(chat: true, stage: true);
-            return;
-        }
         if (LeanViewActive)
         {
             // On the Lean tab the right sidebar is the web's own panel.
@@ -948,35 +932,26 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     {
         if (Inspector is null || InspectorColumn is null || AssistantFrame is null || InspectorToggle is null) return;
         var available = NativeInspectorLayout.HasRoom(AssistantFrame.ActualWidth);
-        var meetings = IsMeetingsMode;
         var modelHub = IsModelHubMode;
-        var lean = !meetings && !modelHub && LeanViewActive;
-        var visible = available && (meetings ? _meetingChatRequested : modelHub ? _hubPanelRequested : lean ? _leanPanelRequested : _inspectorRequested)
+        var lean = !modelHub && LeanViewActive;
+        var visible = available && (modelHub ? _hubPanelRequested : lean ? _leanPanelRequested : _inspectorRequested)
             && !(FullWidthViewActive && _fullWidthHidesInspector);
-        var panelWidth = meetings ? MeetingChatWidth : modelHub ? ModelHubPanelWidth : NativeInspectorLayout.SidebarWidth;
+        var panelWidth = modelHub ? ModelHubPanelWidth : NativeInspectorLayout.SidebarWidth;
         var width = visible ? panelWidth : 0;
         // A floating Liquid Glass pane keeps its margin inside the column instead of overflowing it.
         var paneWidth = Math.Max(0, panelWidth - InspectorGlassMarginWidth);
         if (Inspector.Width != paneWidth) Inspector.Width = paneWidth;
-        var chatVisibility = meetings ? Visibility.Visible : Visibility.Collapsed;
-        if (MeetingChatHost.Visibility != chatVisibility)
-        {
-            MeetingChatHost.Visibility = chatVisibility;
-            if (meetings) { _meetingChatSignature = null; MarkMeetingsDirty(chat: true); }
-        }
         // The Model Hub's right sidebar shows downloads and errors only.
         if (_hubPanel is not null) _hubPanel.Visibility = modelHub ? Visibility.Visible : Visibility.Collapsed;
         // The Lean tab shows the web's heading, search, legend and proof details there.
         if (_leanPanel is not null) _leanPanel.Visibility = lean ? Visibility.Visible : Visibility.Collapsed;
-        var inspectorScroll = meetings || modelHub || lean ? Visibility.Collapsed : Visibility.Visible;
+        var inspectorScroll = modelHub || lean ? Visibility.Collapsed : Visibility.Visible;
         if (InspectorScroll.Visibility != inspectorScroll) InspectorScroll.Visibility = inspectorScroll;
         if (InspectorColumn.Width.Value != width) InspectorColumn.Width = new(width);
         var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (Inspector.Visibility != visibility) Inspector.Visibility = visibility;
         InspectorToggle.IsEnabled = available;
-        var label = meetings
-            ? !available ? "Chat bei größerem Fenster verfügbar" : visible ? "Meeting-Chat schließen" : "Meeting-Chat öffnen"
-            : modelHub
+        var label = modelHub
             ? !available ? "Downloads bei größerem Fenster verfügbar" : visible ? "Downloads schließen" : "Downloads öffnen"
             : !available ? "Ausgaben bei größerem Fenster verfügbar" : visible ? "Ausgaben schließen" : "Ausgaben öffnen";
         ToolTipService.SetToolTip(InspectorToggle, NativeText.Get(label));
@@ -990,13 +965,12 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         UpdateComposerAttachmentControls();
         var hasText = !string.IsNullOrWhiteSpace(Composer.Text);
         var preparingContinuation = IsContinuationPreparing;
-        // „Unternehmen“: between two runs of the continuous operation the button stays a stop button, like the overview.
-        var stop = preparingContinuation || (!hasText && (_running || _speaking || IsCompanyActive));
+        var stop = preparingContinuation || (!hasText && (_running || _speaking));
 
         ModelButton.IsEnabled = ActiveSubagent is null;
         SendIcon.Glyph = stop ? "\uE71A" : "\uE74A";
         var label = ActiveSubagent?.IsDeepResearch == true ? "Deep Research · Steuerung im Hauptchat"
-            : preparingContinuation ? "Vorbereitung stoppen" : stop && IsCompanyActive && !_speaking ? "Unternehmen anhalten"
+            : preparingContinuation ? "Vorbereitung stoppen"
             : stop ? "Aktivität stoppen" : _running ? "Antwort umlenken" : "Nachricht senden";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SendButton, NativeText.Get(label));
         ToolTipService.SetToolTip(SendButton, NativeText.Get(label));
@@ -1022,12 +996,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             return;
         }
         var prompt = planPrompt ?? Composer.Text.Trim();
-        // „Unternehmen“: the empty send button stops run and continuous operation, exactly as „Unternehmen anhalten“.
-        if (prompt.Length == 0 && IsCompanyActive && !_speaking)
-        {
-            await StopCompanyAsync();
-            return;
-        }
         if (_running)
         {
             if (prompt.Length == 0) { await CommandAsync("chat.cancel", new { sessionId = _session }); return; }
@@ -1161,8 +1129,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             var folder = await picker.PickSingleFolderAsync();
             if (folder is null) return;
             if (!Directory.Exists(folder.Path)) { ShowError("Der Projektordner existiert nicht."); return; }
-            // „Unternehmen“: a new project folder starts with the company's name and general goal.
-            if (IsCompanyMode && !await SetUpCompanyAsync(folder.Path)) return;
             await NavigateAsync("session.projectCreate", new { workspacePath = folder.Path, chatMode = _mode });
         }
         catch (Exception ex) { ShowError(ex.Message); }
@@ -1287,8 +1253,8 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         var owner = _dictationSession;
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (!_disposed && owner.HasValue && owner == _dictationSession && owner == _session && (_meetingDictation || _navigationState.CanEditComposer))
-                DictationTarget.Text = (_dictationPrefix + " " + turn.Text).Trim();
+            if (!_disposed && owner.HasValue && owner == _dictationSession && owner == _session && _navigationState.CanEditComposer)
+                Composer.Text = (_dictationPrefix + " " + turn.Text).Trim();
         });
     }
     private void ShowError(string message)
@@ -1327,14 +1293,12 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         ClearPlanModeTabs(returnToChat: false);
         DisposeScienceViews();
         DisposeLeanView();
-        DisposeMeetings();
         _researchRefreshTimer?.Stop();
         _ = CancelNativeMediaCaptureAsync();
         _conversationSelection?.Clear();
         _hostSubscription.Dispose();
         _reasoningFlyout?.Hide(); _modelSelectionFlyout?.Hide();
         HideWorkingPlanView();
-        DisposeCompany();
         _disposed = true; _computerApprovals.Changed -= OnComputerApprovalsChanged; _settings.Changed -= OnReasoningVisibilityChanged; _draftTimer.Stop(); _renderTimer.Stop(); _processesClock?.Stop(); _microphone.TurnChanged -= OnTranscript; _lifetime.Cancel(); _lifetime.Dispose();
     }
 }

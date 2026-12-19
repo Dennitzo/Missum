@@ -6,7 +6,7 @@ namespace Missum.App.Pages;
 public sealed partial class NativeAssistantPage
 {
     /// <summary>
-    /// Two conversations run at once (a company and its project sessions). Changing from a long running one to a
+    /// Two conversations run at once. Changing from a long running one to a
     /// short running one shows the short one: the height the long one held during its run does not stay behind it.
     /// </summary>
     private async Task VerifyRunningSessionSwitchSmokeAsync(JsonElement original)

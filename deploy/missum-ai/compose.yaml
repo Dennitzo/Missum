@@ -142,7 +142,8 @@ services:
       MISSUM_AI_WHISPER_BEST_OF: "8"
       MISSUM_AI_PRELOAD_SPEECH: "1"
       MISSUM_AI_SUPERTONIC_MODEL_ROOT: /models/speech/supertonic-3
-      MISSUM_AI_SUPERTONIC_VOICE: F5
+      # A file <name>.json in supertonic-3/voice_styles; a missing file falls back to F5.
+      MISSUM_AI_SUPERTONIC_VOICE: ${MISSUM_AI_SUPERTONIC_VOICE:-F5}
       MISSUM_AI_SUPERTONIC_LANGUAGE: de
       MISSUM_AI_SUPERTONIC_STEPS: "15"
       MISSUM_AI_SUPERTONIC_MAX_CHUNK_LENGTH: "1000"

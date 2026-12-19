@@ -6,7 +6,7 @@
   "marker": "MISSUM_LEAN_BEWEIS_SKILL_V4",
   "entry": "SKILL.md",
   "tools": ["math.formalProof"],
-  "modes": ["codex", "claude-science", "claude-meetings"],
+  "modes": ["codex", "claude-science"],
   "detect": [],
   "readable": ["referenzen/", "beispiele/"]
 }

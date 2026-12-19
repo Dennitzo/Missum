@@ -162,6 +162,127 @@ public sealed class RemovedToolsMigrationTests
     }
 
     [Fact]
+    public async Task MeetingsAndCompanyChatsAreRemovedWithTheProjectSessionsTheCompanyCreated()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var keep = await chats.CreateSessionAsync("Codex bleibt", ChatMode.Coding);
+        var keptMessage = await chats.AddMessageAsync(keep.Id, ChatRole.User, "Bleibt", MessageStatus.Completed);
+        var project = await chats.CreateSessionAsync("Missum Labs - MissumDomain", ChatMode.Coding);
+        var projectGroup = Guid.NewGuid();
+        var meetingGroup = Guid.NewGuid();
+        var meeting = Guid.NewGuid();
+        var company = Guid.NewGuid();
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = environment.DatabasePath,
+            Pooling = false,
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            // A database before migration 70: both modes, the company tables and a project session of the company.
+            command.CommandText = """
+                PRAGMA ignore_check_constraints=ON;
+                DELETE FROM schema_migrations WHERE version=70;
+                DROP TABLE IF EXISTS removed_mode_cleanup;
+                CREATE TABLE companies(id TEXT PRIMARY KEY, workspace_path TEXT NOT NULL, name TEXT NOT NULL) STRICT;
+                CREATE TABLE company_process_entries(id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE) STRICT;
+                CREATE TABLE company_projects(id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    workspace_path TEXT NOT NULL, is_owned INTEGER NOT NULL DEFAULT 0, session_id TEXT) STRICT;
+                CREATE TABLE company_tasks(id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    project_id TEXT REFERENCES company_projects(id) ON DELETE SET NULL, session_id TEXT NOT NULL) STRICT;
+                INSERT INTO companies VALUES('c','C:\Firma\MissumLabs','Missum Labs');
+                INSERT INTO company_projects VALUES('p','c','C:\Firma\MissumDomain',0,$project);
+                INSERT INTO company_tasks VALUES('t','c','p',$project);
+                INSERT INTO chat_session_groups(id,name,is_collapsed,created_at,workspace_path,chat_mode) VALUES
+                    ($meetingGroup,'Meeting',0,$now,NULL,'claudemeetings'),
+                    ($projectGroup,'MissumDomain',0,$now,'C:\Firma\MissumDomain','coding');
+                UPDATE chat_sessions SET session_group_id=$projectGroup, coding_workspace_path='C:\Firma\MissumDomain' WHERE id=$project;
+                INSERT INTO chat_sessions(id,title,created_at,updated_at,chat_mode,session_group_id,coding_workspace_path) VALUES
+                    ($meeting,'Meeting',$now,$now,'claudemeetings',$meetingGroup,NULL),
+                    ($company,'Missum Labs',$now,$now,'company',NULL,'C:\Firma\MissumLabs');
+                INSERT INTO chat_messages(id,session_id,role,content,status,created_at,updated_at)
+                VALUES($message,$company,'user','Ziel','completed',$now,$now);
+                PRAGMA ignore_check_constraints=OFF;
+                """;
+            command.Parameters.AddWithValue("$project", project.Id.ToString("D"));
+            command.Parameters.AddWithValue("$projectGroup", projectGroup.ToString("D"));
+            command.Parameters.AddWithValue("$meetingGroup", meetingGroup.ToString("D"));
+            command.Parameters.AddWithValue("$meeting", meeting.ToString("D"));
+            command.Parameters.AddWithValue("$company", company.ToString("D"));
+            command.Parameters.AddWithValue("$message", Guid.NewGuid().ToString("D"));
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using var reopened = new SqliteDatabase(new MissumInfrastructureOptions { DataDirectory = environment.Directory }, NullLogger<SqliteDatabase>.Instance);
+        await reopened.InitializeAsync();
+        var restored = new SqliteChatRepository(reopened);
+        var remaining = (await restored.ListSessionsAsync()).Select(static item => item.Id).ToArray();
+        Assert.Contains(keep.Id, remaining);
+        Assert.DoesNotContain(project.Id, remaining);
+        Assert.DoesNotContain(meeting, remaining);
+        Assert.DoesNotContain(company, remaining);
+        Assert.Equal(keptMessage.Id, Assert.Single(await restored.ListMessagesAsync(keep.Id)).Id);
+        Assert.DoesNotContain(await restored.ListSessionGroupsAsync(), item => item.Id == meetingGroup || item.Id == projectGroup);
+        var cleanup = await restored.ListRemovedModeCleanupAsync();
+        Assert.Equal(new[] { company, meeting, project.Id }.Order(), cleanup.Where(static item => item.Kind == "session")
+            .Select(static item => item.SessionId!.Value).Order());
+        Assert.Equal(["C:\\Firma\\MissumDomain", "C:\\Firma\\MissumLabs"], cleanup.Where(static item => item.Kind == "projectMemory")
+            .Select(static item => item.WorkspacePath!).Order(StringComparer.Ordinal));
+        Assert.Single(cleanup, static item => item.Kind == "meetingsFolder");
+        await restored.CompleteRemovedModeCleanupAsync();
+        Assert.Empty(await restored.ListRemovedModeCleanupAsync());
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = environment.DatabasePath,
+            Pooling = false,
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'compan%';";
+            Assert.Equal(0L, (long)(await command.ExecuteScalarAsync())!);
+            command.CommandText = "SELECT COUNT(*) FROM chat_messages WHERE session_id=$company;";
+            command.Parameters.AddWithValue("$company", company.ToString("D"));
+            Assert.Equal(0L, (long)(await command.ExecuteScalarAsync())!);
+            // Neither mode can be stored again.
+            command.CommandText = "INSERT INTO chat_sessions(id,title,created_at,updated_at,chat_mode) VALUES('x','x','t','t','claudemeetings');";
+            await Assert.ThrowsAsync<SqliteException>(() => command.ExecuteNonQueryAsync());
+        }
+        Assert.True(await reopened.CheckIntegrityAsync());
+    }
+
+    [Fact]
+    public async Task SettingsThatOpenedMeetingsOrTheCompanyOpenCodexAndForgetTheMeetingDevices()
+    {
+        var directory = Directory.CreateTempSubdirectory("missum-settings-").FullName;
+        try
+        {
+            var options = new MissumInfrastructureOptions { DataDirectory = directory };
+            var path = Path.Combine(directory, options.SettingsFileName);
+            await File.WriteAllTextAsync(path,
+                """{"selectedChatMode":"claudeMeetings","activeClaudeMeetingsSessionId":"06a685a2-fbac-4780-9b4e-25e5b9228bb5","activeCompanySessionId":"79c23bae-0d81-453b-8862-761f70daeb38","meetingDisplayName":"Name","meetingCameraDeviceId":null,"meetingMicrophoneDevice":"-1","language":"en"}""",
+                Encoding.UTF8);
+            using (var store = new JsonSettingsStore(options))
+            {
+                var settings = await store.LoadAsync();
+                Assert.Equal(ChatMode.Coding, settings.SelectedChatMode);
+                Assert.Equal("en", settings.Language);
+            }
+            var stored = await File.ReadAllTextAsync(path);
+            Assert.DoesNotContain("meeting", stored, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("company", stored, StringComparison.OrdinalIgnoreCase);
+
+            await File.WriteAllTextAsync(path, """{"selectedChatMode":"company"}""", Encoding.UTF8);
+            using var again = new JsonSettingsStore(options);
+            Assert.Equal(ChatMode.Coding, (await again.LoadAsync()).SelectedChatMode);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public async Task AnalysedImagesGetTheirSourceNameInsteadOfOriginalPng()
     {
         await using var environment = await TestEnvironment.CreateAsync();

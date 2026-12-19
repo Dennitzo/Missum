@@ -11,7 +11,7 @@ namespace Missum.Ai.Server.Core.Coding;
 /// a skill's tools lists the skill in a short index (title, tools, purpose); the full text follows as its own system
 /// message with the first call of one of its tools. A changing first call waits once until the text is there (it is
 /// not executed, and the model repeats it); a reading one runs, and the text follows before the next turn. Skills
-/// marked „preload“ (the role of a mode, such as „Unternehmen“) are complete from the start; the Science skill loads
+/// marked „preload“ (the role of a mode) are complete from the start; the Science skill loads
 /// with its workflow profile. Markers keep a continued chat from getting a text twice, and appending keeps the prompt
 /// prefix. A changed skill gets a new marker.
 /// </summary>

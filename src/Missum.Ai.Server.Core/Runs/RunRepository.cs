@@ -1112,6 +1112,7 @@ public sealed partial class RunRepository
             if (root is null) throw;
             var changed = root.Remove("projectContext");
             changed |= root.Remove("specializedAgent");
+            changed |= root.Remove("avatar");
             if (string.Equals(root["mode"]?.GetValue<string>(), "code", StringComparison.OrdinalIgnoreCase))
             {
                 root["mode"] = "general";
@@ -1128,7 +1129,8 @@ public sealed partial class RunRepository
             if (root["clientCapabilities"] is JsonArray capabilities)
                 for (var index = capabilities.Count - 1; index >= 0; index--)
                     if (string.Equals(capabilities[index]?.GetValue<string>(), "coding.agents", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(capabilities[index]?.GetValue<string>(), "project.history", StringComparison.OrdinalIgnoreCase))
+                        || string.Equals(capabilities[index]?.GetValue<string>(), "project.history", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(capabilities[index]?.GetValue<string>(), "company", StringComparison.OrdinalIgnoreCase))
                     { capabilities.RemoveAt(index); changed = true; }
             if (!changed) throw;
             return JsonSerializer.Deserialize<RunRequest>(root.ToJsonString(), options);

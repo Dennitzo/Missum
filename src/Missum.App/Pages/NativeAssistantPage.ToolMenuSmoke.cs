@@ -52,7 +52,7 @@ public sealed partial class NativeAssistantPage
 
         report["checks"] = checks;
         await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-toolmenu-validation.json"),
-            JsonSerializer.Serialize(report, Missum.App.Services.Meetings.MeetingJson.Indented));
+            JsonSerializer.Serialize(report, SmokeJsonIndented));
         var failed = checks.Where(pair => pair.Value is false).Select(pair => pair.Key).ToArray();
         if (failed.Length > 0) throw new InvalidOperationException("Tool menu smoke failed: " + string.Join(", ", failed));
     }

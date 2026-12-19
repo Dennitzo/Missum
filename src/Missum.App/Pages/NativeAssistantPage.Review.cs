@@ -152,7 +152,6 @@ public sealed partial class NativeAssistantPage
     private void ShowReviewTab(ChangesReviewTab tab)
     {
         HideWorkingPlanView();
-        HideCompanyView();
         HidePlanModeTab();
         HideToolView();
         HideSubagentOverview();
@@ -168,9 +167,7 @@ public sealed partial class NativeAssistantPage
 
     private void ShowChatView()
     {
-        CloseCompanySetup(result: false);
         HideWorkingPlanView();
-        HideCompanyView();
         HidePlanModeTab();
         HideToolView();
         HideSubagentOverview();
@@ -180,11 +177,8 @@ public sealed partial class NativeAssistantPage
         SaveReviewScrollOffset();
         _activeReviewRunId = null;
         ReviewScroll.Visibility = Visibility.Collapsed;
-        // In Claude Meetings the tabs replace the chat body entirely.
-        var meetings = _mode == MeetingsMode;
         var modelHub = IsModelHubMode;
-        BodyGrid.Visibility = meetings || modelHub ? Visibility.Collapsed : Visibility.Visible;
-        MeetingsHost.Visibility = meetings ? Visibility.Visible : Visibility.Collapsed;
+        BodyGrid.Visibility = modelHub ? Visibility.Collapsed : Visibility.Visible;
         if (_hubHost is not null) _hubHost.Visibility = modelHub ? Visibility.Visible : Visibility.Collapsed;
     }
 

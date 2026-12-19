@@ -39,64 +39,59 @@ public sealed partial class NativeAssistantPage
                 Path.Combine(_settings.DataDirectory, "settings.json"), _lifetime.Token));
             if (saved.RootElement.GetProperty("contextLimitsByModel").GetProperty(model).GetInt32() != 258000)
                 throw new InvalidOperationException("Die Kontextwahl fehlt in der Einstellungsdatei.");
-            await VerifyExtendedContextTrackSmokeAsync();
+            await VerifyMtpSwitchSmokeAsync();
             await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-context-limit-validation.json"),
                 JsonSerializer.Serialize(new { passed = true, maximum = 1048576, selected = 258000, slider = true,
-                    durableSave = true, experimentalNativeSave = 262144, fullTrackAtNativeMaximum = true,
-                    inlineCenteredToggle = true, restoresNativeSelection = true,
-                    numberInput = false, modelRequests = 0, userDataModified = false }), _lifetime.Token);
+                    durableSave = true, numberInput = false, mtpSwitchBelowSlider = true, mtpDefaultOn = true,
+                    mtpAppliedOnClose = true, mtpHiddenWithoutHead = true, modelRequests = 0, userDataModified = false }), _lifetime.Token);
         }
         finally { flyout.Hide(); _running = previousRunning; }
     }
 
-    private async Task VerifyExtendedContextTrackSmokeAsync()
+    private async Task VerifyMtpSwitchSmokeAsync()
     {
-        const string model = "qwen-context-track-fixture";
+        const string model = "mtp-switch-fixture";
+        var applied = new List<bool>();
         var options = new ComposerReasoningOptions(model, "coding", "on", ["none", "on"], "on", true,
-            MaximumContextTokens: 1_048_576, SelectedContextTokens: 1_048_576, TrainingContextTokens: 262_144);
+            MaximumContextTokens: 262144, SelectedContextTokens: 262144, MtpEnabled: true);
+        // The menu itself places the switch below the context slider.
+        var menu = new StackPanel { Width = 232 };
+        var menuFlyout = new Flyout { Content = menu };
+        AddContextLimitSlider(menu, menuFlyout, options);
         var panel = new StackPanel { Width = 232 };
         var flyout = new Flyout { Content = panel };
-        AddContextLimitSlider(panel, flyout, options);
+        AddMtpSwitch(panel, flyout, options, (id, enabled, _) =>
+        {
+            applied.Add(enabled);
+            return Task.FromResult(new Missum.Ai.Contracts.ModelMtpResponse(id, enabled, id == model));
+        });
         try
         {
+            menuFlyout.ShowAt(ModelButton);
+            await Task.Delay(160, _lifetime.Token);
+            var inMenu = Descendants(menu).OfType<ToggleSwitch>().Single();
+            var track = Descendants(menu).OfType<NativeComposerSlider>().Single();
+            if (!inMenu.IsOn || !inMenu.IsEnabled || inMenu.Header is not null
+                || inMenu.OnContent is not TextBlock on || inMenu.OffContent is not TextBlock off
+                || on.Text != MtpSwitchLabel || off.Text != MtpSwitchLabel
+                || menu.Children.IndexOf(inMenu) != menu.Children.IndexOf(track) + 1)
+                throw new InvalidOperationException("Der MTP-Schalter fehlt unter dem Kontextregler oder ist nicht standardmäßig aktiv.");
+            var left = inMenu.TransformToVisual(menu).TransformPoint(new()).X;
+            if (inMenu.ActualWidth <= 0 || Math.Abs(left + inMenu.ActualWidth / 2 - menu.ActualWidth / 2) > 1)
+                throw new InvalidOperationException("Der MTP-Schalter ist nicht zentriert.");
+            await SaveMathPreviewAsync(menu, "native-mtp-switch-preview.png");
+            menuFlyout.Hide();
+            await Task.Delay(120, _lifetime.Token);
+            if (applied.Count != 0) throw new InvalidOperationException("Ohne Änderung darf MTP nicht umgestellt werden.");
             flyout.ShowAt(ModelButton);
             await Task.Delay(160, _lifetime.Token);
-            var track = Descendants(panel).OfType<NativeComposerSlider>().Single();
-            var slider = Descendants(panel).OfType<Slider>().Single();
             var toggle = Descendants(panel).OfType<ToggleSwitch>().Single();
-            var fill = track.Children.OfType<Border>().Skip(1).Single();
-            const string labelText = "Kontextvorgabe auf 1.048.576 Token erhöhen";
-            if (toggle.OnContent is not TextBlock onLabel || toggle.OffContent is not TextBlock offLabel
-                || onLabel.Text != labelText || offLabel.Text != labelText || toggle.Header is not null)
-                throw new InvalidOperationException("Die Beschriftung muss in beiden Zuständen neben dem Schalter stehen.");
-            var toggleLeft = toggle.TransformToVisual(panel).TransformPoint(new()).X;
-            var labelLeft = onLabel.TransformToVisual(toggle).TransformPoint(new()).X;
-            if (toggle.ActualWidth <= 0 || Math.Abs(toggleLeft + toggle.ActualWidth / 2 - panel.ActualWidth / 2) > 1
-                || labelLeft <= 0 || onLabel.ActualWidth <= 0 || labelLeft + onLabel.ActualWidth > toggle.ActualWidth + 1)
-                throw new InvalidOperationException("Schalter und Beschriftung sind nicht gemeinsam zentriert.");
-            if (!toggle.IsOn || slider.Value != 1_048_576 || slider.Maximum != 1_048_576 || slider.IsEnabled)
-                throw new InvalidOperationException("Die erweiterte Kontextvorgabe wurde nicht gesetzt.");
             toggle.IsOn = false;
-            if (slider.Value != 262_144 || slider.Maximum != 262_144 || !slider.IsEnabled
-                || track.ActualWidth <= 0 || Math.Abs(fill.Width - track.ActualWidth) > 0.5)
-                throw new InvalidOperationException("Der Kontextregler zeigt nach Deaktivierung der Vorgabe nicht das volle Modellmaximum an.");
-            slider.Value = 250_000;
-            toggle.IsOn = true;
-            if (slider.Value != 1_048_576 || slider.IsEnabled)
-                throw new InvalidOperationException("Beim Aktivieren der Vorgabe muss der Regler das erweiterte Limit anzeigen.");
-            toggle.IsOn = false;
-            if (slider.Value != 250_000 || slider.Maximum != 262_144 || !slider.IsEnabled)
-                throw new InvalidOperationException("Beim Abschalten der Vorgabe wurde das vorherige Kontextlimit nicht wiederhergestellt.");
-            slider.Value = 262_144;
-            await SaveMathPreviewAsync(panel, "native-context-limit-restored-preview.png");
             flyout.Hide();
-            await WaitForPagingSmokeAsync(() => _settings.Current.ContextLimitsByModel.GetValueOrDefault(model) == 262_144,
-                "Das native Kontextmaximum wurde nach Deaktivierung der Vorgabe nicht gespeichert.");
-            using var saved = JsonDocument.Parse(await File.ReadAllTextAsync(
-                Path.Combine(_settings.DataDirectory, "settings.json"), _lifetime.Token));
-            if (saved.RootElement.GetProperty("contextLimitsByModel").GetProperty(model).GetInt32() != 262_144)
-                throw new InvalidOperationException("Das native Kontextmaximum fehlt in der Einstellungsdatei.");
+            await WaitForPagingSmokeAsync(() => applied.Count == 1 && !applied[0], "Die MTP-Wahl wurde beim Schließen nicht übernommen.");
+            if (!await _contextLimitCommits.Pending)
+                throw new InvalidOperationException("Die MTP-Umstellung darf das Senden nicht blockieren.");
         }
-        finally { flyout.Hide(); }
+        finally { menuFlyout.Hide(); flyout.Hide(); }
     }
 }

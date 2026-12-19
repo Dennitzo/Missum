@@ -89,9 +89,6 @@ Regeln, die dabei gelten:
   native Laufzeit prüfen, geben ihren Autostart-Schalter selbst vor.
 - **Projektgedächtnis.** `project-memory.db` liegt im geteilten Ordner (`sharedDataDir` der Operation) und wird
   dort gesichert und bei einem Rollback zurückgespielt, zusammen mit `Missum.db` aus dem Datenordner.
-- **Unternehmen.** Im Modus „Unternehmen“ und in den festen Sitzungen seiner Projekte gibt es die
-  Selbstverbesserung nicht: sie steht nicht im Werkzeugmenü, lässt sich nicht einschalten, wird dem Modell nicht
-  angeboten und jeder Aufruf (`selfimprovement.*`/`selfImprovement.*`) wird vor jeder Wirkung abgelehnt.
 - **Keine Stack-Variablen in der Umgebung.** Der Broker gibt Version und Ordner des Kandidaten-Stacks nur als
   Argumente weiter. `docker compose` zieht Umgebungsvariablen der env-Datei vor; gesetzte `MISSUM_AI_*` ließen
   die Übernahme-Tests das Kandidaten-Image statt ihres eigenen starten. Das Übernahme-Skript löscht `MISSUM_AI_*`

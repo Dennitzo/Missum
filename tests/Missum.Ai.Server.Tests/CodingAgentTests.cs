@@ -17,14 +17,13 @@ public sealed class CodingAgentTests
         ClientCapabilities: ["coding", "coding.process"], PreferredCodingModelId: "coding/test.gguf");
 
     [Fact]
-    public void ARunOfTheCompanyModePassesTheGateway()
+    public void TheRemovedCompanyCapabilityIsUnknownToNewRuns()
     {
-        // The app sends this capability as soon as the server lists the company tools; a gateway that offers the
-        // tools but rejects the capability refuses every run of the mode.
-        RunRequestValidator.Validate(Request() with
+        // The mode „Unternehmen“ is gone: a new run naming its capability is refused like any unknown one.
+        Assert.Throws<ArgumentException>(() => RunRequestValidator.Validate(Request() with
         {
-            ClientCapabilities = ["coding", "coding.process", CompanyToolContracts.Capability],
-        });
+            ClientCapabilities = ["coding", "coding.process", "company"],
+        }));
     }
 
     [Fact]

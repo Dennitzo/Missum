@@ -348,12 +348,12 @@ public sealed partial class MissumAiAssistantService
         {
             var match = AssistantCoordinator.CreateExtensionMatch(extension, "Fortsetzen");
             var coding = run?.Action == PromptTriggerAction.Coding
-                || (run?.Action is null && session.ChatMode is ChatMode.Coding or ChatMode.Company);
+                || (run?.Action is null && session.ChatMode is ChatMode.Coding);
             return coding && match.Trigger.Action == PromptTriggerAction.Extension
                 ? match with { Trigger = match.Trigger with { Action = PromptTriggerAction.Coding } }
                 : match;
         }
-        var action = run?.Action ?? (session.ChatMode is ChatMode.Coding or ChatMode.Company ? PromptTriggerAction.Coding : (PromptTriggerAction?)null);
+        var action = run?.Action ?? (session.ChatMode is ChatMode.Coding ? PromptTriggerAction.Coding : (PromptTriggerAction?)null);
         if (action is null) return null;
         if (action is PromptTriggerAction.Transcription or PromptTriggerAction.VoiceInput)
             throw new InvalidOperationException("Starte die Sprachaufnahme erneut über das betreffende Werkzeug.");

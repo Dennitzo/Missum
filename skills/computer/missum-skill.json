@@ -6,7 +6,7 @@
   "marker": "MISSUM_COMPUTER_SKILL_V1",
   "entry": "SKILL.md",
   "tools": ["computer.observe", "computer.act"],
-  "modes": ["codex", "claude-science", "claude-meetings"],
+  "modes": ["codex", "claude-science"],
   "detect": [],
   "readable": []
 }

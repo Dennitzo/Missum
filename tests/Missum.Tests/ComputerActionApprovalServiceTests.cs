@@ -10,7 +10,7 @@ public sealed class ComputerActionApprovalServiceTests
     public void ComputerActionIsAvailableOutsideChatGptAndDeclaresBothTools()
     {
         var catalog = ExtensionActionCatalog.CreateWithBuiltIns();
-        foreach (var mode in new[] { ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience, ExtensionChatMode.ClaudeMeetings })
+        foreach (var mode in new[] { ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience })
             Assert.Contains(catalog.GetActions(mode), action => action.ActionId == BuiltInActionIds.ComputerUse);
         // ChatGPT never controls the computer.
         Assert.DoesNotContain(catalog.GetActions(ExtensionChatMode.General), action => action.ActionId == BuiltInActionIds.ComputerUse);

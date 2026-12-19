@@ -22,9 +22,7 @@ public sealed partial class NativeAssistantPage
             ["general"] = [SessionViewKind.Chat],
             ["coding"] = [SessionViewKind.Chat],
             ["claudescience"] = [SessionViewKind.Chat, SessionViewKind.Research, SessionViewKind.Lean],
-            ["claudemeetings"] = [SessionViewKind.Meeting, SessionViewKind.Transcript, SessionViewKind.Notes, SessionViewKind.Whiteboard],
             ["modelhub"] = [],
-            ["company"] = [SessionViewKind.CompanyOverview, SessionViewKind.Chat, SessionViewKind.CompanyDatabase, SessionViewKind.CompanySettings],
         };
 
     // The Science publication uses the full width: opening it hides the right sidebar until the chat is shown
@@ -111,25 +109,9 @@ public sealed partial class NativeAssistantPage
         if (!layout.Contains(SessionViewKind.Lean) && _leanTabButton is not null)
             SessionTabsPanel.Children.Remove(_leanTabButton);
 
-        if (!layout.Contains(SessionViewKind.Meeting))
-            foreach (var button in _meetingTabButtons.Values) SessionTabsPanel.Children.Remove(button);
-        else
-            foreach (var tab in _sessionTabs) SessionTabsPanel.Children.Remove(tab.Container);
-
-        if (!layout.Contains(SessionViewKind.CompanyOverview)) RemoveCompanyTabs();
         var position = 0;
         foreach (var view in layout)
         {
-            if (view is SessionViewKind.CompanyOverview or SessionViewKind.CompanyDatabase or SessionViewKind.CompanySettings)
-            {
-                if (_session != Guid.Empty) position = RenderCompanyTab(view, position);
-                continue;
-            }
-            if (view is SessionViewKind.Meeting or SessionViewKind.Transcript or SessionViewKind.Notes or SessionViewKind.Whiteboard)
-            {
-                position = RenderMeetingTab(view, position);
-                continue;
-            }
             if (view == SessionViewKind.Research)
             {
                 if (_session != Guid.Empty)
@@ -151,8 +133,8 @@ public sealed partial class NativeAssistantPage
 
             var tab = _sessionTabs.FirstOrDefault(item => item.Id == _session);
             if (tab is null) continue;
-            var active = ActiveSubagent is null && tab.Id == _session && _activeReviewRunId is null && _activeResearchSessionId is null && _activeLeanSession is null && _activeSourcesSession is null && _activeProcessesSession is null && _activeSubagentOverviewSession is null && _activeToolTab is null && _activeWorkingPlanSession is null && _activePlanModeTab is null && _activeCompanyView is null;
-            SetTabText(tab.Label, IsCompanyMode ? "Chat" : DisplaySessionTitle(tab.Title));
+            var active = ActiveSubagent is null && tab.Id == _session && _activeReviewRunId is null && _activeResearchSessionId is null && _activeLeanSession is null && _activeSourcesSession is null && _activeProcessesSession is null && _activeSubagentOverviewSession is null && _activeToolTab is null && _activeWorkingPlanSession is null && _activePlanModeTab is null;
+            SetTabText(tab.Label, DisplaySessionTitle(tab.Title));
             ApplyTabAppearance(tab.Container, tab.Select, active);
             SetTabEnabled(tab.Select, !_sessionTabNavigationBusy);
             SetTabToolTip(tab.Select, tab.Title);
@@ -284,14 +266,7 @@ public sealed partial class NativeAssistantPage
     {
         Chat,
         Research,
-        Meeting,
-        Notes,
-        Whiteboard,
-        Transcript,
         Lean,
-        CompanyOverview,
-        CompanyDatabase,
-        CompanySettings,
     }
 
     private sealed class SessionTabState(Guid id, string title, string mode, Border container, TextBlock label, Button select)

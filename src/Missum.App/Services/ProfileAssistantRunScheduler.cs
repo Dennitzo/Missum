@@ -19,8 +19,6 @@ public sealed class ProfileAssistantRunScheduler : IAssistantRunScheduler
         "An assistant run queue observer failed.");
     private readonly object _sync = new();
     private readonly Queue<ScheduledWork> _pending = new();
-    // Runs that go before every waiting one (a prompt of the user in a company's session), in their own order.
-    private readonly Queue<ScheduledWork> _ahead = new();
     private readonly Dictionary<Guid, ScheduledWork> _liveByTicket = [];
     private readonly HashSet<(Guid SessionId, string RequestId)> _liveRequestIds = [];
     private readonly SemaphoreSlim _signal = new(0);
@@ -74,22 +72,7 @@ public sealed class ProfileAssistantRunScheduler : IAssistantRunScheduler
         Guid sessionId,
         string requestId,
         Func<CancellationToken, Task<TResult>> operation,
-        CancellationToken cancellationToken = default) =>
-        Enqueue(sessionId, requestId, operation, ahead: false, cancellationToken);
-
-    public AssistantRunTicket<TResult> EnqueueAhead<TResult>(
-        Guid sessionId,
-        string requestId,
-        Func<CancellationToken, Task<TResult>> operation,
-        CancellationToken cancellationToken = default) =>
-        Enqueue(sessionId, requestId, operation, ahead: true, cancellationToken);
-
-    private AssistantRunTicket<TResult> Enqueue<TResult>(
-        Guid sessionId,
-        string requestId,
-        Func<CancellationToken, Task<TResult>> operation,
-        bool ahead,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (sessionId == Guid.Empty) throw new ArgumentException("Eine gültige Sitzungs-ID ist erforderlich.", nameof(sessionId));
@@ -116,7 +99,7 @@ public sealed class ProfileAssistantRunScheduler : IAssistantRunScheduler
                 normalizedRequestId,
                 DateTimeOffset.UtcNow,
                 operation);
-            (ahead ? _ahead : _pending).Enqueue(item);
+            _pending.Enqueue(item);
             _liveByTicket.Add(item.TicketId, item);
             var snapshot = BuildSnapshot();
             position = snapshot.Pending.Single(run => run.TicketId == item.TicketId).Position;
@@ -189,7 +172,7 @@ public sealed class ProfileAssistantRunScheduler : IAssistantRunScheduler
                 AssistantRunScheduleChangedEventArgs? started = null;
                 lock (_sync)
                 {
-                    while (_ahead.TryDequeue(out var candidate) || _pending.TryDequeue(out candidate))
+                    while (_pending.TryDequeue(out var candidate))
                     {
                         if (candidate.State != AssistantRunScheduleState.Queued)
                         {
@@ -295,7 +278,7 @@ public sealed class ProfileAssistantRunScheduler : IAssistantRunScheduler
     {
         var active = _active?.Describe(0);
         var position = 0;
-        var pending = _ahead.Concat(_pending)
+        var pending = _pending
             .Where(static item => item.State == AssistantRunScheduleState.Queued)
             .Select(item => item.Describe(++position))
             .ToArray();
@@ -332,7 +315,7 @@ public sealed class ProfileAssistantRunScheduler : IAssistantRunScheduler
         {
             _accepting = false;
             active = _active;
-            foreach (var item in _ahead.Concat(_pending).Where(static candidate => candidate.State == AssistantRunScheduleState.Queued))
+            foreach (var item in _pending.Where(static candidate => candidate.State == AssistantRunScheduleState.Queued))
             {
                 item.State = AssistantRunScheduleState.Cancelled;
                 RemoveLive(item);

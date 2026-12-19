@@ -9,7 +9,7 @@ namespace Missum.Ai.Server.Core.Data;
 
 public sealed class MissumAiDatabase : IDisposable
 {
-    private const int CurrentSchemaVersion = 5;
+    private const int CurrentSchemaVersion = 6;
     private readonly MissumAiServerOptions _options;
     private readonly JsonSerializerOptions _jsonOptions = MissumAiProtocol.CreateJsonOptions();
     private readonly SemaphoreSlim _initializeGate = new(1, 1);
@@ -65,6 +65,7 @@ public sealed class MissumAiDatabase : IDisposable
             // not ask every concurrent status reader to change journal mode.
             command.CommandText = "PRAGMA journal_mode=WAL;\n" + Schema;
             _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (previousVersion < 6) await RemoveCompanyRunsAsync(connection, cancellationToken).ConfigureAwait(false);
             if (previousVersion < CurrentSchemaVersion)
             {
                 // Full scans belong to a real migration/explicit diagnostic,
@@ -74,8 +75,9 @@ public sealed class MissumAiDatabase : IDisposable
                     INSERT OR IGNORE INTO schema_migrations(version, applied_at)
                     VALUES(3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
                           (4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-                          (5, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
-                    PRAGMA user_version=5;
+                          (5, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                          (6, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+                    PRAGMA user_version=6;
                     """;
                 _ = await versionCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -85,6 +87,52 @@ public sealed class MissumAiDatabase : IDisposable
         {
             _initializeGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Version 6: the removed „Unternehmen“ mode leaves no runs behind. Its runs carry the client capability
+    /// „company“; the one project session it created (removed from the app in its migration 70) carries none, so it
+    /// is named. Their events, checkpoints, steering inputs and tool results go with them (cascade); cancel keys and
+    /// GPU leases have no foreign key and are deleted explicitly. A backup is taken first when anything is deleted.
+    /// </summary>
+    internal const string RemovedCompanyRunFilter = """
+        json_valid(runs.request_json) AND (
+            EXISTS (SELECT 1 FROM json_each(runs.request_json, '$.clientCapabilities') WHERE lower(value) = 'company')
+            OR json_extract(runs.request_json, '$.sessionId') = '64fa916e-9454-4625-9970-0ac80604dd0e')
+        """;
+
+    private async Task RemoveCompanyRunsAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        await using var count = connection.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM runs WHERE " + RemovedCompanyRunFilter + ";";
+        if (Convert.ToInt64(await count.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) == 0)
+            return;
+        // Pooling would keep the one-off backup handle open and lock the file.
+        await using (var backup = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = _options.DatabasePath + ".pre-v6-" + Guid.NewGuid().ToString("N") + ".bak",
+            Pooling = false,
+        }.ToString()))
+        {
+            await backup.OpenAsync(cancellationToken).ConfigureAwait(false);
+            connection.BackupDatabase(backup);
+        }
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var delete = connection.CreateCommand();
+        delete.Transaction = transaction;
+        delete.CommandText = $"""
+            CREATE TEMP TABLE removed_company_runs AS
+                SELECT run_id, idempotency_key, json_extract(request_json, '$.sessionId') AS session_id
+                FROM runs WHERE {RemovedCompanyRunFilter};
+            DELETE FROM run_cancel_keys
+                WHERE idempotency_key IN (SELECT idempotency_key FROM removed_company_runs WHERE idempotency_key IS NOT NULL)
+                   OR session_id IN (SELECT session_id FROM removed_company_runs WHERE session_id IS NOT NULL);
+            DELETE FROM gpu_leases WHERE run_id IN (SELECT run_id FROM removed_company_runs);
+            DELETE FROM runs WHERE run_id IN (SELECT run_id FROM removed_company_runs);
+            DROP TABLE removed_company_runs;
+            """;
+        _ = await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken = default)

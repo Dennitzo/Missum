@@ -29,7 +29,6 @@ public sealed partial class AssistantCoordinator(
     ScientificPublicationService? publicationService = null,
     ScientificPresentationCoordinator? presentation = null,
     ModelCapabilityRegistry? modelCapabilities = null,
-    CompanyService? companies = null,
     UserMemoryService? userMemory = null)
 {
     private AppSettings CurrentSettings => AssistantClientExecutionScope.Resolve(settings.Current);
@@ -62,10 +61,6 @@ public sealed partial class AssistantCoordinator(
     {
         var title = DerivePromptSessionTitle(prompt);
         if (title is null || string.Equals(session.Title, title, StringComparison.Ordinal)) return session;
-        // The company's own prompts (start, automatic continuation) are not the user's words: they name no session.
-        if (prompt is CompanyService.ContinuePrompt or CompanyService.StartPrompt) return session;
-        // The fixed session of a company project keeps „Unternehmensname - Projektname“ whatever is asked in it.
-        if (companies is not null && await companies.IsFixedSessionAsync(session.Id, cancellationToken).ConfigureAwait(false)) return session;
         await chats.RenameSessionAsync(session.Id, title, cancellationToken).ConfigureAwait(false);
         // Refresh only shared sidebar/tab metadata. A title change must not
         // reload a long conversation or disturb a concurrent client's draft.
@@ -253,9 +248,6 @@ public sealed partial class AssistantCoordinator(
         var attachmentItems = await attachments.ListAsync(session.Id, cancellationToken).ConfigureAwait(false);
         var sessionGroups = await chats.ListSessionGroupsAsync(selectedChatMode, cancellationToken).ConfigureAwait(false);
         var extensionWorkspaceRoot = ResolveSessionWorkspaceRoot(session, sessionGroups);
-        // The fixed session of a company's project is a Codex chat, but it works behind the Missum lock.
-        var companyOwned = session.ChatMode == ChatMode.Company
-            || companies is not null && await companies.IsFixedSessionAsync(session.Id, cancellationToken).ConfigureAwait(false);
         var documentGroupStatus = BuildDocumentGroupStatus(documentItems, attachmentItems.Count);
         // A snapshot is local UI state. Never make sidebar/session interaction wait for
         // the native model runtime, which may be offline or loading a model.
@@ -299,7 +291,7 @@ public sealed partial class AssistantCoordinator(
             documents = documentItems.Select(ToDocumentDto),
             submittedDocumentIds = await artifacts.ListSubmittedDocumentIdsAsync(session.Id, cancellationToken).ConfigureAwait(false),
             attachments = attachmentItems.Select(ToAttachmentDto),
-            actionDescriptors = BuildActionDescriptors(selectedChatMode, page.TotalMessages, extensionWorkspaceRoot, companyOwned),
+            actionDescriptors = BuildActionDescriptors(selectedChatMode, page.TotalMessages, extensionWorkspaceRoot),
             actionGroups = BuildActionGroupDescriptors(selectedChatMode),
             // Live connection summary of program integrations (Blender and later editors), so the
             // composer chip can show which scene is open or that the connection is still missing.
@@ -370,21 +362,17 @@ public sealed partial class AssistantCoordinator(
         ? new { active = (object?)null, pending = Array.Empty<object>(), queueDepth = 0, isIdle = true }
         : ToRunQueueDto(_runScheduler.Snapshot);
 
-    private object[] BuildActionDescriptors(ChatMode chatMode, int messageCount, string? workspaceRoot, bool companyOwned = false)
+    private object[] BuildActionDescriptors(ChatMode chatMode, int messageCount, string? workspaceRoot)
     {
         var extensionMode = chatMode switch
         {
             ChatMode.General => ExtensionChatMode.General,
             ChatMode.Coding => ExtensionChatMode.Coding,
             ChatMode.ClaudeScience => ExtensionChatMode.ClaudeScience,
-            ChatMode.ClaudeMeetings => ExtensionChatMode.ClaudeMeetings,
             ChatMode.ModelHub => ExtensionChatMode.ModelHub,
-            ChatMode.Company => ExtensionChatMode.Company,
             _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
         };
         return _extensionActions.GetActions(extensionMode)
-            // Self-improvement is not shown in anything a company started: it never changes, sees or builds Missum.
-            .Where(action => !(companyOwned || chatMode == ChatMode.Company) || action.ActionId != BuiltInActionIds.SelfImprovement)
             .Select(action =>
         {
             var disabledReason = action.DisabledReason;
@@ -425,9 +413,7 @@ public sealed partial class AssistantCoordinator(
                     ExtensionChatMode.General => "general",
                     ExtensionChatMode.Coding => "coding",
                     ExtensionChatMode.ClaudeScience => "claudescience",
-                    ExtensionChatMode.ClaudeMeetings => "claudemeetings",
                     ExtensionChatMode.ModelHub => "modelhub",
-                    ExtensionChatMode.Company => "company",
                     _ => throw new InvalidOperationException("Der Extension-Chatmodus ist ungültig."),
                 }),
                 actionKind = action.ActionKind switch
@@ -463,9 +449,7 @@ public sealed partial class AssistantCoordinator(
             ChatMode.General => ExtensionChatMode.General,
             ChatMode.Coding => ExtensionChatMode.Coding,
             ChatMode.ClaudeScience => ExtensionChatMode.ClaudeScience,
-            ChatMode.ClaudeMeetings => ExtensionChatMode.ClaudeMeetings,
             ChatMode.ModelHub => ExtensionChatMode.ModelHub,
-            ChatMode.Company => ExtensionChatMode.Company,
             _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
         };
         var usedGroupIds = _extensionActions.GetActions(extensionMode)
@@ -542,7 +526,6 @@ public sealed partial class AssistantCoordinator(
         Func<string, object, string?, Task> emit,
         CancellationToken cancellationToken = default)
     {
-        WireCompanies(emit);
         if (await HandleDisplayReadAsync(envelope, emit, cancellationToken).ConfigureAwait(false)) return;
         EnsureActivityCommandIsSupported(envelope);
         switch (envelope.Type)
@@ -657,13 +640,6 @@ public sealed partial class AssistantCoordinator(
                 await emit("session.grouped", await BuildSessionSidebarSnapshotAsync(false, cancellationToken), envelope.RequestId).ConfigureAwait(false);
                 break;
             }
-            case "company.settings":
-                await ApplyCompanySettingsAsync(GetRequiredString(envelope.Payload, "workspace", 1024), GetRequiredString(envelope.Payload, "name", 200),
-                    GetOptionalString(envelope.Payload, "goal", 20_000) ?? "", CompanyProjectChanges(envelope.Payload), emit, envelope.RequestId, cancellationToken).ConfigureAwait(false);
-                break;
-            case "company.reset":
-                await ResetCompanyAsync(GetRequiredString(envelope.Payload, "workspace", 1024), emit, envelope.RequestId, cancellationToken).ConfigureAwait(false);
-                break;
             case "session.groupDeleteEmpty":
                 await chats.DeleteEmptySessionGroupAsync(GetRequiredGuid(envelope.Payload, "groupId"), cancellationToken).ConfigureAwait(false);
                 await emit("session.grouped", await BuildSessionSidebarSnapshotAsync(false, cancellationToken), envelope.RequestId).ConfigureAwait(false);
@@ -726,48 +702,13 @@ public sealed partial class AssistantCoordinator(
                 if (missumAi is null) throw new InvalidOperationException("Der AI-Clientdienst ist nicht verfügbar.");
                 if (_runScheduler?.Snapshot.IsIdle == false)
                     throw new InvalidOperationException("Es läuft bereits ein geplanter Auftrag. Der gestoppte Lauf wurde nicht nochmals gestartet.");
-                // „Lauf fortsetzen“ in a company session (its chat or a project's fixed session) is the user's word that the
-                // company shall run: this run goes on, and the orchestrator continues after it.
-                var resumedSession = await chats.GetSessionAsync(GetRequiredGuid(envelope.Payload, "sessionId"), cancellationToken).ConfigureAwait(false);
-                var resumedScope = companies is null || resumedSession is null ? null
-                    : await companies.FindScopeAsync(resumedSession.Id, cancellationToken).ConfigureAwait(false);
-                if (companies is not null && resumedScope is not null && Directory.Exists(resumedScope.Company.WorkspacePath))
-                    await companies.SetRunningAsync(resumedScope.Company.WorkspacePath, true, cancellationToken).ConfigureAwait(false);
-                var resumedTask = resumedScope is { Project: not null } && companies is not null
-                    ? await companies.FindInterruptedTaskAsync(resumedScope.Company, resumedScope.SessionId, cancellationToken).ConfigureAwait(false) : null;
-                // Only the run that carried the order out reports to it; a continued prompt of the user is the user's.
-                if (resumedTask is not null
-                    && await FindRunOfTaskAsync(resumedTask, GetRequiredGuid(envelope.Payload, "messageId")).ConfigureAwait(false) is null) resumedTask = null;
-                if (resumedTask is not null) await companies!.MarkTaskRunningAsync(resumedTask.Id, envelope.RequestId, cancellationToken).ConfigureAwait(false);
-                MessageStatus? resumedStatus = null;
                 try
                 {
-                    var resumeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                    var resumed = await missumAi.ResumeMessageAsync(GetRequiredGuid(envelope.Payload, "sessionId"),
+                    await missumAi.ResumeMessageAsync(GetRequiredGuid(envelope.Payload, "sessionId"),
                         GetRequiredGuid(envelope.Payload, "messageId"),
                         update => EmitMissumAiUpdateAsync(update, emit, envelope.RequestId), cancellationToken).ConfigureAwait(false);
-                    resumedStatus = resumed.Status;
-                    if (resumedTask is not null) await FinishCompanyTaskAsync(resumedTask.Id, resumedTask.SessionId, resumed.Status).ConfigureAwait(false);
-                    if (resumedScope is { Project: not null })
-                        await ContinueCompanyAfterProjectRunAsync(resumedScope.Company, resumed.Status, System.Diagnostics.Stopwatch.GetElapsedTime(resumeStarted),
-                            envelope.RequestId, emit).ConfigureAwait(false);
-                    else if (resumedSession is not null)
-                        await ContinueCompanyAsync(resumedSession, resumed.Status, System.Diagnostics.Stopwatch.GetElapsedTime(resumeStarted),
-                            envelope.RequestId, emit).ConfigureAwait(false);
                 }
                 catch (MissumAiStreamDetachedException) { }
-                catch (Exception exception) when (resumedStatus is null && resumedScope is not null
-                    && exception is not OperationCanceledException and not OutOfMemoryException)
-                {
-                    // The run could not be continued. Its order stays continuable, and the company, switched on above,
-                    // goes on with its orchestrator instead of standing still while it claims to run.
-                    if (resumedTask is not null) await FinishCompanyTaskAsync(resumedTask.Id, resumedTask.SessionId, null).ConfigureAwait(false);
-                    if (resumedScope.Project is not null)
-                        await ContinueCompanyAfterProjectRunAsync(resumedScope.Company, null, TimeSpan.Zero, envelope.RequestId, emit).ConfigureAwait(false);
-                    else if (resumedSession is not null)
-                        await ContinueCompanyAsync(resumedSession, MessageStatus.Failed, TimeSpan.Zero, envelope.RequestId, emit).ConfigureAwait(false);
-                    throw;
-                }
                 break;
             case "chat.steer":
                 if (missumAi is null) throw new InvalidOperationException("AI-Verbindung ist nicht verfügbar.");
@@ -790,15 +731,6 @@ public sealed partial class AssistantCoordinator(
                     sessionId = steeringSessionId, runId = steeringAccepted.RunId, sequence = steeringAccepted.Sequence }, envelope.RequestId).ConfigureAwait(false);
                 break;
             case "chat.cancel":
-                // Stopping a run of a company (its chat, the overview or a project's fixed session) stops the company: its
-                // continuous operation ends, and so do the orchestrator and every running and waiting order.
-                if (companies is not null && GetOptionalGuid(envelope.Payload, "sessionId") is { } cancelledId
-                    && await companies.FindScopeAsync(cancelledId, cancellationToken).ConfigureAwait(false) is { } cancelledScope)
-                    await StopCompanyAsync(cancelledScope.Company).ConfigureAwait(false);
-                else if (companies is not null && GetOptionalGuid(envelope.Payload, "sessionId") is { } plainId
-                    && await chats.GetSessionAsync(plainId, cancellationToken).ConfigureAwait(false)
-                        is { ChatMode: ChatMode.Company, CodingWorkspacePath: { Length: > 0 } cancelledFolder })
-                    await companies.SetRunningAsync(cancelledFolder, false, CancellationToken.None).ConfigureAwait(false);
                 await CancelCurrentAsync(GetOptionalGuid(envelope.Payload, "sessionId")).ConfigureAwait(false);
                 if (_runScheduler is not null)
                 {
@@ -975,22 +907,10 @@ public sealed partial class AssistantCoordinator(
                 ActiveClaudeScienceSessionId = session.Id,
                 ActiveSessionId = session.Id,
             },
-            ChatMode.ClaudeMeetings => current with
-            {
-                SelectedChatMode = ChatMode.ClaudeMeetings,
-                ActiveClaudeMeetingsSessionId = session.Id,
-                ActiveSessionId = session.Id,
-            },
             ChatMode.ModelHub => current with
             {
                 SelectedChatMode = ChatMode.ModelHub,
                 ActiveModelHubSessionId = session.Id,
-                ActiveSessionId = session.Id,
-            },
-            ChatMode.Company => current with
-            {
-                SelectedChatMode = ChatMode.Company,
-                ActiveCompanySessionId = session.Id,
                 ActiveSessionId = session.Id,
             },
             _ => throw new InvalidOperationException("Die Sitzung enthält einen unbekannten Chatmodus."),
@@ -1001,9 +921,7 @@ public sealed partial class AssistantCoordinator(
         ChatMode.General => settingsValue.ActiveGeneralSessionId,
         ChatMode.Coding => settingsValue.ActiveCodingSessionId,
         ChatMode.ClaudeScience => settingsValue.ActiveClaudeScienceSessionId,
-        ChatMode.ClaudeMeetings => settingsValue.ActiveClaudeMeetingsSessionId,
         ChatMode.ModelHub => settingsValue.ActiveModelHubSessionId,
-        ChatMode.Company => settingsValue.ActiveCompanySessionId,
         _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
     };
 
@@ -1170,10 +1088,6 @@ public sealed partial class AssistantCoordinator(
         {
             if (enabled)
             {
-                // Nothing a company started (its chat, a fixed session of one of its projects) reaches Missum itself.
-                if (session.ChatMode == ChatMode.Company
-                    || companies is not null && await companies.IsFixedSessionAsync(session.Id, cancellationToken).ConfigureAwait(false))
-                    throw new InvalidOperationException("Selbstverbesserung ist in Unternehmensläufen nicht verfügbar.");
                 var groups = await chats.ListSessionGroupsAsync(session.ChatMode, cancellationToken).ConfigureAwait(false);
                 if (!SelfImprovementTool.Allows(ResolveSessionWorkspaceRoot(session, groups)))
                     throw new InvalidOperationException("Selbstverbesserung ist nur im zugeordneten Missum-Projekt verfügbar.");
@@ -1312,7 +1226,6 @@ public sealed partial class AssistantCoordinator(
         await CancelScheduledSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
 
         await chats.DeleteSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (session.ChatMode == ChatMode.Company) await StopCompanyWithoutSessionAsync(session.CodingWorkspacePath).ConfigureAwait(false);
         _displayStates.TryRemove(sessionId, out _);
         await CleanupDeletedCodingChangesAsync([sessionId], [session]).ConfigureAwait(false);
         if (CurrentSettings.ActiveSessionId == sessionId
@@ -1335,20 +1248,10 @@ public sealed partial class AssistantCoordinator(
                     ActiveClaudeScienceSessionId = null,
                     ActiveSessionId = current.SelectedChatMode == ChatMode.ClaudeScience ? null : current.ActiveSessionId,
                 },
-                ChatMode.ClaudeMeetings => current with
-                {
-                    ActiveClaudeMeetingsSessionId = null,
-                    ActiveSessionId = current.SelectedChatMode == ChatMode.ClaudeMeetings ? null : current.ActiveSessionId,
-                },
                 ChatMode.ModelHub => current with
                 {
                     ActiveModelHubSessionId = null,
                     ActiveSessionId = current.SelectedChatMode == ChatMode.ModelHub ? null : current.ActiveSessionId,
-                },
-                ChatMode.Company => current with
-                {
-                    ActiveCompanySessionId = null,
-                    ActiveSessionId = current.SelectedChatMode == ChatMode.Company ? null : current.ActiveSessionId,
                 },
                 _ => throw new InvalidOperationException("Die Sitzung enthält einen unbekannten Chatmodus."),
             }, cancellationToken).ConfigureAwait(false);
@@ -1414,9 +1317,6 @@ public sealed partial class AssistantCoordinator(
         var deletedCount = await chats.DeleteSessionsAsync(mode, cancellationToken).ConfigureAwait(false);
         if (deletedCount > 0)
             await CleanupDeletedCodingChangesAsync(previousSessions.Select(static session => session.Id), previousSessions).ConfigureAwait(false);
-        if (mode == ChatMode.Company)
-            foreach (var folder in previousSessions.Select(static session => session.CodingWorkspacePath).Distinct(StringComparer.OrdinalIgnoreCase))
-                await StopCompanyWithoutSessionAsync(folder).ConfigureAwait(false);
 
         await UpdateViewSettingsAsync(current => mode switch
         {
@@ -1435,20 +1335,10 @@ public sealed partial class AssistantCoordinator(
                 ActiveClaudeScienceSessionId = null,
                 ActiveSessionId = current.SelectedChatMode == ChatMode.ClaudeScience ? null : current.ActiveSessionId,
             },
-            ChatMode.ClaudeMeetings => current with
-            {
-                ActiveClaudeMeetingsSessionId = null,
-                ActiveSessionId = current.SelectedChatMode == ChatMode.ClaudeMeetings ? null : current.ActiveSessionId,
-            },
             ChatMode.ModelHub => current with
             {
                 ActiveModelHubSessionId = null,
                 ActiveSessionId = current.SelectedChatMode == ChatMode.ModelHub ? null : current.ActiveSessionId,
-            },
-            ChatMode.Company => current with
-            {
-                ActiveCompanySessionId = null,
-                ActiveSessionId = current.SelectedChatMode == ChatMode.Company ? null : current.ActiveSessionId,
             },
             _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
         }, cancellationToken).ConfigureAwait(false);
@@ -1533,117 +1423,23 @@ public sealed partial class AssistantCoordinator(
             await emit("session.changed", await BuildSnapshotAsync(cancellationToken).ConfigureAwait(false), envelope.RequestId).ConfigureAwait(false);
         }
         var queuedInput = new QueuedChatInput(session, match);
-        var companyTaskId = GetOptionalGuid(envelope.Payload, "companyTaskId");
-        // „Unternehmen“: a prompt starts (or redirects) the company; it then keeps running on its own. An automatic
-        // continuation never switches it on: stopped meanwhile (chat tab or overview), the continuation is dropped.
-        // A prompt of the user goes first: the running order is interrupted and waiting orders are dropped.
-        if (session.ChatMode == ChatMode.Company && companies is not null)
-        {
-            if (envelope.Payload.TryGetProperty("companyContinuation", out var continuation) && continuation.ValueKind == JsonValueKind.True)
-            {
-                if ((await companies.FindAsync(session.CodingWorkspacePath!, cancellationToken).ConfigureAwait(false))?.IsRunning != true) return;
-            }
-            else
-            {
-                // „Unternehmen fortsetzen“ goes on where the company stopped: the run that was interrupted last (a prompt
-                // of the user first) is continued, and the orchestrator follows it. Only without one it takes a new step.
-                if (prompt == CompanyService.ContinuePrompt && missumAi is not null && _runScheduler.Snapshot.IsIdle
-                    && await companies.FindAsync(session.CodingWorkspacePath!, cancellationToken).ConfigureAwait(false) is { } resuming
-                    && await FindCompanyRunToResumeAsync(resuming, cancellationToken).ConfigureAwait(false) is { } interrupted)
-                {
-                    await companies.SetRunningAsync(resuming.WorkspacePath, true, cancellationToken).ConfigureAwait(false);
-                    _companyOrchestrators[resuming.WorkspacePath] = sessionId;
-                    await TryEmitAsync(emit, "company.resumed", new { sessionId, resumedSessionId = interrupted.SessionId, messageId = interrupted.Id },
-                        envelope.RequestId).ConfigureAwait(false);
-                    var resume = new WebBridgeEnvelope(1, "chat.resume", Guid.NewGuid().ToString("N"),
-                        JsonSerializer.SerializeToElement(new { sessionId = interrupted.SessionId, messageId = interrupted.Id }));
-                    _ = Task.Run(async () =>
-                    {
-                        try { await HandleAsync(resume, emit, CancellationToken.None).ConfigureAwait(false); }
-                        catch (OperationCanceledException) { }
-                        catch (Exception exception) when (exception is not OutOfMemoryException)
-                        {
-                            await TryEmitAsync(emit, "host.error", new { message = exception.Message }, resume.RequestId).ConfigureAwait(false);
-                        }
-                    }, CancellationToken.None);
-                    return;
-                }
-                await companies.SetRunningAsync(session.CodingWorkspacePath!, true, cancellationToken).ConfigureAwait(false);
-                if (await companies.FindAsync(session.CodingWorkspacePath!, cancellationToken).ConfigureAwait(false) is { } preempting)
-                    await PreemptCompanyTasksAsync(preempting).ConfigureAwait(false);
-            }
-            if (session.CodingWorkspacePath is { Length: > 0 } companyFolder)
-                _companyOrchestrators[CompanyService.Normalize(companyFolder)] = sessionId;
-        }
-        // A prompt of the user in the fixed session of a company project goes before everything the company does by
-        // itself: it runs next, the company's running run gives way (it stays resumable) and the company goes on after it.
-        var promptedCompany = companyTaskId is null && session.ChatMode != ChatMode.Company && companies is not null
-            && await companies.FindScopeAsync(sessionId, cancellationToken).ConfigureAwait(false) is { Project: not null } promptedScope
-                ? promptedScope.Company : null;
-        var userPrompt = companyTaskId is null
-            && !(envelope.Payload.TryGetProperty("companyContinuation", out var automatic) && automatic.ValueKind == JsonValueKind.True);
-        // Like „Lauf fortsetzen“: a prompt of the user in a project's fixed session is the user's word that the company
-        // shall run. A stopped company is switched on, so the orchestrator takes over when this run has ended.
-        if (userPrompt && promptedCompany is not null && companies is not null && Directory.Exists(promptedCompany.WorkspacePath))
-            await companies.SetRunningAsync(promptedCompany.WorkspacePath, true, cancellationToken).ConfigureAwait(false);
-        // Only the user's own prompt takes the draft with it; an order or a continuation leaves what the user is typing.
-        if (userPrompt) await SaveDraftAsync(sessionId, string.Empty, cancellationToken).ConfigureAwait(false);
+        await SaveDraftAsync(sessionId, string.Empty, cancellationToken).ConfigureAwait(false);
         var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Func<CancellationToken, Task<object?>> scheduled =
             async scheduledCancellationToken =>
             {
                 using var executionScope = runScope();
-                var started = System.Diagnostics.Stopwatch.GetTimestamp();
-                MessageStatus? outcome = null;
-                var ran = false;
-                var faulted = false;
-                // The company goes on after this run: after a prompt of the user in a project, or with its own session.
-                Task ContinueAfterAsync(MessageStatus? ended) => promptedCompany is not null
-                    ? ContinueCompanyAfterProjectRunAsync(promptedCompany, ended, System.Diagnostics.Stopwatch.GetElapsedTime(started), envelope.RequestId, emit)
-                    : ContinueCompanyAsync(session, ended, System.Diagnostics.Stopwatch.GetElapsedTime(started), envelope.RequestId, emit);
-                try
-                {
-                    await accepted.Task.WaitAsync(scheduledCancellationToken).ConfigureAwait(false);
-                    await WaitForDetachedRunAsync(scheduledCancellationToken).ConfigureAwait(false);
-                    await TryEmitAsync(
-                        emit,
-                        "queue.changed",
-                        new { runQueue = ToRunQueueDto(_runScheduler.Snapshot) },
-                        envelope.RequestId).ConfigureAwait(false);
-                    started = System.Diagnostics.Stopwatch.GetTimestamp();
-                    // Stopped or redirected while this run waited: an ended order and a continuation of a stopped company do not start.
-                    if (companyTaskId is { } runningTask && companies is not null
-                        && !await companies.MarkTaskRunningAsync(runningTask, envelope.RequestId, CancellationToken.None).ConfigureAwait(false)) return null;
-                    if (!userPrompt && companyTaskId is null && session.ChatMode == ChatMode.Company && companies is not null
-                        && (await companies.FindAsync(session.CodingWorkspacePath!, CancellationToken.None).ConfigureAwait(false))?.IsRunning != true) return null;
-                    ran = true;
-                    outcome = await SendMissumAiChatAsync(envelope, emit, queuedInput, scheduledCancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
-                {
-                    faulted = true;
-                    throw;
-                }
-                finally
-                {
-                    // An order of the company reports back, however its run ended, also when it never started.
-                    if (companyTaskId is { } finishedTask)
-                    {
-                        if (ran) await FinishCompanyTaskAsync(finishedTask, sessionId, faulted ? MessageStatus.Failed : outcome).ConfigureAwait(false);
-                        else if (companies is not null)
-                            await companies.FinishTaskAsync(finishedTask, Missum.Core.Company.CompanyTaskStatus.Cancelled, "", CancellationToken.None).ConfigureAwait(false);
-                    }
-                    // A run that failed before it began must not end the continuous operation without a word.
-                    if (faulted) await ContinueAfterAsync(MessageStatus.Failed).ConfigureAwait(false);
-                }
-                await ContinueAfterAsync(outcome).ConfigureAwait(false);
+                await accepted.Task.WaitAsync(scheduledCancellationToken).ConfigureAwait(false);
+                await WaitForDetachedRunAsync(scheduledCancellationToken).ConfigureAwait(false);
+                await TryEmitAsync(
+                    emit,
+                    "queue.changed",
+                    new { runQueue = ToRunQueueDto(_runScheduler.Snapshot) },
+                    envelope.RequestId).ConfigureAwait(false);
+                await SendMissumAiChatAsync(envelope, emit, queuedInput, scheduledCancellationToken).ConfigureAwait(false);
                 return null;
             };
-        // Only the company's sessions jump the queue: its own runs never end, a prompt would wait behind them forever.
-        var ticket = userPrompt && (promptedCompany is not null || session.ChatMode == ChatMode.Company)
-            ? _runScheduler.EnqueueAhead(sessionId, envelope.RequestId, scheduled, CancellationToken.None)
-            : _runScheduler.Enqueue(sessionId, envelope.RequestId, scheduled, CancellationToken.None);
-        if (!userPrompt) TrackCompanyRun(ticket, companyTaskId);
+        var ticket = _runScheduler.Enqueue(sessionId, envelope.RequestId, scheduled, CancellationToken.None);
 
         var observer = ObserveScheduledRunAsync(ticket, emit, envelope.RequestId);
         _scheduledRunObservers[ticket.TicketId] = observer;
@@ -1670,110 +1466,6 @@ public sealed partial class AssistantCoordinator(
         finally
         {
             accepted.TrySetResult();
-        }
-        if (promptedCompany is not null) await YieldCompanyRunAsync(promptedCompany, sessionId).ConfigureAwait(false);
-    }
-
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> _companyFailures = new();
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _companyContinuations = new(StringComparer.OrdinalIgnoreCase);
-    internal const int CompanyFailureLimit = 5;
-
-    /// <summary>
-    /// How long a running company waits before its next run, by how the last one ended; null means no next run now.
-    /// Only the user stops a company (that clears its running state before this is asked). A stopped run therefore
-    /// waits for the next start of the app or a continuation, and a failure is repeated with growing pauses.
-    /// </summary>
-    internal static TimeSpan? CompanyPause(MessageStatus? outcome, int failures, TimeSpan duration) => outcome switch
-    {
-        MessageStatus.Cancelled => null,
-        MessageStatus.Failed or MessageStatus.Interrupted => failures >= CompanyFailureLimit ? null
-            : TimeSpan.FromMinutes(failures switch { <= 1 => 1, 2 => 2, 3 => 5, _ => 10 }),
-        // A run that ends at once has nothing to do right now; wait instead of filling the chat.
-        MessageStatus.Completed when duration < TimeSpan.FromSeconds(20) => TimeSpan.FromSeconds(45),
-        _ => TimeSpan.FromSeconds(2),
-    };
-
-    /// <summary>
-    /// „Unternehmen“ runs continuously: after every run of its session the next one starts by itself, however that
-    /// run began (a prompt, „Lauf fortsetzen“, a run picked up again after a restart), unless the user stopped the
-    /// company or a prompt of the user is already waiting (it goes first and continues the company afterwards).
-    /// </summary>
-    private async Task ContinueCompanyAsync(ChatSession session, MessageStatus? outcome, TimeSpan duration,
-        string requestId, Func<string, object, string?, Task> emit)
-    {
-        if (companies is null || _runScheduler is null || session.ChatMode != ChatMode.Company
-            || session.CodingWorkspacePath is not { Length: > 0 } folder || !Directory.Exists(folder)) return;
-        TimeSpan pause;
-        try
-        {
-            if (outcome is not null) await companies.MarkFolderSeenAsync(folder, CancellationToken.None).ConfigureAwait(false);
-            if ((await companies.FindAsync(folder).ConfigureAwait(false))?.IsRunning != true) return;
-            var failures = outcome is MessageStatus.Failed or MessageStatus.Interrupted
-                ? _companyFailures.AddOrUpdate(session.Id, 1, static (_, count) => count + 1)
-                : outcome == MessageStatus.Completed && _companyFailures.TryRemove(session.Id, out _) ? 0
-                : _companyFailures.GetValueOrDefault(session.Id);
-            if (CompanyPause(outcome, failures, duration) is not { } next)
-            {
-                if (outcome == MessageStatus.Cancelled) return;
-                // Repeating the same failure forever helps nobody; the user starts the company again.
-                _companyFailures.TryRemove(session.Id, out _);
-                await companies.SetRunningAsync(folder, false, CancellationToken.None).ConfigureAwait(false);
-                await TryEmitAsync(emit, "host.error", new { message = $"Das Unternehmen wurde angehalten, weil {CompanyFailureLimit} Läufe nacheinander fehlgeschlagen sind." },
-                    requestId).ConfigureAwait(false);
-                return;
-            }
-            pause = next;
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            await TryEmitAsync(emit, "host.error", new { message = exception.Message }, requestId).ConfigureAwait(false);
-            return;
-        }
-        // One waiting continuation per company folder, whichever of the paths above asked for it and whichever of the
-        // folder's sessions ran: two sessions of one company never run two loops side by side.
-        var loop = CompanyService.Normalize(folder);
-        if (!_companyContinuations.TryAdd(loop, 0)) return;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(pause).ConfigureAwait(false);
-                var queue = _runScheduler.Snapshot;
-                var own = (await companies.ListOrchestratorSessionsAsync(folder).ConfigureAwait(false)).Select(static item => item.Id).ToHashSet();
-                if (queue.Active is { } active && own.Contains(active.SessionId) && active.RequestId != requestId
-                    || queue.Pending.Any(item => own.Contains(item.SessionId))
-                    || (await companies.FindAsync(folder).ConfigureAwait(false))?.IsRunning != true
-                    || !own.Contains(session.Id)) return;
-                _companyContinuations.TryRemove(loop, out _);
-                // The session that ran last carries the orchestrator, also when another one asked for this continuation.
-                var target = _companyOrchestrators.TryGetValue(loop, out var last) && own.Contains(last) ? last : session.Id;
-                var next = new WebBridgeEnvelope(1, "chat.send", Guid.NewGuid().ToString("N"),
-                    JsonSerializer.SerializeToElement(new { sessionId = target, prompt = CompanyService.ContinuePrompt, companyContinuation = true }));
-                await SendChatAsync(next, emit, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is not OutOfMemoryException)
-            {
-                await TryEmitAsync(emit, "host.error", new { message = exception.Message }, requestId).ConfigureAwait(false);
-            }
-            finally { _companyContinuations.TryRemove(loop, out _); }
-        });
-    }
-
-    /// <summary>
-    /// After the app has picked its stored runs up again: a company the user never stopped goes on, also when the
-    /// app was closed in the middle of a run or between two runs.
-    /// </summary>
-    private async Task ContinueRunningCompaniesAsync(Func<string, object, string?, Task> emit, string requestId)
-    {
-        if (companies is null || _runScheduler is null) return;
-        try
-        {
-            // The most recently used session of a folder carries its company; open orders go first.
-            await ContinueRunningCompaniesCoreAsync(emit, requestId).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            await TryEmitAsync(emit, "host.error", new { message = exception.Message }, requestId).ConfigureAwait(false);
         }
     }
 
@@ -1805,7 +1497,7 @@ public sealed partial class AssistantCoordinator(
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            // The session goes along: a queued run (company orders, for example) may belong to another session than the open one.
+            // The session goes along: a queued run may belong to another session than the open one.
             await TryEmitAsync(emit, "host.error", new { message = exception.Message, sessionId = ticket.SessionId }, requestId).ConfigureAwait(false);
         }
         finally
@@ -1925,7 +1617,6 @@ public sealed partial class AssistantCoordinator(
             if (previous is not null) await previous.WaitAsync(cancellationToken).ConfigureAwait(false);
             await missumAi!.StopPersistedRunsAtStartupAsync(cancellationToken).ConfigureAwait(false);
             await missumAi!.ResumePendingAsync(update => EmitMissumAiUpdateAsync(update, emit, requestId), cancellationToken).ConfigureAwait(false);
-            await ContinueRunningCompaniesAsync(emit, requestId).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (MissumAiStreamDetachedException) { }
@@ -2038,7 +1729,7 @@ public sealed partial class AssistantCoordinator(
             if (computerUse && session.ChatMode == ChatMode.General)
                 throw new InvalidOperationException("Computer-Use ist im ChatGPT-Modus nicht verfügbar. Wechsle für Desktop-Aufgaben zu Codex.");
             // Computer-Use always runs as a Codex run (the gateway's desktop loop) in the modes offering it.
-            if ((session.ChatMode is ChatMode.Coding or ChatMode.Company || computerUse)
+            if ((session.ChatMode is ChatMode.Coding || computerUse)
                 && match.Trigger.Action == PromptTriggerAction.Extension)
                 match = match with { Trigger = match.Trigger with { Action = PromptTriggerAction.Coding } };
             return match;
@@ -2087,7 +1778,7 @@ public sealed partial class AssistantCoordinator(
         _ => null,
     };
 
-    internal static bool IsCodingAgentSession(ChatMode? mode) => mode is ChatMode.Coding or ChatMode.ClaudeScience or ChatMode.Company;
+    internal static bool IsCodingAgentSession(ChatMode? mode) => mode is ChatMode.Coding or ChatMode.ClaudeScience;
 
     internal const string ChatGptExtensionToolsUnavailable =
         "Im ChatGPT-Modus nicht verfügbar. Programmintegrationen und Erweiterungswerkzeuge laufen in Codex.";
@@ -2108,9 +1799,7 @@ public sealed partial class AssistantCoordinator(
         ChatMode.General => ExtensionChatMode.General,
         ChatMode.Coding => ExtensionChatMode.Coding,
         ChatMode.ClaudeScience => ExtensionChatMode.ClaudeScience,
-        ChatMode.ClaudeMeetings => ExtensionChatMode.ClaudeMeetings,
         ChatMode.ModelHub => ExtensionChatMode.ModelHub,
-        ChatMode.Company => ExtensionChatMode.Company,
         _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
     };
 
@@ -2119,9 +1808,7 @@ public sealed partial class AssistantCoordinator(
         ChatMode.General => "general",
         ChatMode.Coding => "coding",
         ChatMode.ClaudeScience => "claudescience",
-        ChatMode.ClaudeMeetings => "claudemeetings",
         ChatMode.ModelHub => "modelhub",
-        ChatMode.Company => "company",
         _ => throw new InvalidOperationException("Der Chatmodus ist ungültig."),
     };
 
@@ -2130,9 +1817,7 @@ public sealed partial class AssistantCoordinator(
         "general" => ChatMode.General,
         "coding" => ChatMode.Coding,
         "claudescience" or "claude-science" or "science" => ChatMode.ClaudeScience,
-        "claudemeetings" or "claude-meetings" or "meetings" => ChatMode.ClaudeMeetings,
         "modelhub" or "model-hub" or "models" or "hub" => ChatMode.ModelHub,
-        "company" or "unternehmen" => ChatMode.Company,
         _ => throw new ArgumentException("Die angeforderte Chatansicht ist unbekannt."),
     };
 

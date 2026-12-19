@@ -50,7 +50,7 @@ public sealed partial class NativeAssistantPage
         _hubScroll.ChangeView(null, 0, null, true);
         report["system"] = _hubSystem!.Summary;
         report["fits"] = _hubQuantizations.Select(q => $"{q.Label} {ModelHubFormat.Gigabytes(q.TotalBytes)} → {ModelFitEstimator.Estimate(q, _hubDetails!.Parameters, _hubSystem).Label}").ToList();
-        checks["panelOnlyDownloads"] = _hubPanel is { Visibility: Visibility.Visible } && InspectorScroll.Visibility == Visibility.Collapsed && MeetingChatHost.Visibility == Visibility.Collapsed;
+        checks["panelOnlyDownloads"] = _hubPanel is { Visibility: Visibility.Visible } && InspectorScroll.Visibility == Visibility.Collapsed;
         await Task.Delay(600);
         report["dark"] = await CaptureWindowAsync("modelhub-1-dark.png");
         App.Current.ApplyTheme(Missum.Core.Models.AppTheme.Light);

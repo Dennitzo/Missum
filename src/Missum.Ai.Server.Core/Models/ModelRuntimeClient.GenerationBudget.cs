@@ -137,14 +137,4 @@ public sealed partial class ModelRuntimeClient
         var familyMaximum = ModelContextProfiles.ResolveMaximum(modelId, null);
         return familyMaximum == ModelContextProfiles.NativeRuntimeDefault ? fallback : familyMaximum;
     }
-
-    private static int ReadExperimentalContextMaximum(string[] tags, int trainingContext)
-    {
-        // The managed worker checks GGUF compatibility and applies the extension
-        // on an explicit load request. Model names do not grant the capability.
-        const int extendedWindow = 1_048_576;
-        return trainingContext < extendedWindow
-            && tags.Contains("missum-context-experimental-max:1048576", StringComparer.Ordinal)
-            ? extendedWindow : trainingContext;
-    }
 }

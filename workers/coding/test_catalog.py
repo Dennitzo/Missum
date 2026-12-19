@@ -15,13 +15,13 @@ catalog = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(catalog)
 
 
-def gguf(path, architecture="qwen3", tensors=1, model_type="model", context=32768, pooling=None, template=None, name=None, rope=None,
+def gguf(path, architecture="qwen3", tensors=1, model_type="model", context=32768, pooling=None, template=None, name=None,
          blocks=None, width=None, nextn=None, vocab=None, tensor_names=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as stream:
         if tensor_names is not None:
             tensors = len(tensor_names)
-        count = 2 + sum(value is not None for value in (context, pooling, template, name, blocks, width, nextn, vocab)) + len(rope or {})
+        count = 2 + sum(value is not None for value in (context, pooling, template, name, blocks, width, nextn, vocab))
         stream.write(struct.pack("<4sIQQ", b"GGUF", 3, tensors, count))
         for key, value in (("general.architecture", architecture), ("general.type", model_type)):
             key, value = key.encode(), value.encode()
@@ -38,22 +38,11 @@ def gguf(path, architecture="qwen3", tensors=1, model_type="model", context=3276
         if template is not None:
             key, value = b"tokenizer.chat_template", template.encode()
             stream.write(struct.pack("<Q", len(key)) + key + struct.pack("<IQ", 8, len(value)) + value)
-        for name, value in (rope or {}).items():
-            key = f"{architecture}.rope.{name}".encode()
-            stream.write(struct.pack("<Q", len(key)) + key)
-            if isinstance(value, str):
-                value = value.encode()
-                stream.write(struct.pack("<IQ", 8, len(value)) + value)
-            else:
-                kind, fmt = {int: (4, "I"), float: (6, "f"), bool: (7, "?")}[type(value)]
-                stream.write(struct.pack("<I" + fmt, kind, value))
         for name in tensor_names or ():
             raw = name.encode()
             stream.write(struct.pack("<Q", len(raw)) + raw + struct.pack("<IQIQ", 1, 32, 0, 0))
         stream.truncate(1024 * 1024 + 1)
 
-
-QWEN_ROPE = {"freq_base": 10_000_000.0, "dimension_count": 64}
 HEAD_LAYERS = ("eh_proj.weight", "enorm.weight", "hnorm.weight", "shared_head.norm.weight")
 
 
@@ -442,45 +431,12 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(text.count("ctx-size = 262144"), 2)  # Every model retains its own full metadata maximum.
         self.assertEqual(text.count("predict = -1"), 2)
 
-    def test_experimental_qwen_yarn_uses_rope_metadata_without_a_model_name(self):
-        gguf(self.root / "target.gguf", architecture="qwen35", context=262144, rope=QWEN_ROPE)
-        gguf(self.root / "other.gguf", architecture="qwen35", context=262144,
-             name="Qwen3.8-27B", rope=dict(QWEN_ROPE, **{"scaling.type": "linear", "scaling.factor": 2.0}))
-        target = self.root / "models.ini"
-        models = catalog.write_presets(self.root, target)
-        model = next(m for m in models if m["path"].name == "target.gguf")
-        other = next(m for m in models if m["path"].name == "other.gguf")
-        self.assertEqual(model["experimentalContextMaximum"], 1048576)
-        self.assertNotIn("experimentalContextMaximum", other)
-        self.assertIn("missum-context-experimental-max:1048576", target.read_text())
-        self.assertNotIn("rope-scaling =", target.read_text())
-        for requested in (524288, 1000000, 1048576):
-            policy = dict(catalog.model_runtime_policy(model), context=requested, contextMaximum=1048576,
-                          experimentalRope="qwen38-yarn4")
-            catalog.write_presets(self.root, target, resolved_policies={model["id"]: policy})
-            block = target.read_text().split("[" + model["id"] + "]", 1)[1].split("\n[")[0]
-            self.assertIn(f"ctx-size = {requested}", block)
-            self.assertIn("rope-scaling = yarn\nrope-scale = 4\nyarn-orig-ctx = 262144", block)
-        self.assertEqual(catalog.limit_context_policy(other, dict(context=1048576, contextMaximum=1048576,
-                         experimentalRope="qwen38-yarn4"))["context"], 262144)
-
-    def test_future_export_can_declare_an_exact_yarn_profile_in_gguf(self):
-        for filename, factor, original in (("supported", 4.0, 262144), ("smaller", 2.0, 262144), ("wrong-base", 4.0, 131072)):
-            gguf(self.root / (filename + ".gguf"), architecture="llama", context=262144,
-                 rope={"scaling.type": "yarn", "scaling.factor": factor, "scaling.original_context_length": original})
-        gguf(self.root / "only-context.gguf", architecture="llama", context=262144)
-        gguf(self.root / "native-million.gguf", architecture="qwen35", context=1048576, rope=QWEN_ROPE)
-        models = catalog.discover_models(self.root)
-        self.assertEqual([("supported", 1048576)], [(m["path"].stem, m["experimentalContextMaximum"])
-                         for m in models if "experimentalContextMaximum" in m])
-
-    def test_qwen_q8_six_shards_offer_same_explicit_yarn_profile_as_q4(self):
+    def test_qwen_q8_six_shards_are_a_model_of_their_own_next_to_q4(self):
         snapshots = self.root / "models--unsloth--Qwen3.8-Flash-Next-GGUF" / "snapshots"
         for revision, quant, count in (("q4-revision", "UD-Q4_K_XL", 4), ("q8-revision", "Q8_0", 6)):
             for index in range(1, count + 1):
                 path = snapshots / revision / quant / f"Qwen3.8-Flash-Next-{quant}-{index:05d}-of-{count:05d}.gguf"
-                gguf(path, architecture="qwen4exp", tensors=0 if index == 1 else 1,
-                     context=262144, rope=QWEN_ROPE)
+                gguf(path, architecture="qwen4exp", tensors=0 if index == 1 else 1, context=262144)
         target = self.root / "models.ini"
         models = catalog.write_presets(self.root, target)
         by_quant = {model["path"].parent.name: model for model in models}
@@ -488,19 +444,8 @@ class CatalogTests(unittest.TestCase):
         self.assertNotEqual(by_quant["UD-Q4_K_XL"]["id"], by_quant["Q8_0"]["id"])
         q8 = by_quant["Q8_0"]
         self.assertTrue(q8["id"].startswith("coding/Qwen3.8-Flash-Next-Q8_0~"))
-        self.assertEqual((q8["context"], q8["experimentalContextMaximum"]), (262144, 1048576))
-        self.assertNotIn("rope-scaling =", target.read_text())
-        policy = dict(catalog.model_runtime_policy(q8), context=1048576, contextMaximum=1048576,
-                      experimentalRope="qwen38-yarn4")
-        catalog.write_presets(self.root, target, resolved_policies={q8["id"]: policy})
-        presets = target.read_text()
-        block = presets.split("[" + q8["id"] + "]", 1)[1].split("\n[")[0]
-        self.assertIn("missum-context-train:262144", block)
-        self.assertIn("missum-context-experimental-max:1048576", block)
-        self.assertIn("ctx-size = 1048576", block)
-        self.assertIn("rope-scaling = yarn\nrope-scale = 4\nyarn-orig-ctx = 262144", block)
-        q4_block = presets.split("[" + by_quant["UD-Q4_K_XL"]["id"] + "]", 1)[1].split("\n[")[0]
-        self.assertNotIn("rope-scaling =", q4_block)
+        self.assertEqual(q8["context"], 262144)
+        self.assertEqual(catalog.limit_context_policy(q8, dict(context=1048576, contextMaximum=1048576))["context"], 262144)
 
     def test_missing_or_invalid_context_is_not_replaced_by_an_invented_maximum(self):
         gguf(self.root / "unknown.gguf", context=None)
@@ -564,7 +509,6 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual({"general", "vision"}, {model["role"] for model in models})
         for model in models:
             self.assertEqual(1048576, model["context"])
-            self.assertNotIn("experimentalContextMaximum", model)
             self.assertEqual(["low", "medium", "high", "xhigh"], model["reasoning"]["levels"])
             self.assertEqual("xhigh", model["reasoning"]["effort"])
         text = target.read_text()
