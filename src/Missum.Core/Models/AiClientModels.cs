@@ -48,7 +48,16 @@ public sealed record PromptTriggerMatch(
     string OriginalPrompt,
     string RemainingPrompt,
     bool DeepResearch = false,
-    string DeepResearchProfile = "auto");
+    string DeepResearchProfile = "auto",
+    // Tools selected next to the trigger's own action; they add their tools and hints to the same run.
+    IReadOnlyList<string>? AdditionalActionIds = null)
+{
+    /// <summary>Every selected tool of this prompt: the trigger's own action first.</summary>
+    public IReadOnlyList<string> SelectedActionIds =>
+        [.. new[] { Trigger.ExtensionActionId }.Concat(AdditionalActionIds ?? []).Where(static id => !string.IsNullOrWhiteSpace(id)).Select(static id => id!).Distinct(StringComparer.Ordinal)];
+
+    public bool Selects(string actionId) => SelectedActionIds.Contains(actionId, StringComparer.Ordinal);
+}
 
 public static class DeepResearchProfiles
 {
@@ -116,7 +125,13 @@ public sealed record MissumAiRunRecord(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     string? WorkspacePath = null,
-    string? ExtensionActionId = null);
+    string? ExtensionActionId = null,
+    // Further tools of the run next to ExtensionActionId (ToolSelectionIds).
+    string? AdditionalActionIds = null)
+{
+    public bool Selects(string actionId) => string.Equals(ExtensionActionId, actionId, StringComparison.Ordinal)
+        || Missum.Core.Extensions.ToolSelectionIds.Contains(AdditionalActionIds, actionId);
+}
 
 public sealed record ClientToolExecutionRecord(
     string ProposalId,

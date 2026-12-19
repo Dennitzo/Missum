@@ -50,25 +50,23 @@ public sealed partial class NativeAssistantPage
 
     private async void SelectComposerTool(string? actionId, string label, string? instruction = null)
     {
-        if (_composerToolSelectionBusy || _disposed) return;
+        if (_composerToolSelectionBusy || _disposed || actionId is null) return;
+        _toolChipLabels[actionId] = label;
+        // A tool that is already on stays on; the menu adds tools next to each other.
+        if (_selectedActions.Contains(actionId)) { Composer.Focus(FocusState.Programmatic); return; }
         var sessionId = _session;
         _composerToolSelectionBusy = true;
         try
         {
-            // Persist mode-like tools before sending so switching chats keeps their selection.
-            // Selecting another tool also releases an earlier persistent Plan mode.
-            if (!string.IsNullOrEmpty(_persistentAction) && _persistentAction != actionId
-                && !await CommandAsync("action.invoke", new { sessionId, actionId = _persistentAction, enabled = false })) return;
-            if (actionId is not null && !await CommandAsync("action.invoke", new { sessionId, actionId, enabled = true })) return;
+            // The host stores the session's whole selection, so the chips come back after a change of session or a restart.
+            if (!await CommandAsync("action.invoke", new { sessionId, actionId, enabled = true })) return;
             if (_session != sessionId || _disposed) return;
-            _selectedAction = actionId;
-            // A program integration is stored with the session by the host: the chip has to release it there.
-            if (actionId is not null && !actionId.StartsWith("builtin.", StringComparison.Ordinal)) _persistentAction = actionId;
-            _composerInstruction = instruction;
-            UpdateSelectedToolChip(label);
+            SetToolSelection(ToolSelectionIds.Toggle(_selectedActions, actionId, true));
+            _composerInstruction = instruction ?? _composerInstruction;
             if (!await BeginSelectedMediaCaptureAsync(actionId, sessionId))
             {
-                ClearToolSelection();
+                _composerToolSelectionBusy = false;
+                await RemoveComposerToolAsync(actionId);
                 return;
             }
             Composer.Focus(FocusState.Programmatic);
@@ -76,10 +74,37 @@ public sealed partial class NativeAssistantPage
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            ClearToolSelection();
             ShowError(exception.Message);
+            _ = RefreshForExternalActivationAsync();
         }
         finally { _composerToolSelectionBusy = false; }
+    }
+
+    /// <summary>Switches one tool off (its chip's click) and stores the session's remaining tools.</summary>
+    private async Task RemoveComposerToolAsync(string actionId)
+    {
+        if (_composerToolSelectionBusy || _disposed) return;
+        var session = _session;
+        _composerToolSelectionBusy = true;
+        try
+        {
+            if (!await CommandAsync("action.invoke", new { actionId, sessionId = session, enabled = false })) return;
+            if (_session != session || _disposed) return;
+            SetToolSelection(ToolSelectionIds.Toggle(_selectedActions, actionId, false));
+            if (_selectedActions.Count == 0) { _composerInstruction = null; _imageChoices.Clear(); UpdateImageSettingsChip(); }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError(exception.Message); }
+        finally { _composerToolSelectionBusy = false; }
+    }
+
+    private static string[] SelectedToolIds(JsonElement snapshot)
+    {
+        if (snapshot.ValueKind == JsonValueKind.Object && snapshot.TryGetProperty("selectedExtensionActionIds", out var list)
+            && list.ValueKind == JsonValueKind.Array)
+            return list.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.String)
+                .Select(static item => item.GetString()!).Where(static id => id.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+        return S(snapshot, "selectedExtensionActionId") is { Length: > 0 } single ? [single] : [];
     }
 
     private string _lastToolChipLabel = "";
@@ -93,17 +118,53 @@ public sealed partial class NativeAssistantPage
         Grid.SetColumnSpan(ComposerChipsScroll, useSeparateRow ? 5 : 1);
     }
 
-    private void UpdateSelectedToolChip(string label)
+    private readonly Dictionary<string, string> _toolChipLabels = new(StringComparer.Ordinal);
+    private readonly List<NativeComposerToolChip> _extraToolChips = [];
+
+    /// <summary>One chip per selected tool: the first in the XAML chip, every further one in a chip next to it.</summary>
+    private void SetToolSelection(IReadOnlyList<string> actionIds)
     {
-        _lastToolChipLabel = label;
-        var action = Items(_snapshot, "actionDescriptors").FirstOrDefault(a => S(a, "actionId") == _selectedAction);
-        var glyph = ToolIconGlyph(S(action, "iconKey"));
-        // Program integration chips must remain their static action name, including for future
-        // integrations. Connection, project and review status belong outside the composer chip.
-        var text = _selectedAction == BuiltInActionIds.PlanMode ? "Planmodus" : label;
-        SelectedToolChip.SetTool(NativeText.Get(text), glyph, ComposerGroupIconBrush(S(action, "groupId", BuiltInExtensionCatalog.GroupIntegrations)));
-        SelectedToolChip.Visibility = Visibility.Visible;
+        if (!_selectedActions.SequenceEqual(actionIds, StringComparer.Ordinal))
+        {
+            _selectedActions.Clear();
+            _selectedActions.AddRange(actionIds);
+        }
+        RenderToolChips();
+    }
+
+    private void RenderToolChips()
+    {
+        var row = (Panel)SelectedToolChip.Parent;
+        while (_extraToolChips.Count < Math.Max(0, _selectedActions.Count - 1))
+        {
+            var chip = new NativeComposerToolChip { Visibility = Visibility.Collapsed, MaxWidth = SelectedToolChip.MaxWidth };
+            chip.Click += (sender, args) => { if (((FrameworkElement)sender).Tag is string id) _ = RemoveComposerToolAsync(id); };
+            row.Children.Insert(row.Children.IndexOf(SelectedToolChip) + 1 + _extraToolChips.Count, chip);
+            _extraToolChips.Add(chip);
+        }
+        for (var index = 0; index < _selectedActions.Count; index++)
+            ShowToolChip(index == 0 ? SelectedToolChip : _extraToolChips[index - 1], _selectedActions[index]);
+        if (_selectedActions.Count == 0) SelectedToolChip.Visibility = Visibility.Collapsed;
+        for (var index = Math.Max(0, _selectedActions.Count - 1); index < _extraToolChips.Count; index++)
+        {
+            _extraToolChips[index].Visibility = Visibility.Collapsed;
+            _extraToolChips[index].Tag = null;
+        }
         UpdateImageSettingsChip();
+    }
+
+    private void ShowToolChip(NativeComposerToolChip chip, string actionId)
+    {
+        var action = Items(_snapshot, "actionDescriptors").FirstOrDefault(a => S(a, "actionId") == actionId);
+        // Program integration chips keep their static action name, including for future integrations.
+        // A restored chip takes its name from the catalog once the extension that brings the tool is loaded.
+        var label = actionId == BuiltInActionIds.PlanMode ? "Planmodus"
+            : _toolChipLabels.TryGetValue(actionId, out var chosen) ? chosen : S(action, "displayName", actionId);
+        _lastToolChipLabel = label;
+        chip.Tag = actionId;
+        chip.SetTool(NativeText.Get(label), ToolIconGlyph(S(action, "iconKey")),
+            ComposerGroupIconBrush(S(action, "groupId", BuiltInExtensionCatalog.GroupIntegrations)));
+        chip.Visibility = Visibility.Visible;
     }
 
     private SolidColorBrush ComposerGroupIconBrush(string groupId)

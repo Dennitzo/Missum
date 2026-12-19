@@ -596,7 +596,8 @@ public sealed partial class MissumAiAssistantService(
         var current = await chats.GetSessionAsync(sessionId, token).ConfigureAwait(false);
         return current is not null && _activeSubmittedSession is { } submitted && submitted.Id == sessionId
             ? current with { ChatMode = submitted.ChatMode, CodingWorkspacePath = submitted.CodingWorkspacePath,
-                PersistentExtensionActionId = submitted.PersistentExtensionActionId, SessionGroupId = submitted.SessionGroupId }
+                PersistentExtensionActionId = submitted.PersistentExtensionActionId, SessionGroupId = submitted.SessionGroupId,
+                ToolSelection = submitted.ToolSelection }
             : current;
     }
 
@@ -1377,7 +1378,8 @@ public sealed partial class MissumAiAssistantService(
                 {
                     var integration = AssistantCoordinator.CreateExtensionMatch(integrationActionId, originalPrompt);
                     trigger = integration with { Trigger = integration.Trigger with { Action = PromptTriggerAction.Coding,
-                        Description = named is null ? RetainedToolsDescription : RecommendedToolsDescription } };
+                        Description = named is null ? RetainedToolsDescription : RecommendedToolsDescription },
+                        AdditionalActionIds = trigger?.AdditionalActionIds };
                     if (named is not null)
                         await update(new(MissumAiAssistantUpdateKind.Status, assistant,
                             Status: "Werkzeug wird empfohlen", Model: CurrentSettings.SelectedModel)).ConfigureAwait(false);
@@ -1448,6 +1450,11 @@ public sealed partial class MissumAiAssistantService(
                         || selectedActionId == BuiltInActionIds.BrowserUse
                         || !selectedActionId.StartsWith("builtin.", StringComparison.Ordinal))
                     ? selectedActionId : null);
+            // The other tools selected next to it: they decide which program tools the run may execute and come back
+            // with a continuation.
+            attempt = attempt with { AdditionalActionIds = ToolSelectionIds.Format(trigger?.SelectedActionIds
+                .Where(id => id != attempt.ExtensionActionId && id != trigger?.Trigger.ExtensionActionId
+                    && id != PromptActionExtensionIds.CodingRun)) };
             localRun = await runs.BeginAttemptAsync(attempt, cancellationToken).ConfigureAwait(false);
             await StartFileChangesAsync(localRun, assistant, resume: false, update, cancellationToken).ConfigureAwait(false);
             if (action == PromptTriggerAction.ImageGeneration)
@@ -3319,7 +3326,7 @@ public sealed partial class MissumAiAssistantService(
                     "computer.action_not_selected", "Computer-Use ist für diesen Codex-Lauf nicht aktiviert.");
             }
             else if (proposal.Name.StartsWith("blender.", StringComparison.Ordinal)
-                && (localRun.Action != PromptTriggerAction.Coding || localRun.ExtensionActionId != "com.missum.blender/edit"
+                && (localRun.Action != PromptTriggerAction.Coding || !localRun.Selects("com.missum.blender/edit")
                     || researchActorAgentId is not null))
             {
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
@@ -3327,7 +3334,7 @@ public sealed partial class MissumAiAssistantService(
                     "blender.action_not_selected", "Wähle Blender für diesen Codex-Lauf aus.");
             }
             else if (proposal.Name.StartsWith("unreal.", StringComparison.Ordinal)
-                && (localRun.Action != PromptTriggerAction.Coding || localRun.ExtensionActionId != "com.missum.unreal/edit"
+                && (localRun.Action != PromptTriggerAction.Coding || !localRun.Selects("com.missum.unreal/edit")
                     || researchActorAgentId is not null))
             {
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
@@ -3835,9 +3842,9 @@ public sealed partial class MissumAiAssistantService(
         // even when the chat belongs to a project.
         var isChatGpt = codingSession.ChatMode == ChatMode.General;
         EnsureChatGptRunStaysReadOnly(codingSession.ChatMode, action, trigger);
-        var extensionClientTools = isChatGpt && trigger?.Trigger.ExtensionActionId != BuiltInActionIds.BrowserUse
+        var extensionClientTools = isChatGpt && trigger?.Selects(BuiltInActionIds.BrowserUse) != true
             ? null
-            : ResolveExtensionClientTools(trigger);
+            : ResolveExtensionClientTools(trigger, browserOnly: isChatGpt);
         if (extensionClientTools is { Count: > 0 })
         {
             // A selected integration can unlock several tools for the same run (Blender: status,
@@ -3857,11 +3864,12 @@ public sealed partial class MissumAiAssistantService(
         // How Blender, Unreal, Computer-Use, Browser-Use and documents are used comes from their skills (skills/):
         // the server lists them with the offered tools and adds the full text with the first call of one of them.
         if (action == PromptTriggerAction.DocumentCreate) originalPrompt = "Dokumentauftrag (Werkzeug „Dokumente erstellen“): " + originalPrompt;
+        if (AdditionalToolsHint(trigger, isChatGpt) is { } additionalTools) originalPrompt = additionalTools + "\n\n" + originalPrompt;
         var isScienceSession = codingSession.ChatMode == ChatMode.ClaudeScience;
         var isPlanMode = action == PromptTriggerAction.PlanMode;
         var deepResearch = trigger?.DeepResearch == true;
         if (!isChatGpt && !isPlanMode && !deepResearch && (extensionClientTools?.Count ?? 0) <= 13
-            && trigger?.Trigger.ExtensionActionId == BuiltInActionIds.SelfImprovement
+            && trigger?.Selects(BuiltInActionIds.SelfImprovement) == true
             && SelfImprovementTool.Allows(codingSession.CodingWorkspacePath)
             && extensionActions?.TryGetTools(BuiltInActionIds.SelfImprovement, out var selfImprovementTools) == true
             && selfImprovementTools is not null)
@@ -4169,25 +4177,54 @@ public sealed partial class MissumAiAssistantService(
     internal static readonly string[] WorkspaceClientCapabilities =
         ["documentIo", "documents", "visual-tools", "workspace", "coding.process", "workspace.open", "image.edit"];
 
-    private List<ToolDescriptor>? ResolveExtensionClientTools(PromptTriggerMatch? trigger)
+    private List<ToolDescriptor>? ResolveExtensionClientTools(PromptTriggerMatch? trigger, bool browserOnly = false)
     {
-        var actionId = trigger?.Trigger.ExtensionActionId;
-        if (string.IsNullOrWhiteSpace(actionId)
-            || actionId.StartsWith("builtin.", StringComparison.Ordinal) && actionId != "builtin.computer/use"
-                && actionId != BuiltInActionIds.BrowserUse
-            || extensionActions is null)
-            return null;
-        // One selected action can unlock several model tools. Integrations that only declare a
-        // single tool keep working unchanged, because TryGetTools returns exactly that one entry.
-        if (extensionActions.TryGetTools(actionId, out var registered) && registered is { Count: > 0 } tools)
+        if (trigger is null || extensionActions is null) return null;
+        var result = new List<ToolDescriptor>();
+        // Every selected tool brings its model tools: several program integrations (Blender and Unreal) and
+        // Browser-Use can work in the same run. Computer-Use is exclusive, so its desktop tools never meet others.
+        foreach (var actionId in trigger.SelectedActionIds)
         {
-            // Never mix in computer.observe/computer.act: the gateway allows desktop control only in an
-            // isolated Computer-Use run with exactly those two tools (no code-running sidecars such as unreal.python).
-            return tools.Select(ToClientToolDescriptor).ToList();
+            if (browserOnly ? actionId != BuiltInActionIds.BrowserUse
+                : actionId.StartsWith("builtin.", StringComparison.Ordinal) && actionId != "builtin.computer/use"
+                    && actionId != BuiltInActionIds.BrowserUse)
+                continue;
+            // One selected action can unlock several model tools. Integrations that only declare a
+            // single tool keep working unchanged, because TryGetTools returns exactly that one entry.
+            IEnumerable<ExtensionToolDescriptor> tools = extensionActions.TryGetTools(actionId, out var registered) && registered is { Count: > 0 }
+                ? registered
+                : extensionActions.TryGetTool(actionId, out var single) && single is not null ? [single] : [];
+            foreach (var tool in tools)
+                if (!result.Any(existing => string.Equals(existing.Name, tool.ModelToolName, StringComparison.Ordinal)))
+                    result.Add(ToClientToolDescriptor(tool));
         }
-        if (extensionActions.TryGetTool(actionId, out var single) && single is not null)
-            return [ToClientToolDescriptor(single)];
-        return null;
+        return result.Count == 0 ? null : result;
+    }
+
+    /// <summary>
+    /// Built-in tools selected next to the one that decided the run: the run already offers their server tools, the
+    /// hint tells the model the owner wants them used for this order.
+    /// </summary>
+    internal static string? AdditionalToolsHint(PromptTriggerMatch? trigger, bool chatGpt)
+    {
+        var hints = new List<string>();
+        foreach (var actionId in trigger?.AdditionalActionIds ?? [])
+        {
+            var hint = actionId switch
+            {
+                BuiltInActionIds.WebSearch => "Websuche (web.search, web.fetch): recherchiere aktuelle Quellen und belege Aussagen mit ihnen",
+                BuiltInActionIds.DeepResearch => "Deep Research (web.deepResearch): gründliche, quellenbelegte Recherche",
+                BuiltInActionIds.CreateDocument => chatGpt ? null : "Dokumente erstellen: liefere das Ergebnis als Dokument",
+                BuiltInActionIds.ImageAnalysis => "Bildanalyse (media.analyze): werte angehängte Bilder aus",
+                BuiltInActionIds.VideoAnalysis => "Videoanalyse (media.analyze): werte angehängte Videos aus",
+                BuiltInActionIds.AudioAnalysis => "Audioanalyse (media.analyze): werte angehängte Audioaufnahmen aus",
+                BuiltInActionIds.Lean => chatGpt ? null : "Lean 4 (math.formalProof): formalisiere und prüfe mathematische Aussagen, soweit das Werkzeug angeboten wird",
+                _ => null,
+            };
+            if (hint is not null) hints.Add("- " + hint);
+        }
+        return hints.Count == 0 ? null
+            : "Vom Nutzer zusätzlich ausgewählte Werkzeuge für diesen Auftrag (nutze sie, wo sie zum Auftrag beitragen):\n" + string.Join("\n", hints);
     }
 
     private static ToolDescriptor ToClientToolDescriptor(ExtensionToolDescriptor descriptor) => new(
@@ -4669,7 +4706,7 @@ public sealed partial class MissumAiAssistantService(
         if (chatMode != ChatMode.General) return;
         if (UsesCodingAgent(action) || action is PromptTriggerAction.Lean or PromptTriggerAction.DocumentCreate
                 or PromptTriggerAction.ImageGeneration
-            || trigger?.Trigger.ExtensionActionId is BuiltInActionIds.ComputerUse or BuiltInActionIds.SelfImprovement)
+            || trigger?.Selects(BuiltInActionIds.ComputerUse) == true || trigger?.Selects(BuiltInActionIds.SelfImprovement) == true)
             throw new InvalidOperationException(ChatGptReadOnlyMessage);
     }
 

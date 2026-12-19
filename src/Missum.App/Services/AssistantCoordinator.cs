@@ -141,7 +141,7 @@ public sealed partial class AssistantCoordinator(
 
     public async Task SetCodingWorkspacePathAsync(Guid sessionId, string path, CancellationToken cancellationToken = default)
     {
-        EnsureContextCanChange(sessionId);
+        EnsureWorkspaceCanChange(sessionId);
         var fullPath = Path.GetFullPath(path);
         if (!Directory.Exists(fullPath)) throw new DirectoryNotFoundException("Der Workspace-Ordner existiert nicht.");
         var session = await chats.GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false)
@@ -160,11 +160,10 @@ public sealed partial class AssistantCoordinator(
             ?? (await EnsureActiveSessionAsync(cancellationToken).ConfigureAwait(false)).Id;
         var session = await chats.GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Die AI-Sitzung wurde nicht gefunden.");
-        var explicitExtensionActionId = GetExplicitExtensionActionId(payload);
         var match = await ResolvePromptMatchAsync(
             session,
             prompt,
-            explicitExtensionActionId,
+            GetExplicitExtensionActionIds(payload),
             cancellationToken).ConfigureAwait(false);
         var action = match?.Trigger.Action;
         if (action is not (PromptTriggerAction.AudioAnalysis
@@ -344,6 +343,7 @@ public sealed partial class AssistantCoordinator(
             contextSource = display?.ContextUsed is not null ? display.ContextSource ?? "estimated" : "estimated",
             contextMessageId = display?.ContextUsed is not null ? display.MessageId : (Guid?)null,
             selectedExtensionActionId = ActivePersistentActionId(session),
+            selectedExtensionActionIds = ActiveSelection(session),
             selectedToolAction = LegacyToolAliasFor(ActivePersistentActionId(session)),
             reasoningModelId = selectedModel,
             reasoningRole = isCodingSession ? "coding" : "general",
@@ -847,20 +847,13 @@ public sealed partial class AssistantCoordinator(
             CancellationToken.None).ConfigureAwait(false);
     }
 
-    private void EnsureContextCanChange(Guid? targetSessionId = null)
+    /// <summary>Only moving a session to another folder is refused, and only while that same session runs or waits.</summary>
+    private void EnsureWorkspaceCanChange(Guid sessionId)
     {
-        var selectedSessionId = targetSessionId
-            ?? ActiveSessionIdFor(CurrentSettings, CurrentSettings.SelectedChatMode)
-            ?? CurrentSettings.ActiveSessionId;
         var queue = _runScheduler?.Snapshot;
-        var sessionIsBusy = selectedSessionId.HasValue && (
-            missumAi?.ActiveSessionId == selectedSessionId.Value
-            || queue?.Active?.SessionId == selectedSessionId.Value
-            || queue?.Pending.Any(item => item.SessionId == selectedSessionId.Value) == true);
-        if (sessionIsBusy)
-        {
-            throw new InvalidOperationException("Der Arbeitskontext kann während eines laufenden AI-Auftrags nicht geändert werden.");
-        }
+        if (missumAi?.ActiveSessionId == sessionId || queue?.Active?.SessionId == sessionId
+            || queue?.Pending.Any(item => item.SessionId == sessionId) == true)
+            throw new InvalidOperationException("Der Projektordner dieser Sitzung kann erst nach ihrem laufenden AI-Auftrag geändert werden.");
     }
 
     private async Task<ChatSession> EnsureActiveSessionAsync(CancellationToken cancellationToken)
@@ -986,7 +979,7 @@ public sealed partial class AssistantCoordinator(
         string requestId,
         CancellationToken cancellationToken)
     {
-        EnsureContextCanChange();
+        // A new project session is independent of any running run; it never blocks on one.
         ArgumentException.ThrowIfNullOrWhiteSpace(workspacePath);
         if (!Enum.IsDefined(chatMode)) throw new ArgumentOutOfRangeException(nameof(chatMode));
         var fullPath = Path.GetFullPath(workspacePath.Trim());
@@ -1062,9 +1055,48 @@ public sealed partial class AssistantCoordinator(
         if (enabled && session.ChatMode == ChatMode.General && descriptor.ActionKind == ExtensionActionKind.SelectableTool
             && !actionId.StartsWith("builtin.", StringComparison.Ordinal))
             throw new InvalidOperationException(ChatGptExtensionToolsUnavailable);
-        if (!string.IsNullOrWhiteSpace(descriptor.DisabledReason))
+        // Switching off stays possible for a tool that became unavailable, so its chip can always be removed.
+        if (enabled && !string.IsNullOrWhiteSpace(descriptor.DisabledReason))
             throw new InvalidOperationException(descriptor.DisabledReason);
-        if (descriptor.ActionKind == ExtensionActionKind.SelectableTool) EnsureContextCanChange(sessionId);
+        // Choosing a tool only stores the session's selection. A running run keeps the tools it started with;
+        // the selection applies from the next prompt, so it is allowed at any time.
+        if (descriptor.ActionKind == ExtensionActionKind.SelectableTool)
+        {
+            // Every tool switched on in the „+“ menu belongs to the session until switched off: stored with it,
+            // so its chip and the tool are back after a restart or a change of session, and prompts nobody typed
+            // (a continuation) use it as well. Several tools can be on at once.
+            if (enabled && !actionId.StartsWith("builtin.", StringComparison.Ordinal))
+            {
+                if (extensionRuntime is null)
+                    throw new InvalidOperationException("Der ExtensionHost ist für Drittanbieter-Aktionen nicht verfügbar.");
+                var integrationGroups = await chats.ListSessionGroupsAsync(session.ChatMode, cancellationToken).ConfigureAwait(false);
+                if (extensionRuntime.GetDisabledReason(actionId, ResolveSessionWorkspaceRoot(session, integrationGroups)) is { } integrationReason)
+                    throw new InvalidOperationException(integrationReason);
+            }
+            if (enabled && actionId == BuiltInActionIds.SelfImprovement)
+            {
+                var improvementGroups = await chats.ListSessionGroupsAsync(session.ChatMode, cancellationToken).ConfigureAwait(false);
+                if (!SelfImprovementTool.Allows(ResolveSessionWorkspaceRoot(session, improvementGroups)))
+                    throw new InvalidOperationException("Selbstverbesserung ist nur im zugeordneten Missum-Projekt verfügbar.");
+            }
+            var selection = await ToggleSessionToolAsync(session, actionId, enabled, cancellationToken).ConfigureAwait(false);
+            var promptToolAction = PromptActionExtensionIds.TryGetPromptAction(actionId, out var selectedPromptAction)
+                && selectedPromptAction is not (PromptTriggerAction.Coding or PromptTriggerAction.Extension)
+                ? PromptToolActionNameOrNull(selectedPromptAction) : null;
+            await emit("action.completed", new
+            {
+                actionId,
+                enabled,
+                selectedExtensionActionIds = selection,
+                toolAction = promptToolAction,
+                toolToggle = actionId == BuiltInActionIds.DeepResearch ? "deepResearch" : null,
+                captureAction = enabled && selectedPromptAction is PromptTriggerAction.AudioAnalysis or PromptTriggerAction.VideoAnalysis
+                    or PromptTriggerAction.ImageAnalysis ? promptToolAction : null,
+            }, envelope.RequestId).ConfigureAwait(false);
+            if (actionId == BuiltInActionIds.PlanMode)
+                await emit("session.changed", await BuildSnapshotAsync(cancellationToken).ConfigureAwait(false), envelope.RequestId).ConfigureAwait(false);
+            return;
+        }
         if (!actionId.StartsWith("builtin.", StringComparison.Ordinal))
         {
             if (extensionRuntime is null)
@@ -1150,6 +1182,11 @@ public sealed partial class AssistantCoordinator(
                     : null,
         }, envelope.RequestId).ConfigureAwait(false);
     }
+
+    private static string? PromptToolActionNameOrNull(PromptTriggerAction action) =>
+        action is PromptTriggerAction.AudioAnalysis or PromptTriggerAction.VideoAnalysis or PromptTriggerAction.ImageAnalysis
+            or PromptTriggerAction.ImageGeneration or PromptTriggerAction.DocumentCreate or PromptTriggerAction.WebSearch
+            or PromptTriggerAction.PlanMode or PromptTriggerAction.Lean ? PromptToolActionName(action) : null;
 
     private static string PromptToolActionName(PromptTriggerAction action) => action switch
     {
@@ -1426,10 +1463,11 @@ public sealed partial class AssistantCoordinator(
         // receives the model. A captured null is intentional and stays null.
         var match = await ResolveRequestedMatchAsync(session, prompt, envelope.Payload, cancellationToken).ConfigureAwait(false);
         var persistentActionId = PersistentExtensionActionIdFor(match?.Trigger.Action);
-        if (persistentActionId is not null && session.PersistentExtensionActionId != persistentActionId)
+        if (persistentActionId is not null && !session.SelectedActionIds.Contains(persistentActionId, StringComparer.Ordinal))
         {
-            await chats.SetPersistentExtensionActionIdAsync(sessionId, persistentActionId, cancellationToken).ConfigureAwait(false);
-            session = session with { PersistentExtensionActionId = persistentActionId };
+            // Plan mode stays switched on next to the session's other tools.
+            var selection = await ToggleSessionToolAsync(session, persistentActionId, true, cancellationToken).ConfigureAwait(false);
+            session = session with { PersistentExtensionActionId = persistentActionId, ToolSelection = ToolSelectionIds.Format(selection) };
             await emit("session.changed", await BuildSnapshotAsync(cancellationToken).ConfigureAwait(false), envelope.RequestId).ConfigureAwait(false);
         }
         var queuedInput = new QueuedChatInput(session, match);
@@ -1600,6 +1638,7 @@ public sealed partial class AssistantCoordinator(
                 ChatMode = queuedInput.Session.ChatMode,
                 CodingWorkspacePath = queuedInput.Session.CodingWorkspacePath,
                 PersistentExtensionActionId = queuedInput.Session.PersistentExtensionActionId,
+                ToolSelection = queuedInput.Session.ToolSelection,
             };
         if (IsCodingAgentSession(session.ChatMode)
             && (string.IsNullOrWhiteSpace(session.CodingWorkspacePath)
@@ -1616,12 +1655,9 @@ public sealed partial class AssistantCoordinator(
         await ActivateSessionAsync(session, cancellationToken).ConfigureAwait(false);
         var requestedPersistentActionId = PersistentExtensionActionIdFor(match?.Trigger.Action);
         if (queuedInput is null && requestedPersistentActionId is { } persistentActionId
-            && !string.Equals(session.PersistentExtensionActionId, persistentActionId, StringComparison.Ordinal))
+            && !session.SelectedActionIds.Contains(persistentActionId, StringComparer.Ordinal))
         {
-            await chats.SetPersistentExtensionActionIdAsync(
-                session.Id,
-                persistentActionId,
-                cancellationToken).ConfigureAwait(false);
+            _ = await ToggleSessionToolAsync(session, persistentActionId, true, cancellationToken).ConfigureAwait(false);
             await emit(
                 "session.changed",
                 await BuildSnapshotAsync(cancellationToken).ConfigureAwait(false),
@@ -1650,7 +1686,7 @@ public sealed partial class AssistantCoordinator(
     private async Task<PromptTriggerMatch?> ResolveRequestedMatchAsync(ChatSession session, string prompt,
         JsonElement payload, CancellationToken cancellationToken)
     {
-        var match = await ResolvePromptMatchAsync(session, prompt, GetExplicitExtensionActionId(payload), cancellationToken).ConfigureAwait(false);
+        var match = await ResolvePromptMatchAsync(session, prompt, GetExplicitExtensionActionIds(payload), cancellationToken).ConfigureAwait(false);
         if (payload.TryGetProperty("deepResearch", out var research) && research.ValueKind == JsonValueKind.True)
         {
             if (match is not null && match.Trigger.Action is not (PromptTriggerAction.Coding or PromptTriggerAction.WebSearch))
@@ -1734,91 +1770,6 @@ public sealed partial class AssistantCoordinator(
             now,
             extensionActionId);
         return new PromptTriggerMatch(trigger, prompt, prompt.Trim());
-    }
-
-    internal async Task<PromptTriggerMatch?> ResolvePromptMatchAsync(
-        ChatSession session,
-        string prompt,
-        string? explicitExtensionActionId,
-        CancellationToken cancellationToken)
-    {
-        // A prompt that names no tool (a continuation, a prompt of another client, the first one after a restart
-        // before the chip is back) uses the program integration the user switched on for this session.
-        if (string.IsNullOrWhiteSpace(explicitExtensionActionId))
-            explicitExtensionActionId = await SessionIntegrationActionIdAsync(session, cancellationToken).ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(explicitExtensionActionId))
-        {
-            if (!_extensionActions.TryGetAction(explicitExtensionActionId, out var descriptor) || descriptor is null
-                || descriptor.ActionKind != ExtensionActionKind.SelectableTool)
-                throw new InvalidOperationException("Die ausgewählte Erweiterungsaktion ist nicht als Modellwerkzeug verfügbar.");
-            var mode = ToExtensionChatMode(session.ChatMode);
-            if (!descriptor.SupportedChatModes.Contains(mode))
-                throw new InvalidOperationException("Die ausgewählte Erweiterungsaktion unterstützt diesen Chatmodus nicht.");
-            if (session.ChatMode == ChatMode.General && !explicitExtensionActionId.StartsWith("builtin.", StringComparison.Ordinal))
-                throw new InvalidOperationException(ChatGptExtensionToolsUnavailable);
-            if (!string.IsNullOrWhiteSpace(descriptor.DisabledReason))
-                throw new InvalidOperationException(descriptor.DisabledReason);
-            if (!explicitExtensionActionId.StartsWith("builtin.", StringComparison.Ordinal))
-            {
-                if (extensionRuntime is null)
-                    throw new InvalidOperationException("Der ExtensionHost ist für das ausgewählte Modellwerkzeug nicht verfügbar.");
-                var groups = await chats.ListSessionGroupsAsync(session.ChatMode, cancellationToken).ConfigureAwait(false);
-                var disabledReason = extensionRuntime.GetDisabledReason(
-                    explicitExtensionActionId,
-                    ResolveSessionWorkspaceRoot(session, groups));
-                if (disabledReason is not null) throw new InvalidOperationException(disabledReason);
-            }
-            var match = CreateExtensionMatch(explicitExtensionActionId, prompt);
-            if (explicitExtensionActionId == BuiltInActionIds.DeepResearch)
-                return match with
-                {
-                    Trigger = match.Trigger with
-                    {
-                        Action = session.ChatMode == ChatMode.General ? PromptTriggerAction.WebSearch : PromptTriggerAction.Coding,
-                    },
-                    DeepResearch = true,
-                    DeepResearchProfile = DeepResearchProfiles.Auto,
-                };
-            var computerUse = string.Equals(match.Trigger.ExtensionActionId, BuiltInActionIds.ComputerUse, StringComparison.Ordinal);
-            // ChatGPT never controls the computer; the catalog already hides the action there.
-            if (computerUse && session.ChatMode == ChatMode.General)
-                throw new InvalidOperationException("Computer-Use ist im ChatGPT-Modus nicht verfügbar. Wechsle für Desktop-Aufgaben zu Codex.");
-            // Computer-Use always runs as a Codex run (the gateway's desktop loop) in the modes offering it.
-            if ((session.ChatMode is ChatMode.Coding || computerUse)
-                && match.Trigger.Action == PromptTriggerAction.Extension)
-                match = match with { Trigger = match.Trigger with { Action = PromptTriggerAction.Coding } };
-            return match;
-        }
-
-        // Typed and dictated prompts both reach this path as ordinary text.
-        // Words alone never activate a previously configured trigger.
-        var persistentActionId = ActivePersistentActionId(session);
-        if (string.Equals(
-            persistentActionId,
-            BuiltInActionIds.PlanMode,
-            StringComparison.Ordinal))
-        {
-            return CreateExtensionMatch(BuiltInActionIds.PlanMode, prompt);
-        }
-        return IsCodingAgentSession(session.ChatMode)
-            ? CreateToolMatch("coding", prompt)
-            : null;
-    }
-
-    /// <summary>
-    /// The program integration stored with the session, when it can be used right now. One that is not (its program
-    /// or extension is missing, the mode lost it) stays stored and is left out without an error: nobody chose it for
-    /// this very prompt.
-    /// </summary>
-    private async Task<string?> SessionIntegrationActionIdAsync(ChatSession session, CancellationToken cancellationToken)
-    {
-        if (ActivePersistentActionId(session) is not { Length: > 0 } actionId || actionId.StartsWith("builtin.", StringComparison.Ordinal)
-            || session.ChatMode == ChatMode.General || extensionRuntime is null
-            || !_extensionActions.TryGetAction(actionId, out var descriptor) || descriptor is null
-            || descriptor.ActionKind != ExtensionActionKind.SelectableTool || !string.IsNullOrWhiteSpace(descriptor.DisabledReason)
-            || !descriptor.SupportedChatModes.Contains(ToExtensionChatMode(session.ChatMode))) return null;
-        var groups = await chats.ListSessionGroupsAsync(session.ChatMode, cancellationToken).ConfigureAwait(false);
-        return extensionRuntime.GetDisabledReason(actionId, ResolveSessionWorkspaceRoot(session, groups)) is null ? actionId : null;
     }
 
     private static string? PersistentExtensionActionIdFor(PromptTriggerAction? action) => action switch

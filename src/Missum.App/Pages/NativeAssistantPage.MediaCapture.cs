@@ -21,13 +21,13 @@ public sealed partial class NativeAssistantPage
         _ => true,
     };
 
-    private async Task<bool> EnsureRequiredMediaCaptureAsync(Guid sessionId, string prompt, string? actionId)
+    private async Task<bool> EnsureRequiredMediaCaptureAsync(Guid sessionId, string prompt, IReadOnlyList<string> actionIds)
     {
         var payload = JsonSerializer.SerializeToElement(new
         {
             sessionId,
             prompt,
-            extensionActionId = actionId,
+            extensionActionIds = actionIds,
         });
         var required = await _coordinator.GetRequiredMediaCaptureAsync(payload, _lifetime.Token);
         var requiredActionId = required switch

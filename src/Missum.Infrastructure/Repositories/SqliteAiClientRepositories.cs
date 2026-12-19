@@ -924,8 +924,8 @@ public sealed class SqliteMissumAiRunRepository(SqliteDatabase database) : IMiss
             command.CommandText = """
                 INSERT INTO missum_ai_runs
                     (id, session_id, assistant_message_id, extension_action_id, action, idempotency_key, server_run_id,
-                     last_event_id, state, selected_model, error_code, created_at, updated_at, workspace_path)
-                VALUES($id, $session, $message, $extensionAction, $action, $key, $server, $event, $state, $model, $error, $created, $updated, $workspace);
+                     last_event_id, state, selected_model, error_code, created_at, updated_at, workspace_path, additional_action_ids)
+                VALUES($id, $session, $message, $extensionAction, $action, $key, $server, $event, $state, $model, $error, $created, $updated, $workspace, $additional);
                 """;
             Bind(command, run);
             await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
@@ -980,10 +980,11 @@ public sealed class SqliteMissumAiRunRepository(SqliteDatabase database) : IMiss
                 command.CommandText = """
                     INSERT INTO missum_ai_runs
                         (id, session_id, assistant_message_id, extension_action_id, action, idempotency_key, server_run_id,
-                         last_event_id, state, selected_model, error_code, created_at, updated_at, workspace_path)
-                    VALUES($id, $session, $message, $extensionAction, $action, $key, $server, $event, $state, $model, $error, $created, $updated, $workspace)
+                         last_event_id, state, selected_model, error_code, created_at, updated_at, workspace_path, additional_action_ids)
+                    VALUES($id, $session, $message, $extensionAction, $action, $key, $server, $event, $state, $model, $error, $created, $updated, $workspace, $additional)
                     ON CONFLICT(assistant_message_id) DO UPDATE SET
                         extension_action_id=excluded.extension_action_id,
+                        additional_action_ids=excluded.additional_action_ids,
                         action=excluded.action,
                         idempotency_key=excluded.idempotency_key,
                         server_run_id=NULL,
@@ -1171,6 +1172,7 @@ public sealed class SqliteMissumAiRunRepository(SqliteDatabase database) : IMiss
         command.Parameters.AddWithValue("$created", SqlitePromptTriggerRepository.Format(run.CreatedAt));
         command.Parameters.AddWithValue("$updated", SqlitePromptTriggerRepository.Format(run.UpdatedAt));
         command.Parameters.AddWithValue("$workspace", (object?)run.WorkspacePath ?? DBNull.Value);
+        command.Parameters.AddWithValue("$additional", (object?)ToolSelectionIds.Format(ToolSelectionIds.Parse(run.AdditionalActionIds)) ?? DBNull.Value);
     }
 
     private static string? NormalizeWorkspace(string? workspace)
@@ -1247,14 +1249,15 @@ public sealed class SqliteMissumAiRunRepository(SqliteDatabase database) : IMiss
                 reader.IsDBNull(9) ? null : reader.GetString(9), reader.IsDBNull(10) ? null : reader.GetString(10),
                 SqlitePromptTriggerRepository.ParseDate(reader.GetString(11)),
                 SqlitePromptTriggerRepository.ParseDate(reader.GetString(12)), reader.IsDBNull(13) ? null : reader.GetString(13),
-                resolvedAction.ExtensionActionId));
+                resolvedAction.ExtensionActionId,
+                reader.IsDBNull(14) ? null : reader.GetString(14)));
         }
         return items;
     }
 
     private const string SelectSql = """
         SELECT r.id, r.session_id, r.assistant_message_id, r.extension_action_id, r.action, r.idempotency_key, r.server_run_id,
-               r.last_event_id, r.state, r.selected_model, r.error_code, r.created_at, r.updated_at, r.workspace_path
+               r.last_event_id, r.state, r.selected_model, r.error_code, r.created_at, r.updated_at, r.workspace_path, r.additional_action_ids
         FROM missum_ai_runs r
         """;
 }

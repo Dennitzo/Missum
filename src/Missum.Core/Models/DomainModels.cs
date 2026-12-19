@@ -25,7 +25,14 @@ public sealed record ChatSession(
     string? PersistentExtensionActionId = null,
     long ConversationRevision = 0,
     string? CodingWorkspacePath = null,
-    Guid? SessionGroupId = null);
+    Guid? SessionGroupId = null,
+    // Every tool the user switched on for the session (ToolSelectionIds); PersistentExtensionActionId is its
+    // single-tool predecessor and stays filled for the one tool older code paths read.
+    string? ToolSelection = null)
+{
+    public IReadOnlyList<string> SelectedActionIds =>
+        Missum.Core.Extensions.ToolSelectionIds.Parse(ToolSelection ?? PersistentExtensionActionId);
+}
 
 /// <summary>
 /// What migration 70 left to clean up outside the database after removing „Claude Meetings“ and „Unternehmen“:

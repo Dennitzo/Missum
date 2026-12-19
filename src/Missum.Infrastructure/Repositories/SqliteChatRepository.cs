@@ -37,7 +37,7 @@ public sealed partial class SqliteChatRepository(SqliteDatabase database) : ICha
         await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT id,title,created_at,updated_at,chat_mode,draft,persistent_extension_action_id,conversation_revision,coding_workspace_path,session_group_id
+            SELECT id,title,created_at,updated_at,chat_mode,draft,persistent_extension_action_id,conversation_revision,coding_workspace_path,session_group_id,tool_selection
             FROM chat_sessions
             WHERE ($mode IS NULL OR chat_mode=$mode)
               AND ($search='' OR rowid IN (SELECT rowid FROM session_search WHERE session_search MATCH $fts))
@@ -60,7 +60,7 @@ public sealed partial class SqliteChatRepository(SqliteDatabase database) : ICha
     {
         await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT id,title,created_at,updated_at,chat_mode,draft,persistent_extension_action_id,conversation_revision,coding_workspace_path,session_group_id FROM chat_sessions WHERE id=$id;";
+        command.CommandText = "SELECT id,title,created_at,updated_at,chat_mode,draft,persistent_extension_action_id,conversation_revision,coding_workspace_path,session_group_id,tool_selection FROM chat_sessions WHERE id=$id;";
         command.Parameters.AddWithValue("$id", id.ToString("D"));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? ReadSession(reader) : null;
@@ -480,6 +480,31 @@ public sealed partial class SqliteChatRepository(SqliteDatabase database) : ICha
             await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, cancellationToken);
 
+    public Task SetToolSelectionAsync(Guid id, IReadOnlyList<string> actionIds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actionIds);
+        var selection = ToolSelectionIds.Format(actionIds);
+        var selected = ToolSelectionIds.Parse(selection);
+        // The single-tool column keeps the one tool older code paths read: Plan mode, otherwise the first integration.
+        var single = selected.Contains(BuiltInActionIds.PlanMode, StringComparer.Ordinal) ? BuiltInActionIds.PlanMode
+            : selected.FirstOrDefault(static actionId => !actionId.StartsWith("builtin.", StringComparison.Ordinal));
+        return database.WriteAsync(async (connection, transaction, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                UPDATE chat_sessions
+                SET persistent_extension_action_id=$single, tool_selection=$selection, updated_at=$now
+                WHERE id=$id;
+                """;
+            command.Parameters.AddWithValue("$id", id.ToString("D"));
+            command.Parameters.AddWithValue("$single", (object?)single ?? DBNull.Value);
+            command.Parameters.AddWithValue("$selection", (object?)selection ?? DBNull.Value);
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToDb());
+            await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+        }, cancellationToken);
+    }
+
     public Task SetPersistentExtensionActionIdAsync(
         Guid id,
         string? extensionActionId,
@@ -498,6 +523,7 @@ public sealed partial class SqliteChatRepository(SqliteDatabase database) : ICha
             command.CommandText = """
                 UPDATE chat_sessions
                 SET persistent_extension_action_id=$extensionActionId,
+                    tool_selection=$extensionActionId,
                     updated_at=$now
                 WHERE id=$id;
                 """;
@@ -738,7 +764,8 @@ public sealed partial class SqliteChatRepository(SqliteDatabase database) : ICha
         ReadPersistentExtensionActionId(reader),
         reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
         reader.IsDBNull(8) ? null : reader.GetString(8),
-        reader.IsDBNull(9) ? null : reader.ReadGuid(9));
+        reader.IsDBNull(9) ? null : reader.ReadGuid(9),
+        reader.FieldCount <= 10 || reader.IsDBNull(10) ? null : reader.GetString(10));
 
     private static string? ReadPersistentExtensionActionId(SqliteDataReader reader)
     {

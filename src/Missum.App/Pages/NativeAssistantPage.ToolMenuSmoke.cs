@@ -43,12 +43,32 @@ public sealed partial class NativeAssistantPage
         // Claude Design is no mode any more.
         checks["noClaudeDesignMode"] = !rows.Children.OfType<Button>().Any(static button => AutomationProperties.GetName(button) == "Claude Design");
 
+        // Several tools at once: one chip each, stored with the session (back after the page forgets them), each removable.
+        SelectComposerTool(BuiltInActionIds.WebSearch, "Websuche");
+        await WaitForAsync(() => !_composerToolSelectionBusy && _selectedActions.Contains(BuiltInActionIds.WebSearch), "Websuche wird nicht ausgewählt");
+        SelectComposerTool(BuiltInActionIds.CreateDocument, "Dokumente erstellen");
+        await WaitForAsync(() => !_composerToolSelectionBusy && _selectedActions.Count == 2, "Ein zweites Werkzeug wird nicht neben dem ersten ausgewählt");
+        checks["twoChips"] = SelectedToolChip.Visibility == Microsoft.UI.Xaml.Visibility.Visible
+            && _extraToolChips.Count(static chip => chip.Visibility == Microsoft.UI.Xaml.Visibility.Visible) == 1
+            && AutomationProperties.GetName(_extraToolChips[0]) == "Dokumente erstellen entfernen";
+        report["chips"] = await CaptureWindowAsync("toolmenu-2-two-chips.png");
+        SetToolSelection([]);
+        await RefreshForExternalActivationAsync();
+        await WaitForAsync(() => _selectedActions.Count == 2, "Die gespeicherten Werkzeuge kommen nicht aus der Sitzung zurück");
+        checks["chipsRestored"] = _selectedActions.SequenceEqual([BuiltInActionIds.WebSearch, BuiltInActionIds.CreateDocument]);
+        await RemoveComposerToolAsync(BuiltInActionIds.WebSearch);
+        checks["oneChipRemoved"] = _selectedActions.SequenceEqual([BuiltInActionIds.CreateDocument])
+            && AutomationProperties.GetName(SelectedToolChip) == "Dokumente erstellen entfernen";
+
+        // Image generation stands alone: choosing it replaces the other tools.
         SelectComposerTool(BuiltInActionIds.GenerateImage, "Bild erstellen");
         await WaitForAsync(() => ImageSettingsChipForSmoke?.Visibility == Microsoft.UI.Xaml.Visibility.Visible, "Bildeinstellungen fehlen am Werkzeug");
         ChooseComposerImageSettingForSmoke("upscale", "2×");
         checks["imageSettingsChip"] = AutomationProperties.GetName(ImageSettingsChipForSmoke!).Contains("2×", StringComparison.Ordinal);
-        report["chip"] = await CaptureWindowAsync("toolmenu-2-image-settings.png");
-        ClearToolSelection();
+        checks["exclusiveImage"] = _selectedActions.SequenceEqual([BuiltInActionIds.GenerateImage]);
+        report["chip"] = await CaptureWindowAsync("toolmenu-3-image-settings.png");
+        await RemoveComposerToolAsync(BuiltInActionIds.GenerateImage);
+        checks["allRemoved"] = _selectedActions.Count == 0 && SelectedToolChip.Visibility == Microsoft.UI.Xaml.Visibility.Collapsed;
 
         report["checks"] = checks;
         await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-toolmenu-validation.json"),

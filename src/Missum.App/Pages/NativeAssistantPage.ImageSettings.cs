@@ -40,7 +40,7 @@ public sealed partial class NativeAssistantPage
 
     private void UpdateImageSettingsChip()
     {
-        var visible = _selectedAction == BuiltInActionIds.GenerateImage;
+        var visible = _selectedActions.Contains(BuiltInActionIds.GenerateImage);
         if (!visible && _imageSettingsChip is null) return;
         var chip = _imageSettingsChip ??= CreateImageSettingsChip();
         chip.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;

@@ -21,6 +21,11 @@ public interface IChatRepository
     Task<int> DeleteSessionsAsync(ChatMode mode, CancellationToken cancellationToken = default);
     Task SaveDraftAsync(Guid id, string draft, CancellationToken cancellationToken = default);
     Task ClearDraftIfMatchesAsync(Guid id, string expectedDraft, CancellationToken cancellationToken = default);
+    /// <summary>Stores every tool switched on for the session, in the order chosen; empty clears the selection.</summary>
+    Task SetToolSelectionAsync(
+        Guid id,
+        IReadOnlyList<string> actionIds,
+        CancellationToken cancellationToken = default);
     Task SetPersistentExtensionActionIdAsync(
         Guid id,
         string? extensionActionId,

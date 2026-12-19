@@ -43,8 +43,13 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
 
     private string? _dictationPrefix;
     private Guid? _dictationSession;
-    private string? _selectedAction;
-    private string? _persistentAction;
+    /// <summary>Every tool switched on for the current session, in the order chosen (stored with the session).</summary>
+    private readonly List<string> _selectedActions = [];
+    /// <summary>The tool of the first chip.</summary>
+    private string? _selectedAction => _selectedActions.Count == 0 ? null : _selectedActions[0];
+    /// <summary>The selected tool that shapes the session's runs: Plan mode, else a program integration.</summary>
+    private string? _persistentAction => _selectedActions.Contains(BuiltInActionIds.PlanMode) ? BuiltInActionIds.PlanMode
+        : _selectedActions.FirstOrDefault(static id => !id.StartsWith("builtin.", StringComparison.Ordinal));
     private readonly HashSet<string> _failedRequests = new(StringComparer.Ordinal);
     private readonly HashSet<Guid> _finishedSessions = [];
     private readonly NativeNavigationState _navigationState = new();
@@ -84,6 +89,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         {
             var width = Math.Clamp(ComposerChipsScroll.ActualWidth, 28, 220);
             SelectedToolChip.MaxWidth = width;
+            foreach (var chip in _extraToolChips) chip.MaxWidth = width;
         });
         ConfigureSidebarHoverActions(ProjectsHeader, AddProjectButton);
         Composer.AddHandler(UIElement.PreviewKeyDownEvent, new Microsoft.UI.Xaml.Input.KeyEventHandler(OnComposerKeyDown), true);
@@ -334,18 +340,9 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 _running = _changeReceiptState.IsPromptPending(_session)
                     || (S(data, "isRunning") == "True" && !_finishedSessions.Contains(_session));
                 ModeLabel.Text = _mode switch { "coding" => "Codex", "claudescience" => "Claude Science", "modelhub" => NativeText.Get(ModelHubTitle), _ => "ChatGPT" };
-                _persistentAction = S(data, "selectedExtensionActionId");
-                if (_persistentAction == BuiltInActionIds.DeepResearch) _persistentAction = null;
-                if (!string.IsNullOrEmpty(_persistentAction) && string.IsNullOrEmpty(_selectedAction))
-                {
-                    var action = Items(data, "actionDescriptors").FirstOrDefault(a => S(a, "actionId") == _persistentAction);
-                    _selectedAction = _persistentAction; UpdateSelectedToolChip(S(action, "displayName", _persistentAction));
-                }
-                else if (_selectedAction is not null)
-                    // A restored chip takes its name from the catalog once the extension that brings the tool is loaded.
-                    UpdateSelectedToolChip(_selectedAction == _persistentAction
-                        ? S(Items(data, "actionDescriptors").FirstOrDefault(a => S(a, "actionId") == _selectedAction), "displayName", _lastToolChipLabel)
-                        : _lastToolChipLabel);
+                // The session's stored tools are the chips: after a restart, a change of session or a change made
+                // by another client. A chip whose tool is still being switched waits for that to finish.
+                if (!_composerToolSelectionBusy) SetToolSelection(SelectedToolIds(data));
                 if (ActiveSubagent is null) Composer.PlaceholderText = NativeText.Get(_mode switch
                 {
                     "coding" => "Leg einfach los",
@@ -1025,7 +1022,8 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         if (prompt.Length == 0) return;
         var draft = Composer.Text;
         var session = _session;
-        var selectedAction = _selectedAction;
+        var selectedActions = _selectedActions.ToArray();
+        var selectedAction = selectedActions.Contains(BuiltInActionIds.GenerateImage) ? BuiltInActionIds.GenerateImage : null;
         _sendPending = true;
         try
         {
@@ -1034,7 +1032,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             _reasoningFlyout?.Hide();
             if (!await CommitContextLimitBeforeSendAsync()) return;
             if (_disposed || _session != session || !string.Equals(Composer.Text, draft, StringComparison.Ordinal)) return;
-            if (!await EnsureRequiredMediaCaptureAsync(session, prompt, selectedAction)) return;
+            if (!await EnsureRequiredMediaCaptureAsync(session, prompt, selectedActions)) return;
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -1057,7 +1055,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         // The prompt takes its attachments with it, exactly like its text.
         var submittedAttachmentIds = ClearComposerAttachmentsAfterSubmit();
         _finishedSessions.Remove(session); _running = true; SetRunning(); _chatErrors.Remove(session); RefreshChatNotices();
-        if (!await CommandAsync("chat.send", new { sessionId = session, prompt, attachmentIds = submittedAttachmentIds, extensionActionId = selectedAction }))
+        if (!await CommandAsync("chat.send", new { sessionId = session, prompt, attachmentIds = submittedAttachmentIds, extensionActionIds = selectedActions }))
         {
             _changeReceiptState.CancelPrompt(session, promptEpoch);
             if (_session == session)
@@ -1131,21 +1129,10 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         }
         catch (Exception ex) { ShowError(ex.Message); }
     }
-    private void ClearToolSelection() { _selectedAction = null; _composerInstruction = null; _persistentAction = null; SelectedToolChip.Visibility = Visibility.Collapsed; _imageChoices.Clear(); UpdateImageSettingsChip(); }
-    private async void OnClearTool(object sender, RoutedEventArgs e)
+    private void ClearToolSelection() { _composerInstruction = null; _imageChoices.Clear(); SetToolSelection([]); }
+    private void OnClearTool(object sender, RoutedEventArgs e)
     {
-        if (_composerToolSelectionBusy) return;
-        var session = _session;
-        _composerToolSelectionBusy = true;
-        SelectedToolChip.IsEnabled = false;
-        try
-        {
-            if (!string.IsNullOrEmpty(_persistentAction) && !await CommandAsync("action.invoke", new { actionId = _persistentAction, sessionId = session, enabled = false })) return;
-            if (_session != session || _disposed) return;
-            ClearToolSelection(); await RefreshForExternalActivationAsync();
-        }
-        catch (Exception exception) { ShowError(exception.Message); }
-        finally { _composerToolSelectionBusy = false; SelectedToolChip.IsEnabled = true; }
+        if (_selectedAction is { } first) _ = RemoveComposerToolAsync(first);
     }
     private void OnToolsClick(object sender, RoutedEventArgs e)
     {

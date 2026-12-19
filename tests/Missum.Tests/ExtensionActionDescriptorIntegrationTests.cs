@@ -95,7 +95,7 @@ public sealed class ExtensionActionDescriptorIntegrationTests
         async Task<string?> ChipAsync(AssistantCoordinator coordinator) =>
             JsonSerializer.SerializeToElement(await coordinator.BuildSnapshotAsync(), Json).GetProperty("selectedExtensionActionId").GetString();
         async Task<string?> ToolOfPromptAsync(AssistantCoordinator coordinator, Guid id) =>
-            (await coordinator.ResolvePromptMatchAsync((await chats.GetSessionAsync(id))!, "Baue eine Szene.", null, CancellationToken.None))?.Trigger.ExtensionActionId;
+            (await coordinator.ResolvePromptMatchAsync((await chats.GetSessionAsync(id))!, "Baue eine Szene.", (string?)null, CancellationToken.None))?.Trigger.ExtensionActionId;
 
         var first = Start();
         Assert.Null(await ChipAsync(first));
@@ -122,6 +122,83 @@ public sealed class ExtensionActionDescriptorIntegrationTests
         var afterwards = Start();
         Assert.Null(await ChipAsync(afterwards));
         Assert.NotEqual(tool, await ToolOfPromptAsync(afterwards, session.Id));
+    }
+
+    [Fact]
+    public async Task SeveralToolsStaySelectedTogetherAcrossRestartsAndAllJoinTheSameRun()
+    {
+        const string tool = "com.missum.fixture/program";
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var session = await chats.CreateSessionAsync("Mehrere Werkzeuge", ChatMode.Coding);
+        var workspace = Directory.CreateDirectory(Path.Combine(environment.Directory, "workspace")).FullName;
+        await chats.SetCodingWorkspacePathAsync(session.Id, workspace, activateCoding: false);
+        await environment.Get<ISettingsStore>().SaveAsync(new AppSettings { ActiveSessionId = session.Id });
+        using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
+        await settings.InitializeAsync();
+        var recent = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);
+        AssistantCoordinator Start()
+        {
+            var catalog = ExtensionActionCatalog.CreateWithBuiltIns();
+            catalog.Register(new ExtensionManifest(
+                ExtensionPackageFormat.CurrentSchemaVersion, "com.missum.fixture", "1.0.0", "Test-Erweiterung", "Missum Tests",
+                [new(ExtensionEntrypointKind.Desktop, "fixture.dll")], [],
+                [new(tool, "Testprogramm", "Programm steuern", "extension", "extensions", 70, 10,
+                    [ExtensionChatMode.Coding], ExtensionActionKind.SelectableTool, ExtensionSelectionBehavior.Toggle, null)], []));
+            return new AssistantCoordinator(chats, environment.Get<IDocumentIngestor>(),
+                environment.Get<IContextAssembler>(), environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
+                environment.Get<IConversationSnapshotRepository>(), null, settings, recent, extensionActions: catalog,
+                extensionRuntime: new AvailabilityRuntime(null));
+        }
+        static Task Ignore(string type, object payload, string? requestId) => Task.CompletedTask;
+        Task SwitchAsync(AssistantCoordinator coordinator, string actionId, bool enabled) => coordinator.HandleAsync(new(AssistantProtocol.ProtocolVersion,
+            "action.invoke", Guid.NewGuid().ToString("N"), JsonSerializer.SerializeToElement(new { sessionId = session.Id, actionId, enabled })),
+            Ignore, CancellationToken.None);
+        async Task<string[]> ChipsAsync(AssistantCoordinator coordinator) =>
+            JsonSerializer.SerializeToElement(await coordinator.BuildSnapshotAsync(), Json).GetProperty("selectedExtensionActionIds")
+                .EnumerateArray().Select(static item => item.GetString()!).ToArray();
+        async Task<PromptTriggerMatch?> PromptAsync(AssistantCoordinator coordinator) =>
+            await coordinator.ResolvePromptMatchAsync((await chats.GetSessionAsync(session.Id))!, "Baue eine Szene.", (string?)null, CancellationToken.None);
+
+        var first = Start();
+        await SwitchAsync(first, BuiltInActionIds.WebSearch, true);
+        await SwitchAsync(first, tool, true);
+        await SwitchAsync(first, BuiltInActionIds.CreateDocument, true);
+        Assert.Equal([BuiltInActionIds.WebSearch, tool, BuiltInActionIds.CreateDocument], await ChipsAsync(first));
+
+        // After a restart every chip is back, and a prompt runs with all of them: the integration makes it an agent
+        // run, the built-in tools join that run.
+        var restarted = Start();
+        Assert.Equal([BuiltInActionIds.WebSearch, tool, BuiltInActionIds.CreateDocument], await ChipsAsync(restarted));
+        var match = Assert.IsType<PromptTriggerMatch>(await PromptAsync(restarted));
+        Assert.Equal(PromptTriggerAction.Coding, match.Trigger.Action);
+        Assert.Equal(tool, match.Trigger.ExtensionActionId);
+        Assert.Equal([BuiltInActionIds.WebSearch, BuiltInActionIds.CreateDocument], match.AdditionalActionIds);
+        Assert.True(match.Selects(BuiltInActionIds.WebSearch));
+        var hint = MissumAiAssistantService.AdditionalToolsHint(match, chatGpt: false);
+        Assert.Contains("web.search", hint, StringComparison.Ordinal);
+        Assert.Contains("Dokumente erstellen", hint, StringComparison.Ordinal);
+
+        // An exclusive tool replaces the others; switching one off keeps the rest.
+        await SwitchAsync(restarted, BuiltInActionIds.GenerateImage, true);
+        Assert.Equal([BuiltInActionIds.GenerateImage], await ChipsAsync(restarted));
+        await SwitchAsync(restarted, BuiltInActionIds.WebSearch, true);
+        await SwitchAsync(restarted, BuiltInActionIds.PlanMode, true);
+        Assert.Equal([BuiltInActionIds.WebSearch, BuiltInActionIds.PlanMode], await ChipsAsync(restarted));
+        Assert.Equal(BuiltInActionIds.PlanMode, (await PromptAsync(restarted))!.Trigger.ExtensionActionId);
+        await SwitchAsync(restarted, BuiltInActionIds.PlanMode, false);
+        Assert.Equal([BuiltInActionIds.WebSearch], await ChipsAsync(Start()));
+    }
+
+    [Fact]
+    public void ToolSelectionKeepsOrderDropsDuplicatesAndKeepsExclusiveToolsAlone()
+    {
+        Assert.Equal("a.b.c/x;a.b.c/y", ToolSelectionIds.Format(["a.b.c/x", "a.b.c/y", "a.b.c/x"]));
+        Assert.Null(ToolSelectionIds.Format([]));
+        Assert.Equal(["a.b.c/x", "a.b.c/y"], ToolSelectionIds.Parse("a.b.c/x; a.b.c/y;;a.b.c/x"));
+        Assert.Equal([BuiltInActionIds.ComputerUse], ToolSelectionIds.Toggle([BuiltInActionIds.WebSearch], BuiltInActionIds.ComputerUse, true));
+        Assert.Equal([BuiltInActionIds.WebSearch], ToolSelectionIds.Toggle([BuiltInActionIds.ComputerUse], BuiltInActionIds.WebSearch, true));
+        Assert.Throws<ArgumentException>(() => ToolSelectionIds.Format(["kein gültiger Name"]));
     }
 
     private sealed class AvailabilityRuntime(string? disabledReason) : IExtensionRuntimeService

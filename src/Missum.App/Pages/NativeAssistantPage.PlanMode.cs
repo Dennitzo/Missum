@@ -533,7 +533,8 @@ public sealed partial class NativeAssistantPage
             {
                 if (!await CommandAsync("action.invoke", new { sessionId = session, actionId = BuiltInActionIds.PlanMode, enabled = false })
                     || _session != session) return false;
-                ClearToolSelection();
+                // Only Plan mode goes; the session's other tools stay on for the implementation.
+                SetToolSelection(ToolSelectionIds.Toggle(_selectedActions, BuiltInActionIds.PlanMode, false));
             }
             if (prompt is not null)
                 await SendAsync(prompt);

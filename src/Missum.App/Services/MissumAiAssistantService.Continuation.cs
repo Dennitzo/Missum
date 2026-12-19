@@ -154,7 +154,8 @@ public sealed partial class MissumAiAssistantService
                 var key = reusePendingKey ? persisted!.IdempotencyKey : $"missum-continuation-{assistant.Id:N}-{assistant.Revision}";
                 var attempt = new MissumAiRunRecord(Guid.NewGuid(), sessionId, assistant.Id, _activeRunAction,
                     key, null, 0, "queued", null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
-                    WorkspacePath: workspace, ExtensionActionId: persisted?.ExtensionActionId);
+                    WorkspacePath: workspace, ExtensionActionId: persisted?.ExtensionActionId,
+                    AdditionalActionIds: persisted?.AdditionalActionIds);
                 var localRun = await runs.BeginContinuationAttemptAsync(attempt, token).ConfigureAwait(false);
                 var receiptId = "continuation:" + key;
                 var retainedContent = string.IsNullOrWhiteSpace(assistant.Content) ? string.Empty : assistant.Content;
@@ -345,10 +346,18 @@ public sealed partial class MissumAiAssistantService
         // Earlier plan attempts may have persisted only the action enum.
         if (run?.Action == PromptTriggerAction.PlanMode)
             return AssistantCoordinator.CreateExtensionMatch(BuiltInActionIds.PlanMode, "Fortsetzen");
-        var extension = run?.ExtensionActionId ?? session.PersistentExtensionActionId;
+        // The run's own tools come back with it; a run without a record continues with the session's tools.
+        var (extension, additional) = run is not null
+            ? (run.ExtensionActionId, ToolSelectionIds.Parse(run.AdditionalActionIds))
+            : session.SelectedActionIds.Count > 0 ? AssistantCoordinator.SplitSelection(session.SelectedActionIds)
+            : ((string?)null, (IReadOnlyList<string>)[]);
+        if (string.IsNullOrWhiteSpace(extension) && additional.Count > 0)
+            (extension, additional) = AssistantCoordinator.SplitSelection(additional);
         if (!string.IsNullOrWhiteSpace(extension))
         {
-            var match = AssistantCoordinator.CreateExtensionMatch(extension, "Fortsetzen");
+            additional = additional.Where(id => id != extension).ToArray();
+            var match = AssistantCoordinator.CreateExtensionMatch(extension, "Fortsetzen") with
+                { AdditionalActionIds = additional.Count == 0 ? null : additional };
             var coding = run?.Action == PromptTriggerAction.Coding
                 || (run?.Action is null && session.ChatMode is ChatMode.Coding);
             return coding && match.Trigger.Action == PromptTriggerAction.Extension

@@ -8,7 +8,7 @@ namespace Missum.Infrastructure.Storage;
 
 public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
 {
-    public const int CurrentSchemaVersion = 70;
+    public const int CurrentSchemaVersion = 71;
     private static readonly Action<ILogger, string, Exception?> DatabaseInitialized = LoggerMessage.Define<string>(
         LogLevel.Information, new EventId(1000, nameof(DatabaseInitialized)), "SQLite-Datenbank {DatabasePath} wurde initialisiert.");
     private static readonly Action<ILogger, string?, Exception?> IntegrityCheckFailed = LoggerMessage.Define<string?>(
@@ -134,6 +134,7 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
             await ApplyMigrationSixtyNineAsync(connection, cancellationToken).ConfigureAwait(false);
             await BackupBeforeMigrationAsync(connection, 70, cancellationToken).ConfigureAwait(false);
             await ApplyMigrationSeventyAsync(connection, cancellationToken).ConfigureAwait(false);
+            await ApplyMigrationSeventyOneAsync(connection, cancellationToken).ConfigureAwait(false);
             // A full scan belongs to migrations/recovery and explicit diagnostics, not every ordinary launch.
             if (previousVersion != CurrentSchemaVersion
                 || previousSchema != await ReadSchemaCookieAsync(connection, cancellationToken).ConfigureAwait(false))
@@ -2925,6 +2926,37 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
     /// „Unternehmen“ steers the other modes: company_projects holds the projects of a company (released ones of the
     /// user and its own), each with its one fixed session; company_tasks holds its orders to those sessions.
     /// </summary>
+    /// <summary>
+    /// Several tools per session and run: chat_sessions.tool_selection holds every tool the user switched on
+    /// (ToolSelectionIds), missum_ai_runs.additional_action_ids those of a run next to its own action. Only adds
+    /// columns; the single-tool column of a session becomes its first selection.
+    /// </summary>
+    private static async Task ApplyMigrationSeventyOneAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version=71;";
+        if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) == 0)
+        {
+            foreach (var (table, column) in new[] { ("chat_sessions", "tool_selection"), ("missum_ai_runs", "additional_action_ids") })
+            {
+                command.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name='{column}';";
+                if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) != 0) continue;
+                command.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} TEXT NULL;";
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+            command.CommandText = """
+                UPDATE chat_sessions SET tool_selection=persistent_extension_action_id
+                WHERE tool_selection IS NULL AND persistent_extension_action_id IS NOT NULL;
+                INSERT INTO schema_migrations(version,applied_at) VALUES(71,$now);
+                """;
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private static async Task ApplyMigrationSixtyNineAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
