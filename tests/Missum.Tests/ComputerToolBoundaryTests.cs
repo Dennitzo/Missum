@@ -22,13 +22,17 @@ public sealed class ComputerToolBoundaryTests
     }
 
     [Fact]
-    public void OnlyTheIsolatedComputerRunMayCarryComputerTools()
+    public void EveryRunWithComputerUseSelectedMayUseComputerToolsNextToOtherTools()
     {
-        // The gateway rejects computer.observe/act next to other tools; an Unreal run with both failed with run.failed.
         Assert.True(MissumAiAssistantService.AllowsComputerTools("builtin.computer/use"));
-        Assert.False(MissumAiAssistantService.AllowsComputerTools(MissumAiAssistantService.UnrealActionId));
         Assert.False(MissumAiAssistantService.AllowsComputerTools("builtin.coding/run"));
-        Assert.False(MissumAiAssistantService.AllowsComputerTools(null));
+        Assert.False(MissumAiAssistantService.AllowsComputerTools((string?)null));
+        // An Unreal run with desktop control selected next to it carries both tool sets.
+        var run = new MissumAiRunRecord(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), PromptTriggerAction.Coding, "key", null, 0,
+            "running", null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, ExtensionActionId: MissumAiAssistantService.UnrealActionId,
+            AdditionalActionIds: "builtin.computer/use");
+        Assert.True(MissumAiAssistantService.AllowsComputerTools(run));
+        Assert.False(MissumAiAssistantService.AllowsComputerTools(run with { AdditionalActionIds = null }));
     }
 
     [Fact]

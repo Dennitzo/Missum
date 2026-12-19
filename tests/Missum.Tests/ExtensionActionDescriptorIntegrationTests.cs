@@ -179,10 +179,17 @@ public sealed class ExtensionActionDescriptorIntegrationTests
         Assert.Contains("web.search", hint, StringComparison.Ordinal);
         Assert.Contains("Dokumente erstellen", hint, StringComparison.Ordinal);
 
-        // An exclusive tool replaces the others; switching one off keeps the rest.
+        // No tool excludes another: desktop control and image generation join the same run.
+        await SwitchAsync(restarted, BuiltInActionIds.ComputerUse, true);
         await SwitchAsync(restarted, BuiltInActionIds.GenerateImage, true);
-        Assert.Equal([BuiltInActionIds.GenerateImage], await ChipsAsync(restarted));
-        await SwitchAsync(restarted, BuiltInActionIds.WebSearch, true);
+        Assert.Equal([BuiltInActionIds.WebSearch, tool, BuiltInActionIds.CreateDocument, BuiltInActionIds.ComputerUse,
+            BuiltInActionIds.GenerateImage], await ChipsAsync(restarted));
+        var together = (await PromptAsync(restarted))!;
+        Assert.Equal(PromptTriggerAction.Coding, together.Trigger.Action);
+        Assert.True(together.Selects(BuiltInActionIds.ComputerUse) && together.Selects(BuiltInActionIds.GenerateImage));
+        Assert.Contains("computer.act", MissumAiAssistantService.AdditionalToolsHint(together, chatGpt: false), StringComparison.Ordinal);
+        foreach (var id in new[] { tool, BuiltInActionIds.CreateDocument, BuiltInActionIds.ComputerUse, BuiltInActionIds.GenerateImage })
+            await SwitchAsync(restarted, id, false);
         await SwitchAsync(restarted, BuiltInActionIds.PlanMode, true);
         Assert.Equal([BuiltInActionIds.WebSearch, BuiltInActionIds.PlanMode], await ChipsAsync(restarted));
         Assert.Equal(BuiltInActionIds.PlanMode, (await PromptAsync(restarted))!.Trigger.ExtensionActionId);
@@ -191,13 +198,14 @@ public sealed class ExtensionActionDescriptorIntegrationTests
     }
 
     [Fact]
-    public void ToolSelectionKeepsOrderDropsDuplicatesAndKeepsExclusiveToolsAlone()
+    public void ToolSelectionKeepsOrderDropsDuplicatesAndNeverExcludesATool()
     {
         Assert.Equal("a.b.c/x;a.b.c/y", ToolSelectionIds.Format(["a.b.c/x", "a.b.c/y", "a.b.c/x"]));
         Assert.Null(ToolSelectionIds.Format([]));
         Assert.Equal(["a.b.c/x", "a.b.c/y"], ToolSelectionIds.Parse("a.b.c/x; a.b.c/y;;a.b.c/x"));
-        Assert.Equal([BuiltInActionIds.ComputerUse], ToolSelectionIds.Toggle([BuiltInActionIds.WebSearch], BuiltInActionIds.ComputerUse, true));
-        Assert.Equal([BuiltInActionIds.WebSearch], ToolSelectionIds.Toggle([BuiltInActionIds.ComputerUse], BuiltInActionIds.WebSearch, true));
+        Assert.Equal([BuiltInActionIds.WebSearch, BuiltInActionIds.ComputerUse], ToolSelectionIds.Toggle([BuiltInActionIds.WebSearch], BuiltInActionIds.ComputerUse, true));
+        Assert.Equal([BuiltInActionIds.ComputerUse, BuiltInActionIds.GenerateImage], ToolSelectionIds.Toggle([BuiltInActionIds.ComputerUse], BuiltInActionIds.GenerateImage, true));
+        Assert.Equal([BuiltInActionIds.GenerateImage], ToolSelectionIds.Toggle([BuiltInActionIds.ComputerUse, BuiltInActionIds.GenerateImage], BuiltInActionIds.ComputerUse, false));
         Assert.Throws<ArgumentException>(() => ToolSelectionIds.Format(["kein gültiger Name"]));
     }
 

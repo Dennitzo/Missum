@@ -1419,13 +1419,15 @@ public sealed partial class MissumAiAssistantService(
                 var codingSession = await GetExecutionSessionAsync(assistant.SessionId, cancellationToken).ConfigureAwait(false);
                 _activeCodingWorkspace ??= codingSession?.CodingWorkspacePath;
                 // Computer-Use works in every chat mode; without a project it runs in Missum's own folder.
-                if (string.IsNullOrWhiteSpace(_activeCodingWorkspace) && trigger?.Trigger.ExtensionActionId == BuiltInActionIds.ComputerUse)
+                if (string.IsNullOrWhiteSpace(_activeCodingWorkspace) && trigger?.Selects(BuiltInActionIds.ComputerUse) == true)
                     _activeCodingWorkspace = ComputerUseWorkspace();
                 if (string.IsNullOrWhiteSpace(_activeCodingWorkspace) || !Path.IsPathFullyQualified(_activeCodingWorkspace)
                     || !Directory.Exists(_activeCodingWorkspace))
                     throw new InvalidOperationException("Wähle in der Projekte-Sidebar eine Sitzung mit vorhandenem Workspace.");
                 _activeCodingWorkspace = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_activeCodingWorkspace));
-                if (action != PromptTriggerAction.PlanMode && trigger?.Trigger.ExtensionActionId != BuiltInActionIds.ComputerUse)
+                // Missum's own Computer-Use folder is no project and gets no repository.
+                if (action != PromptTriggerAction.PlanMode && !string.Equals(_activeCodingWorkspace,
+                        Path.TrimEndingDirectorySeparator(Path.GetFullPath(ComputerUseWorkspace())), StringComparison.OrdinalIgnoreCase))
                     await CodingWorkspaceGit.EnsureRepositoryAsync(_activeCodingWorkspace, cancellationToken).ConfigureAwait(false);
             }
             if (action != PromptTriggerAction.PlanMode && ownerSession?.ChatMode == ChatMode.ClaudeScience
@@ -3002,7 +3004,7 @@ public sealed partial class MissumAiAssistantService(
         }
         finally
         {
-            if (AllowsComputerTools(localRun.ExtensionActionId) && localRun.ServerRunId is { Length: > 0 } computerRunId)
+            if (AllowsComputerTools(localRun) && localRun.ServerRunId is { Length: > 0 } computerRunId)
                 toolBroker.EndComputerRun(localRun.SessionId, computerRunId);
             lock (_activeRunLock)
                 if (ReferenceEquals(_activeSteeringSink, steeringSink)) _activeSteeringSink = null;
@@ -3318,7 +3320,7 @@ public sealed partial class MissumAiAssistantService(
                 proposal = proposal with { Arguments = CompleteReviewHash(proposal.Name, proposal.Arguments,
                     precedingToolSteps ?? [], localRun.CreatedAt) };
             if (proposal.Name is "computer.observe" or "computer.act"
-                && (localRun.Action != PromptTriggerAction.Coding || !AllowsComputerTools(localRun.ExtensionActionId)
+                && (localRun.Action != PromptTriggerAction.Coding || !AllowsComputerTools(localRun)
                     || researchActorAgentId is not null || !string.Equals(proposal.RunId, item.RunId, StringComparison.Ordinal)))
             {
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
@@ -3385,8 +3387,8 @@ public sealed partial class MissumAiAssistantService(
                     gatewayOverride: client.BaseAddress,
                     cancellationToken: cancellationToken,
                     researchActorAgentId: researchActorAgentId,
-                    computerUseEnabled: localRun.ExtensionActionId == "builtin.computer/use",
-                    computerToolsAllowed: AllowsComputerTools(localRun.ExtensionActionId)).ConfigureAwait(false);
+                    computerUseEnabled: AllowsComputerTools(localRun),
+                    computerToolsAllowed: AllowsComputerTools(localRun)).ConfigureAwait(false);
             }
             if (evidenceStore is not null && proposal.Name is not (ClientToolNames.CodingReadOutput or ClientToolNames.CodingSearchRunEvidence))
             {
@@ -3882,7 +3884,7 @@ public sealed partial class MissumAiAssistantService(
         if (UsesCodingAgent(action) || isScienceSession)
         {
             _activeCodingWorkspace ??= codingSession.CodingWorkspacePath;
-            if (string.IsNullOrWhiteSpace(_activeCodingWorkspace) && trigger?.Trigger.ExtensionActionId == BuiltInActionIds.ComputerUse)
+            if (string.IsNullOrWhiteSpace(_activeCodingWorkspace) && trigger?.Selects(BuiltInActionIds.ComputerUse) == true)
                 _activeCodingWorkspace = ComputerUseWorkspace();
             if (string.IsNullOrWhiteSpace(_activeCodingWorkspace) || !Directory.Exists(_activeCodingWorkspace))
             {
@@ -3897,7 +3899,7 @@ public sealed partial class MissumAiAssistantService(
             var availableCodingModel = codingCatalog.Models.FirstOrDefault(model => model.Downloaded
                 && string.Equals(model.Id, codingModel, StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidOperationException("Das ausgewählte Coding-AI-Modell ist nicht verfügbar.");
-            var computerUse = trigger?.Trigger.ExtensionActionId == "builtin.computer/use";
+            var computerUse = trigger?.Selects(BuiltInActionIds.ComputerUse) == true;
             if (computerUse && !ComputerLocalEndpoint.IsLocal(client.BaseAddress))
                 throw new InvalidOperationException("Computer-Use benötigt ein lokales Missum-Gateway auf diesem Rechner; Bildschirmbilder werden nicht an entfernte Gateways gesendet.");
             if (computerUse && (!availableCodingModel.SupportsVision || !availableCodingModel.SupportsTools))
@@ -3934,7 +3936,7 @@ public sealed partial class MissumAiAssistantService(
                 codingMessages,
                 UploadIds: uploaded.Select(item => item.Upload.UploadId).ToArray(),
                 ClientCapabilities: codingConfiguration.Capabilities.Concat(WorkspaceClientCapabilities).Concat(researchSandbox is not null ? LeanClientCapabilities : Array.Empty<string>())
-                    .Concat(!computerUse && serverCapabilities.ServerTools.Contains("subagent.spawn", StringComparer.Ordinal) ? ["subagents"] : Array.Empty<string>())
+                    .Concat(serverCapabilities.ServerTools.Contains("subagent.spawn", StringComparer.Ordinal) ? ["subagents"] : Array.Empty<string>())
                     .Concat(computerUse ? ["computer.use"] : Array.Empty<string>()).Distinct().ToArray(),
                 Limits: CreateChatRunLimits(availableCodingModel.ContextTokens),
                 SessionId: sessionId.ToString("D"),
@@ -4053,7 +4055,11 @@ public sealed partial class MissumAiAssistantService(
                 .ToArray(),
             Limits: CreateGeneralChatRunLimits(sessionContext.ContextLength, action, capabilities),
             SessionId: sessionId.ToString("D"),
-            AllowedServerTools: GetAllowedServerTools(action, originalPrompt, codingSession.ChatMode),
+            // Further selected tools bring their server tools: the run offers everything its chat mode has.
+            AllowedServerTools: trigger?.AdditionalActionIds is { Count: > 0 }
+                ? GetAllowedServerTools(action, originalPrompt, codingSession.ChatMode)
+                    .Union(GetAllowedServerTools(null, originalPrompt, codingSession.ChatMode), StringComparer.Ordinal).ToArray()
+                : GetAllowedServerTools(action, originalPrompt, codingSession.ChatMode),
             PreferredGeneralModelId: selectedModel,
             DocumentContext: documentContext?.Descriptor,
             SessionContext: sessionContext.Descriptor,
@@ -4219,6 +4225,8 @@ public sealed partial class MissumAiAssistantService(
                 BuiltInActionIds.VideoAnalysis => "Videoanalyse (media.analyze): werte angehängte Videos aus",
                 BuiltInActionIds.AudioAnalysis => "Audioanalyse (media.analyze): werte angehängte Audioaufnahmen aus",
                 BuiltInActionIds.Lean => chatGpt ? null : "Lean 4 (math.formalProof): formalisiere und prüfe mathematische Aussagen, soweit das Werkzeug angeboten wird",
+                BuiltInActionIds.GenerateImage => chatGpt ? null : "Bild erstellen (image.generate): erzeuge Bilder, wo der Auftrag sie braucht",
+                BuiltInActionIds.ComputerUse => chatGpt ? null : "Computer-Use (computer.observe, computer.act): sieh und bediene den Desktop und beliebige Programme",
                 _ => null,
             };
             if (hint is not null) hints.Add("- " + hint);
@@ -4772,6 +4780,9 @@ public sealed partial class MissumAiAssistantService(
     /// Runs whose action allows computer.observe/computer.act. Only the isolated Computer-Use run:
     /// the gateway rejects desktop control next to any other tool (it failed Unreal runs with run.failed).
     /// </summary>
+    /// <summary>Desktop control belongs to every run it was selected for, also next to other tools.</summary>
+    internal static bool AllowsComputerTools(MissumAiRunRecord run) => run.Selects(BuiltInActionIds.ComputerUse);
+
     internal static bool AllowsComputerTools(string? extensionActionId) =>
         extensionActionId is "builtin.computer/use";
 

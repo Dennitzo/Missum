@@ -978,9 +978,8 @@ internal static partial class GatewayEndpoints
         var snapshot = await repository.GetAsync(runId, token).ConfigureAwait(false);
         var checkpoint = await repository.GetCheckpointAsync(runId, token).ConfigureAwait(false);
         var proposal = await repository.GetToolProposalAsync(proposalId, runId, token).ConfigureAwait(false);
-        if (request?.Mode != RunMode.Coding || request.ClientCapabilities?.Contains("computer.use", StringComparer.OrdinalIgnoreCase) != true
-            || request.ClientTools?.Count != 2 || request.ClientTools?.Any(t => t.Name == "computer.observe") != true
-            || request.ClientTools?.Any(t => t.Name == "computer.act") != true
+        // Only the run must offer desktop observation; it may offer any other tool next to it.
+        if (request?.ClientTools?.Any(t => t.Name == "computer.observe") != true
             || snapshot?.State is not (RunState.WaitingForClient or RunState.Running)
             || checkpoint?.PendingProposalId != proposalId || proposal?.Name != "computer.observe"
             || proposal.ExpiresAt <= DateTimeOffset.UtcNow

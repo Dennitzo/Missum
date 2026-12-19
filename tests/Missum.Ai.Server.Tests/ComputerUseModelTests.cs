@@ -9,7 +9,6 @@ namespace Missum.Ai.Server.Tests;
 public sealed class ComputerUseModelTests
 {
     private static readonly byte[] Png = [137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3];
-    private static readonly string[] ExpectedTools = ["computer.act", "computer.observe"];
 
     [Fact]
     public void OldComputerObservationsAreRemovedWithoutLosingActionsOrLatestImage()
@@ -72,7 +71,7 @@ public sealed class ComputerUseModelTests
     }
 
     [Fact]
-    public void ComputerRunExposesOnlyTheTwoDesktopTools()
+    public void DesktopToolsJoinEveryOtherToolOfTheRun()
     {
         var schema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { }, required = Array.Empty<string>(), additionalProperties = false });
         var request = new RunRequest("1", RunMode.Coding, [], ClientCapabilities: ["computer.use", "coding.process", "workspace", "workspace.open"],
@@ -80,10 +79,11 @@ public sealed class ComputerUseModelTests
                 new("computer.act", "Act", ToolRiskClass.LocalMutation, schema, 300, 10000)]);
         var catalog = new AgentToolCatalog();
         var tools = catalog.GetAvailableTools(request);
-        Assert.Equal(ExpectedTools, tools.Select(tool => tool.Name));
-        Assert.Throws<InvalidOperationException>(() => catalog.Resolve("coding.command", tools));
-        Assert.Throws<ArgumentException>(() => catalog.GetAvailableTools(request with { ClientCapabilities = [] }));
-        Assert.Throws<ArgumentException>(() => catalog.GetAvailableTools(request with { Mode = RunMode.General }));
+        // Desktop control is an ordinary tool: the run keeps its project, command and process tools next to it.
+        Assert.Contains(tools, tool => tool.Name == "computer.observe");
+        Assert.Contains(tools, tool => tool.Name == "computer.act");
+        Assert.Contains(tools, tool => tool.Name is not ("computer.observe" or "computer.act"));
+        Assert.Contains(catalog.GetAvailableTools(request with { ClientCapabilities = [] }), tool => tool.Name == "computer.act");
 
         var realRequest = request with { ProtocolVersion = MissumAiProtocol.Version,
             Messages = [new RunMessage("user", [new ContentPart("text", "Test")])],

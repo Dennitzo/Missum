@@ -299,7 +299,7 @@ public static class BuiltInExtensionCatalog
             }),
         Tool(BuiltInActionIds.ComputerUse, "computer.observe", "Beobachtet den Desktop: Bild mit nummerierten Bedienelementen (elements für elementIndex), erkanntes Programm (app, etwa Unreal Editor), Fensterliste und Beobachtungskennung.", 300, 4 * 1024 * 1024,
             schema: new { type = "object", properties = new { scope = new { type = "string", @enum = new[] { "desktop", "window" }, description = "desktop: gesamter Desktop mit Taskleiste (Standard); window: nur das Programmfenster." } }, required = Array.Empty<string>(), additionalProperties = false }),
-        Tool(BuiltInActionIds.ComputerUse, "computer.act", "Führt eine Aktion zur aktuellen Beobachtung aus, bevorzugt per elementIndex, sonst x/y mit coordinateSpace. kind: click, double_click, right_click, type, set_value, keypress (ctrl+s, alt+f4, win, f5), scroll, drag, window, launch, wait. Danach erneut beobachten.", 300, 1024 * 1024,
+        Tool(BuiltInActionIds.ComputerUse, "computer.act", "Führt eine Aktion zur aktuellen Beobachtung aus, bevorzugt per elementIndex, sonst x/y mit coordinateSpace. kind: click, double_click, right_click, type, set_value, keypress (ctrl+s, alt+f4, win, f5), scroll, drag, window, launch, wait. Bei Bedarf erneut beobachten.", 300, 1024 * 1024,
             ExtensionToolRiskClass.LocalMutation, new
             {
                 type = "object", properties = new

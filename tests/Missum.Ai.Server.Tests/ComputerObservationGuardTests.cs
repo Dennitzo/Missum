@@ -95,7 +95,7 @@ public sealed class ComputerObservationGuardTests
         Assert.Equal("completed", document.RootElement.GetProperty("status").GetString());
         Assert.Equal(ComputerObservationGuard.Instruction, document.RootElement.GetProperty("next").GetString());
         // Umlauts stay readable for the model instead of \u escapes.
-        Assert.Contains("führst", json, StringComparison.Ordinal);
+        Assert.Contains("prüfen", json, StringComparison.Ordinal);
         Assert.Equal(json, ComputerObservationGuard.WithInstruction(json));
         Assert.EndsWith(ComputerObservationGuard.Instruction, ComputerObservationGuard.WithInstruction("kein JSON"), StringComparison.Ordinal);
 

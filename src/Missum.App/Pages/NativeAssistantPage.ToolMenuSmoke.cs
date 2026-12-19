@@ -60,14 +60,15 @@ public sealed partial class NativeAssistantPage
         checks["oneChipRemoved"] = _selectedActions.SequenceEqual([BuiltInActionIds.CreateDocument])
             && AutomationProperties.GetName(SelectedToolChip) == "Dokumente erstellen entfernen";
 
-        // Image generation stands alone: choosing it replaces the other tools.
+        // No tool excludes another: image generation joins the tool already chosen.
         SelectComposerTool(BuiltInActionIds.GenerateImage, "Bild erstellen");
         await WaitForAsync(() => ImageSettingsChipForSmoke?.Visibility == Microsoft.UI.Xaml.Visibility.Visible, "Bildeinstellungen fehlen am Werkzeug");
         ChooseComposerImageSettingForSmoke("upscale", "2×");
         checks["imageSettingsChip"] = AutomationProperties.GetName(ImageSettingsChipForSmoke!).Contains("2×", StringComparison.Ordinal);
-        checks["exclusiveImage"] = _selectedActions.SequenceEqual([BuiltInActionIds.GenerateImage]);
+        checks["imageJoinsOthers"] = _selectedActions.SequenceEqual([BuiltInActionIds.CreateDocument, BuiltInActionIds.GenerateImage]);
         report["chip"] = await CaptureWindowAsync("toolmenu-3-image-settings.png");
         await RemoveComposerToolAsync(BuiltInActionIds.GenerateImage);
+        await RemoveComposerToolAsync(BuiltInActionIds.CreateDocument);
         checks["allRemoved"] = _selectedActions.Count == 0 && SelectedToolChip.Visibility == Microsoft.UI.Xaml.Visibility.Collapsed;
 
         report["checks"] = checks;

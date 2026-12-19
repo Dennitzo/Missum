@@ -26,10 +26,10 @@ public sealed class ComputerActionApprovalServiceTests
         Assert.True(await approvals.ActivateAsync(session, "run-a", CancellationToken.None));
         Assert.Equal("run-a", approvals.Snapshot().ActiveRun);
         Assert.Null(approvals.Snapshot().Pending);
-        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await approvals.ActivateAsync(Guid.NewGuid(), "run-a", CancellationToken.None));
-        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await approvals.ActivateAsync(session, "run-b", CancellationToken.None));
+        // Another run (also of another session) is never refused: the newest run takes over the desktop.
+        Assert.True(await approvals.ActivateAsync(Guid.NewGuid(), "run-c", CancellationToken.None));
+        Assert.Equal("run-c", approvals.Snapshot().ActiveRun);
+        Assert.True(await approvals.ActivateAsync(session, "run-a", CancellationToken.None));
 
         var request = new ComputerApprovalRequest(session, "run-a", "frame-1", "click", "Editor", 20, 30, null);
         var decision = approvals.RequestAsync(request, CancellationToken.None);

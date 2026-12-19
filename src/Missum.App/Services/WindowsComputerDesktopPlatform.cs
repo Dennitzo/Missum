@@ -98,7 +98,25 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
             Targets: marks, Subject: subject);
     }
 
+    /// <summary>
+    /// Applies one action while the user keeps working: their physical mouse and keyboard are held back only for the
+    /// moment of the action and the pointer returns to where they left it (a hover "move" stays where it points).
+    /// </summary>
     public async Task ExecuteAsync(ComputerFrame frame, ComputerAction action, bool approved, CancellationToken cancellationToken)
+    {
+        var kind = action.Kind.ToLowerInvariant();
+        if (kind is "wait" or "launch")
+        {
+            await ExecuteCoreAsync(frame, action, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        using var hold = ComputerInputHold.Begin();
+        var restore = GetCursorPos(out var cursor) && kind != "move";
+        try { await ExecuteCoreAsync(frame, action, cancellationToken).ConfigureAwait(false); }
+        finally { if (restore) _ = SetCursorPos(cursor.X, cursor.Y); }
+    }
+
+    private async Task ExecuteCoreAsync(ComputerFrame frame, ComputerAction action, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         EnsureInteractiveDesktop();
@@ -532,6 +550,8 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
         public uint Size, Flags; public nint Active, Focus, Capture, MenuOwner, MoveSize, Caret; public int Left, Top, Right, Bottom;
     }
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] private static extern int SetForegroundWindow(nint window);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool BringWindowToTop(nint window);
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);

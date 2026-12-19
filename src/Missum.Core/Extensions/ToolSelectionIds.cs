@@ -37,21 +37,11 @@ public static class ToolSelectionIds
     public static bool Contains(string? stored, string actionId) =>
         Parse(stored).Contains(actionId, StringComparer.Ordinal);
 
-    /// <summary>
-    /// A tool that makes up a run of its own and therefore stands alone: desktop control is an isolated tool set and
-    /// image generation is no model run at all.
-    /// </summary>
-    public static bool IsExclusive(string actionId) =>
-        actionId is BuiltInActionIds.ComputerUse or BuiltInActionIds.GenerateImage;
-
-    /// <summary>The selection after switching one tool on or off. An exclusive tool replaces the others and is replaced by them.</summary>
+    /// <summary>The selection after switching one tool on or off. Tools never exclude each other.</summary>
     public static IReadOnlyList<string> Toggle(IReadOnlyList<string> current, string actionId, bool enabled)
     {
         var next = current.Where(id => !string.Equals(id, actionId, StringComparison.Ordinal)).ToList();
-        if (!enabled) return next;
-        if (IsExclusive(actionId)) return [actionId];
-        next.RemoveAll(IsExclusive);
-        next.Add(actionId);
+        if (enabled) next.Add(actionId);
         return next;
     }
 }

@@ -24,8 +24,7 @@ public sealed class ComputerActionApprovalService : IComputerActionApproval
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (_endedRuns.Contains(runId)) return Task.FromResult(false);
-            if (_activeRun is not null && (!string.Equals(_activeRun, runId, StringComparison.Ordinal) || _activeSession != sessionId))
-                throw new InvalidOperationException("Ein anderer Computer-Use-Lauf ist bereits aktiv.");
+            // A newer run takes over the desktop; runs of other sessions are never refused.
             _activeSession = sessionId;
             _activeRun = runId;
         }

@@ -13,20 +13,22 @@ public sealed partial class AssistantCoordinator
 {
     /// <summary>
     /// Which selected tool decides the run, most decisive first. Plan mode and Deep Research shape the whole run;
-    /// a program integration needs the agent run its tools are checked against; analyses and generators frame a run
-    /// that the remaining tools join.
+    /// a program integration and desktop control need the agent run their tools are checked against; analyses frame
+    /// a run that the remaining tools join. Image generation decides only when it is chosen alone (then it is the
+    /// direct image pipeline); next to other tools the run generates images with its image.generate tool.
     /// </summary>
     private static int PrimaryRank(string actionId) => actionId switch
     {
-        BuiltInActionIds.ComputerUse or BuiltInActionIds.GenerateImage => 0,
         BuiltInActionIds.PlanMode => 1,
         BuiltInActionIds.DeepResearch => 2,
+        BuiltInActionIds.ComputerUse => 3,
         _ when !actionId.StartsWith("builtin.", StringComparison.Ordinal) => 3,
         BuiltInActionIds.BrowserUse or BuiltInActionIds.SelfImprovement => 4,
         BuiltInActionIds.ImageAnalysis or BuiltInActionIds.VideoAnalysis or BuiltInActionIds.AudioAnalysis => 5,
         BuiltInActionIds.Lean => 6,
         BuiltInActionIds.CreateDocument => 7,
         BuiltInActionIds.WebSearch => 8,
+        BuiltInActionIds.GenerateImage => 10,
         _ => 9,
     };
 
@@ -130,8 +132,7 @@ public sealed partial class AssistantCoordinator
                 selected.Add(actionId);
             }
         }
-        // Desktop control and image generation stand alone; a prompt naming more keeps only the exclusive one.
-        if (selected.FirstOrDefault(ToolSelectionIds.IsExclusive) is { } exclusive) selected = [exclusive];
+        // Tools never exclude each other: every selected tool takes part in the same run.
         if (selected.Count == 0)
             return IsCodingAgentSession(session.ChatMode) ? CreateToolMatch("coding", prompt) : null;
 
@@ -142,8 +143,11 @@ public sealed partial class AssistantCoordinator
         if (additional.Contains(BuiltInActionIds.DeepResearch, StringComparer.Ordinal)
             && match.Trigger.Action is PromptTriggerAction.Coding or PromptTriggerAction.WebSearch)
             match = match with { DeepResearch = true, DeepResearchProfile = DeepResearchProfiles.Auto };
-        // A program integration's tools are checked against an agent run, so it turns the run into one.
-        if (IsCodingAgentSession(session.ChatMode) && match.Trigger.Action == PromptTriggerAction.Extension)
+        // A program integration's tools and desktop control are checked against an agent run, so they turn the run
+        // into one (Plan mode keeps planning).
+        if (IsCodingAgentSession(session.ChatMode) && (match.Trigger.Action == PromptTriggerAction.Extension
+            || match.Trigger.Action is not (PromptTriggerAction.Coding or PromptTriggerAction.PlanMode)
+                && additional.Any(id => id == BuiltInActionIds.ComputerUse || !id.StartsWith("builtin.", StringComparison.Ordinal))))
             match = match with { Trigger = match.Trigger with { Action = PromptTriggerAction.Coding } };
         return match with { AdditionalActionIds = additional.Where(id => id != BuiltInActionIds.DeepResearch || !match.DeepResearch).ToArray() };
     }

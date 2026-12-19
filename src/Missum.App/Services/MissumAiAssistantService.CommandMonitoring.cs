@@ -36,8 +36,8 @@ public sealed partial class MissumAiAssistantService
                 commandProgress: ObserveAsync, evidenceStore: evidenceStore, runAction: localRun.Action,
                 gatewayOverride: client.BaseAddress, cancellationToken: toolCancellation.Token,
                 researchActorAgentId: researchActorAgentId,
-                computerUseEnabled: localRun.ExtensionActionId == "builtin.computer/use",
-                computerToolsAllowed: AllowsComputerTools(localRun.ExtensionActionId)).ConfigureAwait(false);
+                computerUseEnabled: AllowsComputerTools(localRun),
+                computerToolsAllowed: AllowsComputerTools(localRun)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (monitor.StopRequested && !cancellationToken.IsCancellationRequested)
         {

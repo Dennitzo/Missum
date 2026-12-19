@@ -8,7 +8,7 @@ public sealed class ComputerDesktopBrokerTests
     private const string Run = "run-1";
 
     [Fact]
-    public async Task ActivationIsRunBoundAndObservationIsSingleUse()
+    public async Task ActivationIsRunBoundAndObservationStaysUsable()
     {
         var approval = new FakeApproval();
         var platform = new FakePlatform();
@@ -18,8 +18,11 @@ public sealed class ComputerDesktopBrokerTests
         var first = await broker.ObserveAsync(Session, Run);
         Assert.Equal(1, approval.Activations);
         await broker.ExecuteAsync(Session, Run, new(first.ObservationId, "move", X: 1, Y: 1, CoordinateSpace: "pixels"));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => broker.ExecuteAsync(Session, Run, new(first.ObservationId, "move", X: 1, Y: 1, CoordinateSpace: "pixels")));
+        // The model decides when to look again: the same observation serves further actions.
+        await broker.ExecuteAsync(Session, Run, new(first.ObservationId, "move", X: 1, Y: 1, CoordinateSpace: "pixels"));
         await broker.ObserveAsync(Session, Run);
+        // Only an observation that a newer one replaced is out of date.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => broker.ExecuteAsync(Session, Run, new(first.ObservationId, "move", X: 1, Y: 1, CoordinateSpace: "pixels")));
         Assert.Equal(1, approval.Activations);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => broker.ObserveAsync(Session, "other"));
         broker.End(Session, Run);
@@ -29,7 +32,7 @@ public sealed class ComputerDesktopBrokerTests
     }
 
     [Fact]
-    public async Task ActionsRunDirectlyWithoutApprovalAndEachObservationAuthorizesOne()
+    public async Task ActionsRunDirectlyWithoutApprovalAndOneObservationServesSeveral()
     {
         var approval = new FakeApproval();
         var platform = new FakePlatform();
@@ -41,7 +44,19 @@ public sealed class ComputerDesktopBrokerTests
         Assert.Equal(0, approval.Requests);
         Assert.Single(platform.Actions);
         Assert.NotNull(result.After);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => broker.ExecuteAsync(Session, Run, new(frame.ObservationId, "click", X: 2, Y: 3, CoordinateSpace: "pixels")));
+        await broker.ExecuteAsync(Session, Run, new(frame.ObservationId, "click", X: 2, Y: 3, CoordinateSpace: "pixels"));
+        Assert.Equal(2, platform.Actions.Count);
+    }
+
+    [Fact]
+    public void TheInputHoldIsShortLivedAndAlwaysReleases()
+    {
+        Assert.True(ComputerInputHold.MaximumHold <= TimeSpan.FromSeconds(15));
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var hold = ComputerInputHold.Begin();
+        hold.Dispose();
+        hold.Dispose();
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(3));
     }
 
     [Fact]

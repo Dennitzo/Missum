@@ -2,7 +2,7 @@ using Missum.Ai.Server.Core.Models;
 
 namespace Missum.Ai.Server.Core.Runs;
 
-/// <summary>Enforces a fresh observation between desktop actions, including failed ones.</summary>
+/// <summary>Recommends a fresh observation after a desktop action; the model decides (nothing is enforced).</summary>
 internal static class ComputerObservationGuard
 {
     internal const int MaxRetries = 3;
@@ -11,8 +11,7 @@ internal static class ComputerObservationGuard
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
     internal const string Instruction = "Die letzte Computeraktion ist abgeschlossen oder fehlgeschlagen. "
-        + "Bevor du eine weitere Aktion ausführst oder eine Abschlussmeldung abgibst, rufe genau einmal computer.observe auf. "
-        + "Werte danach das tatsächliche aktuelle Bild aus. Ohne neue Beobachtung darf kein Erfolg behauptet werden.";
+        + "Rufe computer.observe auf, wenn du den neuen Zustand des Desktops sehen oder prüfen willst.";
 
     /// <summary>Adds the observation request to a computer.act result (JSON object or plain text).</summary>
     internal static string WithInstruction(string result)

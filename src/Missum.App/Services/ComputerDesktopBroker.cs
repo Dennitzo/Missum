@@ -58,8 +58,8 @@ internal interface IComputerDesktopPlatform
 /// <summary>
 /// Serializes input and owns a run-bound desktop session. Computer-Use controls the real desktop
 /// directly: actions run without per-action approvals and without waiting for a particular
-/// foreground window; the user stops a run with "Stoppen". Each observation still authorizes
-/// exactly one action, so the model always acts on what it has just seen.
+/// foreground window; the user stops a run with "Stoppen". An observation stays usable for further
+/// actions until the next observation replaces it; the model decides when to look again.
 /// </summary>
 public sealed class ComputerDesktopBroker : IDisposable
 {
@@ -155,8 +155,6 @@ public sealed class ComputerDesktopBroker : IDisposable
         try
         {
             var frame = session.Frame;
-            // A frame can authorize at most one action, including a refused or failed action.
-            session.Frame = null;
             if (!session.Activated || frame is null || frame.Public.ObservationId != action.ObservationId)
                 throw new InvalidOperationException("Die Beobachtung ist nicht mehr gültig. Beobachte den Desktop erneut.");
             if (DateTimeOffset.UtcNow - frame.CapturedAt > ObservationLifetime)
@@ -169,7 +167,7 @@ public sealed class ComputerDesktopBroker : IDisposable
             if (kind == "inspect")
             {
                 var element = await _desktop.InspectAsync(frame, action, linked.Token).ConfigureAwait(false);
-                return new("completed", "Zugängliches UI-Element gelesen. Beobachte den Desktop vor weiteren Aktionen erneut.", element);
+                return new("completed", "Zugängliches UI-Element gelesen.", element);
             }
             // Direct desktop control: no approval step and no foreground lock. The user can stop the
             // run at any time; Missum never steers its own window (checked by the platform).
@@ -181,7 +179,7 @@ public sealed class ComputerDesktopBroker : IDisposable
                 try { after = await _desktop.DescribeAsync(frame, linked.Token).ConfigureAwait(false); }
                 catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception) { }
             }
-            return new("completed", "Aktion ausgeführt. Prüfe after und beobachte den Desktop erneut, bevor du fortfährst.", null, after);
+            return new("completed", "Aktion ausgeführt. Prüfe after; beobachte den Desktop erneut, wenn du den neuen Zustand sehen willst.", null, after);
         }
         finally { session.Monitor.AllowMissum(false); _gate.Release(); }
     }
