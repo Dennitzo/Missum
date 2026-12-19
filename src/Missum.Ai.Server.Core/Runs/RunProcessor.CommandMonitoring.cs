@@ -221,6 +221,8 @@ public sealed partial class RunProcessor
         bounded.CancelAfter(TimeSpan.FromSeconds(45));
         try
         {
+            // A paused run leaves the model to another session; its process report waits for the next check.
+            if (await _repository.IsPauseRequestedAsync(runId, bounded.Token).ConfigureAwait(false)) return new(null, null);
             await using var lease = await _scheduler.AcquireAsync("command-monitoring", runId,
                 SubagentLeaseMode(request.Subagent), bounded.Token).ConfigureAwait(false);
             // The result may have arrived while another inference owned the GPU.

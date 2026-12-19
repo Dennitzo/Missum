@@ -9,7 +9,7 @@ namespace Missum.Ai.Server.Core.Data;
 
 public sealed class MissumAiDatabase : IDisposable
 {
-    private const int CurrentSchemaVersion = 6;
+    private const int CurrentSchemaVersion = 7;
     private readonly MissumAiServerOptions _options;
     private readonly JsonSerializerOptions _jsonOptions = MissumAiProtocol.CreateJsonOptions();
     private readonly SemaphoreSlim _initializeGate = new(1, 1);
@@ -76,8 +76,9 @@ public sealed class MissumAiDatabase : IDisposable
                     VALUES(3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
                           (4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
                           (5, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-                          (6, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
-                    PRAGMA user_version=6;
+                          (6, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                          (7, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+                    PRAGMA user_version=7;
                     """;
                 _ = await versionCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -277,6 +278,13 @@ public sealed class MissumAiDatabase : IDisposable
             UNIQUE(run_id, input_id)
         );
         CREATE INDEX IF NOT EXISTS ix_run_steering_pending ON run_steering_inputs(run_id, applied_at, sequence);
+        -- Version 7: a run paused for a prompt of another session. "suspended" is set once the run has left
+        -- the run queue at a round boundary; only then does resuming queue it again.
+        CREATE TABLE IF NOT EXISTS run_pauses (
+            run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+            requested_at TEXT NOT NULL,
+            suspended INTEGER NOT NULL DEFAULT 0
+        );
         CREATE TABLE IF NOT EXISTS client_tool_results (
             proposal_id TEXT PRIMARY KEY,
             run_id TEXT NOT NULL,

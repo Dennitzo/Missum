@@ -60,7 +60,6 @@ public sealed partial class NativeAssistantPage
         if (_disposed) return;
         ErrorBar.Message = message;
         ErrorBar.IsOpen = true;
-        if (!_running) ChatStatus = message;
     }
 
     private async Task<Dictionary<string, JsonElement>> RunImmediateCommandAsync(string type, object payload)
@@ -119,9 +118,7 @@ public sealed partial class NativeAssistantPage
         var file = await picker.PickSaveFileAsync();
         if (file is null) return;
         var exporter = App.Current.GetService<NativeChatPdfExportService>();
-        if (!_running) ChatStatus = "Chat-PDF wird erstellt …";
-        var receipt = await exporter.ExportAsync(sessionId, file.Path, _lifetime.Token);
-        if (!_disposed && !_running) ChatStatus = $"PDF gespeichert: {Path.GetFileName(receipt.SavedPath)}";
+        _ = await exporter.ExportAsync(sessionId, file.Path, _lifetime.Token);
     }
 
     private async Task AppendNativeExtensionResultAsync(Guid sessionId, string title, JsonElement result)
@@ -133,7 +130,6 @@ public sealed partial class NativeAssistantPage
             $"**{title}**\n\n{text}", MessageStatus.Completed, cancellationToken: _lifetime.Token);
         if (!_disposed && _session == sessionId)
         {
-            ChatStatus = $"{title} abgeschlossen";
             await RefreshForExternalActivationAsync();
             DispatcherQueue.TryEnqueue(() => OnScrollToBottom(this, new RoutedEventArgs()));
         }

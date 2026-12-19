@@ -82,4 +82,25 @@ public sealed class ReasoningVisibilityTests
         // A section the model writes while the reader watches reveals at reading pace.
         Assert.Equal(now, Missum.App.Pages.NativeAssistantPage.KnownSinceStamp(false, false, now));
     }
+
+    [Fact]
+    public void HiddenReasoningReachesTheWindowOnlyAtItsStartAndEnd()
+    {
+        var filter = new HiddenReasoningUpdates();
+        var message = Guid.NewGuid();
+        AssistantToolStep Reasoning(string status, string text) => new("r", MissumAiAssistantService.ReasoningStepTool, status, text);
+        // Off: the first piece announces the step, the following pieces stay away from the window.
+        Assert.False(filter.Skips(message, Reasoning("running", "A"), reasoningVisible: false));
+        Assert.True(filter.Skips(message, Reasoning("running", "AB"), reasoningVisible: false));
+        // Switched on during the step: every piece passes with the whole text so far.
+        Assert.False(filter.Skips(message, Reasoning("running", "ABC"), reasoningVisible: true));
+        Assert.True(filter.Skips(message, Reasoning("running", "ABCD"), reasoningVisible: false));
+        // The end always passes; other tools and subagent reasoning are never held back.
+        Assert.False(filter.Skips(message, Reasoning("completed", "ABCDE"), reasoningVisible: false));
+        Assert.False(filter.Skips(message, new("t", "coding.read", "running", null), reasoningVisible: false));
+        Assert.False(filter.Skips(message, new("t", "coding.read", "running", null), reasoningVisible: false));
+        var subagent = Reasoning("running", "S") with { AgentId = "agent-1" };
+        Assert.False(filter.Skips(message, subagent, reasoningVisible: false));
+        Assert.False(filter.Skips(message, subagent, reasoningVisible: false));
+    }
 }

@@ -131,7 +131,7 @@ public sealed partial class NativeAssistantPage
             ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(preparingSnapshot)); RenderMessagesNow(); UpdateLayout();
             if (!_running || !IsContinuationPreparing || SendIcon.Glyph != "\uE71A"
                 || AutomationProperties.GetName(SendButton) != "Vorbereitung stoppen"
-                || Composer.Text != "Mein vorhandener Entwurf bleibt erhalten." || StatusText.Visibility != Visibility.Visible)
+                || Composer.Text != "Mein vorhandener Entwurf bleibt erhalten.")
                 throw new InvalidOperationException("A real busy-client snapshot must keep preparation cancellable until a server run has been admitted.");
             await SaveMathPreviewAsync(AssistantFrame, "native-continuation-preparing-preview.png");
             var foreignSnapshot = new Dictionary<string, JsonElement>(preparingSnapshot)
@@ -161,19 +161,13 @@ public sealed partial class NativeAssistantPage
             ApplyEvent("status.changed", JsonSerializer.SerializeToElement(new
             { sessionId = session, messageId = currentAssistant, runStatus = "Modell wird geladen", runDetail = "Ausgewähltes Modell wird geladen." }));
             UpdateLayout();
-            if (IsContinuationPreparing || StatusText.Visibility != Visibility.Visible
-                || !StatusText.Text.StartsWith("Modell wird geladen", StringComparison.Ordinal)
-                || _messages[currentAssistant.ToString()].GetProperty("status").GetString() != "streaming")
-                throw new InvalidOperationException("Model loading must remain visible in chat after acceptance, even with an active answer header.");
+            if (IsContinuationPreparing || _messages[currentAssistant.ToString()].GetProperty("status").GetString() != "streaming")
+                throw new InvalidOperationException("Model loading must keep the accepted answer streaming.");
             await SaveMathPreviewAsync(AssistantFrame, "native-continuation-loading-preview.png");
             ApplyEvent("status.changed", JsonSerializer.SerializeToElement(new
             { sessionId = session, messageId = currentAssistant, runStatus = "Coding-Modell wird geladen", runDetail = "Ausgewähltes Modell wird geladen." }));
-            if (StatusText.Visibility != Visibility.Visible)
-                throw new InvalidOperationException("Coding model loading must remain visible in the same chat status.");
             ApplyEvent("status.changed", JsonSerializer.SerializeToElement(new
             { sessionId = session, messageId = currentAssistant, runStatus = "Denkt nach" }));
-            if (StatusText.Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Ordinary generation must clear the loading notice without adding a duplicate status row.");
             _rendering = true; Composer.Text = draft; _rendering = false;
             _continuationRequestPending = false;
             _continuationMessageId = null;

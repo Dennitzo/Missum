@@ -87,7 +87,6 @@
        <StackPanel Spacing="12">
         <controls:NativeMessagesPanel x:Name="MessagesPanel" Spacing="24"/>
         <StackPanel x:Name="ComputerControlHost" Visibility="Collapsed" Spacing="10" AutomationProperties.Name="Computer-Use"/>
-        <TextBlock x:Name="StatusText" Visibility="Collapsed" TextWrapping="Wrap" Foreground="{ThemeResource MissumMutedTextBrush}" FontSize="14"/>
         <InfoBar x:Name="ErrorBar" IsOpen="False" IsClosable="True" Severity="Error" Closed="OnChatErrorClosed"/>
        </StackPanel>
        <StackPanel x:Name="WelcomePanel" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="16" Margin="0,130,0,90"><TextBlock Text="{StaticResource UiHowCanIHelp}" FontSize="29" FontWeight="SemiBold" HorizontalAlignment="Center"/><TextBlock Text="{StaticResource UiWriteExploreBuild}" Foreground="{ThemeResource MissumMutedTextBrush}" HorizontalAlignment="Center"/></StackPanel>

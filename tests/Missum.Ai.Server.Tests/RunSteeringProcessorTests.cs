@@ -264,6 +264,71 @@ public sealed class RunSteeringProcessorTests
         Assert.Equal("Sichtbarer Zwischenstand.".Length, applied.Data.GetProperty("visibleTextOffset").GetInt32());
     }
 
+    [Theory]
+    [InlineData(RunMode.General)]
+    [InlineData(RunMode.Coding)]
+    public async Task PauseWhileTheModelReadsThePromptStopsAtOnceAndRepeatsTheRoundAfterResume(RunMode mode)
+    {
+        using var harness = new Harness(mode, blockFirst: true, silentFirst: true);
+        var run = await harness.CreateAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var processing = harness.Processor.ProcessAsync(run, deadline.Token);
+        await harness.Handler.Blocked.Task.WaitAsync(deadline.Token);
+        Assert.Equal("pauseRequested", (await harness.Repository.RequestPauseAsync(run, deadline.Token)).State);
+        await Assert.ThrowsAsync<RunWaitingForClientException>(() => processing.WaitAsync(deadline.Token));
+        Assert.True(harness.Handler.FirstGenerationCancelled);
+        Assert.Equal(RunState.WaitingForClient, (await harness.Repository.GetAsync(run, deadline.Token))!.State);
+        Assert.Equal("paused", (await harness.Repository.RequestPauseAsync(run, deadline.Token)).State);
+        Assert.Single(await harness.Repository.GetEventsAfterAsync(run, 0, deadline.Token), item => item.Type == RunEventTypes.RunPaused);
+
+        var (resumed, enqueue) = await harness.Repository.ResumeAsync(run, deadline.Token);
+        Assert.Equal("resumed", resumed.State);
+        Assert.True(enqueue);
+        Assert.Equal(RunState.Queued, (await harness.Repository.GetAsync(run, deadline.Token))!.State);
+        await harness.Processor.ProcessAsync(run, deadline.Token);
+        Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run, deadline.Token))!.State);
+        Assert.Equal(2, harness.Handler.Prompts.Count);
+        Assert.Equal(harness.Handler.Prompts[0], harness.Handler.Prompts[1]);
+        var events = await harness.Repository.GetEventsAfterAsync(run, 0, deadline.Token);
+        Assert.Single(events, item => item.Type == RunEventTypes.RunResumed);
+        Assert.Equal("Blau ist gespeichert.", CodingTextReconciler.Project(events));
+        Assert.Equal("inactive", (await harness.Repository.RequestPauseAsync(run, deadline.Token)).State);
+        Assert.Equal("inactive", (await harness.Repository.ResumeAsync(run, deadline.Token)).State.State);
+    }
+
+    [Theory]
+    [InlineData(RunMode.General)]
+    [InlineData(RunMode.Coding)]
+    public async Task PauseLetsTheModelFinishWhatItIsWritingAndWaitsBeforeTheNextRound(RunMode mode)
+    {
+        using (var harness = new Harness(mode, blockFirst: true))
+        {
+            var run = await harness.CreateAsync();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var processing = harness.Processor.ProcessAsync(run, deadline.Token);
+            await harness.Handler.Blocked.Task.WaitAsync(deadline.Token);
+            await harness.Repository.RequestPauseAsync(run, deadline.Token);
+            await Task.Delay(500, deadline.Token);
+            // The reasoning already written is not thrown away for the pause.
+            Assert.False(processing.IsCompleted);
+            Assert.False(harness.Handler.FirstGenerationCancelled);
+            await deadline.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing);
+        }
+        using (var harness = new Harness(mode))
+        {
+            // Paused at a round boundary: no model round starts until the run is resumed.
+            var run = await harness.CreateAsync();
+            await harness.Repository.RequestPauseAsync(run);
+            await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, CancellationToken.None));
+            Assert.Empty(harness.Handler.Prompts);
+            Assert.True((await harness.Repository.ResumeAsync(run)).Enqueue);
+            await harness.Processor.ProcessAsync(run, CancellationToken.None);
+            Assert.Single(harness.Handler.Prompts);
+            Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
+        }
+    }
+
     private static LmToolCall ReadCall(string id, string path) => new(id, ClientToolNames.CodingRead, JsonSerializer.SerializeToElement(new { path }));
 
     private sealed class Harness : IDisposable
@@ -277,10 +342,10 @@ public sealed class RunSteeringProcessorTests
         internal RunRequest Request { get; }
         internal CodingWorkingState PlannedState { get; }
 
-        internal Harness(RunMode mode, bool blockFirst = false)
+        internal Harness(RunMode mode, bool blockFirst = false, bool silentFirst = false)
         {
             _context.Options.ModelRuntimeUri = new("http://native.test");
-            Handler = new(blockFirst);
+            Handler = new(blockFirst, silentFirst);
             _http = new(Handler);
             var services = new ServiceCollection();
             services.AddLogging();
@@ -309,7 +374,7 @@ public sealed class RunSteeringProcessorTests
         public void Dispose() { _services.Dispose(); _http.Dispose(); _context.Dispose(); }
     }
 
-    private sealed class NativeHandler(bool blockFirst) : HttpMessageHandler
+    private sealed class NativeHandler(bool blockFirst, bool silentFirst = false) : HttpMessageHandler
     {
         internal const string ModelId = "coding/SteerFixture-Q4~abc123";
         internal const string AlternateModelId = "coding/NextFixture-Q4~def456";
@@ -333,7 +398,8 @@ public sealed class RunSteeringProcessorTests
                 message.GetProperty("role").GetString()!, message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String ? content.GetString() : null,
                 ToolCallId: message.TryGetProperty("tool_call_id", out var id) ? id.GetString() : null)).ToArray());
             if (blockFirst && Prompts.Count == 1)
-                return new(HttpStatusCode.OK) { Content = new StreamContent(new BlockingStream(Blocked, () => FirstGenerationCancelled = true))
+                return new(HttpStatusCode.OK) { Content = new StreamContent(new BlockingStream(Blocked, () => FirstGenerationCancelled = true,
+                    silentFirst ? "" : "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Ich prüfe den bisherigen Auftrag.\"}}]}\n\n"))
                     { Headers = { ContentType = new("text/event-stream") } } };
             return Json(new { choices = new[] { new { message = new { content = "Blau ist gespeichert." }, finish_reason = "stop" } },
                 usage = new { prompt_tokens = 32, completion_tokens = 8 } });
@@ -343,8 +409,9 @@ public sealed class RunSteeringProcessorTests
         { Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json") };
     }
 
-    private sealed class BlockingStream(TaskCompletionSource blocked, Action cancelled)
-        : MemoryStream(Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Ich prüfe den bisherigen Auftrag.\"}}]}\n\n"))
+    // Silent: the model is still reading the prompt (nothing written yet).
+    private sealed class BlockingStream(TaskCompletionSource blocked, Action cancelled, string written)
+        : MemoryStream(Encoding.UTF8.GetBytes(written))
     {
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {

@@ -68,13 +68,19 @@ public sealed record MissumAiSpeechUpdate(
     Guid? PlaybackId = null,
     bool IsAutomatic = false);
 
-public sealed class MissumAiStreamDetachedException : OperationCanceledException
+public class MissumAiStreamDetachedException : OperationCanceledException
 {
     public MissumAiStreamDetachedException(CancellationToken cancellationToken)
         : base("Die lokale SSE-Anzeige wurde getrennt; der Serverlauf bleibt für die Wiederaufnahme gespeichert.", cancellationToken)
     {
     }
+
+    protected MissumAiStreamDetachedException(string message) : base(message) { }
 }
+
+/// <summary>The run was paused for a prompt of another session; it is resumed when the run queue is empty again.</summary>
+public sealed class MissumAiRunPausedException()
+    : MissumAiStreamDetachedException("Der AI-Lauf wurde für einen Prompt aus einer anderen Sitzung pausiert.");
 
 internal sealed class MissumAiStreamDisconnectedException(string message, Exception innerException)
     : IOException(message, innerException);
@@ -157,9 +163,9 @@ public sealed partial class MissumAiAssistantService(
     public bool IsRunning => _gate.CurrentCount == 0;
 
     private AppSettings CurrentSettings => AssistantClientExecutionScope.Resolve(settings.Current);
-    // "Denkprozess anzeigen" is a display preference, not an input of the run: a run that was queued or continued
-    // asks for the reasoning text when the switch is on now, not when its input froze.
-    private bool RequestsReasoningText => AssistantClientExecutionScope.ResolveLive(settings.Current).IsReasoningVisible;
+    // "Denkprozess anzeigen" is only a display preference: every run of the main agent receives its reasoning text
+    // and stores it, so the switch can show or hide it at any time, also while the model is still reasoning.
+    // While it is off the text is neither sent to the window nor drawn (AssistantCoordinator.DisplayToolStep).
     private string _activeRunClientId = "desktop";
     internal string ActiveRunClientId => _activeRunClientId;
     private ChatSession? _activeSubmittedSession;
@@ -265,6 +271,7 @@ public sealed partial class MissumAiAssistantService(
                 };
                 return completed;
             }
+            catch (MissumAiRunPausedException) { throw; }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && Volatile.Read(ref _explicitCancellation) == 0)
             {
                 throw new MissumAiStreamDetachedException(cancellationToken);
@@ -300,12 +307,20 @@ public sealed partial class MissumAiAssistantService(
         }
     }
 
+    public Task ResumePendingAsync(Func<MissumAiAssistantUpdate, Task> update, CancellationToken cancellationToken = default) =>
+        ResumePendingAsync(update, includePaused: false, cancellationToken);
+
+    /// <param name="includePaused">Also continue the runs paused for a prompt of another session (only once the run
+    /// queue is empty again); otherwise they stay paused.</param>
     public async Task ResumePendingAsync(
         Func<MissumAiAssistantUpdate, Task> update,
-        CancellationToken cancellationToken = default)
+        bool includePaused,
+        CancellationToken cancellationToken)
     {
         await RetryPendingRunCancellationsAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var run in await runs.ListResumableAsync(cancellationToken).ConfigureAwait(false))
+        var pending = (await runs.ListResumableAsync(cancellationToken).ConfigureAwait(false)).ToList();
+        if (includePaused) pending.AddRange(await runs.ListPausedAsync(cancellationToken).ConfigureAwait(false));
+        foreach (var run in pending)
         {
             if (!await _gate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
             {
@@ -335,6 +350,8 @@ public sealed partial class MissumAiAssistantService(
                     continue;
                 }
                 _activeServerRunId = run.ServerRunId;
+                // A run paused for another session (here or by an earlier start of Missum) continues now.
+                if (run.State == PausedState) await ResumeServerRunAsync(run, _activeCancellation.Token).ConfigureAwait(false);
                 await FlushLiveModelSelectionAsync(_activeCancellation.Token).ConfigureAwait(false);
                 if (UsesCodingAgent(run.Action))
                 {
@@ -364,6 +381,7 @@ public sealed partial class MissumAiAssistantService(
                 {
                     await StreamRunWithReconnectAsync(run, message, update, _activeCancellation.Token).ConfigureAwait(false);
                 }
+                catch (MissumAiRunPausedException) { /* Paused again for another session; it continues later. */ }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && Volatile.Read(ref _explicitCancellation) == 0)
                 {
                     throw new MissumAiStreamDetachedException(cancellationToken);
@@ -428,7 +446,8 @@ public sealed partial class MissumAiAssistantService(
             _startupServerRunIds.UnionWith(await ReadPendingRunCancellationsAsync(cancellationToken).ConfigureAwait(false));
             // Capture the startup set before the window accepts a new prompt.
             // Keep those identities even when later local cleanup is interrupted.
-            var staleRuns = await runs.ListResumableAsync(cancellationToken).ConfigureAwait(false);
+            var staleRuns = (await runs.ListResumableAsync(cancellationToken).ConfigureAwait(false))
+                .Concat(await runs.ListPausedAsync(cancellationToken).ConfigureAwait(false)).ToArray();
             _startupServerRunIds.UnionWith(staleRuns
                 .Where(static run => !UsesCodingAgent(run.Action) && !string.IsNullOrWhiteSpace(run.ServerRunId))
                 .Select(static run => run.ServerRunId!));
@@ -441,6 +460,7 @@ public sealed partial class MissumAiAssistantService(
                 if (await runs.GetByServerRunIdAsync(serverRunId, cancellationToken).ConfigureAwait(false) is { } stoppedRun)
                     await EndResearchProgressAsync(stoppedRun, "cancelled").ConfigureAwait(false);
             await PersistPendingRunCancellationsAsync(_startupServerRunIds).ConfigureAwait(false);
+            await LoadPausedRunsAsync(cancellationToken).ConfigureAwait(false);
             _startupRunsStopped = 1;
         }
         finally
@@ -477,7 +497,9 @@ public sealed partial class MissumAiAssistantService(
         bool applicationShutdown = false,
         CancellationToken cancellationToken = default)
     {
-        var staleRuns = await runRepository.ListResumableAsync(cancellationToken).ConfigureAwait(false);
+        // Paused runs are open runs as well: they end on close and, unless they are coding runs, on start.
+        var staleRuns = (await runRepository.ListResumableAsync(cancellationToken).ConfigureAwait(false))
+            .Concat(await runRepository.ListPausedAsync(cancellationToken).ConfigureAwait(false)).ToArray();
         var serverRunIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var run in staleRuns)
         {
@@ -590,6 +612,8 @@ public sealed partial class MissumAiAssistantService(
             _activeRunCompletion = completion;
             _activeRunAction = action;
             Interlocked.Exchange(ref _explicitCancellation, 0);
+            Interlocked.Exchange(ref _pauseActiveRequested, 0);
+            Volatile.Write(ref _pauseSentFor, null);
             Volatile.Write(ref _activeSessionId, sessionId.ToString("D"));
         }
         return completion;
@@ -1484,12 +1508,14 @@ public sealed partial class MissumAiAssistantService(
 
             localRun = localRun with { ServerRunId = accepted.RunId, State = ToStorage(accepted.State), UpdatedAt = DateTimeOffset.UtcNow };
             CapturedRunCancellation? acceptedCancellation = null;
+            var pauseAccepted = false;
             lock (_activeRunLock)
             {
                 // Publish the accepted identity atomically with the explicit
                 // cancellation state. A Stop before acceptance had no ID to
                 // cancel; a Stop after this point captures this exact ID itself.
                 _activeServerRunId = accepted.RunId;
+                pauseAccepted = Volatile.Read(ref _pauseActiveRequested) != 0;
                 if (Volatile.Read(ref _explicitCancellation) != 0
                     && _activeCancellation is not null && _activeRunCompletion is not null)
                     acceptedCancellation = new(_activeCancellation, _activeRunCompletion.Task,
@@ -1507,6 +1533,8 @@ public sealed partial class MissumAiAssistantService(
                 throw new OperationCanceledException(cancellationToken);
             }
             cancellationToken.ThrowIfCancellationRequested();
+            // A prompt of another session arrived before this run had its server identity.
+            if (pauseAccepted) await SendPauseAsync(accepted.RunId, cancellationToken).ConfigureAwait(false);
             await FlushLiveModelSelectionAsync(cancellationToken).ConfigureAwait(false);
             RunDiagnostic(logger, accepted.RunId, "accepted", null);
             var result = await StreamRunWithReconnectAsync(
@@ -1523,6 +1551,11 @@ public sealed partial class MissumAiAssistantService(
         {
             // The run remains active on the server and references these uploads. Server-side
             // retention will remove them after the run's TTL if Missum cannot reconnect later.
+            retainUploadsForResume = true;
+            throw;
+        }
+        catch (MissumAiRunPausedException)
+        {
             retainUploadsForResume = true;
             throw;
         }
@@ -2761,6 +2794,18 @@ public sealed partial class MissumAiAssistantService(
                             catch (Exception exception) { claimed.TrySetException(exception); throw; }
                         })) await claimed.Task.ConfigureAwait(false);
                         break;
+                    case RunEventTypes.RunPaused:
+                        // The gateway suspended the run for a prompt of another session: the reader lets go so that
+                        // prompt runs now. The event is acknowledged first and is not replayed when the run continues.
+                        pump.Stop();
+                        await stream.AcknowledgeAsync(item.RunId, item.Id, "running", model, force: true).ConfigureAwait(false);
+                        // Durable: an ordinary reattach and the startup cleanup leave a paused run alone.
+                        await runs.UpdateAsync(localRun.Id, item.RunId, item.Id, PausedState, model,
+                            cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                        _pausedRuns[localRun.Id] = localRun.SessionId;
+                        await update(new(MissumAiAssistantUpdateKind.Status, assistant, Status: "Pausiert",
+                            Model: model)).ConfigureAwait(false);
+                        throw new MissumAiRunPausedException();
                     case RunEventTypes.RunWaitingForClient:
                         await update(new(
                             MissumAiAssistantUpdateKind.Status,
@@ -3902,7 +3947,7 @@ public sealed partial class MissumAiAssistantService(
                 ResearchOptions: researchOptions,
                 ContextProfileVersion: compactContext ? "compact-v1" : null,
                 UserProfile: WithRecall(userProfileSection, projectRecall),
-                IncludeReasoningText: RequestsReasoningText ? true : null);
+                IncludeReasoningText: true);
         }
         var contextProfile = SessionContextProfile.General;
         var selectedModel = CurrentSettings.SelectedModel?.Trim();
@@ -4012,7 +4057,7 @@ public sealed partial class MissumAiAssistantService(
             ResearchOptions: generalResearchOptions,
             ContextProfileVersion: compactContext ? "compact-v1" : null,
             UserProfile: WithRecall(userProfileSection, generalRecall),
-            IncludeReasoningText: RequestsReasoningText ? true : null);
+            IncludeReasoningText: true);
     }
 
     internal static string? ResolvePreferredModel(AppSettings current) =>

@@ -181,6 +181,7 @@ public sealed partial class MissumAiAssistantService
                 localRun = localRun with { ServerRunId = accepted.RunId, State = "running", SelectedModel = submittedModel,
                     UpdatedAt = DateTimeOffset.UtcNow };
                 _activeServerRunId = accepted.RunId;
+                if (Volatile.Read(ref _pauseActiveRequested) != 0) await SendPauseAsync(accepted.RunId, token).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(workspace)) _codingWorkspaces[accepted.RunId] = workspace;
                 foreach (var open in (assistant.ToolSteps ?? []).Where(step => step.Status == "running"))
                     await chats.SaveToolStepAsync(assistant.Id, CompleteOpenToolStep(open, "interrupted", null), token).ConfigureAwait(false);
@@ -222,6 +223,7 @@ public sealed partial class MissumAiAssistantService
                     }
             }
         }
+        catch (MissumAiRunPausedException) { throw; }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && Volatile.Read(ref _explicitCancellation) == 0)
         { throw new MissumAiStreamDetachedException(cancellationToken); }
         catch (OperationCanceledException) when (assistant is not null)

@@ -272,6 +272,9 @@ public static class RunEventTypes
     public const string ServerToolCompleted = "server_tool.completed";
     public const string ClientToolProposed = "client_tool.proposed";
     public const string RunWaitingForClient = "run.waiting_for_client";
+    /// <summary>The run left the model for a prompt of another session (see <c>POST /v1/runs/{id}/pause</c>).</summary>
+    public const string RunPaused = "run.paused";
+    public const string RunResumed = "run.resumed";
     public const string ArtifactCreated = "artifact.created";
     public const string RunCompleted = "run.completed";
     public const string RunFailed = "run.failed";

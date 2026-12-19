@@ -127,7 +127,8 @@ public sealed partial class RunRepository
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) != 0;
     }
 
-    internal RunSteeringCancellation WatchSteering(string runId, CancellationToken cancellationToken) => new(this, _steeringNotifier, runId, cancellationToken);
+    internal RunSteeringCancellation WatchSteering(string runId, CancellationToken cancellationToken,
+        Func<bool>? pauseInterruptible = null) => new(this, _steeringNotifier, runId, cancellationToken, pauseInterruptible);
 
     internal async Task<string> GetInterruptedResearchReceiptAsync(string runId, long afterEventId, CancellationToken token)
     {
@@ -169,11 +170,19 @@ internal sealed class RunSteeringCancellation : IAsyncDisposable
     private readonly CancellationTokenSource _model;
     private readonly CancellationTokenSource _watch;
     private readonly Task _watchTask;
+    private readonly Func<bool>? _pauseInterruptible;
     public CancellationToken Token => _model.Token;
     public bool SteeringRequested { get; private set; }
+    /// <summary>
+    /// The run was paused for another session while its model call could still stop without losing generated text
+    /// (waiting for the model or reading the prompt). The call ends and the run suspends at once.
+    /// </summary>
+    public bool PauseRequested { get; private set; }
 
-    internal RunSteeringCancellation(RunRepository repository, RunEventNotifier notifier, string runId, CancellationToken token)
+    internal RunSteeringCancellation(RunRepository repository, RunEventNotifier notifier, string runId, CancellationToken token,
+        Func<bool>? pauseInterruptible = null)
     {
+        _pauseInterruptible = pauseInterruptible;
         _model = CancellationTokenSource.CreateLinkedTokenSource(token);
         _watch = CancellationTokenSource.CreateLinkedTokenSource(token);
         _watchTask = WatchAsync(repository, notifier, runId);
@@ -189,6 +198,13 @@ internal sealed class RunSteeringCancellation : IAsyncDisposable
                 if (await repository.HasPendingSteeringAsync(runId, _watch.Token).ConfigureAwait(false))
                 {
                     SteeringRequested = true;
+                    await _model.CancelAsync().ConfigureAwait(false);
+                    return;
+                }
+                if (_pauseInterruptible?.Invoke() == true
+                    && await repository.IsPauseRequestedAsync(runId, _watch.Token).ConfigureAwait(false))
+                {
+                    PauseRequested = true;
                     await _model.CancelAsync().ConfigureAwait(false);
                     return;
                 }

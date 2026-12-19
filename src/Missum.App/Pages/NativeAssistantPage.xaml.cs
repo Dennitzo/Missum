@@ -297,7 +297,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         if (type == "queue.changed") { UpdateSidebarActivity(data); ObserveContinuationQueue(data); return; }
         if (type == "session.workspaceMoved")
         {
-            if (Guid.TryParse(S(data, "sessionId"), out var movedSession)) { _chatStatuses[movedSession] = S(data, "message"); RefreshChatNotices(); }
             RefreshMissingProjectNotice();
             return;
         }
@@ -335,7 +334,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 _running = _changeReceiptState.IsPromptPending(_session)
                     || (S(data, "isRunning") == "True" && !_finishedSessions.Contains(_session));
                 ModeLabel.Text = _mode switch { "coding" => "Codex", "claudescience" => "Claude Science", "modelhub" => NativeText.Get(ModelHubTitle), _ => "ChatGPT" };
-                ChatStatus = _running && !S(data, "runStatus").StartsWith("Modell generiert", StringComparison.Ordinal) ? S(data, "runStatus") + "  " + S(data, "runDetail") : "";
                 _persistentAction = S(data, "selectedExtensionActionId");
                 if (_persistentAction == BuiltInActionIds.DeepResearch) _persistentAction = null;
                 if (!string.IsNullOrEmpty(_persistentAction) && string.IsNullOrEmpty(_selectedAction))
@@ -435,7 +433,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         {
             // A prompt that was removed from the queue or failed before its turn began is not pending any more.
             if (type == "chat.failed" || type == "chat.cancelled" && S(data, "queued") == "True") _changeReceiptState.ClearPrompt(_session);
-            _finishedSessions.Add(_session); _running = false; SetRunning(); ChatStatus = "";
+            _finishedSessions.Add(_session); _running = false; SetRunning();
             ClearConversationThinkingState(); RefreshThinkingIndicators();
             _ = RefreshForExternalActivationAsync();
             if (type == "chat.failed") ShowError(S(data, "error", "Die Anfrage ist fehlgeschlagen."));
@@ -445,7 +443,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             var status = S(data, "runStatus");
             var terminal = status is "Fertig" or "Abgebrochen" or "Fehlgeschlagen";
             if (terminal) { _finishedSessions.Add(_session); _running = false; SetRunning(); ClearConversationThinkingState(); RefreshThinkingIndicators(); }
-            ChatStatus = status.StartsWith("Modell generiert", StringComparison.Ordinal) ? "" : terminal ? "" : status + "  " + S(data, "runDetail");
             var id = S(data, "messageId");
             if (data.TryGetProperty("toolStep", out var step) && step.ValueKind == JsonValueKind.Object && _messages.TryGetValue(id, out var current))
             {
@@ -1058,7 +1055,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         if (planPrompt is null) { _rendering = true; Composer.Text = ""; _rendering = false; }
         // The prompt takes its attachments with it, exactly like its text.
         var submittedAttachmentIds = ClearComposerAttachmentsAfterSubmit();
-        _finishedSessions.Remove(session); _running = true; SetRunning(); _chatErrors.Remove(session); RefreshChatNotices(); ChatStatus = "Anfrage wird vorbereitet …";
+        _finishedSessions.Remove(session); _running = true; SetRunning(); _chatErrors.Remove(session); RefreshChatNotices();
         if (!await CommandAsync("chat.send", new { sessionId = session, prompt, attachmentIds = submittedAttachmentIds, extensionActionId = selectedAction }))
         {
             _changeReceiptState.CancelPrompt(session, promptEpoch);
@@ -1243,8 +1240,8 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         if (!_navigationState.CanEditComposer || _disposed) return;
         try
         {
-            if (_microphone.Current.IsRecording) { await StopNativeDictationAsync(); _dictationSession = null; ChatStatus = ""; }
-            else { _dictationSession = _session; _dictationPrefix = Composer.Text; await StartNativeDictationAsync(); ChatStatus = "Diktieren …"; }
+            if (_microphone.Current.IsRecording) { await StopNativeDictationAsync(); _dictationSession = null; }
+            else { _dictationSession = _session; _dictationPrefix = Composer.Text; await StartNativeDictationAsync(); }
         }
         catch (Exception ex) { ShowError(ex.Message); }
     }

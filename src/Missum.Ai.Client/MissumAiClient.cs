@@ -321,6 +321,13 @@ public sealed class MissumAiClient : IDisposable
     public Task<RunSteeringAccepted> SteerRunAsync(string runId, RunSteeringRequest request, CancellationToken cancellationToken = default) =>
         PostAsync<RunSteeringRequest, RunSteeringAccepted>($"v1/runs/{Uri.EscapeDataString(runId)}/steer", request, cancellationToken);
 
+    /// <summary>A prompt of another session takes precedence; the run leaves the model at its next round boundary.</summary>
+    public Task<RunPauseState> PauseRunAsync(string runId, CancellationToken cancellationToken = default) =>
+        PostAsync<object, RunPauseState>($"v1/runs/{Uri.EscapeDataString(runId)}/pause", new { }, cancellationToken);
+
+    public Task<RunPauseState> ResumeRunAsync(string runId, CancellationToken cancellationToken = default) =>
+        PostAsync<object, RunPauseState>($"v1/runs/{Uri.EscapeDataString(runId)}/resume", new { }, cancellationToken);
+
     public async Task CancelRunAsync(string runId, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

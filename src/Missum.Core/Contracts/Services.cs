@@ -242,6 +242,9 @@ public interface IMissumAiRunRepository
     Task<MissumAiRunRecord?> GetByServerRunIdAsync(string serverRunId, CancellationToken cancellationToken = default);
     Task<MissumAiRunRecord?> GetByAssistantMessageIdAsync(Guid assistantMessageId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MissumAiRunRecord>> ListResumableAsync(CancellationToken cancellationToken = default);
+    /// <summary>Runs paused for a prompt of another session (state <c>paused</c>); they continue once the queue is empty.</summary>
+    Task<IReadOnlyList<MissumAiRunRecord>> ListPausedAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<MissumAiRunRecord>>([]);
     Task UpdateAsync(
         Guid id,
         string? serverRunId,

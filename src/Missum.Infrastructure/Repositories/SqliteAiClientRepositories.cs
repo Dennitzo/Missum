@@ -1068,6 +1068,14 @@ public sealed class SqliteMissumAiRunRepository(SqliteDatabase database) : IMiss
         return await ReadAsync(command, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyList<MissumAiRunRecord>> ListPausedAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = SelectSql + " WHERE r.server_run_id IS NOT NULL AND r.state = 'paused' ORDER BY r.updated_at;";
+        return await ReadAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task UpdateAsync(
         Guid id,
         string? serverRunId,

@@ -54,7 +54,6 @@ public sealed partial class NativeAssistantPage
     private bool DisplayRunning => ActiveSubagent is { } child ? child.IsRunning : _running;
     private double DisplayContextUsed => ActiveSubagent is { } child ? child.ContextUsed : _contextUsed;
     private double DisplayContextLimit => ActiveSubagent is { } child ? child.ContextLimit : _contextLimit;
-    private string DisplayChatStatus => ActiveSubagent is { } child ? S(child.Snapshot, "runStatus") : ChatStatus;
     private string ConversationViewKey => _session + ":" + (_activeSubagentId ?? "parent");
 
     private void RefreshComposerModelDisplay()

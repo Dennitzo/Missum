@@ -82,8 +82,8 @@ public sealed partial class NativeAssistantPage
             && count.TryGetInt32(out var tokens) ? tokens : null;
     }
 
-    private string ThinkingLabelFor(string messageId) =>
-        _chatActivityStates.GetValueOrDefault(messageId)?.ThinkingLabel ?? NativeChatActivityState.DefaultThinkingLabel;
+    private string ThinkingLabelFor(string messageId) => _pausedSessions.Contains(_session) ? "Pausiert"
+        : _chatActivityStates.GetValueOrDefault(messageId)?.ThinkingLabel ?? NativeChatActivityState.DefaultThinkingLabel;
 
     private void ClearConversationThinkingState()
     {

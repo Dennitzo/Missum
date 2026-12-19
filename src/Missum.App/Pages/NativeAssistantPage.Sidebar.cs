@@ -12,6 +12,9 @@ public sealed partial class NativeAssistantPage
 {
     private readonly Dictionary<Guid, List<ProgressRing>> _sidebarActivityRings = [];
     private readonly HashSet<Guid> _sidebarReportedBusy = [];
+    // Sessions whose run is paused for a prompt of another session; it continues once the queue is empty.
+    private readonly HashSet<Guid> _pausedSessions = [];
+    private readonly Dictionary<Guid, List<FontIcon>> _sidebarPauseIcons = [];
 
     private void UpdateSidebarSession(JsonElement session)
     {
@@ -33,6 +36,7 @@ public sealed partial class NativeAssistantPage
         ProjectsHeader.Visibility = Visibility.Visible;
         ProjectsPanel.Children.Clear();
         _sidebarActivityRings.Clear();
+        _sidebarPauseIcons.Clear();
         _sidebarReportedBusy.Clear();
         var sessions = Items(_snapshot, "sessions");
         var byId = new Dictionary<Guid, JsonElement>();
@@ -175,6 +179,16 @@ public sealed partial class NativeAssistantPage
         Grid.SetColumn(ring, indicatorColumn); row.Children.Add(ring);
         if (!_sidebarActivityRings.TryGetValue(id, out var rings)) _sidebarActivityRings[id] = rings = [];
         rings.Add(ring);
+        var pause = new FontIcon
+        {
+            Glyph = "\uE769", FontSize = 12, Foreground = NativeIconPalette.BrushFor("navigation"), Visibility = Visibility.Collapsed,
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        AutomationProperties.SetName(pause, NativeText.Get("Pausiert für eine andere Sitzung"));
+        ToolTipService.SetToolTip(pause, NativeText.Get("Pausiert für eine andere Sitzung"));
+        Grid.SetColumn(pause, indicatorColumn); row.Children.Add(pause);
+        if (!_sidebarPauseIcons.TryGetValue(id, out var pauses)) _sidebarPauseIcons[id] = pauses = [];
+        pauses.Add(pause);
         button.Click += async (_, _) =>
         {
             try { await NavigateAsync("session.open", new { sessionId = id }); }
@@ -221,18 +235,30 @@ public sealed partial class NativeAssistantPage
                 if (queue.TryGetProperty("active", out var active) && active.ValueKind == JsonValueKind.Object
                     && S(active, "state") is "running" or "cancelling"
                     && Guid.TryParse(S(active, "sessionId"), out var activeId)) _sidebarReportedBusy.Add(activeId);
+                if (queue.TryGetProperty("pausedSessionIds", out var paused) && paused.ValueKind == JsonValueKind.Array)
+                {
+                    var wasPaused = _pausedSessions.Contains(_session);
+                    _pausedSessions.Clear();
+                    foreach (var item in paused.EnumerateArray())
+                        if (Guid.TryParse(item.GetString(), out var pausedId)) _pausedSessions.Add(pausedId);
+                    // The open session's activity row says "Pausiert" instead of "Denke nach".
+                    if (wasPaused != _pausedSessions.Contains(_session)) InvalidateAllMessagePresentations();
+                }
             }
             if (S(update, "isAiBusy") == "True" && Guid.TryParse(S(update, "activeRunSessionId"), out var runningId))
                 _sidebarReportedBusy.Add(runningId);
         }
         foreach (var (id, rings) in _sidebarActivityRings)
         {
-            var busy = id == _session ? _running : _sidebarReportedBusy.Contains(id) && !_finishedSessions.Contains(id);
+            var paused = _pausedSessions.Contains(id) && !_finishedSessions.Contains(id);
+            var busy = !paused && (id == _session ? _running : _sidebarReportedBusy.Contains(id) && !_finishedSessions.Contains(id));
             foreach (var ring in rings)
             {
                 ring.IsActive = busy;
                 ring.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
             }
+            foreach (var icon in _sidebarPauseIcons.GetValueOrDefault(id) ?? [])
+                icon.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 

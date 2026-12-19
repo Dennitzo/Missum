@@ -1176,6 +1176,17 @@ public sealed partial class RunProcessor : BackgroundService
             if (isCoding && (!ScienceInitialPlanGuard.Applies(request) || sciencePlanInitialized))
                 CodingPlanProgressGuard.ThrowIfStalled(workingState);
 
+            // A prompt of another session takes precedence: the next model round waits. The main run leaves the
+            // single run queue (resumed from this checkpoint), its subagents wait in place.
+            if (await _repository.IsPauseRequestedAsync(runId, cancellationToken).ConfigureAwait(false))
+            {
+                await SaveCheckpointAsync().ConfigureAwait(false);
+                if (request.Subagent is not null)
+                    await _repository.WaitWhilePausedAsync(runId, cancellationToken).ConfigureAwait(false);
+                else if (await _repository.TrySuspendForPauseAsync(runId, cancellationToken).ConfigureAwait(false))
+                    throw new RunWaitingForClientException();
+            }
+
             // A tool call already emitted by the last allowed model turn is still a
             // pending operation. Drain it (including client resumes) before this guard.
             if (maximumModelRounds > 0 && roundCount >= maximumModelRounds)
@@ -1258,9 +1269,16 @@ public sealed partial class RunProcessor : BackgroundService
             var interruptedContent = new StringBuilder();
             var interruptedReasoning = new StringBuilder();
             var exactNativeTailRecovered = false;
+            // A pause stops this round at once only before the model writes anything (waiting for the model,
+            // loading it, reading the prompt); generated text and a running summary are never thrown away.
+            var roundGenerating = false;
+            var roundCompacting = false;
             Func<ModelRuntimeProgress, CancellationToken, ValueTask> nativeProgress =
                 async (progress, token) =>
                 {
+                    if (!roundGenerating && (progress.GeneratedTokens > 0 || progress.State is "reasoningDelta" or "contentDelta"
+                        or "toolCallGeneration" or "toolSelected" or "interruptedNativeTail"))
+                        roundGenerating = true;
                     if (progress.State == "interruptedNativeTail")
                     {
                         if (TryParseInterruptedDeepSeekTail(progress.ContentDelta, progress.ReasoningDelta != "off",
@@ -1349,7 +1367,8 @@ public sealed partial class RunProcessor : BackgroundService
             double queueMilliseconds;
             lastNativePrompt = null;
             var generationVisibleStart = CodingTextReconciler.Project(await _repository.GetVisibleTextEventsAsync(runId, 0, cancellationToken).ConfigureAwait(false)).Length;
-            await using var steeringCall = _repository.WatchSteering(runId, cancellationToken);
+            await using var steeringCall = _repository.WatchSteering(runId, cancellationToken,
+                () => !Volatile.Read(ref roundGenerating) && !Volatile.Read(ref roundCompacting));
             try
             {
             await using (var lease = await _scheduler.AcquireAsync(
@@ -1440,8 +1459,10 @@ public sealed partial class RunProcessor : BackgroundService
                 if ((isCoding || request.Subagent is not null) && !budgetSummary && CodingContextCompactor.Plan(messages, contextLength, workingState,
                     includeWorkingStateInBudget: !workingStatePromptIncluded, measuredPromptTokens: MeasuredPromptTokens(messages)) is { } compaction)
                 {
+                    roundCompacting = true;
                     await CompactWorkingContextAsync(compaction, contextLength, queueMilliseconds, steeringCall.Token,
                         tools: modelTools).ConfigureAwait(false);
+                    roundCompacting = false;
                     summarizedThisTurn = true;
                     queueMilliseconds = 0; // The following model turn retains this already acquired lease.
                     if (isCoding)
@@ -1649,6 +1670,22 @@ public sealed partial class RunProcessor : BackgroundService
                 }
             }
 
+            }
+            catch (OperationCanceledException) when (steeringCall.PauseRequested && !steeringCall.SteeringRequested
+                && !cancellationToken.IsCancellationRequested)
+            {
+                // Paused before the model wrote anything: the same round runs again after the pause. The model's
+                // own prompt cache keeps what it had read so far.
+                if (lastNativePrompt is not null)
+                {
+                    messages = lastNativePrompt.ToList();
+                    preserveSessionPromptPrefix = true;
+                    workingStatePromptIncluded = workingState is not null;
+                }
+                streamingTurnStartEventId = null;
+                lastNativePrompt = null;
+                await SaveCheckpointAsync().ConfigureAwait(false);
+                continue;
             }
             catch (OperationCanceledException) when (steeringCall.SteeringRequested && !cancellationToken.IsCancellationRequested)
             {

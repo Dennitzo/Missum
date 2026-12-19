@@ -45,14 +45,12 @@ public sealed partial class NativeAssistantPage
         await MoveProjectToAsync(after);
         await UntilAsync(() => string.Equals(S(_snapshot, "workspacePath"), after, StringComparison.OrdinalIgnoreCase)
             && MissingProjectNotice.Visibility == Visibility.Collapsed, "Nach der Angabe des neuen Ordners bleibt die Meldung oder der alte Pfad.");
-        await UntilAsync(() => ChatStatus.Contains("neu zugeordnet", StringComparison.Ordinal), "Das Ergebnis des Umzugs wird nicht gemeldet.");
-        var status = ChatStatus;
         Require(Directory.Exists(Path.Combine(after, ".git")), "Der neue Ordner hat kein Git-Repository.");
         Require(WorkspaceText.Text == "Lernspiel 2", "Der Inspektor zeigt den neuen Ordner nicht.");
         await WaitForNativePreviewFrameAsync();
         _ = await CaptureLayoutAsync("moved-project-done.png");
 
         await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-moved-project-validation.json"),
-            JsonSerializer.Serialize(new { passed = true, liquidGlass = App.Current.IsLiquidGlassEnabled, status }), _lifetime.Token);
+            JsonSerializer.Serialize(new { passed = true, liquidGlass = App.Current.IsLiquidGlassEnabled }), _lifetime.Token);
     }
 }

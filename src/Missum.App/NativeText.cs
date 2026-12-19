@@ -26,15 +26,6 @@ internal static partial class NativeText
     internal static string Format(string german, string english, params object?[] arguments) =>
         string.Format(FormatCulture, Select(german, english), arguments);
 
-    // Run details follow the status after two spaces. Localize the status and
-    // keep model names, paths, and gateway details as supplied.
-    internal static string Status(string text)
-    {
-        if (!IsEnglish) return text;
-        var detailStart = text.IndexOf("  ", StringComparison.Ordinal);
-        return detailStart == -1 ? GetEnglish(text) : GetEnglish(text[..detailStart]) + text[detailStart..];
-    }
-
     private static string GetEnglish(string text) =>
         AdditionalEnglishStrings.TryGetValue(text, out var english) ? english
             : XamlEnglishStrings.Value.TryGetValue(text, out english) ? english : text;

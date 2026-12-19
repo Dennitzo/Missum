@@ -106,7 +106,6 @@ public sealed partial class NativeAssistantPage
             var answer = _messages.Values.Where(message => S(message, "role") == "assistant").Select(message => S(message, "content")).LastOrDefault();
             report["answer"] = answer;
             report["errorBar"] = ErrorBar.IsOpen ? $"{ErrorBar.Title} {ErrorBar.Message}".Trim() : null;
-            report["statusText"] = StatusText.Visibility == Visibility.Visible ? StatusText.Text : null;
             report["answerMentionsExampleDomain"] = answer?.Contains("Example Domain", StringComparison.OrdinalIgnoreCase) == true;
             await CaptureBrowserUseSmokeAsync(directory, ++step, "result");
             report["ok"] = steps.Any(item => S(item, "status") == "completed") && (bool)report["answerMentionsExampleDomain"]!;

@@ -12,11 +12,11 @@ public sealed class MissumAiDatabaseTests
 
         await using var version = connection.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
-        Assert.Equal(6L, Convert.ToInt64(await version.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(7L, Convert.ToInt64(await version.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
 
         await using var migration = connection.CreateCommand();
-        migration.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version IN (1, 2, 3, 4, 5, 6);";
-        Assert.Equal(6L, Convert.ToInt64(await migration.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+        migration.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version IN (1, 2, 3, 4, 5, 6, 7);";
+        Assert.Equal(7L, Convert.ToInt64(await migration.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
 
         await using var journal = connection.CreateCommand();
         journal.CommandText = "PRAGMA journal_mode;";
@@ -40,7 +40,7 @@ public sealed class MissumAiDatabaseTests
                 INSERT INTO run_cancel_keys(idempotency_key,session_id,cancelled_at) VALUES
                     ('key-company','79c23bae-0d81-453b-8862-761f70daeb38','2026-12-01T00:00:00Z'),
                     ('key-codex','11111111-1111-1111-1111-111111111111','2026-12-01T00:00:00Z');
-                DELETE FROM schema_migrations WHERE version=6;
+                DELETE FROM schema_migrations WHERE version IN (6, 7);
                 PRAGMA user_version=5;
                 """;
             await command.ExecuteNonQueryAsync();
@@ -56,7 +56,10 @@ public sealed class MissumAiDatabaseTests
             command.CommandText = "SELECT group_concat(idempotency_key) FROM run_cancel_keys;";
             Assert.Equal("key-codex", await command.ExecuteScalarAsync());
             command.CommandText = "PRAGMA user_version;";
-            Assert.Equal(6L, (long)(await command.ExecuteScalarAsync())!);
+            Assert.Equal(7L, (long)(await command.ExecuteScalarAsync())!);
+            // Version 7: the table for runs paused for a prompt of another session.
+            command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'run_pauses';";
+            Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
         }
         Assert.Single(Directory.GetFiles(Path.GetDirectoryName(context.Options.DatabasePath)!, "*.pre-v6-*.bak"));
         // A later start finds nothing more to remove and takes no further backup.

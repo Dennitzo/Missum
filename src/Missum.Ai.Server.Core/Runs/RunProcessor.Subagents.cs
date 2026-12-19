@@ -149,7 +149,8 @@ public sealed partial class RunProcessor
         if (parentRequest.Subagent is not null)
             return SubagentFailure("subagent.recursion_denied", "Ein Subagent bearbeitet seinen Auftrag selbst und kann keine weiteren Subagenten starten.");
         if (toolName == SubagentToolNames.Wait)
-            return await WaitForSubagentAsync(parentRunId, arguments.GetProperty("runId").GetString()!, cancellationToken).ConfigureAwait(false);
+            return await WaitForSubagentAsync(parentRunId, arguments.GetProperty("runId").GetString()!, cancellationToken,
+                returnWhenPaused: true).ConfigureAwait(false);
         await _subagentSpawnGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -412,7 +413,20 @@ public sealed partial class RunProcessor
         }
     }
 
-    private async Task<AgentToolExecutionResult> WaitForSubagentAsync(string parentRunId, string childRunId, CancellationToken cancellationToken)
+    /// <summary>Waits for a subagent; false as soon as a prompt of another session asks the parent to pause.</summary>
+    private async Task<bool> WaitUnlessPausedAsync(string parentRunId, Task completion, CancellationToken cancellationToken)
+    {
+        while (!completion.IsCompleted)
+        {
+            if (await _repository.IsPauseRequestedAsync(parentRunId, cancellationToken).ConfigureAwait(false)) return false;
+            _ = await Task.WhenAny(completion, Task.Delay(500, cancellationToken)).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        return true;
+    }
+
+    private async Task<AgentToolExecutionResult> WaitForSubagentAsync(string parentRunId, string childRunId, CancellationToken cancellationToken,
+        bool returnWhenPaused = false)
     {
         var request = await _repository.GetRequestAsync(childRunId, cancellationToken).ConfigureAwait(false);
         if (request?.Subagent is not { } relation)
@@ -430,6 +444,15 @@ public sealed partial class RunProcessor
         else
         {
             var completion = StartSubagentRunner(childRunId, request);
+            // A prompt of another session takes precedence: the waiting main agent has to reach its round
+            // boundary, where it leaves the run queue. The subagent keeps its work and is awaited again later.
+            if (returnWhenPaused && !await WaitUnlessPausedAsync(parentRunId, completion, cancellationToken).ConfigureAwait(false))
+                return new(JsonSerializer.SerializeToElement(new
+                {
+                    status = "running", runId = childRunId, agentId = relation.AgentId, isRunning = true,
+                    instruction = "Der Hauptlauf pausiert für einen Prompt aus einer anderen Sitzung. Der Subagent ist noch nicht fertig. "
+                        + "Rufe subagent.wait mit derselben runId erneut auf.",
+                }, MissumAiProtocol.CreateJsonOptions()), []);
             await completion.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         var child = await _repository.GetAsync(childRunId, cancellationToken).ConfigureAwait(false)

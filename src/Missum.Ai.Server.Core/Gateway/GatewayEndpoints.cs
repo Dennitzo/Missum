@@ -50,6 +50,8 @@ internal static partial class GatewayEndpoints
         endpoints.MapPost("/v1/runs/{runId}/client-tool-progress", SubmitClientToolProgressAsync);
         endpoints.MapPost("/v1/runs/{runId}/cancel", CancelRunAsync);
         endpoints.MapPost("/v1/runs/{runId}/steer", SteerRunAsync);
+        endpoints.MapPost("/v1/runs/{runId}/pause", PauseRunAsync);
+        endpoints.MapPost("/v1/runs/{runId}/resume", ResumeRunAsync);
         endpoints.MapPost("/v1/runs/{runId}/selection", SelectRunModelAsync);
 
         endpoints.MapPost("/v1/uploads", CreateUploadAsync);
@@ -414,6 +416,25 @@ internal static partial class GatewayEndpoints
         await context.RequestServices.GetRequiredService<RunWorkChannel>().EnqueueAsync(runId, CancellationToken.None).ConfigureAwait(false);
         context.Response.StatusCode = accepted.Duplicate ? StatusCodes.Status200OK : StatusCodes.Status202Accepted;
         await WriteJsonAsync(context, accepted).ConfigureAwait(false);
+    }
+
+    /// <summary>A prompt of another session takes precedence: the run leaves the model at its next round boundary.</summary>
+    private static async Task PauseRunAsync(HttpContext context)
+    {
+        var runId = GetRouteString(context, "runId");
+        var repository = context.RequestServices.GetRequiredService<RunRepository>();
+        await WriteJsonAsync(context, await repository.RequestPauseAsync(runId, context.RequestAborted).ConfigureAwait(false)).ConfigureAwait(false);
+    }
+
+    private static async Task ResumeRunAsync(HttpContext context)
+    {
+        var runId = GetRouteString(context, "runId");
+        var repository = context.RequestServices.GetRequiredService<RunRepository>();
+        // Durable before the reply: a caller that disconnects now still finds the run queued again.
+        var (state, enqueue) = await repository.ResumeAsync(runId, CancellationToken.None).ConfigureAwait(false);
+        if (enqueue)
+            await context.RequestServices.GetRequiredService<RunWorkChannel>().EnqueueAsync(runId, CancellationToken.None).ConfigureAwait(false);
+        await WriteJsonAsync(context, state).ConfigureAwait(false);
     }
 
     private static async Task SelectRunModelAsync(HttpContext context)

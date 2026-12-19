@@ -1051,7 +1051,6 @@ public sealed partial class NativeAssistantPage
     private async Task VerifyComposerFooterSmokeAsync()
     {
         var originalWidth = ComposerSurface.Width;
-        var originalStatus = ChatStatus;
         var originalSession = _session;
         var originalRunning = _running;
         try
@@ -1093,13 +1092,11 @@ public sealed partial class NativeAssistantPage
             if (send.X + SendButton.ActualWidth > ComposerSurface.ActualWidth)
                 throw new InvalidOperationException("Footer chips pushed the send button out of the composer.");
             await SaveMathPreviewAsync(ComposerSurface, "native-composer-narrow-preview.png");
-            ChatStatus = "Export wird vorbereitet";
-            ChatStatus = "Export abgeschlossen";
             _chatErrors[_session] = "Prüfhinweis"; RefreshChatNotices();
-            if (StatusText.Text != "Export abgeschlossen" || !ErrorBar.IsOpen)
+            if (!ErrorBar.IsOpen)
                 throw new InvalidOperationException("Chat notices did not update in place.");
             _session = Guid.NewGuid(); RefreshChatNotices();
-            if (ErrorBar.IsOpen || StatusText.Visibility != Microsoft.UI.Xaml.Visibility.Collapsed)
+            if (ErrorBar.IsOpen)
                 throw new InvalidOperationException("Chat notices leaked into another session.");
             _session = originalSession; RefreshChatNotices();
             if (!ErrorBar.IsOpen) throw new InvalidOperationException("The session error was lost on navigation.");
@@ -1107,7 +1104,7 @@ public sealed partial class NativeAssistantPage
         finally
         {
             _session = originalSession; _running = originalRunning;
-            _chatErrors.Remove(_session); ChatStatus = originalStatus;
+            _chatErrors.Remove(_session); RefreshChatNotices();
             ComposerSurface.Width = originalWidth;
             ClearToolSelection();
         }

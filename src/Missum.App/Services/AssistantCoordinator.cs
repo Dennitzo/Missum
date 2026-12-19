@@ -731,6 +731,16 @@ public sealed partial class AssistantCoordinator(
                     sessionId = steeringSessionId, runId = steeringAccepted.RunId, sequence = steeringAccepted.Sequence }, envelope.RequestId).ConfigureAwait(false);
                 break;
             case "chat.cancel":
+                // Stop in the session of a paused run ends that run; the running prompt of the other session goes on.
+                if (GetOptionalGuid(envelope.Payload, "sessionId") is { } stoppedSession && missumAi is not null
+                    && missumAi.PausedSessionIds.Contains(stoppedSession))
+                {
+                    await missumAi.CancelPausedAsync(stoppedSession, update => EmitMissumAiUpdateAsync(update, emit, envelope.RequestId),
+                        cancellationToken).ConfigureAwait(false);
+                    if (_runScheduler is not null)
+                        await emit("queue.changed", new { runQueue = ToRunQueueDto(_runScheduler.Snapshot) }, envelope.RequestId).ConfigureAwait(false);
+                    break;
+                }
                 await CancelCurrentAsync(GetOptionalGuid(envelope.Payload, "sessionId")).ConfigureAwait(false);
                 if (_runScheduler is not null)
                 {
@@ -1423,6 +1433,9 @@ public sealed partial class AssistantCoordinator(
             await emit("session.changed", await BuildSnapshotAsync(cancellationToken).ConfigureAwait(false), envelope.RequestId).ConfigureAwait(false);
         }
         var queuedInput = new QueuedChatInput(session, match);
+        // A prompt of another session takes precedence: the running run pauses at its next round boundary and
+        // continues once the queue is empty again.
+        if (missumAi is not null) await missumAi.RequestPauseForAsync(sessionId, cancellationToken).ConfigureAwait(false);
         await SaveDraftAsync(sessionId, string.Empty, cancellationToken).ConfigureAwait(false);
         var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Func<CancellationToken, Task<object?>> scheduled =
@@ -1430,7 +1443,7 @@ public sealed partial class AssistantCoordinator(
             {
                 using var executionScope = runScope();
                 await accepted.Task.WaitAsync(scheduledCancellationToken).ConfigureAwait(false);
-                await WaitForDetachedRunAsync(scheduledCancellationToken).ConfigureAwait(false);
+                await WaitForDetachedRunAsync(sessionId, scheduledCancellationToken).ConfigureAwait(false);
                 await TryEmitAsync(
                     emit,
                     "queue.changed",
@@ -1469,12 +1482,51 @@ public sealed partial class AssistantCoordinator(
         }
     }
 
-    private async Task WaitForDetachedRunAsync(CancellationToken cancellationToken)
+    private async Task WaitForDetachedRunAsync(Guid sessionId, CancellationToken cancellationToken)
     {
         while (missumAi?.IsRunning == true)
         {
+            // Also a run continued after a pause or reattached after a restart gives way to this prompt.
+            await missumAi.RequestPauseForAsync(sessionId, cancellationToken).ConfigureAwait(false);
             await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private int _resumingPaused;
+
+    /// <summary>Paused runs continue once no prompt waits any more: the next queued prompt always goes first.</summary>
+    private void ResumePausedRunsWhenIdle(Func<string, object, string?, Task> emit, string requestId)
+    {
+        if (missumAi is not { HasPausedRuns: true } assistant || _runScheduler is not { } scheduler) return;
+        if (Interlocked.Exchange(ref _resumingPaused, 1) != 0) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // The scheduler starts its next prompt right after the previous one ended.
+                await Task.Delay(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
+                if (!scheduler.Snapshot.IsIdle || assistant.IsRunning) return;
+                var announced = false;
+                await assistant.ResumePendingAsync(async update =>
+                {
+                    if (!announced && update.Kind == MissumAiAssistantUpdateKind.Started)
+                    {
+                        announced = true;
+                        await TryEmitAsync(emit, "queue.changed", new { runQueue = ToRunQueueDto(scheduler.Snapshot) }, requestId).ConfigureAwait(false);
+                    }
+                    await EmitMissumAiUpdateAsync(update, emit, requestId).ConfigureAwait(false);
+                }, includePaused: true, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                await TryEmitAsync(emit, "host.error", new { message = exception.Message }, requestId).ConfigureAwait(false);
+            }
+            finally
+            {
+                Volatile.Write(ref _resumingPaused, 0);
+                await TryEmitAsync(emit, "queue.changed", new { runQueue = ToRunQueueDto(scheduler.Snapshot) }, requestId).ConfigureAwait(false);
+            }
+        });
     }
 
     private async Task ObserveScheduledRunAsync(
@@ -1511,6 +1563,7 @@ public sealed partial class AssistantCoordinator(
                     new { runQueue = ToRunQueueDto(_runScheduler.Snapshot) },
                     requestId).ConfigureAwait(false);
             }
+            ResumePausedRunsWhenIdle(emit, requestId);
         }
     }
 
@@ -1617,6 +1670,8 @@ public sealed partial class AssistantCoordinator(
             if (previous is not null) await previous.WaitAsync(cancellationToken).ConfigureAwait(false);
             await missumAi!.StopPersistedRunsAtStartupAsync(cancellationToken).ConfigureAwait(false);
             await missumAi!.ResumePendingAsync(update => EmitMissumAiUpdateAsync(update, emit, requestId), cancellationToken).ConfigureAwait(false);
+            // Runs paused before Missum was closed continue once nothing else waits.
+            ResumePausedRunsWhenIdle(emit, requestId);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (MissumAiStreamDetachedException) { }
@@ -1925,6 +1980,7 @@ public sealed partial class AssistantCoordinator(
                 await emit("chat.delta", ProjectStreamDelta(update), requestId).ConfigureAwait(false);
                 break;
             case MissumAiAssistantUpdateKind.Status:
+                if (_hiddenReasoning.Skips(update.Message.Id, update.ToolStep, ReasoningVisible)) break;
                 await emit("status.changed", new
                 {
                     messageId = update.Message.Id,
@@ -2312,12 +2368,14 @@ public sealed partial class AssistantCoordinator(
         session.ConversationRevision,
     };
 
-    private static object ToRunQueueDto(AssistantRunScheduleSnapshot snapshot) => new
+    private object ToRunQueueDto(AssistantRunScheduleSnapshot snapshot) => new
     {
         active = snapshot.Active is null ? null : ToScheduledRunDto(snapshot.Active),
         pending = snapshot.Pending.Select(ToScheduledRunDto),
         snapshot.QueueDepth,
         snapshot.IsIdle,
+        // Sessions whose run is paused for a prompt of another session (continued once the queue is empty).
+        pausedSessionIds = missumAi?.PausedSessionIds ?? [],
     };
 
     private static object ToScheduledRunDto(AssistantScheduledRun run) => new
@@ -2362,6 +2420,8 @@ public sealed partial class AssistantCoordinator(
     internal static bool ReasoningVisible { get; set; }
 
     internal static void ApplySettings(AppSettings settings) => ReasoningVisible = settings.IsReasoningVisible;
+
+    private readonly HiddenReasoningUpdates _hiddenReasoning = new();
 
     private static bool ShowsReasoningText(AssistantToolStep step) =>
         ReasoningVisible && step.Tool == "assistant.reasoning" && step.AgentId is null;
