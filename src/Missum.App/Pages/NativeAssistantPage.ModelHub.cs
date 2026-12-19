@@ -23,7 +23,6 @@ namespace Missum.App.Pages;
 public sealed partial class NativeAssistantPage
 {
     private const string ModelHubMode = "modelhub";
-    private const double ModelHubPanelWidth = 320;
     private bool IsModelHubMode => _mode == ModelHubMode;
 
     private readonly HuggingFaceHubClient _hub = new();
@@ -261,6 +260,9 @@ public sealed partial class NativeAssistantPage
         InspectorScroll.Visibility = Visibility.Visible;
         ProjectsHeader.Visibility = Visibility.Visible;
         ShowChatView();
+        // The rail's visibility belongs to the mode: without this the session kept the Model Hub's state
+        // until the next window resize happened to recompute it.
+        UpdateResponsiveLayout();
     }
 
     // ── Header: download folder, gateway status, this PC ─────────────────

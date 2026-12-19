@@ -782,7 +782,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     public void OnToggleSidebar(object sender, RoutedEventArgs e)
     {
         Sidebar.Visibility = Sidebar.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-        SidebarColumn.Width = new(Sidebar.Visibility == Visibility.Visible ? 288 : 0);
+        SidebarColumn.Width = new(Sidebar.Visibility == Visibility.Visible ? NativeInspectorLayout.SidebarWidth : 0);
         ApplyJoinedFrameCorners();
     }
     private void ApplyJoinedFrameCorners()
@@ -933,7 +933,8 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         var lean = !modelHub && LeanViewActive;
         var visible = available && (modelHub ? _hubPanelRequested : lean ? _leanPanelRequested : _inspectorRequested)
             && !(FullWidthViewActive && _fullWidthHidesInspector);
-        var panelWidth = modelHub ? ModelHubPanelWidth : NativeInspectorLayout.SidebarWidth;
+        // One rigid width for every content (outputs, Model Hub downloads, Lean): that of the left sidebar.
+        const double panelWidth = NativeInspectorLayout.SidebarWidth;
         var width = visible ? panelWidth : 0;
         // A floating Liquid Glass pane keeps its margin inside the column instead of overflowing it.
         var paneWidth = Math.Max(0, panelWidth - InspectorGlassMarginWidth);

@@ -250,9 +250,14 @@ public sealed partial class NativeAssistantPage
         void AssertSidebarGeometry(bool requireChatVisible = true)
         {
             var bounds = Inspector.TransformToVisual(WorkspaceGrid).TransformBounds(new Rect(0, 0, Inspector.ActualWidth, Inspector.ActualHeight));
-            if (Inspector.Visibility != Visibility.Visible || Math.Abs(Inspector.ActualWidth - NativeInspectorLayout.SidebarWidth) > 1
-                || Math.Abs(bounds.Y) > 1 || Math.Abs(bounds.Bottom - WorkspaceGrid.ActualHeight) > 1
-                || Math.Abs(bounds.Right - WorkspaceGrid.ActualWidth) > 1)
+            // Liquid Glass floats both sidebars inside their columns; the column stays the rigid width either way.
+            var margin = Inspector.Margin;
+            var leftPane = NativeInspectorLayout.SidebarWidth - Sidebar.Margin.Left - Sidebar.Margin.Right;
+            var pane = NativeInspectorLayout.SidebarWidth - margin.Left - margin.Right;
+            if (Inspector.Visibility != Visibility.Visible || Math.Abs(Inspector.ActualWidth - pane) > 1 || Math.Abs(pane - leftPane) > 1
+                || Math.Abs(InspectorColumn.ActualWidth - NativeInspectorLayout.SidebarWidth) > 1
+                || Math.Abs(bounds.Y - margin.Top) > 1 || Math.Abs(bounds.Bottom - (WorkspaceGrid.ActualHeight - margin.Bottom)) > 1
+                || Math.Abs(bounds.Right - (WorkspaceGrid.ActualWidth - margin.Right)) > 1)
                 throw new InvalidOperationException("Die native Ausgaben-Seitenleiste hat keine feste Breite oder füllt die Inhaltshöhe nicht aus.");
             if (requireChatVisible)
             {
