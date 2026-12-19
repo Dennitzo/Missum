@@ -90,5 +90,10 @@ public sealed class ComputerUseModelTests
             ClientCapabilities = ["coding", "computer.use"], CodingOptions = new(WorkspacePath: @"C:\work") };
         RunRequestValidator.Validate(realRequest);
         Assert.False(ScienceInitialPlanGuard.Applies(realRequest));
+
+        // Unreal, Blender and Computer-Use together bring far more than 16 model tools.
+        var many = Enumerable.Range(0, 40).Select(index => new ToolDescriptor($"program.tool{index}", "Tool", ToolRiskClass.LocalMutation, schema, 300, 10000))
+            .Concat(realRequest.ClientTools!).ToArray();
+        RunRequestValidator.Validate(realRequest with { ClientTools = many });
     }
 }

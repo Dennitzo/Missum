@@ -162,9 +162,10 @@ public static class RunRequestValidator
 
         ValidateIds(request.UploadIds, "upload-");
         ValidateIds(request.ArtifactIds, "artifact-");
-        if (request.ClientCapabilities is { Count: > 16 })
+        // Every known capability may be offered at once (several selected tools combine theirs).
+        if (request.ClientCapabilities is { } offered && offered.Count > ClientCapabilities.Count)
         {
-            throw new ArgumentException("The run contains more than 16 client capabilities.");
+            throw new ArgumentException($"The run contains more than {ClientCapabilities.Count} client capabilities.");
         }
         var unknownCapability = request.ClientCapabilities?.FirstOrDefault(capability =>
             string.IsNullOrWhiteSpace(capability) || !ClientCapabilities.Contains(capability));
@@ -307,11 +308,14 @@ public static class RunRequestValidator
             throw new ArgumentException("Deep Research options exceed their protocol limits.");
     }
 
+    internal const int MaximumClientTools = 128;
+
     private static void ValidateClientTools(IReadOnlyList<ToolDescriptor>? tools)
     {
         if (tools is null) return;
-        if (tools.Count is < 1 or > 16)
-            throw new ArgumentException("Dynamic client tools must contain between one and 16 descriptors.");
+        // Several selected tools (program integrations, Computer-Use, Browser-Use) bring their model tools together.
+        if (tools.Count < 1 || tools.Count > MaximumClientTools)
+            throw new ArgumentException($"Dynamic client tools must contain between one and {MaximumClientTools} descriptors.");
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var tool in tools)
         {
