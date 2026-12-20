@@ -162,6 +162,11 @@ public sealed class ExtensionActionDescriptorIntegrationTests
 
         var first = Start();
         await SwitchAsync(first, BuiltInActionIds.WebSearch, true);
+        // A lone web search chip joins the Codex run instead of replacing it with a plain web run.
+        var alone = Assert.IsType<PromptTriggerMatch>(await PromptAsync(first));
+        Assert.Equal(PromptTriggerAction.Coding, alone.Trigger.Action);
+        Assert.True(alone.Selects(BuiltInActionIds.WebSearch));
+        Assert.Contains("web.search", MissumAiAssistantService.AdditionalToolsHint(alone, chatGpt: false), StringComparison.Ordinal);
         await SwitchAsync(first, tool, true);
         await SwitchAsync(first, BuiltInActionIds.CreateDocument, true);
         Assert.Equal([BuiltInActionIds.WebSearch, tool, BuiltInActionIds.CreateDocument], await ChipsAsync(first));

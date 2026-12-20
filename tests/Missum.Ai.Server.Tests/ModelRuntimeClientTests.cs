@@ -58,37 +58,6 @@ public sealed class ModelRuntimeClientTests
         Assert.Single(handler.ChatBodies);
     }
 
-    [Fact]
-    public async Task MtpSwitchIsOfferedByTheSupervisorTagAndUnloadsTheResidentModel()
-    {
-        var handler = new NativeRuntimeHandler { ManagedGpuRuntime = true, MtpRuntime = true };
-        using var client = CreateClient(new HttpClient(handler));
-        async Task<bool?> StateAsync(string id) =>
-            Assert.Single((await client.GetCodingModelsAsync()).Models, model => model.Id == id).MtpEnabled;
-
-        // Any model the supervisor found a head or draft for carries the switch; it defaults to on.
-        Assert.True(await StateAsync(NativeGeneralId));
-        Assert.True(await StateAsync(NativeQwenId));
-        Assert.Null(await StateAsync("coding/qwen3-coder-next~test"));
-
-        var unchanged = await client.SetModelMtpAsync(NativeGeneralId, true);
-        Assert.Equal((true, true), (unchanged.Applied, unchanged.Enabled));
-        Assert.Empty(handler.MtpBodies);
-
-        var off = await client.SetModelMtpAsync(NativeGeneralId, false);
-        Assert.Equal((true, false, null), (off.Applied, off.Enabled, off.Reason));
-        var sent = Assert.Single(handler.MtpBodies);
-        Assert.Equal(NativeGeneralId, sent.GetProperty("model").GetString());
-        Assert.False(sent.GetProperty("enabled").GetBoolean());
-        var status = Assert.Single((await client.GetCodingModelsAsync()).Models, model => model.Id == NativeGeneralId);
-        Assert.Equal((false, false), (status.MtpEnabled, status.Loaded));
-        Assert.True(await StateAsync(NativeQwenId));
-
-        var missing = await client.SetModelMtpAsync("coding/qwen3-coder-next~test", false);
-        Assert.Equal((false, "mtp_unavailable"), (missing.Applied, missing.Reason));
-        Assert.Single(handler.MtpBodies);
-    }
-
     [Theory]
     [InlineData(NativeQwenId, 131_072)]
     [InlineData(NativeQwenId, 262_144)]
@@ -1604,9 +1573,6 @@ public sealed class ModelRuntimeClientTests
         public List<string> RequestQueries { get; } = [];
         public List<JsonElement> CacheBodies { get; } = [];
         public List<JsonElement> LoadBodies { get; } = [];
-        public bool MtpRuntime { get; init; }
-        public List<JsonElement> MtpBodies { get; } = [];
-        private readonly HashSet<string> _mtpOff = new(StringComparer.Ordinal);
         public int ChatAttempts { get; private set; }
         public int TokenCountingAttempts { get; private set; }
         public Func<string, CancellationToken, Task>? OnCacheRequest { get; init; }
@@ -1675,15 +1641,6 @@ public sealed class ModelRuntimeClientTests
                 ModelOperations.Add("unload:" + instance);
                 _remainingUnloadPolls = DelayedUnloadPolls;
                 if (_remainingUnloadPolls == 0) _loadedKey = null;
-                return Json("{\"success\":true}");
-            }
-            if (request.Method == HttpMethod.Post && path == "/models/mtp")
-            {
-                using var operation = JsonDocument.Parse(body);
-                MtpBodies.Add(operation.RootElement.Clone());
-                var target = operation.RootElement.GetProperty("model").GetString()!;
-                if (operation.RootElement.GetProperty("enabled").GetBoolean()) _mtpOff.Remove(target); else _mtpOff.Add(target);
-                if (_loadedKey == target) _loadedKey = null; // The supervisor unloads a resident instance.
                 return Json("{\"success\":true}");
             }
             if (request.Method == HttpMethod.Post && path == "/models/load")
@@ -1830,7 +1787,6 @@ public sealed class ModelRuntimeClientTests
             };
             var tags = ManagedGpuRuntime ? new List<string> { "missum-gpu-policy:single-preferred-v1" } : new List<string>();
             if (key == "qwen3.8-27b") tags.Add("missum-context-train:262144");
-            if (MtpRuntime && key is "gpt-oss-120b" or "qwen3.8-27b") tags.Add(_mtpOff.Contains(id) ? "missum-mtp:off" : "missum-mtp:on");
             if (MuseRuntime && key == NativeMuseName)
                 tags.AddRange(["missum-context-train:1048576", "missum-reasoning-mode:llama-native",
                     "missum-reasoning-levels:low|medium|high|xhigh", "missum-reasoning-default:xhigh"]);

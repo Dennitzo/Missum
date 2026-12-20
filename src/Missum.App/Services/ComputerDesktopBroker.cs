@@ -91,7 +91,7 @@ public sealed class ComputerDesktopBroker : IDisposable
     private bool _disposed;
 
     public ComputerDesktopBroker(IComputerActionApproval approval, DesktopScreenshotService screenshots)
-        : this(approval, new WindowsComputerDesktopPlatform(screenshots), static () => new WindowsComputerForegroundMonitor()) { }
+        : this(approval, new WindowsComputerDesktopPlatform(screenshots)) { } // No foreground hook: the user may work in other windows meanwhile.
 
     internal ComputerDesktopBroker(IComputerActionApproval approval, IComputerDesktopPlatform desktop,
         Func<IComputerForegroundMonitor>? monitorFactory = null)
@@ -177,7 +177,8 @@ public sealed class ComputerDesktopBroker : IDisposable
             if (kind != "wait")
             {
                 try { after = await _desktop.DescribeAsync(frame, linked.Token).ConfigureAwait(false); }
-                catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                // The action already happened: a failed description must not report it as failed (the model would repeat it).
+                catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException)) { }
             }
             return new("completed", "Aktion ausgeführt. Prüfe after; beobachte den Desktop erneut, wenn du den neuen Zustand sehen willst.", null, after);
         }

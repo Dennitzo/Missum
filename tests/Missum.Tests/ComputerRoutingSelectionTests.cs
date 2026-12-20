@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Missum.Ai.Contracts;
 using Missum.App.Services;
 using Missum.Core.Extensions;
 using Missum.Core.Models;
@@ -21,6 +22,16 @@ public sealed class ComputerRoutingSelectionTests
         Assert.False(MissumAiAssistantService.ShouldAutoRouteComputer(PromptTriggerAction.Coding, blender, ChatMode.Coding));
         var computer = AssistantCoordinator.CreateExtensionMatch(BuiltInActionIds.ComputerUse, "Öffne ein Fenster");
         Assert.False(MissumAiAssistantService.ShouldAutoRouteComputer(PromptTriggerAction.Coding, computer, ChatMode.Coding));
+    }
+
+    [Fact]
+    public void EveryModelThatCanSeeGetsTheDesktopTools()
+    {
+        var vision = new ModelRuntimeStatus("coding/GLM-5.3-Flash~test", "coding", true, true, "loaded", 263_680,
+            SupportsTools: true, SupportsVision: true);
+        Assert.True(MissumAiAssistantService.OffersComputerTools(vision));
+        Assert.False(MissumAiAssistantService.OffersComputerTools(vision with { SupportsVision = false }));
+        Assert.False(MissumAiAssistantService.OffersComputerTools(vision with { SupportsTools = false }));
     }
 
     private static readonly JsonSerializerOptions ManifestOptions = new(JsonSerializerDefaults.Web)

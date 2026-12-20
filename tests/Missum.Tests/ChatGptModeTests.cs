@@ -72,10 +72,11 @@ public sealed class ChatGptModeTests
         Assert.Equal(MissumAiAssistantService.ChatGptServerTools, request.AllowedServerTools);
         Assert.DoesNotContain("image.generate", request.AllowedServerTools!);
         Assert.DoesNotContain("speech.synthesize", request.AllowedServerTools!);
-        // The extended memory (searching earlier chats) is always part of a ChatGPT run.
-        var memory = Assert.Single(request.ClientTools!);
-        Assert.Equal(SessionMemoryToolContract.Name, memory.Name);
-        Assert.Equal(ToolRiskClass.ReadOnly, memory.RiskClass);
+        // The extended memory (searching earlier chats) is always part of a ChatGPT run, and Browser-Use
+        // comes along without being selected (local gateway).
+        Assert.Equal([BuiltInExtensionCatalog.BrowserUseToolName, SessionMemoryToolContract.Name],
+            request.ClientTools!.Select(static tool => tool.Name));
+        Assert.Equal(ToolRiskClass.ReadOnly, request.ClientTools!.Single(static tool => tool.Name == SessionMemoryToolContract.Name).RiskClass);
         // The project grouping itself is untouched.
         Assert.NotNull((await environment.Get<IChatRepository>().GetSessionAsync(session.Id))!.CodingWorkspacePath);
     }
@@ -114,6 +115,8 @@ public sealed class ChatGptModeTests
             Assert.Contains(capability, request.ClientCapabilities!);
         Assert.Contains("image.generate", request.AllowedServerTools!);
         Assert.DoesNotContain(request.ClientTools ?? [], static tool => tool.Name == SessionMemoryToolContract.Name);
+        // Browser-Use is offered to every Codex run on the local gateway without being selected.
+        Assert.Contains(request.ClientTools ?? [], static tool => tool.Name == BuiltInExtensionCatalog.BrowserUseToolName);
     }
 
     [Theory]
@@ -360,6 +363,7 @@ public sealed class ChatGptModeTests
                 Array.CreateInstance(uploadedType, 0), assistant,
                 (Func<MissumAiAssistantUpdate, Task>)(static _ => Task.CompletedTask), CancellationToken.None,
                 null, // memoryNote: reflection does not fill optional parameters
+                false, // computerTools
             ])!;
         }
 

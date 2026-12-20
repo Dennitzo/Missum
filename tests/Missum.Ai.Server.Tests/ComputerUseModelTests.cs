@@ -37,6 +37,27 @@ public sealed class ComputerUseModelTests
     }
 
     [Fact]
+    public void EarlierRunsObservationsNoLongerReadAsTheCurrentScreen()
+    {
+        var args = JsonSerializer.SerializeToElement(new { });
+        var messages = new LmChatMessage[]
+        {
+            new("assistant", ToolCalls: [new("earlier", "computer.observe", args)]),
+            new("tool", "window list", ToolCallId: "earlier"),
+            new("user", "Aktuelle Computer-Beobachtung.", ComputerObservationId: "frame-earlier", ComputerObservationRunId: "run-0"),
+            new("assistant", "Fertig."),
+            new("user", "Weiter"),
+        };
+        var projected = ComputerPromptProjection.KeepLatestObservation(messages, "run-1");
+        Assert.Equal(messages.Length, projected.Count);
+        Assert.Equal(ComputerPromptProjection.PreviousRunObservation, projected[2].Content);
+        Assert.Null(projected[2].ComputerObservationId);
+        // The same rewrite on every turn keeps the rendered prefix (and its KV cache) unchanged.
+        Assert.Equal(projected, ComputerPromptProjection.KeepLatestObservation(projected, "run-1"));
+        Assert.Equal("frame-earlier", messages[2].ComputerObservationId);
+    }
+
+    [Fact]
     public void ProjectionLeavesUnmatchedToolExchangesIntact()
     {
         var args = JsonSerializer.SerializeToElement(new { });

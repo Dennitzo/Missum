@@ -161,6 +161,15 @@ class PrefillTests(unittest.TestCase):
         self.assertEqual("shortResidentTail", result["reason"])
         self.assertFalse(any("action=save" in path for path, _ in self.calls))
 
+    def test_counted_prompt_skips_the_second_tokenize_pass(self):
+        # The gateway passes its exact count: a short tail on a clean slot renders nothing again.
+        self.tokens = self.prompt[:-2]
+        self.cache.save("model", "key", force=False, new_tokens=5)
+        self.calls.clear()
+        result = self.cache.prefill("model", "key", self.body, prompt_tokens=len(self.prompt))
+        self.assertEqual("shortResidentTail", result["reason"])
+        self.assertFalse(any(path in ("apply-template", "tokenize") for path, _ in self.calls))
+
     def test_fork_on_the_parent_slot_requires_verification_again(self):
         self.tokens = self.prompt[:-2]
         self.cache.save("model", "key", force=False, new_tokens=5)

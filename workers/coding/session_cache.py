@@ -369,6 +369,8 @@ class NativeSessionCache:
                 self.resident[model] = dict(identity=identity, key=key, dirty=True)
                 if result["status"] == "restored":
                     self.resident[model]["restored_token_count"] = result["restoredTokens"]
+                    # The slot now holds exactly this session's snapshot: a prefill needs no proof snapshot.
+                    self.resident[model]["clean"] = True
                 if (result["status"] == "unavailable" and current and current["identity"] == identity
                         and current.get("restore_preserved_snapshot")):
                     # A transient failed restore must not let a following
@@ -653,8 +655,8 @@ class NativeSessionCache:
             # A full save writes the whole KV prefix (several GB at long contexts)
             # and blocks the next step for seconds. Within an agent loop the slot
             # stays resident, so intermediate tool turns save only after a lot of
-            # new work or a long time. Final answers (force), interrupted turns,
-            # session switches (prepare), unloads and shutdown still save at once,
+            # new work or a long time; the gateway handles final answers the same way.
+            # Interrupted turns, session switches (prepare), unloads and shutdown save at once,
             # so a crash costs at most the bounded work since the last save.
             if (prompt_tokens is None and not force and current.get("dirty")
                     and progress["new_tokens"] < DEFERRED_SAVE_TOKENS
@@ -710,7 +712,7 @@ class NativeSessionCache:
                 return False
         return bool(body["messages"])
 
-    def prefill(self, model, key, body, cancelled=None, report=None):
+    def prefill(self, model, key, body, cancelled=None, report=None, prompt_tokens=None):
         """Persist validated text-only prefix checkpoints without replacing the full branch.
 
         The caller must hold the model turn lease through the subsequent chat
@@ -731,6 +733,16 @@ class NativeSessionCache:
                     or current.get("deleted") or current["identity"] != identity):
                 return dict(status="skipped", reason="unownedSession", started=False)
             self._check_preparation_cancelled(cancelled)
+            # The gateway has just counted this exact prompt. A short tail on a slot that holds only
+            # this session needs no checkpoint, so it skips a second template + tokenize pass.
+            if type(prompt_tokens) is int and prompt_tokens > 0 and current.get("clean") \
+                    and not (self.directory / (identity + ".prefill.bin")).is_file():
+                slot = self._idle_slot(model)
+                resident_tokens = slot.get("n_prompt_tokens", slot.get("n_past", slot.get("n_tokens", current.get("restored_token_count", 0))))
+                if type(resident_tokens) is int and resident_tokens > 0 \
+                        and 0 <= prompt_tokens - resident_tokens <= PREFILL_CHECKPOINT_TOKENS:
+                    return self._record(model, "prefill", dict(status="skipped", reason="shortResidentTail",
+                        promptTokens=prompt_tokens, residentTokens=resident_tokens, started=False))
             rendered = self.router("apply-template", body, timeout=120).get("prompt")
             if not isinstance(rendered, str) or not rendered or "<__media__>" in rendered:
                 return dict(status="skipped", reason="unsupportedTemplate", started=False)

@@ -17,7 +17,8 @@ public sealed class ComputerRoutingService(
     public async Task<ComputerRoutingResponse> ClassifyAsync(ComputerRoutingRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.ModelId) || request.ModelId.Length > 512
-            || string.IsNullOrWhiteSpace(request.Prompt) || request.Prompt.Length > 100_000)
+            || string.IsNullOrWhiteSpace(request.Prompt) || request.Prompt.Length > 100_000
+            || request.ContextLength < 0 || request.ContextLength is > 0 and < 2048)
             throw new ArgumentException("Invalid computer routing request.");
         var uri = options.Value.ModelRuntimeUri;
         if (!uri.IsLoopback && !uri.Host.Equals("host.docker.internal", StringComparison.OrdinalIgnoreCase))
@@ -29,7 +30,9 @@ public sealed class ComputerRoutingService(
             throw new InvalidOperationException("Computer routing requires the selected local multimodal tool-capable model.");
 
         await using var lease = await scheduler.AcquireAsync("computer-routing", null, GpuLeaseMode.Shared, cancellationToken).ConfigureAwait(false);
-        var instance = await workers.PrepareLmModelAsync(model.Id, model.ContextTokens, cancellationToken).ConfigureAwait(false);
+        // The classifier runs on the owner's model as it is (or is about to be) prepared for the run. Asking
+        // for the model maximum reloaded a resident model with a smaller user limit, and the run reloaded it back.
+        var instance = await workers.PrepareLmModelAsync(model.Id, request.ContextLength, cancellationToken).ConfigureAwait(false);
         var result = await runtime.CompleteChatAsync(model.Id,
         [
             new("system", """

@@ -75,9 +75,7 @@ public sealed record ModelRuntimeStatus(
     string? Architecture = null,
     string? Quantization = null,
     int? MaximumContextTokens = null,
-    int? LoadedContextTokens = null,
-    // Null: the model has no speculative head or draft (MTP, DSpark, DFlash) to switch.
-    bool? MtpEnabled = null);
+    int? LoadedContextTokens = null);
 
 public sealed record GpuStatusSnapshot(
     bool Available,

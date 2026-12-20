@@ -8,12 +8,20 @@ public sealed class ComputerActionApprovalService : IComputerActionApproval
     private Guid _activeSession;
     private string? _activeRun;
     private readonly HashSet<string> _endedRuns = new(StringComparer.Ordinal);
+    // Runs of different sessions control the desktop side by side: each keeps its own status bar and stop control.
+    private readonly Dictionary<Guid, string> _activeRuns = [];
 
     public event Action? Changed;
 
     public ComputerApprovalView Snapshot()
     {
         lock (_gate) return new(_activeSession, _activeRun, _pending);
+    }
+
+    /// <summary>The Computer-Use run currently active in this session, if any.</summary>
+    public string? ActiveRunFor(Guid sessionId)
+    {
+        lock (_gate) return _activeRuns.GetValueOrDefault(sessionId);
     }
 
     public Task<bool> ActivateAsync(Guid sessionId, string runId, CancellationToken cancellationToken)
@@ -27,6 +35,7 @@ public sealed class ComputerActionApprovalService : IComputerActionApproval
             // A newer run takes over the desktop; runs of other sessions are never refused.
             _activeSession = sessionId;
             _activeRun = runId;
+            _activeRuns[sessionId] = runId;
         }
         NotifyChanged();
         return Task.FromResult(true);
@@ -63,6 +72,8 @@ public sealed class ComputerActionApprovalService : IComputerActionApproval
         {
             _endedRuns.Add(runId);
             if (string.Equals(_activeRun, runId, StringComparison.Ordinal)) { _activeRun = null; _activeSession = Guid.Empty; }
+            foreach (var session in _activeRuns.Where(item => string.Equals(item.Value, runId, StringComparison.Ordinal)).Select(static item => item.Key).ToArray())
+                _activeRuns.Remove(session);
             if (_pending is { } pending && string.Equals(pending.RunId, runId, StringComparison.Ordinal)) completion = pending.Completion;
         }
         completion?.TrySetResult(ComputerActionDecision.Cancel);

@@ -192,10 +192,14 @@ public sealed partial class RunRepository
         command.CommandText = """
             INSERT INTO run_events(run_id, event_type, data_json, created_at)
                 VALUES($run, $type, $data, $now);
+            -- The session context is copied once here (and on DeleteCheckpointAsync), not on every
+            -- round's checkpoint save: unfinished runs are continued from their live checkpoint.
             INSERT INTO coding_session_contexts(run_id, checkpoint_json)
-            SELECT run_id, checkpoint_json FROM run_checkpoints WHERE run_id=$run
-                AND json_extract(checkpoint_json, '$.cacheEpoch') IS NOT NULL
-            ON CONFLICT(run_id) DO UPDATE SET checkpoint_json=excluded.checkpoint_json;
+            SELECT c.run_id, c.checkpoint_json FROM run_checkpoints c JOIN runs r ON r.run_id = c.run_id
+            WHERE c.run_id = $run AND (
+                (r.mode = 'Coding' AND json_extract(r.request_json, '$.codingOptions.workspacePath') IS NOT NULL)
+                OR (r.mode IN ('Auto','General') AND json_extract(r.request_json, '$.sessionId') IS NOT NULL))
+            ON CONFLICT(run_id) DO UPDATE SET checkpoint_json = excluded.checkpoint_json;
             DELETE FROM run_checkpoints WHERE run_id = $run;
             """;
         command.Parameters.AddWithValue("$type", RunEventTypes.RunCompleted);
@@ -831,12 +835,6 @@ public sealed partial class RunRepository
                 checkpoint_json = excluded.checkpoint_json,
                 updated_at = excluded.updated_at
             WHERE EXISTS (SELECT 1 FROM runs WHERE run_id = $run AND state IN ('Queued','Running','WaitingForClient','Interrupted'));
-            INSERT INTO coding_session_contexts(run_id, checkpoint_json)
-            SELECT c.run_id, c.checkpoint_json FROM run_checkpoints c JOIN runs r ON r.run_id = c.run_id
-            WHERE c.run_id = $run AND (
-                (r.mode = 'Coding' AND json_extract(r.request_json, '$.codingOptions.workspacePath') IS NOT NULL)
-                OR (r.mode IN ('Auto','General') AND json_extract(r.request_json, '$.sessionId') IS NOT NULL))
-            ON CONFLICT(run_id) DO UPDATE SET checkpoint_json = excluded.checkpoint_json;
             INSERT INTO run_events(run_id, event_type, data_json, created_at)
             SELECT $run, 'run.steering.applied', json_set(COALESCE((SELECT data_json FROM run_events e WHERE e.run_id=run_steering_inputs.run_id AND e.event_type='run.steering.accepted' AND json_extract(e.data_json,'$.inputId')=run_steering_inputs.input_id ORDER BY e.id DESC LIMIT 1), json_object('inputId',input_id,'sequence',sequence,'sessionId',session_id,'text',text)), '$.visibleTextOffset', $offset), $updated
             FROM run_steering_inputs
@@ -882,8 +880,10 @@ public sealed partial class RunRepository
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT r.run_id, c.checkpoint_json, r.state FROM coding_session_contexts c JOIN runs r ON r.run_id = c.run_id
+            SELECT r.run_id, COALESCE(c.checkpoint_json, live.checkpoint_json), r.state FROM runs r
+            LEFT JOIN coding_session_contexts c ON c.run_id = r.run_id LEFT JOIN run_checkpoints live ON live.run_id = r.run_id
             WHERE r.run_id != $run AND r.mode = 'Coding' AND r.state IN ('Completed','Failed','Cancelled','Interrupted')
+                AND COALESCE(c.checkpoint_json, live.checkpoint_json) IS NOT NULL
                 AND json_extract(r.request_json, '$.sessionId') = $session
                 AND json_extract(r.request_json, '$.codingOptions.workspacePath') = $workspace COLLATE NOCASE
                 AND r.created_at < (SELECT created_at FROM runs WHERE run_id = $run)
@@ -1023,7 +1023,15 @@ public sealed partial class RunRepository
     {
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
-        command.CommandText = "DELETE FROM run_checkpoints WHERE run_id = $run;";
+        command.CommandText = """
+            INSERT INTO coding_session_contexts(run_id, checkpoint_json)
+            SELECT c.run_id, c.checkpoint_json FROM run_checkpoints c JOIN runs r ON r.run_id = c.run_id
+            WHERE c.run_id = $run AND (
+                (r.mode = 'Coding' AND json_extract(r.request_json, '$.codingOptions.workspacePath') IS NOT NULL)
+                OR (r.mode IN ('Auto','General') AND json_extract(r.request_json, '$.sessionId') IS NOT NULL))
+            ON CONFLICT(run_id) DO UPDATE SET checkpoint_json = excluded.checkpoint_json;
+            DELETE FROM run_checkpoints WHERE run_id = $run;
+            """;
         command.Parameters.AddWithValue("$run", runId);
         _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }

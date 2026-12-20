@@ -675,7 +675,9 @@ public sealed class AssistantIntegrationTests
     {
         var tools = MissumAiAssistantService.GetAllowedServerTools(PromptTriggerAction.WebSearch);
 
-        Assert.Equal(["web.search", "web.fetch"], tools);
+        Assert.Contains("web.search", tools);
+        Assert.Contains("web.fetch", tools);
+        Assert.Contains("web.deepResearch", tools);
     }
 
     [Fact]

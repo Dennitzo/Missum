@@ -111,9 +111,38 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
             return;
         }
         using var hold = ComputerInputHold.Begin();
+        // The hold blocks new presses only: a modifier or button the user still holds would turn the click into
+        // ctrl+click or a drag. Their release passes the hold, so a short wait suffices (no block for the AI).
+        await WaitForPhysicalReleaseAsync(cancellationToken).ConfigureAwait(false);
         var restore = GetCursorPos(out var cursor) && kind != "move";
         try { await ExecuteCoreAsync(frame, action, cancellationToken).ConfigureAwait(false); }
-        finally { if (restore) _ = SetCursorPos(cursor.X, cursor.Y); }
+        finally { if (restore) RestoreCursor(cursor.X, cursor.Y); }
+    }
+
+    private static readonly int[] HeldInputKeys = [0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x5B, 0x5C];
+
+    private static async Task WaitForPhysicalReleaseAsync(CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 30 && HeldInputKeys.Any(static key => (GetAsyncKeyState(key) & 0x8000) != 0); attempt++)
+            await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Returns the pointer through the same input queue as the action: SetCursorPos would act at once,
+    /// before a queued click or scroll is processed, which then lands at the user's position.
+    /// </summary>
+    private void RestoreCursor(int x, int y)
+    {
+        try
+        {
+            if (screenshots.ListTargets().SingleOrDefault(t => t.Kind == DesktopCaptureTargetKind.VirtualDesktop) is { } desktop)
+            {
+                Move(x, y, desktop);
+                return;
+            }
+        }
+        catch (Win32Exception) { }
+        _ = SetCursorPos(x, y);
     }
 
     private async Task ExecuteCoreAsync(ComputerFrame frame, ComputerAction action, CancellationToken cancellationToken)
@@ -169,8 +198,14 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
                 }
                 if (!await ComputerUiAutomation.TryFocusAsync(target.Candidate.Element).ConfigureAwait(false)) { Move(x, y, desktop); Click(0x0002, 0x0004); }
             }
-            else if (GetForegroundProcessId() == Environment.ProcessId && frame.Subject is { } subject)
+            else if (frame.Subject is { } subject && GetForegroundProcessId() != subject.ProcessId)
+            {
+                // The owner may work in another window meanwhile: keys go to the observed program, never to
+                // whatever happens to be in front (its own dialogs and popups belong to the same process).
                 BringToFront(ParseHandle(subject.Id));
+                if (GetForegroundProcessId() != subject.ProcessId)
+                    throw new InvalidOperationException("Das beobachtete Fenster ließ sich nicht in den Vordergrund holen. Bitte erneut beobachten.");
+            }
             if (GetForegroundProcessId() == Environment.ProcessId) throw new UnauthorizedAccessException("Missum kann sich nicht selbst steuern.");
             if (kind == "type") TypeText(action.Text!, cancellationToken); else PressKey(action.Key!, cancellationToken);
             return;
@@ -552,6 +587,7 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern int SetForegroundWindow(nint window);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool BringWindowToTop(nint window);
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);

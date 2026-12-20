@@ -19,7 +19,8 @@ public sealed partial class NativeAssistantPage
         if (_disposed) return;
         var state = _computerApprovals.Snapshot();
         var pending = state.Pending?.SessionId == _session ? state.Pending : null;
-        var active = state.ActiveSession == _session && state.ActiveRun is { Length: > 0 };
+        var activeRun = _computerApprovals.ActiveRunFor(_session);
+        var active = activeRun is { Length: > 0 };
         ComputerControlHost.Children.Clear();
         ComputerControlStatusHost.Children.Clear();
         ComputerControlHost.Visibility = pending is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -40,7 +41,7 @@ public sealed partial class NativeAssistantPage
             }
             var stop = new Button { Content = NativeText.Get("Stoppen"), CornerRadius = new CornerRadius(8) };
             AutomationProperties.SetName(stop, NativeText.Get("Computer-Use und Lauf stoppen"));
-            var runId = state.ActiveRun ?? pending!.RunId;
+            var runId = activeRun ?? pending!.RunId;
             var session = _session;
             stop.Click += async (_, _) => await StopComputerUseAsync(session, runId);
             actions.Children.Add(stop);

@@ -75,7 +75,10 @@ internal static partial class CodingContextCompactor
         var latestComputerImage = messages.Select((message, index) => (message, index))
             .Where(item => item.message.ComputerObservationId is not null)
             .Select(item => item.index).DefaultIfEmpty(-1).Max();
-        if (latestComputerImage >= 2 && messages[latestComputerImage - 1] is { Role: "tool", ToolCallId: { } observationCallId }
+        // Only while no model turn has answered it yet: an old observation must not pin everything after it
+        // (a long run with one early observation could otherwise never compact).
+        if (latestComputerImage >= 2 && !messages.Skip(latestComputerImage + 1).Any(static message => message.Role == "assistant")
+            && messages[latestComputerImage - 1] is { Role: "tool", ToolCallId: { } observationCallId }
             && messages[latestComputerImage - 2].ToolCalls is { Count: 1 } observationCalls
             && observationCalls[0].Name == "computer.observe" && observationCalls[0].Id == observationCallId)
             firstOpen = Math.Min(firstOpen, latestComputerImage - 2);

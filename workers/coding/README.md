@@ -73,15 +73,10 @@ that value (1 to 64) and `MISSUM_MTP_DISABLED=1` turns speculation off entirely;
 both are read per preset write. The session cache fingerprint includes the
 effective draft configuration. Switching drafts keeps the model's context limit.
 
-The model picker's "MTP aktivieren" switch turns speculation off for one model
-(`POST /models/mtp` on the control port, `{"model": id, "enabled": bool}`). It is
-on by default, is stored in `mtp-switch.json` in the state directory and applies
-to every model the catalog found a head or draft for (embedded MTP head, external
-MTP head, DSpark or DFlash draft), independent of model names. While it is off no
-`spec-*` line is written and an external draft is neither loaded nor counted in
-the placement. A resident instance unloads on a change, so the next load applies
-it; the request is rejected while the model is loading or processing. The preset
-tag `missum-mtp:on|off` advertises the switch to the gateway.
+Speculation is always on for every model the catalog found a head or draft for
+(embedded MTP head, external MTP head, DSpark or DFlash draft), independent of
+model names; there is no per-model switch. An older `mtp-switch.json` in the
+state directory is ignored.
 
 For CUDA MoE models, the managed load path selects larger prefill batches and
 can combine MTP with exact prompt matches for speculative decoding. With a

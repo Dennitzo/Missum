@@ -102,62 +102,24 @@ class DSparkTests(unittest.TestCase):
         manager.sessions._slots = lambda *_: []
         return manager, state, calls
 
-    def test_the_model_switch_turns_the_dspark_draft_off_and_on_again(self):
+    def test_speculation_is_always_on_and_an_old_switch_file_is_ignored(self):
         with patch.object(catalog, "native_server_help", return_value=UNSLOTH_HELP):
             catalog._MTP_CAPABILITY.clear()
-            manager, state, calls = self.switch_manager()
+            # An earlier version stored switched-off models here; it no longer has any effect.
+            (self.root / "mtp-switch.json").write_text('{"disabled": ["coding/demo"]}', encoding="utf-8")
+            manager, _, _ = self.switch_manager()
             model = next(item for item in manager.refresh() if item["id"].startswith("coding/"))
-            state["loaded"].add(model["id"])
-            self.assertIn("missum-mtp:on", manager.preset.read_text())
-            self.assertEqual("external", catalog.mtp_load_options(model, binary=manager.binary)["mtpMode"])
+            self.assertEqual("draft-dspark", catalog.mtp_load_options(model, binary=manager.binary)["specType"])
+            self.assertNotEqual([], catalog.mtp_linked_paths(model))
+            self.assertNotIn("missum-mtp", manager.preset.read_text())
+            self.assertFalse(hasattr(manager, "set_mtp"))
 
-            result = manager.set_mtp(model["id"], False)
-            self.assertEqual((True, True), (result["changed"], result["unloaded"]))
-            self.assertIn(("models/unload", {"model": model["id"]}), calls)
-            disabled = next(item for item in manager.refresh() if item["id"] == model["id"])
-            self.assertEqual({}, catalog.mtp_load_options(disabled, binary=manager.binary))
-            self.assertEqual([], catalog.mtp_linked_paths(disabled))
-            preset = manager.preset.read_text()
-            self.assertIn("missum-mtp:off", preset)
-            self.assertNotIn("missum-mtp:on", preset)
-            self.assertFalse(manager.set_mtp(model["id"], False)["changed"])
-            # Neither the preset of a plain catalog nor a load policy names the draft while it is off.
-            plain = self.root / "plain.ini"
-            catalog.write_presets(self.root, plain, binary=manager.binary)
-            self.assertIn("spec-draft-model = " + self.draft.as_posix(), plain.read_text())
-            catalog.write_presets(self.root, plain, binary=manager.binary, mtp_disabled={model["id"]})
-            self.assertNotIn("spec-", plain.read_text())
-            self.assertNotIn(self.draft.name, plain.read_text())
-            policy, _ = manager._load_policy(disabled, None, None, disabled["context"], False, model["id"],
-                                             catalog.mtp_load_options(disabled, binary=manager.binary), True, None, [])
-            self.assertNotIn("mtpMode", policy)
-            self.assertEqual(catalog.model_file_bytes(disabled), self.target.stat().st_size)
-
-            # The choice survives a supervisor restart.
-            restarted, _, _ = self.switch_manager()
-            self.assertEqual({model["id"]}, restarted.mtp_disabled)
-            self.assertFalse(restarted.set_mtp(model["id"], True)["unloaded"])
-            enabled = next(item for item in restarted.refresh() if item["id"] == model["id"])
-            self.assertEqual("draft-dspark", catalog.mtp_load_options(enabled, binary=restarted.binary)["specType"])
-            self.assertIn("missum-mtp:on", restarted.preset.read_text())
-
-    def test_the_model_switch_covers_an_embedded_qwen_head_and_rejects_models_without_one(self):
+    def test_an_embedded_qwen_head_is_always_used(self):
         gguf(self.snapshot / "Demo-Full-Q8_0.gguf", architecture="qwen35moe", blocks=49, nextn=1, width=4096,
              tensor_names=target_tensors(48) + head_tensors(48))
-        gguf(self.snapshot / "Plain.gguf", architecture="qwen3")
         manager, _, _ = self.switch_manager()
-        models = manager.refresh()
-        embedded = next(item for item in models if item.get("mtp_embedded"))
-        plain = next(item for item in models if item["path"].name == "Plain.gguf")
+        embedded = next(item for item in manager.refresh() if item.get("mtp_embedded"))
         self.assertEqual({"mtpMode": "embedded"}, catalog.mtp_load_options(embedded))
-        manager.set_mtp(embedded["id"], False)
-        embedded = next(item for item in manager.refresh() if item["id"] == embedded["id"])
-        self.assertEqual({}, catalog.mtp_load_options(embedded))
-        block = manager.preset.read_text().split("[" + plain["id"] + "]", 1)[1].split("\n[")[0]
-        self.assertNotIn("missum-mtp", block)
-        for invalid in ((plain["id"], False), (embedded["id"], "off"), ("coding/missing", True)):
-            with self.assertRaises(ValueError):
-                manager.set_mtp(*invalid)
 
 
 class KvMeasurementTests(unittest.TestCase):

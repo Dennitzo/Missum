@@ -4,11 +4,20 @@ namespace Missum.Ai.Server.Core.Runs;
 
 internal static class ComputerPromptProjection
 {
+    internal const string PreviousRunObservation =
+        "Frühere Computer-Beobachtung aus einem vorherigen Lauf; das Bild ist nicht mehr verfügbar. Für den aktuellen Bildschirm computer.observe aufrufen.";
+
     // Each computer frame authorizes just one action and old screenshots cannot
     // be used again. Drop completed old observe exchanges from the active prompt,
     // while keeping actions and their outcomes. The complete event journal is untouched.
     internal static IReadOnlyList<LmChatMessage> KeepLatestObservation(IReadOnlyList<LmChatMessage> messages, string runId)
     {
+        // A continued session carries earlier runs' observations without their image: they must not
+        // read as the current screen (the same rewrite every turn keeps the cached prefix stable).
+        if (messages.Any(message => message.ComputerObservationId is not null && message.ComputerObservationRunId != runId))
+            messages = messages.Select(message => message.ComputerObservationId is not null && message.ComputerObservationRunId != runId
+                ? message with { Content = PreviousRunObservation, ComputerObservationId = null, ComputerObservationRunId = null }
+                : message).ToArray();
         var observations = messages.Select((message, index) => (message, index))
             .Where(item => item.message.ComputerObservationId is not null
                 && item.message.ComputerObservationRunId == runId)

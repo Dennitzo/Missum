@@ -19,6 +19,23 @@ public sealed class ComputerActionApprovalServiceTests
     }
 
     [Fact]
+    public async Task RunsOfDifferentSessionsKeepTheirOwnStopControl()
+    {
+        var approvals = new ComputerActionApprovalService();
+        Guid first = Guid.NewGuid(), second = Guid.NewGuid();
+        Assert.True(await approvals.ActivateAsync(first, "run-a", CancellationToken.None));
+        Assert.True(await approvals.ActivateAsync(second, "run-b", CancellationToken.None));
+        // The older run still controls the desktop: its session keeps the bar and the stop button.
+        Assert.Equal("run-a", approvals.ActiveRunFor(first));
+        Assert.Equal("run-b", approvals.ActiveRunFor(second));
+        approvals.EndRun("run-b");
+        Assert.Equal("run-a", approvals.ActiveRunFor(first));
+        Assert.Null(approvals.ActiveRunFor(second));
+        approvals.EndRun("run-a");
+        Assert.Null(approvals.ActiveRunFor(first));
+    }
+
+    [Fact]
     public async Task ActivationAndDecisionAreBoundToTheSessionRunAndRequest()
     {
         var approvals = new ComputerActionApprovalService();

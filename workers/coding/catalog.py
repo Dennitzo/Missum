@@ -34,6 +34,8 @@ from session_cache import NativeSessionCache, PreparationCancelledError, Prepara
 SHARD = re.compile(r"^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$", re.IGNORECASE)
 # One named accelerator ("CUDA0", "Vulkan1"): the model's KV cache does not depend on which one.
 SINGLE_DEVICE_PLACEMENT = re.compile(r"(?:CUDA|Vulkan|ROCm|SYCL|Metal)\d+", re.IGNORECASE)
+# Installed native runtime folders: "b13171" or "b13171-mix-036ab38-cuda13-older" (release, then the patch mix).
+RUNTIME_RELEASE = re.compile(r"(b\d+)(?:-|$)")
 MTP_MARKER = re.compile(r"(?:^|[-_.])mtp(?=[-_.]|$)", re.IGNORECASE)
 QUANTIZATION = r"(?:ud[-_.])?(?:(?:iq|tq|q|bf|f|fp)\d+(?:_[a-z0-9]+)*|mxfp\d+(?:_[a-z0-9]+)*)"
 QUANTIZATION_SUFFIX = re.compile(r"(?:^|[-_.])" + QUANTIZATION + r"$", re.IGNORECASE)
@@ -914,15 +916,15 @@ def native_mtp_support(binary):
 
 def mtp_linked_paths(model):
     """Companion files the catalog linked to this entry, draft rules applied."""
-    if model.get("role") == "embedding" or mtp_switch_disabled() or model.get("mtpDisabled") or not model.get("mtp"):
+    if model.get("role") == "embedding" or mtp_switch_disabled() or not model.get("mtp"):
         return []
     return [Path(item) for item in model.get("mtp_shards") or (model["mtp"],)]
 
 
 def mtp_load_options(model, shards=None, binary=None):
-    # "mtpDisabled" is the per-model switch of the model picker; it covers the
-    # embedded head, an external MTP head and a DSpark/DFlash draft alike.
-    if model.get("role") == "embedding" or mtp_switch_disabled() or model.get("mtpDisabled"):
+    # Speculation is always on wherever the catalog found a head or draft (embedded MTP head, external MTP head,
+    # DSpark/DFlash draft); only the operator switch MISSUM_MTP_DISABLED turns it off.
+    if model.get("role") == "embedding" or mtp_switch_disabled():
         return {}
     if model.get("mtp_embedded"):
         return {"mtpMode": "embedded"}
@@ -954,7 +956,7 @@ def mtp_load_options(model, shards=None, binary=None):
 
 
 def write_presets(root, target, placements=None, managed_gpu=False, fit_target="2048", gpu_layers="auto",
-                  resolved_policies=None, agent_instances=False, binary=None, mtp_disabled=()):
+                  resolved_policies=None, agent_instances=False, binary=None):
     models = discover_models(root)
     if agent_instances:
         models += [dict(model, id=model["id"] + "@subagent", baseModel=model["id"], instance="subagent")
@@ -978,13 +980,6 @@ def write_presets(root, target, placements=None, managed_gpu=False, fit_target="
             tags += ",missum-vision:projector"
         if managed_gpu:
             tags += ",missum-gpu-policy:single-preferred-v1"
-        if model.get("baseModel", model_id) in mtp_disabled:
-            model["mtpDisabled"] = True
-        else:
-            model.pop("mtpDisabled", None)
-        if model["role"] != "embedding" and (model.get("mtp") or model.get("mtp_embedded")) and not mtp_switch_disabled():
-            # Advertises the switch and its state; the head or draft only loads when it is on.
-            tags += ",missum-mtp:" + ("off" if model.get("mtpDisabled") else "on")
         if model.get("instance"):
             tags += f",missum-agent-instance:{model['instance']},missum-base-model:{model['baseModel']}"
         if model["role"] != "embedding":
@@ -1624,13 +1619,6 @@ class GpuLoadManager:
         self.router_cuda_graphs_disabled = "GGML_CUDA_DISABLE_GRAPHS" in os.environ
         self.lock = threading.RLock()
         self.binary = Path(binary) if binary else None
-        # Models whose MTP head or draft the user switched off; survives a supervisor restart.
-        self.mtp_switch_file = Path(state) / "mtp-switch.json"
-        try:
-            stored = json.loads(self.mtp_switch_file.read_text(encoding="utf-8")).get("disabled", [])
-            self.mtp_disabled = {item for item in stored if isinstance(item, str)}
-        except (OSError, ValueError, AttributeError):
-            self.mtp_disabled = set()
         # KV bytes per token this build really stores, per architecture, from the session snapshots it writes.
         self.kv_measurements = KvMeasurements(state, self.binary, runtime_file_identity(self.binary))
         self.sessions = NativeSessionCache(Path(state) / "session-cache", self.router, self.session_fingerprint,
@@ -1663,13 +1651,46 @@ class GpuLoadManager:
         return self.kv_measurements.session_bytes(metadata.get("general.architecture"), tokens)
 
     def session_fingerprint_aliases(self, model_id):
-        """Fingerprints a single-GPU model had before they became device neutral: one per GPU index."""
-        placement = self.placements.get(model_id)
-        if placement is not None and not SINGLE_DEVICE_PLACEMENT.fullmatch(str(placement)):
-            return []
-        return [self.session_fingerprint(model_id, placement=f"CUDA{index}") for index in range(8)]
+        """Earlier fingerprints of the same loaded configuration whose snapshots stay restorable.
 
-    def session_fingerprint(self, model_id, placement=None):
+        A single-GPU model used to be keyed by its GPU index. A runtime update to another
+        build of the same llama.cpp release (bNNNNN, only the Missum patch mix differs) keeps
+        the slot file format: without these aliases every update silently dropped all
+        session caches (observed: 249k and 98k tokens evaluated again after an update).
+        A snapshot that does not fit anyway fails visibly in llama and falls back to a cold prompt.
+        """
+        aliases = []
+        placement = self.placements.get(model_id)
+        if placement is None or SINGLE_DEVICE_PLACEMENT.fullmatch(str(placement)):
+            aliases += [self.session_fingerprint(model_id, placement=f"CUDA{index}") for index in range(8)]
+        for binary in self.release_sibling_binaries():
+            try:
+                aliases.append(self.session_fingerprint(model_id, binary=binary))
+            except OSError:
+                continue  # A removed or partial runtime version has no snapshots to adopt.
+        return aliases
+
+    def release_sibling_binaries(self):
+        """Other installed builds of the current llama.cpp release, newest first."""
+        if not self.binary:
+            return []
+        current = self.binary.resolve()
+        release = RUNTIME_RELEASE.match(current.parent.name)
+        if not release:
+            return []
+        siblings = []
+        try:
+            for folder in current.parent.parent.iterdir():
+                candidate = folder / current.name
+                same_release = RUNTIME_RELEASE.match(folder.name)
+                if (folder != current.parent and same_release and same_release.group(1) == release.group(1)
+                        and candidate.is_file()):
+                    siblings.append((candidate.stat().st_mtime_ns, candidate))
+        except OSError:
+            return []
+        return [path for _, path in sorted(siblings, reverse=True)]
+
+    def session_fingerprint(self, model_id, placement=None, binary=None):
         model = self.session_model(model_id)
         path = Path(model["path"])
         shard = SHARD.match(path.name)
@@ -1678,8 +1699,9 @@ class GpuLoadManager:
             paths += [Path(model["projector"])]
         if model.get("engram"):
             paths += [Path(model["engram"])]
-        if self.binary:
-            paths += [self.binary] + sorted(self.binary.parent.glob("*.dll"))
+        binary = Path(binary) if binary else self.binary
+        if binary:
+            paths += [binary] + sorted(binary.parent.glob("*.dll"))
         identity = [(str(item.resolve()), item.stat().st_size, item.stat().st_mtime_ns) for item in paths]
         metadata = model_metadata(path, allow_metadata_only=True) or {}
         policy = self.policies.get(model_id) or model_runtime_policy(
@@ -1736,9 +1758,9 @@ class GpuLoadManager:
         with self.lock:
             return self.sessions.save(model, key, prompt_tokens, force, new_tokens)
 
-    def session_prefill(self, model, key, request_body, cancelled=None, report=None):
+    def session_prefill(self, model, key, request_body, cancelled=None, report=None, prompt_tokens=None):
         with self.lock:
-            return self.sessions.prefill(model, key, request_body, cancelled, report)
+            return self.sessions.prefill(model, key, request_body, cancelled, report, prompt_tokens)
 
     def session_barrier(self, model):
         # A disconnected control client does not mean the native slot has
@@ -1775,40 +1797,7 @@ class GpuLoadManager:
         with self.lock:
             return write_presets(self.root, self.preset, self.placements, managed_gpu=True,
                                  fit_target=self.fit_target, gpu_layers=self.gpu_layers,
-                                 resolved_policies=self.policies, agent_instances=True, binary=self.binary,
-                                 mtp_disabled=self.mtp_disabled)
-
-    def set_mtp(self, model_id, enabled):
-        """Switch a model's MTP head or draft on or off; a resident instance unloads so the next load applies it."""
-        if type(enabled) is not bool:
-            raise ValueError("MTP switch must be true or false")
-        with self.lock:
-            model = next((item for item in self.refresh() if item["id"] == model_id), None)
-            if model is None or model.get("instance") or model["role"] == "embedding":
-                raise ValueError("Model is not in the local catalog")
-            if not (model.get("mtp") or model.get("mtp_embedded")):
-                raise ValueError("Model has no MTP head or draft")
-            if enabled != (model_id in self.mtp_disabled):
-                return {"success": True, "model": model_id, "enabled": enabled, "changed": False}
-            pair = (model_id, model_id + "@subagent")
-            active = [item for item in self.router("v1/models")["data"] if item["id"] in pair
-                      and item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")]
-            if any(item.get("status", {}).get("value") == "loading" for item in active) or any(
-                    slot.get("is_processing") for item in active for slot in self.sessions._slots(item["id"])):
-                raise ValueError("Cannot change MTP while the model is loading or processing")
-            if any(item["id"] == model_id for item in active):
-                self.sessions.save(model_id, None)
-            self._unload_and_wait([item["id"] for item in active], "Previous model is still unloading")
-            (self.mtp_disabled.discard if enabled else self.mtp_disabled.add)(model_id)
-            temporary = self.mtp_switch_file.with_suffix(".new")
-            temporary.write_text(json.dumps({"disabled": sorted(self.mtp_disabled)}), encoding="utf-8")
-            temporary.replace(self.mtp_switch_file)
-            for item in pair:
-                self.policies.pop(item, None)
-            self.refresh()
-            self.router("v1/models?reload=1")
-            self.record(model_id, None, "mtp-enabled" if enabled else "mtp-disabled", {"reason": "model picker switch"})
-            return {"success": True, "model": model_id, "enabled": enabled, "changed": True, "unloaded": bool(active)}
+                                 resolved_policies=self.policies, agent_instances=True, binary=self.binary)
 
     def _unload_and_wait(self, model_ids, message):
         for item in model_ids:
@@ -2348,8 +2337,6 @@ class GpuLoadManager:
                     self.record(model_id, device, "mtp-unsupported", {"reason": reason})
                 elif mtp_switch_disabled():
                     self.record(model_id, device, "mtp-disabled", {"reason": f"{MTP_SWITCH_ENVIRONMENT} is set"})
-                elif model.get("mtpDisabled"):
-                    self.record(model_id, device, "mtp-disabled", {"reason": "model picker switch"})
             candidates = ([tuple(Path(item) for item in mtp_options["mtpShards"])]
                           if mtp_options.get("mtpMode") == "external" else [])
             if mtp_options:
@@ -2539,7 +2526,8 @@ def start_gpu_control(manager, host, port):
 
             try:
                 result = manager.session_prefill(body["model"], body.get("sessionKey"), body.get("requestBody"),
-                    self.client_disconnected, lambda progress: write(dict(prompt_progress=progress)))
+                    self.client_disconnected, lambda progress: write(dict(prompt_progress=progress)),
+                    body.get("promptTokens"))
                 write(result)
             except PreparationCancelledError:
                 pass
@@ -2547,7 +2535,7 @@ def start_gpu_control(manager, host, port):
         def do_POST(self):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if self.path not in ("/models/load", "/models/mtp", "/sessions/prepare", "/sessions/save", "/sessions/fork", "/sessions/delete", "/sessions/prefill", "/sessions/barrier",
+                if self.path not in ("/models/load", "/sessions/prepare", "/sessions/save", "/sessions/fork", "/sessions/delete", "/sessions/prefill", "/sessions/barrier",
                                      "/sessions/reset-epoch", "/placement/plan",
                                      "/agents/status", "/agents/prepare") or not 0 < length <= (
                                          32 * 1024**2 if self.path == "/sessions/prefill" else 16 * 1024**2 if self.path == "/agents/prepare" else 1024**2 if self.path == "/sessions/delete" else 8192):
@@ -2577,8 +2565,6 @@ def start_gpu_control(manager, host, port):
                         result = manager.session_fork(body["sourceModel"], body["sourceSessionKey"], body["model"], body["sessionKey"])
                 elif self.path == "/agents/status":
                     result = manager.agent_status(body["model"], body.get("contextLength"))
-                elif self.path == "/models/mtp":
-                    result = manager.set_mtp(body["model"], body.get("enabled"))
                 elif self.path == "/placement/plan":
                     result = manager.placement_plan(body["model"], body.get("contextLength"))
                 elif self.path == "/agents/prepare":

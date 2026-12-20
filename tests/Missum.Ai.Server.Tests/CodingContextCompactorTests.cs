@@ -35,6 +35,35 @@ public sealed class CodingContextCompactorTests
         Assert.NotNull(CodingContextCompactor.Plan(source, 262_144, measuredPromptTokens: 236_000));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnlyAnUnansweredComputerObservationIsKeptOutOfTheArchive(bool earlyObservation)
+    {
+        // An early observation followed by many coding rounds pinned the whole tail: the run could not compact.
+        // The newest frame, not yet answered by a model turn, still reaches that turn intact.
+        var args = System.Text.Json.JsonSerializer.SerializeToElement(new { path = "a.cs" });
+        LmChatMessage[] observe =
+        [
+            new("assistant", ToolCalls: [new("observe", "computer.observe", System.Text.Json.JsonSerializer.SerializeToElement(new { }))]),
+            new("tool", "window list", ToolCallId: "observe"),
+            new("user", "Aktuelle Computer-Beobachtung.", ComputerObservationId: "frame", ComputerObservationRunId: "run-1"),
+        ];
+        var messages = new List<LmChatMessage> { new("system", "Policy"), new("user", "Task") };
+        if (earlyObservation) messages.AddRange(observe);
+        for (var index = 0; index < 30; index++)
+        {
+            messages.Add(new("assistant", ToolCalls: [new("read-" + index, "coding.read", args)]));
+            messages.Add(new("tool", new string('x', 20_000), ToolCallId: "read-" + index));
+        }
+        if (!earlyObservation) messages.AddRange(observe);
+        var plan = Assert.IsType<CodingCompactionPlan>(CodingContextCompactor.Plan(messages, 131_072, force: true));
+        if (earlyObservation)
+            Assert.True(plan.ArchivedMessages >= 40, plan.ArchivedMessages.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        else
+            Assert.Contains(plan.RecentMessages, message => message.ComputerObservationId == "frame");
+    }
+
     [Fact]
     public void ManySmallMessagesDoNotTriggerPrematureCompaction()
     {

@@ -54,6 +54,17 @@ internal static class ComputerAppRecognizer
         return new(kind, name, hints);
     }
 
+    private static string? ProjectEngineAssociation(string project)
+    {
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(project));
+            return document.RootElement.TryGetProperty("EngineAssociation", out var value)
+                && value.ValueKind == System.Text.Json.JsonValueKind.String ? value.GetString() : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
+    }
+
     /// <summary>Resolves a launch target. Unknown words fall back to the Windows shell (App Paths, protocols).</summary>
     public static ComputerLaunch ResolveLaunch(string target, string? arguments,
         Func<string, bool>? fileExists = null, Func<IReadOnlyList<UnrealEngineInstallation>>? unrealEngines = null)
@@ -67,7 +78,12 @@ internal static class ComputerAppRecognizer
         if (lower is "unreal" or "unreal engine" or "unrealengine" or "unreal editor" or "unrealeditor" or "ue" or "ue5"
             || lower.EndsWith(".uproject", StringComparison.Ordinal))
         {
-            var engine = unrealEngines().OrderByDescending(installation => installation.Version).FirstOrDefault()
+            var engines = unrealEngines();
+            // A project opens with the engine it names (EngineAssociation); the newest one would ask to convert it.
+            var association = lower.EndsWith(".uproject", StringComparison.Ordinal) && fileExists(value) ? ProjectEngineAssociation(value) : null;
+            var engine = engines.FirstOrDefault(installation => association is not null
+                    && string.Equals(installation.Association, association, StringComparison.OrdinalIgnoreCase))
+                ?? engines.OrderByDescending(installation => installation.Version).FirstOrDefault()
                 ?? throw new InvalidOperationException("Es ist keine Unreal Engine 5 installiert.");
             var editor = Path.Combine(engine.Root, "Engine", "Binaries", "Win64", "UnrealEditor.exe");
             if (!fileExists(editor)) throw new InvalidOperationException($"UnrealEditor.exe fehlt in {engine.Root}.");

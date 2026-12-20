@@ -75,9 +75,14 @@ public sealed class ScientificNativeContextRecoveryIntegrationTests
             Assert.True(compacted.Data.GetProperty("estimatedInputTokens").GetInt32() < estimated);
             Assert.Equal(3, native.TokenCounts);
             Assert.Equal(2, native.Generations); // Summary, then the resumed main turn.
+            // The summary continues the counted prompt whose prefix is resident in the KV cache,
+            // with the same reasoning setting (Qwen4 renders it in the first system line); only the
+            // resumed main turn is compacted.
             if (savedReasoningEffort is not null)
-                Assert.Equal(["low", savedReasoningEffort], native.GenerationEfforts);
-            Assert.True(native.PromptLengths[1] < native.PromptLengths[0]);
+                Assert.Equal([savedReasoningEffort, savedReasoningEffort], native.GenerationEfforts);
+            // A prompt beyond the whole window leaves no room for that: the bounded archive request follows.
+            Assert.Equal(exactTokens + 8192 < contextLength, native.PromptLengths[1] > native.PromptLengths[0]);
+            Assert.True(native.PromptLengths[2] < native.PromptLengths[0]);
             var checkpoint = (await repository.GetCheckpointAsync(run))!;
             Assert.Equal(20, checkpoint.ToolCallCount);
             Assert.Equal(21, checkpoint.RoundCount);

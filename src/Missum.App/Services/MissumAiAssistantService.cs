@@ -1385,35 +1385,6 @@ public sealed partial class MissumAiAssistantService(
                             Status: "Werkzeug wird empfohlen", Model: CurrentSettings.SelectedModel)).ConfigureAwait(false);
                 }
             }
-            if (ShouldClassifyComputerRoute(action, trigger, ownerSession)
-                && ComputerLocalEndpoint.IsLocal(client.BaseAddress)
-                && !string.IsNullOrWhiteSpace(CurrentSettings.SelectedModel))
-            {
-                // The desktop classifier only recommends. Desktop control is an exclusive tool set (no files,
-                // commands or processes next to it), so it is never switched on automatically: the run keeps all
-                // its tools and the model learns that the owner may want to choose Computer-Use for this order.
-                try
-                {
-                    var modelId = CurrentSettings.SelectedModel.Trim();
-                    var catalog = await client.GetCodingModelsAsync(cancellationToken).ConfigureAwait(false);
-                    if (catalog.RuntimeReachable && catalog.Models.Any(model => model.Downloaded
-                        && model.SupportsVision && model.SupportsTools
-                        && string.Equals(model.Id, modelId, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        await update(new(MissumAiAssistantUpdateKind.Status, assistant,
-                            Status: "Werkzeuge werden geprüft", Model: modelId)).ConfigureAwait(false);
-                        var route = await client.ClassifyComputerRouteAsync(
-                            new ComputerRoutingRequest(modelId, originalPrompt), cancellationToken).ConfigureAwait(false);
-                        if (route.UseComputer) originalPrompt = ComputerUseRecommendation + "\n\n" + originalPrompt;
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                catch (Exception exception)
-                {
-                    // A missing or invalid classifier must not break an ordinary coding run.
-                    RunDiagnostic(logger, assistant.Id.ToString("D"), "computer routing unavailable", exception);
-                }
-            }
             if (UsesCodingAgent(action))
             {
                 var codingSession = await GetExecutionSessionAsync(assistant.SessionId, cancellationToken).ConfigureAwait(false);
@@ -1454,9 +1425,14 @@ public sealed partial class MissumAiAssistantService(
                     ? selectedActionId : null);
             // The other tools selected next to it: they decide which program tools the run may execute and come back
             // with a continuation.
-            attempt = attempt with { AdditionalActionIds = ToolSelectionIds.Format(trigger?.SelectedActionIds
+            // Every Codex run whose model can see gets desktop control as an ordinary tool, selected or not:
+            // the run record carries it so execution, the stop bar and continuations treat it as selected.
+            var computerTools = trigger?.Selects(BuiltInActionIds.ComputerUse) == true
+                || await ComputerToolsAvailableAsync(client, action, ownerSession, cancellationToken).ConfigureAwait(false);
+            attempt = attempt with { AdditionalActionIds = ToolSelectionIds.Format((trigger?.SelectedActionIds ?? [])
+                .Concat(computerTools && attempt.ExtensionActionId != BuiltInActionIds.ComputerUse ? [BuiltInActionIds.ComputerUse] : Array.Empty<string>())
                 .Where(id => id != attempt.ExtensionActionId && id != trigger?.Trigger.ExtensionActionId
-                    && id != PromptActionExtensionIds.CodingRun)) };
+                    && id != PromptActionExtensionIds.CodingRun).Distinct(StringComparer.Ordinal)) };
             localRun = await runs.BeginAttemptAsync(attempt, cancellationToken).ConfigureAwait(false);
             await StartFileChangesAsync(localRun, assistant, resume: false, update, cancellationToken).ConfigureAwait(false);
             if (action == PromptTriggerAction.ImageGeneration)
@@ -1507,7 +1483,7 @@ public sealed partial class MissumAiAssistantService(
                     assistant,
                     async progress => { assistant = progress.Message; await update(progress).ConfigureAwait(false); },
                     cancellationToken,
-                    memoryNote).ConfigureAwait(false);
+                    memoryNote, computerTools).ConfigureAwait(false);
                 accepted = await client.CreateRunAsync(request, idempotencyKey, cancellationToken).ConfigureAwait(false);
                 if (localRun.WorkspacePath is { } workspace)
                 {
@@ -1685,15 +1661,32 @@ public sealed partial class MissumAiAssistantService(
     /// <summary>Marks extension tools that automatic recognition added: offered as a recommendation, not as the owner's choice.</summary>
     internal const string RecommendedToolsDescription = "Automatisch erkannt und empfohlen; zusätzlich zu den Codex-Werkzeugen.";
 
-    /// <summary>What the model learns when the desktop classifier thinks Computer-Use fits: a recommendation, no restriction.</summary>
-    internal const string ComputerUseRecommendation =
-        "Empfehlung der Werkzeugerkennung (keine Einschränkung): Dieser Auftrag betrifft vermutlich Programme oder Fenster auf dem Desktop. "
-        + "Desktop-Steuerung (Computer-Use) ist für diesen Lauf nicht ausgewählt; alle übrigen Werkzeuge stehen dir zur Verfügung. "
-        + "Erledige, was damit möglich ist, und sag am Ende, wenn der Nutzer für den Rest Computer-Use im Werkzeugmenü wählen sollte.";
+    /// <summary>
+    /// Codex runs on the local gateway get desktop control whenever the selected model can see and call tools,
+    /// so the model never has to ask for a tool it lacks. ChatGPT sessions stay read-only.
+    /// </summary>
+    private async Task<bool> ComputerToolsAvailableAsync(MissumAiClient client, PromptTriggerAction? action,
+        ChatSession? session, CancellationToken cancellationToken)
+    {
+        if (!UsesCodingAgent(action) || session?.ChatMode == ChatMode.General || !ComputerLocalEndpoint.IsLocal(client.BaseAddress)) return false;
+        var modelId = CurrentSettings.SelectedModel?.Trim();
+        if (string.IsNullOrWhiteSpace(modelId)) return false;
+        try
+        {
+            var catalog = await GetSubmittedCodingCatalogAsync(client, cancellationToken).ConfigureAwait(false);
+            return catalog.Models.FirstOrDefault(model => model.Downloaded
+                && string.Equals(model.Id, modelId, StringComparison.OrdinalIgnoreCase)) is { } model
+                && OffersComputerTools(model);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            RunDiagnostic(logger, modelId, "computer tool availability unknown", exception);
+            return false;
+        }
+    }
 
-    /// <summary>Whether the desktop classifier may look at a plain Codex prompt (it only ever recommends).</summary>
-    internal static bool ShouldClassifyComputerRoute(PromptTriggerAction? action, PromptTriggerMatch? trigger, ChatSession? session) =>
-        ShouldAutoRouteComputer(action, trigger, session?.ChatMode);
+    internal static bool OffersComputerTools(ModelRuntimeStatus model) => model.SupportsVision && model.SupportsTools;
 
     /// <summary>
     /// Only the owner's ordinary Codex prompt gets automatic recommendations (desktop control, a program integration).
@@ -2143,11 +2136,16 @@ public sealed partial class MissumAiAssistantService(
             }
         }
 
+        string? normalizedInput = null, normalizedOutput = null;
         Task PersistContentAsync(MessageStatus status, CancellationToken token)
         {
             // The repository applies this normalization in both modes. Keep the
             // live message and durable steering offsets in the same visible text.
-            var visible = NormalizeContinuationNarration(content, continuationPrefix);
+            // Status-only updates (tool steps, completion) reuse the last result for unchanged text
+            // instead of sanitizing the whole answer again.
+            if (!ReferenceEquals(normalizedInput, content))
+                (normalizedInput, normalizedOutput) = (content, NormalizeContinuationNarration(content, continuationPrefix));
+            var visible = normalizedOutput!;
             var previousSteps = assistant.ToolSteps ?? [];
             var rebased = visible.StartsWith(assistant.Content, StringComparison.Ordinal) ? previousSteps : previousSteps.Select(step =>
                 {
@@ -2259,6 +2257,8 @@ public sealed partial class MissumAiAssistantService(
             await applied.Task.ConfigureAwait(false);
         });
         lock (_activeRunLock) _activeSteeringSink = steeringSink;
+        // A detached stream reconnects to the same server run: its desktop session must stay usable.
+        var streamDetached = false;
         try
         {
             var incompleteExecutions = await toolExecutions.ListIncompleteExecutionsAsync(localRun.Id, localRun.ServerRunId!,
@@ -2984,10 +2984,12 @@ public sealed partial class MissumAiAssistantService(
         }
         catch (MissumAiStreamDisconnectedException)
         {
+            streamDetached = true;
             throw;
         }
         catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
         {
+            streamDetached = true;
             await stream.FlushAsync().ConfigureAwait(false);
             var durableRun = await runs.GetAsync(localRun.Id, CancellationToken.None).ConfigureAwait(false);
             await runs.UpdateAsync(
@@ -3004,7 +3006,7 @@ public sealed partial class MissumAiAssistantService(
         }
         finally
         {
-            if (AllowsComputerTools(localRun) && localRun.ServerRunId is { Length: > 0 } computerRunId)
+            if (!streamDetached && AllowsComputerTools(localRun) && localRun.ServerRunId is { Length: > 0 } computerRunId)
                 toolBroker.EndComputerRun(localRun.SessionId, computerRunId);
             lock (_activeRunLock)
                 if (ReferenceEquals(_activeSteeringSink, steeringSink)) _activeSteeringSink = null;
@@ -3320,7 +3322,8 @@ public sealed partial class MissumAiAssistantService(
                 proposal = proposal with { Arguments = CompleteReviewHash(proposal.Name, proposal.Arguments,
                     precedingToolSteps ?? [], localRun.CreatedAt) };
             if (proposal.Name is "computer.observe" or "computer.act"
-                && (localRun.Action != PromptTriggerAction.Coding || !AllowsComputerTools(localRun)
+                // Plan mode may look at the desktop; its read-only rule below still refuses computer.act.
+                && (!UsesCodingAgent(localRun.Action) || !AllowsComputerTools(localRun)
                     || researchActorAgentId is not null || !string.Equals(proposal.RunId, item.RunId, StringComparison.Ordinal)))
             {
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
@@ -3825,7 +3828,8 @@ public sealed partial class MissumAiAssistantService(
         ChatMessage assistant,
         Func<MissumAiAssistantUpdate, Task> update,
         CancellationToken cancellationToken,
-        string? memoryNote = null)
+        string? memoryNote = null,
+        bool computerTools = false)
     {
         _ = sessionAttachments;
         var codingSession = await GetExecutionSessionAsync(sessionId, cancellationToken).ConfigureAwait(false)
@@ -3844,9 +3848,10 @@ public sealed partial class MissumAiAssistantService(
         // even when the chat belongs to a project.
         var isChatGpt = codingSession.ChatMode == ChatMode.General;
         EnsureChatGptRunStaysReadOnly(codingSession.ChatMode, action, trigger);
-        var extensionClientTools = isChatGpt && trigger?.Selects(BuiltInActionIds.BrowserUse) != true
-            ? null
-            : ResolveExtensionClientTools(trigger, browserOnly: isChatGpt);
+        // Browser-Use drives the browser with the model of this PC: every run on the local gateway gets it,
+        // selected or not, so the model never has to ask for a tool it lacks.
+        var extensionClientTools = ResolveExtensionClientTools(trigger, browserOnly: isChatGpt,
+            includeBrowser: ComputerLocalEndpoint.IsLocal(client.BaseAddress));
         if (extensionClientTools is { Count: > 0 })
         {
             // A selected integration can unlock several tools for the same run (Blender: status,
@@ -3895,17 +3900,18 @@ public sealed partial class MissumAiAssistantService(
             {
                 throw new InvalidOperationException("Wähle in den Einstellungen ein lokales Coding-AI-Modell.");
             }
-            var codingCatalog = await client.GetCodingModelsAsync(cancellationToken).ConfigureAwait(false);
+            var codingCatalog = await GetSubmittedCodingCatalogAsync(client, cancellationToken).ConfigureAwait(false);
             var availableCodingModel = codingCatalog.Models.FirstOrDefault(model => model.Downloaded
                 && string.Equals(model.Id, codingModel, StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidOperationException("Das ausgewählte Coding-AI-Modell ist nicht verfügbar.");
-            var computerUse = trigger?.Selects(BuiltInActionIds.ComputerUse) == true;
+            var computerSelected = trigger?.Selects(BuiltInActionIds.ComputerUse) == true;
+            var computerUse = computerSelected || computerTools && ComputerLocalEndpoint.IsLocal(client.BaseAddress)
+                && availableCodingModel.SupportsVision && availableCodingModel.SupportsTools;
             if (computerUse && !ComputerLocalEndpoint.IsLocal(client.BaseAddress))
                 throw new InvalidOperationException("Computer-Use benötigt ein lokales Missum-Gateway auf diesem Rechner; Bildschirmbilder werden nicht an entfernte Gateways gesendet.");
             if (computerUse && (!availableCodingModel.SupportsVision || !availableCodingModel.SupportsTools))
                 throw new InvalidOperationException("Computer-Use benötigt ein lokales Coding-Modell mit Bildverarbeitung und Werkzeugaufrufen. Wähle ein geeignetes Modell aus.");
-            availableCodingModel = availableCodingModel with { ContextTokens = ModelContextSelection.Resolve(CurrentSettings, codingModel,
-                availableCodingModel.MaximumContextTokens ?? availableCodingModel.ContextTokens) };
+            availableCodingModel = availableCodingModel with { ContextTokens = CodingRunContext(CurrentSettings, availableCodingModel) };
             var codingPrompt = originalPrompt;
             if (isScienceSession && !deepResearch)
                 codingPrompt = isPlanMode
@@ -4183,13 +4189,17 @@ public sealed partial class MissumAiAssistantService(
     internal static readonly string[] WorkspaceClientCapabilities =
         ["documentIo", "documents", "visual-tools", "workspace", "coding.process", "workspace.open", "image.edit"];
 
-    private List<ToolDescriptor>? ResolveExtensionClientTools(PromptTriggerMatch? trigger, bool browserOnly = false)
+    private List<ToolDescriptor>? ResolveExtensionClientTools(PromptTriggerMatch? trigger, bool browserOnly = false,
+        bool includeBrowser = false)
     {
-        if (trigger is null || extensionActions is null) return null;
+        if (extensionActions is null) return null;
         var result = new List<ToolDescriptor>();
+        var actionIds = (trigger?.SelectedActionIds ?? []).ToList();
+        if (includeBrowser && !actionIds.Contains(BuiltInActionIds.BrowserUse, StringComparer.Ordinal))
+            actionIds.Add(BuiltInActionIds.BrowserUse);
         // Every selected tool brings its model tools: several program integrations (Blender and Unreal) and
-        // Browser-Use can work in the same run. Computer-Use is exclusive, so its desktop tools never meet others.
-        foreach (var actionId in trigger.SelectedActionIds)
+        // Browser-Use can work in the same run. Computer-Use's desktop tools come from its own client tool set.
+        foreach (var actionId in actionIds)
         {
             if (browserOnly ? actionId != BuiltInActionIds.BrowserUse
                 : actionId.StartsWith("builtin.", StringComparison.Ordinal) && actionId != "builtin.computer/use"
@@ -4675,7 +4685,6 @@ public sealed partial class MissumAiAssistantService(
         // Existing accepted requests are restored from their frozen payload.
         PromptTriggerAction.WebSearch when chatMode == ChatMode.ClaudeScience =>
             ["web.search", "web.fetch", "media.inspect", "media.analyze"],
-        PromptTriggerAction.WebSearch => ["web.search", "web.fetch"],
         PromptTriggerAction.Coding => ["web.search", "web.fetch", "web.deepResearch", "media.inspect", "media.analyze", "image.generate", "speech.synthesize", "math.evaluate", "context.embed", "context.retrieve"],
         // Same list as coding: plan and implementation must advertise identical tools; the
         // gateway refuses generating or mutating tools while planning.
@@ -4776,10 +4785,6 @@ public sealed partial class MissumAiAssistantService(
 
     internal const string UnrealActionId = "com.missum.unreal/edit";
 
-    /// <summary>
-    /// Runs whose action allows computer.observe/computer.act. Only the isolated Computer-Use run:
-    /// the gateway rejects desktop control next to any other tool (it failed Unreal runs with run.failed).
-    /// </summary>
     /// <summary>Desktop control belongs to every run it was selected for, also next to other tools.</summary>
     internal static bool AllowsComputerTools(MissumAiRunRecord run) => run.Selects(BuiltInActionIds.ComputerUse);
 

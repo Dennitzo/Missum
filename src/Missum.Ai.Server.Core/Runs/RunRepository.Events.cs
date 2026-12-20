@@ -42,6 +42,21 @@ public sealed partial class RunRepository
     }
 
     /// <summary>Reads only narration revisions needed to reconstruct the authoritative visible text.</summary>
+    /// <summary>Wakes on every committed event of the run (instead of polling the database).</summary>
+    internal RunEventNotifier.Subscription SubscribeEvents(string runId) => _notifier.Subscribe(runId);
+
+    /// <summary>The newest visible-text event id: a cheap marker instead of projecting the whole run's text.</summary>
+    internal async Task<long> GetLastVisibleTextEventIdAsync(string runId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COALESCE(MAX(id), 0) FROM run_events WHERE run_id = $run AND event_type = $type;";
+        command.Parameters.AddWithValue("$run", runId);
+        command.Parameters.AddWithValue("$type", RunEventTypes.TextDelta);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
+            System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     public async Task<IReadOnlyList<RunEvent>> GetVisibleTextEventsAsync(
         string runId,
         long lastEventId = 0,

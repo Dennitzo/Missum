@@ -16,15 +16,14 @@ public sealed class ScienceMediaToolSelectionTests
         Assert.DoesNotContain("speech.synthesize", tools);
     }
 
-    [Theory]
-    [InlineData(ChatMode.General)]
-    [InlineData(ChatMode.Coding)]
-    public void OtherWebSearchModesKeepTheirExistingToolSelection(ChatMode chatMode)
+    [Fact]
+    public void WebSearchNoLongerNarrowsTheServerTools()
     {
-        var tools = MissumAiAssistantService.GetAllowedServerTools(PromptTriggerAction.WebSearch,
-            "Vergleiche die Quellen.", chatMode);
-
-        Assert.Equal(["web.search", "web.fetch"], tools);
+        // The web search chip adds research; it never takes the run's other server tools away.
+        Assert.Equal(MissumAiAssistantService.ChatGptServerTools, MissumAiAssistantService.GetAllowedServerTools(
+            PromptTriggerAction.WebSearch, "Vergleiche die Quellen.", ChatMode.General));
+        Assert.Contains("image.generate", MissumAiAssistantService.GetAllowedServerTools(
+            PromptTriggerAction.WebSearch, "Vergleiche die Quellen.", ChatMode.Coding));
     }
 
     [Fact]

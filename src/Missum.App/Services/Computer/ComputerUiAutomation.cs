@@ -50,7 +50,8 @@ internal static class ComputerUiAutomation
         foreach (var (handle, source) in windows)
         {
             var remaining = deadline - DateTimeOffset.UtcNow;
-            if (remaining <= TimeSpan.Zero || handle == 0) break;
+            if (remaining <= TimeSpan.Zero) break;
+            if (handle == 0) continue; // An empty handle must not skip the remaining windows (e.g. the taskbar).
             var collect = Task.Run(() => CollectWindow(handle, source), cancellationToken);
             try { results.AddRange(await collect.WaitAsync(remaining, cancellationToken).ConfigureAwait(false)); }
             catch (TimeoutException exception) { LastError = exception; break; } // A slow provider (huge trees) must not stall the observation.
@@ -165,19 +166,28 @@ internal static class ComputerUiAutomation
     public static Task<bool> TrySetValueAsync(object? element, string text) => Task.Run(() =>
     {
         if (element is not AutomationElement automationElement) return false;
-        var pattern = automationElement.Patterns.Value.PatternOrDefault;
-        if (pattern is null || pattern.IsReadOnly.ValueOrDefault) return false;
-        try { automationElement.Focus(); } catch (Exception exception) when (exception is System.Runtime.InteropServices.COMException or InvalidOperationException) { }
-        pattern.SetValue(text);
-        return true;
+        // An element from an older observation may have been re-rendered since: FlaUI then throws its own
+        // exceptions (ElementNotAvailableException and others), and the caller falls back to click and typing.
+        try
+        {
+            var pattern = automationElement.Patterns.Value.PatternOrDefault;
+            if (pattern is null || pattern.IsReadOnly.ValueOrDefault) return false;
+            try { automationElement.Focus(); } catch (Exception exception) when (IsUiaFailure(exception)) { }
+            pattern.SetValue(text);
+            return true;
+        }
+        catch (Exception exception) when (IsUiaFailure(exception)) { return false; }
     });
+
+    private static bool IsUiaFailure(Exception exception) =>
+        exception is not (OperationCanceledException or OutOfMemoryException);
 
     /// <summary>Gives an element keyboard focus; false if the provider refuses.</summary>
     public static Task<bool> TryFocusAsync(object? element) => Task.Run(() =>
     {
         if (element is not AutomationElement automationElement) return false;
         try { automationElement.Focus(); return true; }
-        catch (Exception exception) when (exception is System.Runtime.InteropServices.COMException or InvalidOperationException) { return false; }
+        catch (Exception exception) when (IsUiaFailure(exception)) { return false; }
     });
 
     /// <summary>The element that currently has keyboard focus, for action feedback.</summary>
@@ -190,7 +200,7 @@ internal static class ComputerUiAutomation
             var name = Clean(focused.Properties.Name.ValueOrDefault);
             return $"{focused.Properties.ControlType.ValueOrDefault}{(name.Length > 0 ? " \"" + name + "\"" : "")}";
         }
-        catch (Exception exception) when (exception is System.Runtime.InteropServices.COMException or InvalidOperationException) { return null; }
+        catch (Exception exception) when (IsUiaFailure(exception)) { return null; }
     });
 
     private static string Clean(string? text)

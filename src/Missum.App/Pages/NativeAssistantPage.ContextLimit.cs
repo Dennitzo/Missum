@@ -30,7 +30,6 @@ public sealed partial class NativeAssistantPage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(slider, NativeText.Get("Kontexttoken-Limit"));
         panel.Children.Add(new NativeComposerSlider(slider));
         slider.ValueChanged += (_, args) => { selected = (int)Math.Round(args.NewValue); changed = true; caption.Text = ContextLabel(selected); };
-        AddMtpSwitch(panel, flyout, options);
         if (_running) panel.Children.Add(new TextBlock { Text = NativeText.Get("Nach Ende des laufenden Auftrags änderbar."), TextWrapping = TextWrapping.Wrap, FontSize = 12 });
         var lastRequested = options.SelectedContextTokens;
         Task<bool>? lastCommit = null;

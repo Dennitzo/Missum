@@ -205,7 +205,11 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 throw new ModelContextLengthException(selected.Id, contextLength, selected.MaximumContextLength);
             if (selected.State is "loaded" or "sleeping")
             {
-                if (selected.ManagedGpuPlacement && !selected.IsSubagent && contextLength > 0)
+                // Every round prepares again: only a different window needs the controller (llama pads
+                // n_ctx to its attention block, 258000 -> 258048), which otherwise re-reads the model
+                // folder, the GPUs and the subagent replica for nothing.
+                if (selected.ManagedGpuPlacement && !selected.IsSubagent && contextLength > 0
+                    && !(selected.LoadedContextLength >= contextLength && selected.LoadedContextLength - contextLength < 1024))
                 {
                     // The controller compares the requested context with the
                     // resident allocation, including llama's context padding.
@@ -464,8 +468,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 cancellationToken,
                 inferenceDispatched: () => inferenceIncomplete = true, compactAtThreshold: compactAtThreshold,
                 cachePrefill: string.IsNullOrEmpty(sessionCacheKey) || messages.Any(message => message.ComputerImage is { Length: > 0 }) ? null
-                    : async (request, token) => prefill = await PrefillSessionCacheAsync(preparation.InstanceId, sessionCacheKey,
-                        request, ReportProgressAsync, token).ConfigureAwait(false)).ConfigureAwait(false);
+                    : async (request, promptTokens, token) => prefill = await PrefillSessionCacheAsync(preparation.InstanceId, sessionCacheKey,
+                        request, promptTokens, ReportProgressAsync, token).ConfigureAwait(false)).ConfigureAwait(false);
             inferenceIncomplete = false;
             if (prefill is not null)
             {
@@ -505,12 +509,14 @@ public sealed partial class ModelRuntimeClient : IDisposable
                         cancellationToken).ConfigureAwait(false);
                 }
             }
-            // The journal owns correctness; save the disposable native KV state at
-            // every completed model turn, including turns that request a tool.
+            // The journal owns correctness; the disposable native KV state is saved by the
+            // supervisor's bounded policy (a lot of new work or a long time). A final answer no longer
+            // forces a multi-GB write before the run completes: the slot stays resident for the next
+            // prompt, and a session switch (prepare), unload and shutdown save it at once.
             // The native slot API cannot save while the model is processing.
             if (!string.IsNullOrEmpty(sessionCacheKey))
                 await UpdateSessionCacheAsync("save", preparation.InstanceId, sessionCacheKey,
-                    forceSave: !deferSessionCacheCheckpoint && result.ToolCalls.Count == 0,
+                    forceSave: false,
                     newTokens: Math.Max(0, result.Metrics?.PromptEvaluatedTokens ?? 0) + Math.Max(0, result.OutputTokens),
                     cancellationToken: cancellationToken).ConfigureAwait(false);
             return result with { Metrics = (result.Metrics ?? new ModelTurnMetrics()) with
@@ -974,7 +980,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
         Action? inferenceDispatched = null,
         bool compactAtThreshold = false,
         bool allowMultimodalCountingFallback = false,
-        Func<Dictionary<string, object?>, CancellationToken, Task>? cachePrefill = null)
+        Func<Dictionary<string, object?>, int, CancellationToken, Task>? cachePrefill = null)
     {
         Exception? last = null;
         string? protocolRepairTool = null;
@@ -1001,7 +1007,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 // Budgeting and a protocol-repair retry can change the actual
                 // prompt. Only prepare the exact body that will be sent next.
                 if (cachePrefill is not null && inputTokens > NativePrefillCheckpointTokens)
-                    await cachePrefill(requestBody, cancellationToken).ConfigureAwait(false);
+                    await cachePrefill(requestBody, inputTokens, cancellationToken).ConfigureAwait(false);
                 requestPhase = "generation";
                 var requestClock = Stopwatch.StartNew();
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2381,10 +2387,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 context, state is "loaded" or "sleeping" ? context : 0, name, null, null, !embedding, vision, reasoning.SupportedEfforts, reasoning.DefaultEffort, reasoning.Family,
                 managed,
                 isSubagent, baseModelId, tags.Contains("missum-model-storage:network", StringComparer.Ordinal),
-                reasoning.DisabledValue,
-                // Advertised by the supervisor for every model it found a speculative head or draft for.
-                tags.Contains("missum-mtp:on", StringComparer.Ordinal) ? true
-                    : tags.Contains("missum-mtp:off", StringComparer.Ordinal) ? false : null));
+                reasoning.DisabledValue));
         }
         return [.. models];
     }
@@ -2467,8 +2470,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
             model.Architecture,
             model.Quantization,
             model.MaximumContextLength,
-            loaded && model.LoadedContextLength > 0 ? model.LoadedContextLength : null,
-            model.MtpEnabled);
+            loaded && model.LoadedContextLength > 0 ? model.LoadedContextLength : null);
     }
 
     private void RememberRuntimeModels(IEnumerable<RuntimeModel> models)
@@ -2598,6 +2600,5 @@ public sealed partial class ModelRuntimeClient : IDisposable
         bool IsSubagent = false,
         string? BaseModelId = null,
         bool NetworkStorage = false,
-        string? ReasoningDisabledValue = null,
-        bool? MtpEnabled = null);
+        string? ReasoningDisabledValue = null);
 }

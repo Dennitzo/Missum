@@ -770,6 +770,97 @@ public sealed class CodingWorkingStateIntegrationTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompactionSummarizesOnTheEvaluatedPrefixWithItsReasoningSetting(bool emptyResidentSummary)
+    {
+        // Before: the summary was a new two-message prompt with reasoning "none". Qwen4 renders the
+        // reasoning setting in its first system line, so 205k of 205k tokens were evaluated again.
+        using var harness = new Harness();
+        harness.Handler.ContextLength = 131_072;
+        harness.Context.Options.CodingMaximumModelRounds = 3;
+        harness.Handler.AdaptiveScenario = true;
+        if (emptyResidentSummary)
+            harness.Handler.CompletionOverride = (index, _) => Task.FromResult(index == 1
+                ? NativeHandler.EmptyResponse(reasoning: true) : harness.Handler.CompleteResponse());
+        var run = (await harness.Repository.CreateAsync(Request() with { CodingOptions = new(ReasoningPolicy: "adaptive") }, null)).Snapshot.RunId;
+        var history = new List<LmChatMessage> { new("system", "Main policy"), new("user", "Task") };
+        var budget = ContextPlanner.ComputeInputTokenBudget(131_072, null);
+        for (var index = 0; ContextPlanner.EstimateTokens(history) < budget + 512; index++)
+        {
+            var call = new LmToolCall("past-" + index, "coding.read", JsonSerializer.SerializeToElement(new { path = "source.cs" }));
+            history.Add(new("assistant", null, ToolCalls: [call]));
+            history.Add(new("tool", JsonSerializer.Serialize(new { content = new string('x', 1400) }), ToolCallId: call.Id));
+        }
+        await harness.Repository.SaveCheckpointAsync(run, new(history, 1, history.Count / 2, 0, 0,
+            WorkingState: CodingWorkingState.Create("Task") with { Phase = "exploration" }, PlanFormatVersion: CodingPlanFormat.CurrentVersion));
+        try { await harness.ProcessAsync(run, CancellationToken.None); }
+        catch (AgentRunLimitException) { }
+        var summary = harness.Handler.Requests[0].GetProperty("messages");
+        Assert.StartsWith(CodingContextCompactor.ResidentSummaryMarker,
+            summary[summary.GetArrayLength() - 1].GetProperty("content").GetString(), StringComparison.Ordinal);
+        Assert.Equal("Main policy", summary[0].GetProperty("content").GetString()!.Split("\n")[0]);
+        Assert.Equal("past-0", summary[2].GetProperty("tool_calls")[0].GetProperty("id").GetString());
+        var metrics = (await harness.Repository.GetEventsAfterAsync(run, 0)).Where(item => item.Type == RunEventTypes.CodingMetrics).ToArray();
+        Assert.Equal("summarization", metrics[0].Data.GetProperty("phase").GetString());
+        if (emptyResidentSummary)
+        {
+            // Without a usable resident answer the bounded archive request still compacts.
+            var archive = harness.Handler.Requests[1].GetProperty("messages");
+            Assert.Contains(CodingContextCompactor.SummaryInstruction[..40], archive[0].GetProperty("content").GetString(), StringComparison.Ordinal);
+            Assert.Equal(3, harness.Handler.Requests.Count);
+            return;
+        }
+        Assert.Equal(harness.Handler.Efforts[1], harness.Handler.Efforts[0]);
+        Assert.Equal("xhigh", metrics[0].Data.GetProperty("reasoningEffort").GetString());
+        Assert.Equal(2, harness.Handler.Requests.Count);
+        var checkpoint = await harness.Repository.GetCheckpointAsync(run);
+        Assert.Contains(checkpoint!.Messages, message => message.Content?.StartsWith(CodingContextCompactor.MemoryMarker, StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
+    public async Task ExactThresholdOverflowSummarizesOnTheResidentPrefix()
+    {
+        // Observed live: the character estimate stayed below the budget, the native count of the
+        // next prompt crossed it, and the archive summary evaluated 102,886 of 102,886 tokens again.
+        using var harness = new Harness();
+        harness.Handler.ContextLength = 131_072;
+        harness.Context.Options.CodingMaximumModelRounds = 3;
+        harness.Handler.AdaptiveScenario = true;
+        var counted = 0;
+        harness.Handler.InputTokenCount = body =>
+        {
+            var messages = body.GetProperty("messages");
+            var last = messages[messages.GetArrayLength() - 1];
+            var summary = last.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String
+                && content.GetString()!.StartsWith(CodingContextCompactor.ResidentSummaryMarker, StringComparison.Ordinal);
+            return summary ? 120_100 : ++counted == 1 ? 120_000 : 4_000;
+        };
+        var run = (await harness.Repository.CreateAsync(Request() with { CodingOptions = new(ReasoningPolicy: "adaptive") }, null)).Snapshot.RunId;
+        var history = new List<LmChatMessage> { new("system", "Main policy"), new("user", "Task") };
+        for (var index = 0; index < 24; index++)
+        {
+            var call = new LmToolCall("past-" + index, "coding.read", JsonSerializer.SerializeToElement(new { path = "source.cs" }));
+            history.Add(new("assistant", null, ToolCalls: [call]));
+            history.Add(new("tool", JsonSerializer.Serialize(new { content = new string('x', 1400) }), ToolCallId: call.Id));
+        }
+        await harness.Repository.SaveCheckpointAsync(run, new(history, 1, history.Count / 2, 0, 0,
+            WorkingState: CodingWorkingState.Create("Task") with { Phase = "exploration" }, PlanFormatVersion: CodingPlanFormat.CurrentVersion));
+        try { await harness.ProcessAsync(run, CancellationToken.None); }
+        catch (AgentRunLimitException) { }
+        var summary = harness.Handler.Requests[0].GetProperty("messages");
+        Assert.StartsWith(CodingContextCompactor.ResidentSummaryMarker,
+            summary[summary.GetArrayLength() - 1].GetProperty("content").GetString(), StringComparison.Ordinal);
+        Assert.Equal("xhigh", harness.Handler.Efforts[0]);
+        var events = await harness.Repository.GetEventsAfterAsync(run, 0);
+        Assert.Contains(events, item => item.Type == RunEventTypes.ContextChanged
+            && item.Data.GetProperty("detail").GetString()!.StartsWith("Der native Tokenzähler meldete", StringComparison.Ordinal));
+        var metrics = events.Where(item => item.Type == RunEventTypes.CodingMetrics).ToArray();
+        Assert.Equal("summarization", metrics[0].Data.GetProperty("phase").GetString());
+        Assert.Equal("xhigh", metrics[0].Data.GetProperty("reasoningEffort").GetString());
+    }
+
+    [Theory]
     [InlineData(-1, "none")]
     [InlineData(0, "none")]
     [InlineData(1, "none")]
@@ -1863,8 +1954,10 @@ public sealed class CodingWorkingStateIntegrationTests
     private sealed class NativeHandler : HttpMessageHandler
     {
         internal const string ModelId = "coding/Qwen3.8-WorkingStateFixture-Q4~abc123";
-        private static readonly string[] Tags = ["missum-context-train:32768"];
-        private static readonly string[] ChildTags = ["missum-context-train:32768", "missum-agent-instance:subagent", "missum-base-model:" + ModelId];
+        internal int ContextLength { get; set; } = 32768;
+        internal Func<JsonElement, int>? InputTokenCount { get; set; }
+        private string[] Tags => ["missum-context-train:" + ContextLength];
+        private string[] ChildTags => ["missum-context-train:" + ContextLength, "missum-agent-instance:subagent", "missum-base-model:" + ModelId];
         private int _concurrent;
         internal int MaximumConcurrent { get; private set; }
         internal bool AdaptiveScenario { get; set; }
@@ -1888,9 +1981,14 @@ public sealed class CodingWorkingStateIntegrationTests
                 allowed = true, modelId = ModelId, instanceId = ModelId + "@subagent", gpuIndex = 1,
                 executionMode = "parallel", requiredBytes = 1_000L, freeBytes = 2_000L,
             });
-            if (path == "/props") return Json(new { default_generation_settings = new { n_ctx = 32768 } });
+            if (path == "/props") return Json(new { default_generation_settings = new { n_ctx = ContextLength } });
             if (path is "/sessions/prepare" or "/sessions/save") return Json(new { success = true });
-            if (path == "/v1/chat/completions/input_tokens") return Json(new { input_tokens = 64 });
+            if (path == "/v1/chat/completions/input_tokens")
+            {
+                if (InputTokenCount is null) return Json(new { input_tokens = 64 });
+                using var counted = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+                return Json(new { input_tokens = InputTokenCount(counted.RootElement.Clone()) });
+            }
             if (path != "/v1/chat/completions") throw new InvalidOperationException("Unexpected endpoint " + path);
             var concurrent = Interlocked.Increment(ref _concurrent);
             MaximumConcurrent = Math.Max(MaximumConcurrent, concurrent);

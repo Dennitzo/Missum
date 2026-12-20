@@ -391,10 +391,17 @@ public sealed partial class RunProcessor
 
     private async Task RelaySubagentEventsAsync(string childRunId, SubagentRunContext relation, CancellationToken cancellationToken)
     {
+        // Wake on the child's committed events instead of reading the database every 100 ms; the
+        // one-second timeout only covers changes that do not append an event.
+        using var events = _repository.SubscribeEvents(childRunId);
         while (true)
         {
             await DrainSubagentEventsAsync(childRunId, relation, cancellationToken).ConfigureAwait(false);
-            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            wait.CancelAfter(TimeSpan.FromSeconds(1));
+            try { _ = await events.Reader.WaitToReadAsync(wait.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+            while (events.Reader.TryRead(out _)) { }
         }
     }
 

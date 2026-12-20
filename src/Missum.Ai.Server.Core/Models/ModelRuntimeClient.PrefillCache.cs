@@ -15,7 +15,7 @@ public sealed partial class ModelRuntimeClient
     private sealed record NativeCachePrefill(int? CachedTokens, int? EvaluatedTokens, double Milliseconds);
 
     private async Task<NativeCachePrefill?> PrefillSessionCacheAsync(string model, string sessionKey,
-        Dictionary<string, object?> requestBody, Func<ModelRuntimeProgress, CancellationToken, ValueTask> progress,
+        Dictionary<string, object?> requestBody, int promptTokens, Func<ModelRuntimeProgress, CancellationToken, ValueTask> progress,
         CancellationToken cancellationToken)
     {
         lock (_cacheLock)
@@ -28,7 +28,7 @@ public sealed partial class ModelRuntimeClient
         try
         {
             using var response = await SendJsonAsync(HttpMethod.Post, endpoint,
-                new { model, sessionKey, requestBody, streamProgress = true }, cancellationToken, bufferContent: true).ConfigureAwait(false);
+                new { model, sessionKey, requestBody, promptTokens, streamProgress = true }, cancellationToken, bufferContent: true).ConfigureAwait(false);
             var result = await ReadNativePrefillResultAsync(response, progress, cancellationToken).ConfigureAwait(false);
             if (result.ValueKind != JsonValueKind.Object
                 || !result.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String)

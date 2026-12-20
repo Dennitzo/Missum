@@ -143,10 +143,16 @@ public sealed class BlenderProgramIntegrationTests
     }
 
     [Fact]
-    public void GatewayStillRefusesMoreThanSixteenDynamicClientTools()
+    public void GatewayAcceptsSeveralIntegrationsButRefusesMoreThanItsClientToolLimit()
     {
         var tools = ReadShippedBlenderTools().ToList();
+        // Blender, Unreal and Computer-Use together bring more than 16 tools.
         while (tools.Count < 17)
+        {
+            tools.Add(tools[0] with { Name = $"blender.probe{tools.Count}" });
+        }
+        RunRequestValidator.Validate(CodingRequest(tools));
+        while (tools.Count <= RunRequestValidator.MaximumClientTools)
         {
             tools.Add(tools[0] with { Name = $"blender.probe{tools.Count}" });
         }

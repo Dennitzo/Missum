@@ -139,6 +139,22 @@ public sealed class ComputerUsePerceptionTests
     }
 
     [Fact]
+    public void ProjectsOpenWithTheEngineTheyName()
+    {
+        var engines = new[] { new UnrealEngineInstallation("5.4", @"D:\UE_5.4", new Version(5, 4)), new UnrealEngineInstallation("5.8", @"E:\UE_5.8", new Version(5, 8)) };
+        var folder = Directory.CreateTempSubdirectory("missum-uproject-");
+        try
+        {
+            var project = Path.Combine(folder.FullName, "Alt.uproject");
+            File.WriteAllText(project, "{\"FileVersion\":3,\"EngineAssociation\":\"5.4\"}");
+            Assert.StartsWith(@"D:\UE_5.4", ComputerAppRecognizer.ResolveLaunch(project, null, _ => true, () => engines).FileName, StringComparison.Ordinal);
+            File.WriteAllText(project, "{\"EngineAssociation\":\"{5A0B-unbekannt}\"}");
+            Assert.StartsWith(@"E:\UE_5.8", ComputerAppRecognizer.ResolveLaunch(project, null, _ => true, () => engines).FileName, StringComparison.Ordinal);
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
     public void ComputerToolsFitTheGatewayContract()
     {
         var tools = BuiltInExtensionCatalog.Tools.Where(tool => tool.ActionId == BuiltInActionIds.ComputerUse).ToArray();

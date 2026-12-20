@@ -19,6 +19,7 @@ public static class RunRequestValidator
         "coding.evidence",
         "coding.process",
         "computer.use",
+        "computer.selectable",
         "workspace.open",
         "image.edit",
         "research.sandbox",

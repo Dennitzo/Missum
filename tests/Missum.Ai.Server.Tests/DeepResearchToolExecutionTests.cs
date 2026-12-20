@@ -97,10 +97,11 @@ public sealed class DeepResearchToolExecutionTests
         Assert.Equal(4, handler.CacheBodies.Count(body => body.GetProperty("sessionId").GetString() == request.SessionId));
         var checkpoints = handler.CacheBodies.Where(body => body.GetProperty("sessionId").ValueKind == JsonValueKind.Null).ToArray();
         Assert.Equal(4, checkpoints.Length);
-        Assert.True(checkpoints[0].GetProperty("force").GetBoolean());
+        // The final answer stays resident: no forced multi-GB snapshot before the run completes.
+        Assert.False(checkpoints[0].GetProperty("force").GetBoolean());
         Assert.False(checkpoints[1].GetProperty("force").GetBoolean());
         Assert.False(checkpoints[2].GetProperty("force").GetBoolean());
-        Assert.True(checkpoints[3].GetProperty("force").GetBoolean());
+        Assert.False(checkpoints[3].GetProperty("force").GetBoolean());
         var mainBody = handler.ChatBodies[0];
         foreach (var body in handler.ChatBodies.Skip(1))
         {

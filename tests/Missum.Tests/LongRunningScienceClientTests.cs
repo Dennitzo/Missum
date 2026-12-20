@@ -83,6 +83,7 @@ public sealed class LongRunningScienceClientTests
             Array.CreateInstance(uploadedType, 0), assistant,
             (Func<MissumAiAssistantUpdate, Task>)(static _ => Task.CompletedTask), CancellationToken.None,
             null, // memoryNote: reflection does not fill optional parameters
+            false, // computerTools
         ])!;
 
         Assert.NotNull(request.Limits);

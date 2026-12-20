@@ -213,6 +213,37 @@ class GpuPlacementTests(unittest.TestCase):
                 if placement is not None:
                     self.assertIn(dict(expected, placement=placement), manager.session_fingerprint_aliases(self.model["id"]))
 
+    def test_a_runtime_update_of_the_same_release_keeps_its_snapshots_reachable(self):
+        # Before: every llama.cpp update (only the Missum patch mix differs) changed the binary
+        # files of the fingerprint and every session evaluated its whole history again.
+        versions = self.root / "versions"
+        def install(name, payload):
+            binary = versions / name / "llama-server.exe"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(payload)
+            (binary.parent / "llama.dll").write_bytes(payload + b" library")
+            return binary
+        old = install("b13171-mix-ed41b12-cuda13-older", b"old mix")
+        other_release = install("b13146-mix-b2e591c-cuda13-older", b"older release")
+        current = install("b13171-mix-036ab38-cuda13-older", b"new mix")
+        before, _, _ = self.successful_manager()
+        before.binary = old
+        with patch.object(catalog, "gpu_inventory", return_value=[]):
+            before.load(self.model["id"])
+        saved_identity = before.session_fingerprint(self.model["id"])
+        after, _, _ = self.successful_manager()
+        after.binary = current
+        with patch.object(catalog, "gpu_inventory", return_value=[]):
+            after.load(self.model["id"])
+        self.assertNotEqual(saved_identity, after.session_fingerprint(self.model["id"]))
+        self.assertEqual([old], after.release_sibling_binaries())
+        self.assertIn(saved_identity, after.session_fingerprint_aliases(self.model["id"]))
+        foreign, _, _ = self.successful_manager()
+        foreign.binary = other_release
+        with patch.object(catalog, "gpu_inventory", return_value=[]):
+            foreign.load(self.model["id"])
+        self.assertNotIn(foreign.session_fingerprint(self.model["id"]), after.session_fingerprint_aliases(self.model["id"]))
+
     def test_tensor_uses_explicit_context_without_fit_or_cpu_offload_and_freezes_limit(self):
         manager, _, _ = self.successful_manager()
         with patch.object(catalog, "gpu_inventory", return_value=[]), patch.dict(

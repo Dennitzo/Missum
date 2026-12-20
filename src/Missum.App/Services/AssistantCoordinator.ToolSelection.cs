@@ -138,6 +138,16 @@ public sealed partial class AssistantCoordinator
 
         var (primary, additional) = SplitSelection(selected);
         var match = CreatePrimaryMatch(session, primary, prompt);
+        // In Codex every selected tool joins the Codex run instead of replacing it: a lone web search, document,
+        // analysis or Lean chip would otherwise become a plain run without project, code, desktop and browser
+        // tools. Only plan mode and image generation chosen alone keep their own run.
+        if (session.ChatMode == ChatMode.Coding
+            && match.Trigger.Action is not (PromptTriggerAction.Coding or PromptTriggerAction.PlanMode or PromptTriggerAction.Extension)
+            && !(primary == BuiltInActionIds.GenerateImage && additional.Count == 0))
+        {
+            match = CreateToolMatch("coding", prompt);
+            additional = selected;
+        }
         if (additional.Count == 0) return match;
         // Deep Research joins a run that is ordinary research or agent work anyway.
         if (additional.Contains(BuiltInActionIds.DeepResearch, StringComparer.Ordinal)
