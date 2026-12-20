@@ -1762,6 +1762,12 @@ class GpuLoadManager:
         with self.lock:
             return self.sessions.prefill(model, key, request_body, cancelled, report, prompt_tokens)
 
+    def session_external(self, model):
+        # A local tool (Browser-Use) talks to the OpenAI endpoint directly and
+        # replaces the single slot. Save and release its owner first.
+        with self.lock:
+            return self.sessions.release_external(model)
+
     def session_barrier(self, model):
         # A disconnected control client does not mean the native slot has
         # drained. Acquire the same manager lock before checking that state.
@@ -2536,7 +2542,7 @@ def start_gpu_control(manager, host, port):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if self.path not in ("/models/load", "/sessions/prepare", "/sessions/save", "/sessions/fork", "/sessions/delete", "/sessions/prefill", "/sessions/barrier",
-                                     "/sessions/reset-epoch", "/placement/plan",
+                                     "/sessions/reset-epoch", "/sessions/external", "/placement/plan",
                                      "/agents/status", "/agents/prepare") or not 0 < length <= (
                                          32 * 1024**2 if self.path == "/sessions/prefill" else 16 * 1024**2 if self.path == "/agents/prepare" else 1024**2 if self.path == "/sessions/delete" else 8192):
                     raise ValueError("Invalid GPU control request")
@@ -2557,6 +2563,8 @@ def start_gpu_control(manager, host, port):
                         result = manager.session_prefill(body["model"], body.get("sessionKey"), body.get("requestBody"), self.client_disconnected)
                     elif self.path == "/sessions/barrier":
                         result = manager.session_barrier(body["model"])
+                    elif self.path == "/sessions/external":
+                        result = manager.session_external(body["model"])
                     elif self.path == "/sessions/reset-epoch":
                         result = manager.session_reset_epoch(body["epoch"])
                     elif self.path == "/sessions/delete":

@@ -85,6 +85,7 @@ internal static class BrowserUseTool
         var work = Path.Combine(Root, "runs", Guid.NewGuid().ToString("N"));
         try
         {
+            await ReleaseSessionSlotAsync(profile.NativeControlPort, model.ModelId, cancellationToken).ConfigureAwait(false);
             Directory.CreateDirectory(work);
             var requestPath = Path.Combine(work, "request.json");
             var resultPath = Path.Combine(work, "result.json");
@@ -114,6 +115,29 @@ internal static class BrowserUseTool
             RunGate.Release();
             try { Directory.Delete(work, recursive: true); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>
+    /// The browser agent talks to the model's single native slot directly and replaces the run's
+    /// KV cache there. The supervisor first saves the resident session completely and releases the
+    /// slot, so the run's next step restores its snapshot instead of reprocessing the whole context.
+    /// Best effort: without a supervisor (older runtime) Browser-Use still works.
+    /// </summary>
+    internal static async Task ReleaseSessionSlotAsync(int controlPort, string modelId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Saving a long context writes several GB; give it the same bound as a session switch.
+            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+            using var content = new StringContent(JsonSerializer.Serialize(new { model = modelId }), Encoding.UTF8, "application/json");
+            using var response = await http.PostAsync(
+                $"http://127.0.0.1:{controlPort.ToString(CultureInfo.InvariantCulture)}/sessions/external",
+                content, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            // The supervisor's own foreign-slot check still keeps the saved snapshot intact.
         }
     }
 

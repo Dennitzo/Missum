@@ -179,4 +179,38 @@ public sealed class BrowserUseToolTests
         using var document = JsonDocument.Parse(json);
         return document.RootElement.Clone();
     }
+
+    [Fact]
+    public async Task BrowserUseReleasesTheRunsNativeSlotBeforeItUsesTheModel()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var received = Task.Run(async () =>
+        {
+            using var peer = await listener.AcceptTcpClientAsync(timeout.Token);
+            await using var stream = peer.GetStream();
+            using var reader = new StreamReader(stream, leaveOpen: true);
+            var requestLine = await reader.ReadLineAsync(timeout.Token);
+            var length = 0;
+            string? line;
+            while (!string.IsNullOrEmpty(line = await reader.ReadLineAsync(timeout.Token)))
+                if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                    length = int.Parse(line.AsSpan("Content-Length:".Length), System.Globalization.CultureInfo.InvariantCulture);
+            var body = new char[length];
+            await reader.ReadBlockAsync(body.AsMemory(), timeout.Token);
+            var response = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 21\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"status\":\"released\"}");
+            await stream.WriteAsync(response, timeout.Token);
+            return (requestLine, body: new string(body));
+        }, timeout.Token);
+        await BrowserUseTool.ReleaseSessionSlotAsync(port, "coding/Model~abc", timeout.Token);
+        var request = await received;
+        Assert.StartsWith("POST /sessions/external ", request.requestLine, StringComparison.Ordinal);
+        Assert.Equal("coding/Model~abc", JsonDocument.Parse(request.body).RootElement.GetProperty("model").GetString());
+
+        // Without a supervisor (older runtime) Browser-Use still starts.
+        listener.Stop();
+        await BrowserUseTool.ReleaseSessionSlotAsync(port, "coding/Model~abc", CancellationToken.None);
+    }
 }

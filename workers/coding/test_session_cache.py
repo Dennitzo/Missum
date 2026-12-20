@@ -162,6 +162,51 @@ class SessionCacheTests(unittest.TestCase):
         self.cache.prepare("model", "other")  # switching sessions saves the deferred owner first
         self.assertEqual(before + 1, len(self.actions("save")))
 
+    def test_external_client_release_saves_deferred_tail_and_next_step_restores(self):
+        # Browser-Use talks to the slot directly; its release persists the owner first.
+        self.cache.prepare("model", "session")
+        self.assertEqual("deferred", self.cache.save("model", "session", force=False, new_tokens=10)["status"])
+        self.assertFalse(self.actions("save"))
+        released = self.cache.release_external("model")
+        self.assertEqual(("released", "saved"), (released["status"], released["saveStatus"]))
+        self.assertEqual(1, len(self.actions("save")))
+        self.tokens = 37  # the browser agent's own prompt now fills the slot
+        self.assertEqual("restored", self.cache.prepare("model", "session")["status"])
+        self.assertEqual(1, len(self.actions("save")))  # foreign KV is never saved
+        self.assertEqual("unowned", self.cache.release_external("other-model")["status"])
+
+    def test_foreign_slot_use_without_release_restores_instead_of_resident(self):
+        self.cache.prepare("model", "session")
+        self.assertEqual("saved", self.cache.save("model", "session", force=True, new_tokens=10)["status"])
+        self.cache.prepare("model", "session")
+        self.tokens = 120  # the run's own next turn grows the slot
+        self.assertEqual("deferred", self.cache.save("model", "session", force=False, new_tokens=20)["status"])
+        self.tokens = 37  # a client bypassing the manager replaced the slot
+        self.assertEqual("restored", self.cache.prepare("model", "session")["status"])
+        self.assertEqual(1, len(self.actions("save")))
+        events = [json.loads(line) for line in (self.root / "events.jsonl").read_text().splitlines()]
+        self.assertIn(dict(expectedTokens=120, slotTokens=37),
+                      [dict(expectedTokens=event.get("expectedTokens"), slotTokens=event.get("slotTokens"))
+                       for event in events if event["operation"] == "foreignSlot"])
+
+    def test_foreign_slot_is_never_saved_over_the_owner_snapshot(self):
+        self.cache.prepare("model", "session")
+        self.assertEqual("deferred", self.cache.save("model", "session", force=False, new_tokens=10)["status"])
+        self.tokens = 37
+        self.assertEqual(dict(status="unchanged", reason="foreignSlot"), self.cache.save("model", None))
+        self.assertFalse(self.actions("save"))
+        self.assertEqual("bypass", self.cache.prepare("model", None)["status"])
+        self.assertFalse(self.actions("save"))
+
+    def test_own_turns_never_count_as_foreign_slot_use(self):
+        self.cache.prepare("model", "session")
+        self.assertEqual("deferred", self.cache.save("model", "session", force=False, new_tokens=10)["status"])
+        for tokens in (150, 210, 260):
+            self.assertEqual("resident", self.cache.prepare("model", "session")["status"])
+            self.tokens = tokens
+            self.assertEqual("deferred", self.cache.save("model", "session", force=False, new_tokens=10)["status"])
+        self.assertEqual("resident", self.cache.prepare("model", "session")["status"])
+
     def test_non_forced_save_does_not_snapshot_a_busy_prefill(self):
         self.cache.prepare("model", "session")
         self.busy = True

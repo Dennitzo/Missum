@@ -34,7 +34,9 @@ public sealed partial class ModelRuntimeClient
                 || !result.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String)
                 throw new JsonException("Native prefill response has no status.");
             var value = status.GetString();
-            LogSessionCache(_logger, "prefill", value ?? "unknown", null);
+            var detail = result.TryGetProperty("detail", out var reason) && reason.ValueKind == JsonValueKind.String
+                ? reason.GetString() : null;
+            LogSessionCache(_logger, "prefill", (value ?? "unknown") + (detail is null ? "" : ": " + detail), null);
             if (value == "cancelled") throw new OperationCanceledException("Native prefill was cancelled.", cancellationToken);
             if (value is not ("prepared" or "skipped" or "unavailable"))
                 throw new JsonException("Native prefill returned an unknown status.");

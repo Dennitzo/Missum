@@ -324,6 +324,56 @@ class NativeSessionCache:
                 raise RuntimeError("Native slot is not idle")
             time.sleep(0.05)
 
+    @staticmethod
+    def _slot_tokens(slot):
+        return slot.get("n_prompt_tokens", slot.get("n_past", slot.get("n_tokens", 0)))
+
+    def _remember_idle_tokens(self, model, current):
+        """Record the slot length this owner left behind after its completed turn.
+
+        Every cache action of this manager starts from that state. A different
+        length at the next action means a client that bypasses the manager (for
+        example a tool talking to the OpenAI endpoint directly) used the slot.
+        """
+        try:
+            tokens = self._slot_tokens(self._idle_slot(model))
+            if type(tokens) is int and tokens > 0:
+                current["idle_tokens"] = tokens
+                return
+        except Exception:
+            pass
+        current.pop("idle_tokens", None)
+
+    def _foreign_slot(self, model, current, tokens):
+        """True when the slot no longer holds what its owner left there; the owner is then dropped."""
+        expected = current.get("idle_tokens") if current else None
+        if type(expected) is not int or tokens == expected:
+            return False
+        # Never save foreign KV over the owner's snapshot and never report it resident:
+        # the next prepare restores the durable snapshot instead.
+        self.resident.pop(model, None)
+        self._record(model, "foreignSlot", dict(status="detected", expectedTokens=expected, slotTokens=tokens))
+        return True
+
+    def release_external(self, model):
+        """A client outside this manager is about to use the single slot directly.
+
+        Persist the resident session completely (including a deferred tail) and
+        give the slot up, so the owner's next prepare restores its snapshot
+        instead of reprocessing the whole prompt over foreign KV.
+        """
+        try:
+            current = self.resident.get(model)
+            if current is None:
+                return self._record(model, "external", dict(status="unowned"))
+            saved = self._save(model)
+            self.resident.pop(model, None)
+            return self._record(model, "external", dict(status="released", saveStatus=saved.get("status"),
+                                                          savedTokens=saved.get("savedTokens")))
+        except Exception as error:
+            self.resident.pop(model, None)
+            return self._record(model, "external", dict(status="unavailable", detail=str(error)[:500]))
+
     def prepare(self, model, key, session_id=None, parent_session_id=None):
         try:
             identity = self._identity(model, key)
@@ -339,11 +389,15 @@ class NativeSessionCache:
                 self.resident.pop(model, None)
                 current = None
                 slot = self._idle_slot(model)
-            tokens = slot.get("n_prompt_tokens", slot.get("n_past", slot.get("n_tokens", 0)))
+            tokens = self._slot_tokens(slot)
+            if self._foreign_slot(model, current, tokens):
+                current = None
             if (current and current["identity"] == identity and tokens > 0
                     and not current.get("restore_preserved_snapshot")):
                 current["dirty"] = True
                 current.pop("restored_token_count", None)
+                # This turn changes the slot itself; the next completed turn records it again.
+                current.pop("idle_tokens", None)
                 return self._record(model, "prepare", dict(status="resident"))
             if current and tokens > 0 and not current.get("restore_preserved_snapshot"):
                 self._save(model)
@@ -522,7 +576,9 @@ class NativeSessionCache:
         temporary = self.directory / (identity + "." + uuid.uuid4().hex + ".pending")
         try:
             slot = self._idle_slot(model, timeout=INTERRUPTED_SAVE_IDLE_SECONDS if prompt_tokens is not None else 2)
-            token_count = slot.get("n_prompt_tokens", slot.get("n_past", slot.get("n_tokens", 0)))
+            token_count = self._slot_tokens(slot)
+            if self._foreign_slot(model, current, token_count):
+                return self._record(model, "save", dict(status="unchanged", reason="foreignSlot"))
             if token_count <= 0:
                 raise RuntimeError("Native slot has no reusable tokens")
             metadata = target.with_suffix(".json")
@@ -632,10 +688,12 @@ class NativeSessionCache:
             current = self.resident.get(model)
             if current is None or (key is not None and current["identity"] != self._identity(model, key)):
                 return dict(status="unchanged")
+            completed = prompt_tokens is None and type(new_tokens) is int and new_tokens > 0
             if prompt_tokens is not None:
                 current["interrupted_prompt_tokens"] = prompt_tokens
                 current["clean"] = False
-            elif type(new_tokens) is int and new_tokens > 0:
+                current.pop("idle_tokens", None)
+            elif completed:
                 # A completed turn of this session: the slot holds exactly its
                 # prompt plus generation, nothing foreign since prepare.
                 current["clean"] = True
@@ -661,8 +719,12 @@ class NativeSessionCache:
             if (prompt_tokens is None and not force and current.get("dirty")
                     and progress["new_tokens"] < DEFERRED_SAVE_TOKENS
                     and time.monotonic() - progress["time"] < DEFERRED_SAVE_SECONDS):
-                return self._record(model, "save", dict(status="deferred", pendingTokens=progress["new_tokens"]))
-            return self._save(model, prompt_tokens)
+                result = self._record(model, "save", dict(status="deferred", pendingTokens=progress["new_tokens"]))
+            else:
+                result = self._save(model, prompt_tokens)
+            if completed and self.resident.get(model) is current:
+                self._remember_idle_tokens(model, current)
+            return result
         except Exception as error:
             return self._record(model, "save", dict(status="unavailable", detail=str(error)[:500]))
 
@@ -865,9 +927,10 @@ class NativeSessionCache:
                     self._idle_slot(model, timeout=INTERRUPTED_SAVE_IDLE_SECONDS)
                 except Exception:
                     pass
-            return dict(status="cancelled" if isinstance(error, PreparationCancelledError) else "unavailable",
-                        started=started, detail=str(error)[:500], cachedTokens=initially_cached if active_completion else (initially_cached or 0),
-                        evaluatedTokens=None if active_completion else evaluated, checkpointTokens=checkpoint_tokens)
+            return self._record(model, "prefill", dict(
+                status="cancelled" if isinstance(error, PreparationCancelledError) else "unavailable",
+                started=started, detail=str(error)[:500], cachedTokens=initially_cached if active_completion else (initially_cached or 0),
+                evaluatedTokens=None if active_completion else evaluated, checkpointTokens=checkpoint_tokens))
         finally:
             if temporary is not None:
                 try:
@@ -889,6 +952,7 @@ class NativeSessionCache:
         owner = self.resident.get(source_model)
         if owner:
             owner["clean"] = False  # The child branch now extends the parent's live slot.
+            owner.pop("idle_tokens", None)  # This manager changes the slot; it is not foreign use.
         self._check_preparation_cancelled(cancelled)
         rendered = self.router("apply-template", body, timeout=120).get("prompt")
         if not isinstance(rendered, str) or not rendered:
