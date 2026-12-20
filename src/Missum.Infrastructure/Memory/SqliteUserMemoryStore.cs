@@ -11,7 +11,8 @@ namespace Missum.Infrastructure.Memory;
 /// </summary>
 public sealed partial class SqliteProjectMemoryStore
 {
-    public const int MaximumUserMemoryCharacters = 2_000;
+    // Only a safety bound against runaway input, like the project store; entries are kept compact by instruction.
+    public const int MaximumUserMemoryCharacters = 100_000;
     private const int DefaultSearchLimit = 8;
     private const string LegacyOrigin = "legacy_project_memory";
 
@@ -624,10 +625,10 @@ public sealed partial class SqliteProjectMemoryStore
                 nameof(draft));
         }
 
-        if (draft.Content.Length > 4_000)
+        if (draft.Content.Length > MaximumUserMemoryCharacters)
         {
             throw new ArgumentOutOfRangeException(nameof(draft),
-                $"Eine Nutzervorgabe darf höchstens 4.000 Zeichen enthalten; gespeichert werden {MaximumUserMemoryCharacters}.");
+                $"Eine Nutzervorgabe darf höchstens {MaximumUserMemoryCharacters:N0} Zeichen enthalten.");
         }
 
         if (draft.Scope == UserMemoryScopeKind.Project && string.IsNullOrWhiteSpace(draft.ProjectKey))

@@ -11,21 +11,22 @@ namespace Missum.App.Services;
 /// out wrong or outdated, and lists entries to find one. Codex and Science work on the
 /// project's knowledge, ChatGPT on its own room. Lessons (a corrected reasoning error, a refuted
 /// assumption of the model's training) go to the room „Gelerntes“ that every project and mode
-/// recalls; the project state is one living entry per session. The personal profile is not
-/// reachable here: it only comes from what the user says.
+/// recalls; the project state is one living entry per session. user_preference and user_trait add
+/// to the personal profile what the model derives from the user's prompts and projects: they only
+/// create, and every new chat gets them in its frozen profile.
 /// </summary>
 internal static class ProjectMemoryNoteTool
 {
+    // No upper length: the model is only told to keep entries compact.
     internal const int MinimumCharacters = 20;
-    internal const int MaximumCharacters = 400;
-    internal const int MaximumStateCharacters = 1_200;
     internal const int MaximumChangesPerRun = 8;
     internal const int MaximumListed = 20;
 
     internal enum NoteAction { Create, Update, Delete, List }
 
     /// <param name="General">True: the room of lessons; false: the project; null: by kind (lessons are general).</param>
-    internal sealed record Request(NoteAction Action, ProjectMemoryKind? Kind, string? Text, string? Id, string? Query, bool? General = null)
+    internal sealed record Request(NoteAction Action, ProjectMemoryKind? Kind, string? Text, string? Id, string? Query, bool? General = null,
+        UserMemoryKind? ProfileKind = null)
     {
         /// <summary>Whether a new entry belongs to the room of lessons. The project state never does.</summary>
         internal bool IsGeneral => Kind != ProjectMemoryKind.ProjectState && (General ?? (Kind is { } kind && ProjectMemoryLessons.IsLesson(kind)));
@@ -42,6 +43,13 @@ internal static class ProjectMemoryNoteTool
         ["project_state"] = ProjectMemoryKind.ProjectState,
     };
 
+    /// <summary>Kinds that go to the personal profile instead of the project knowledge.</summary>
+    internal static readonly IReadOnlyDictionary<string, UserMemoryKind> ProfileKinds = new Dictionary<string, UserMemoryKind>(StringComparer.Ordinal)
+    {
+        ["user_preference"] = UserMemoryKind.Preference,
+        ["user_trait"] = UserMemoryKind.Fact,
+    };
+
     private static readonly IReadOnlyDictionary<string, NoteAction> Actions = new Dictionary<string, NoteAction>(StringComparer.Ordinal)
     {
         ["create"] = NoteAction.Create,
@@ -54,7 +62,7 @@ internal static class ProjectMemoryNoteTool
     internal static ExtensionToolDescriptor Descriptor { get; } = new(
         "builtin.memory/notes",
         MemoryNoteToolContract.Name,
-        "Pflegt das Gedächtnis: create hält Dauerhaftes fest (Fallstrick, verworfener Ansatz, Entscheidung, geprüftes Ergebnis, korrigierter Denkfehler, widerlegte Annahme, Projektstand), update korrigiert, delete entfernt per id, list zeigt Einträge.",
+        "Pflegt das Gedächtnis: create hält Dauerhaftes fest (Erkenntnisse, Fehler, Projektstand, abgeleitete Vorlieben und Persönlichkeit des Nutzers), update korrigiert, delete entfernt per id, list zeigt Einträge.",
         JsonSerializer.SerializeToElement(new
         {
             type = "object",
@@ -62,12 +70,12 @@ internal static class ProjectMemoryNoteTool
             {
                 action = new { type = "string", @enum = Actions.Keys.ToArray(), description = "create, update, delete oder list." },
                 id = new { type = "string", minLength = 8, maxLength = 36, description = "Für update und delete: id des Eintrags aus den Erinnerungen oder aus list." },
-                kind = new { type = "string", @enum = Kinds.Keys.ToArray(),
-                    description = "Für create, optional bei update: pitfall, rejected_approach, decision, verified_result, reasoning_error (korrigierter Denkfehler), false_assumption (widerlegte Annahme aus dem Training) oder project_state (Stand für neue Sitzungen)." },
-                text = new { type = "string", minLength = MinimumCharacters, maxLength = MaximumStateCharacters,
-                    description = "Für create und update: ein allgemein gültiger Satz mit Grund (bis 400 Zeichen), z. B. 'Falsch: … Richtig: … (Beleg)'. project_state: bis 1200 Zeichen." },
+                kind = new { type = "string", @enum = Kinds.Keys.Concat(ProfileKinds.Keys).ToArray(),
+                    description = "Für create, optional bei update: pitfall, rejected_approach, decision, verified_result, reasoning_error (korrigierter Denkfehler), false_assumption (widerlegte Annahme aus dem Training), project_state (Stand für neue Sitzungen); nur create: user_preference (Vorliebe, Wunsch, Arbeitsweise des Nutzers), user_trait (Persönlichkeit, Rolle, Kenntnisse)." },
+                text = new { type = "string", minLength = MinimumCharacters,
+                    description = "Für create und update: kompakt formuliert, allgemein gültig und mit Grund, z. B. 'Falsch: … Richtig: … (Beleg)'. project_state: kompakter Stand für neue Sitzungen." },
                 scope = new { type = "string", @enum = new[] { "project", "general" },
-                    description = "Optional bei create: general gilt in allen Projekten (Standard für reasoning_error und false_assumption), project nur hier." },
+                    description = "Optional bei create: general gilt in allen Projekten (Standard für reasoning_error, false_assumption, user_preference und user_trait), project nur hier." },
                 query = new { type = "string", maxLength = 200, description = "Optional bei list: Suchwort." },
             },
             required = new[] { "action" },
@@ -83,13 +91,18 @@ internal static class ProjectMemoryNoteTool
             || String(arguments, "action") is not { } actionName || !Actions.TryGetValue(actionName, out var action))
             throw new InvalidDataException("memory.notes benötigt action: create, update, delete oder list.");
         ProjectMemoryKind? kind = null;
+        UserMemoryKind? profileKind = null;
         if (String(arguments, "kind") is { } kindName)
-            kind = Kinds.TryGetValue(kindName, out var parsed) ? parsed
-                : throw new InvalidDataException("kind muss pitfall, rejected_approach, decision, verified_result, reasoning_error, false_assumption oder project_state sein.");
+        {
+            if (ProfileKinds.TryGetValue(kindName, out var personal)) profileKind = personal;
+            else kind = Kinds.TryGetValue(kindName, out var parsed) ? parsed
+                : throw new InvalidDataException("kind muss pitfall, rejected_approach, decision, verified_result, reasoning_error, false_assumption, project_state, user_preference oder user_trait sein.");
+        }
+        if (profileKind is not null && action != NoteAction.Create)
+            throw new InvalidDataException("user_preference und user_trait gibt es nur mit create; korrigieren kann der Nutzer sie auf der Gedächtnisseite.");
         var text = String(arguments, "text") is { } raw ? string.Join(' ', raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) : null;
-        var maximum = kind == ProjectMemoryKind.ProjectState ? MaximumStateCharacters : MaximumCharacters;
-        if (text is not null && (text.Length < MinimumCharacters || text.Length > maximum))
-            throw new InvalidDataException($"text muss {MinimumCharacters} bis {maximum} Zeichen enthalten.");
+        if (text is not null && text.Length < MinimumCharacters)
+            throw new InvalidDataException($"text muss mindestens {MinimumCharacters} Zeichen enthalten.");
         bool? general = String(arguments, "scope") switch
         {
             null => null,
@@ -101,14 +114,14 @@ internal static class ProjectMemoryNoteTool
         var query = String(arguments, "query")?.Trim();
         switch (action)
         {
-            case NoteAction.Create when kind is null || text is null:
+            case NoteAction.Create when kind is null && profileKind is null || text is null:
                 throw new InvalidDataException("create benötigt kind und text.");
             case NoteAction.Update when id is null || text is null && kind is null:
                 throw new InvalidDataException("update benötigt id und einen neuen text oder kind.");
             case NoteAction.Delete when id is null:
                 throw new InvalidDataException("delete benötigt die id des Eintrags.");
         }
-        return new Request(action, kind, text, id, string.IsNullOrEmpty(query) ? null : query, general);
+        return new Request(action, kind, text, id, string.IsNullOrEmpty(query) ? null : query, general, profileKind);
     }
 
     /// <summary>The id shown to the model: the first eight hex digits, unique enough within one project.</summary>

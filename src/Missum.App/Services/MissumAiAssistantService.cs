@@ -3962,7 +3962,7 @@ public sealed partial class MissumAiAssistantService(
                 ClientTools: codingClientTools,
                 ResearchOptions: researchOptions,
                 ContextProfileVersion: compactContext ? "compact-v1" : null,
-                UserProfile: WithRecall(userProfileSection, projectRecall),
+                UserProfile: WithRecall(userProfileSection, WithMemoryReminder(projectRecall, codingClientTools)),
                 IncludeReasoningText: true);
         }
         var contextProfile = SessionContextProfile.General;
@@ -4076,7 +4076,7 @@ public sealed partial class MissumAiAssistantService(
             ClientTools: generalClientTools,
             ResearchOptions: generalResearchOptions,
             ContextProfileVersion: compactContext ? "compact-v1" : null,
-            UserProfile: WithRecall(userProfileSection, generalRecall),
+            UserProfile: WithRecall(userProfileSection, WithMemoryReminder(generalRecall, generalClientTools)),
             IncludeReasoningText: true);
     }
 

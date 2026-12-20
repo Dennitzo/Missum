@@ -180,8 +180,43 @@ public sealed class MemoryNotesToolTests
         var state = Assert.Single(await store.ListAsync(scienceScope), static entry => entry.Kind == ProjectMemoryKind.ProjectState);
         Assert.StartsWith("Satz 3", state.Content, StringComparison.Ordinal);
         Assert.Equal(ProjectMemoryLessons.StateSource(science), state.Source);
+        // No upper length: the model is only told to write compactly.
+        Assert.Equal(5_000, ProjectMemoryNoteTool.Parse(JsonSerializer.SerializeToElement(
+            new { action = "create", kind = "pitfall", text = new string('a', 5_000) })).Text!.Length);
+    }
+
+    [Fact]
+    public async Task DerivedPreferencesAndTraitsGoStraightIntoTheUserProfile()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        await using var store = await StoreAsync(environment);
+        var chats = environment.Get<IChatRepository>();
+        var memory = new UserMemoryService(store, chats);
+        var broker = new LocalToolBroker(null!, null!, null!, chats, projectMemory: store, userMemory: memory);
+        var coding = await ProjectSessionAsync(environment, chats, "Webseite", ChatMode.Coding);
+
+        var preference = await RunAsync(broker, coding, new { action = "create", kind = "user_preference",
+            text = "Bevorzugt deutsche Antworten mit knappen Begründungen und direkter Umsetzung statt Rückfragen." });
+        Assert.True(preference.GetProperty("changed").GetBoolean());
+        Assert.Equal("Nutzerprofil", preference.GetProperty("scope").GetString());
+        var trait = await RunAsync(broker, coding, new { action = "create", kind = "user_trait", scope = "project",
+            text = "Arbeitet als Entwickler an einer WinUI-Anwendung und achtet stark auf Effizienz." });
+        Assert.True(trait.GetProperty("changed").GetBoolean());
+        Assert.False((await RunAsync(broker, coding, new { action = "create", kind = "user_preference",
+            text = "Bevorzugt deutsche Antworten mit knappen Begründungen und direkter Umsetzung statt Rückfragen." })).GetProperty("changed").GetBoolean());
+
+        // A rephrased repetition is caught, too: the model cannot see its own entries in the frozen profile.
+        Assert.False((await RunAsync(broker, coding, new { action = "create", kind = "user_preference",
+            text = "Bevorzugt knappe deutsche Antworten mit Begründungen und direkter Umsetzung statt Rückfragen." })).GetProperty("changed").GetBoolean());
+        Assert.False(LocalToolBroker.SameStatement("Bevorzugt deutsche Antworten.", "Arbeitet nachts an Lean-Beweisen."));
+
+        var entries = await store.ListAsync(new UserMemoryQuery(Status: UserMemoryStatus.Active, Limit: 50, AllProjects: true));
+        Assert.Equal(2, entries.Count(static entry => entry.Origin == UserProfileFormatter.InferredOrigin));
+        Assert.Contains(entries, static entry => entry.Kind == UserMemoryKind.Preference && entry.Scope == UserMemoryScopeKind.Global && entry.Origin == "inferred");
+        Assert.Contains(entries, static entry => entry.Kind == UserMemoryKind.Fact && entry.Scope == UserMemoryScopeKind.Project);
+        // Project knowledge stays apart, and the profile kinds only create.
         Assert.Throws<InvalidDataException>(() => ProjectMemoryNoteTool.Parse(JsonSerializer.SerializeToElement(
-            new { action = "create", kind = "pitfall", text = new string('a', 401) })));
+            new { action = "update", id = "a1b2c3d4", kind = "user_trait", text = "Arbeitet meist abends an seinen Projekten." })));
     }
 
     [Fact]
@@ -196,7 +231,7 @@ public sealed class MemoryNotesToolTests
         var recall = MissumAiAssistantService.FormatRecall([lesson, state])!;
         Assert.Contains("Gelernt, gilt überall · Fehlannahme · id a1b2c3d1", recall, StringComparison.Ordinal);
         Assert.Contains("Aus früherer Sitzung · Projektstand · id a1b2c3d2", recall, StringComparison.Ordinal);
-        Assert.Contains("…", recall, StringComparison.Ordinal);
+        Assert.Contains(new string('s', 900), recall, StringComparison.Ordinal);
         Assert.True(ProjectMemoryNoteTool.IsRecallable(ProjectMemoryKind.ReasoningError));
         Assert.False(ProjectMemoryNoteTool.IsRecallable(ProjectMemoryKind.ProjectState));
 

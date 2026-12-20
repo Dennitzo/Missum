@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Text;
 using Missum.Ai.Contracts;
 using Missum.Core.Memory;
 using Action = Missum.App.Services.ProjectMemoryNoteTool.NoteAction;
@@ -8,6 +9,23 @@ namespace Missum.App.Services;
 
 public sealed partial class LocalToolBroker
 {
+    private const int ListedCharacters = 600;
+    // Longest text that still fits the recall (5.000 characters minus the line's label) and one profile line.
+    private const int RecallLineCharacters = MissumAiAssistantService.MaximumRecallCharacters - 600;
+    private const int ProfileLineBytes = UserProfileFormatter.DefaultTokenBudget - 200;
+
+    /// <summary>Two statements with mostly the same words (Jaccard ≥ 0,6 over words of four or more letters).</summary>
+    internal static bool SameStatement(string a, string b)
+    {
+        static HashSet<string> Words(string text) => System.Text.RegularExpressions.Regex.Matches(text, @"[\p{L}\p{N}]{4,}")
+            .Select(static match => match.Value.ToLowerInvariant()).ToHashSet(StringComparer.Ordinal);
+        var left = Words(a);
+        var right = Words(b);
+        if (left.Count == 0 || right.Count == 0) return string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+        var shared = left.Count(right.Contains);
+        return shared / (double)(left.Count + right.Count - shared) >= 0.6;
+    }
+
     // Changes per run: a stuck model must not flood or empty the project memory.
     private readonly ConcurrentDictionary<string, int> _memoryChangesPerRun = new(StringComparer.Ordinal);
 
@@ -42,7 +60,8 @@ public sealed partial class LocalToolBroker
                     id = ProjectMemoryNoteTool.ShortId(entry.Id),
                     kind = ProjectMemoryNoteTool.KindLabel(entry.Kind),
                     scope = entry.ProjectKey == ProjectMemoryLessons.Room.ProjectKey ? "general" : "project",
-                    text = entry.Content,
+                    // Only the listing is shortened; the entry itself keeps its full text.
+                    text = entry.Content.Length <= ListedCharacters ? entry.Content : entry.Content[..(ListedCharacters - 1)].TrimEnd() + "…",
                     date = entry.UpdatedAt.ToLocalTime().ToString("dd.MM.yyyy", CultureInfo.InvariantCulture),
                     pinned = entry.IsPinned,
                 }).ToArray();
@@ -57,6 +76,42 @@ public sealed partial class LocalToolBroker
             return Result(proposal, "completed", new { changed = false,
                 note = $"Nichts geändert: höchstens {ProjectMemoryNoteTool.MaximumChangesPerRun} Gedächtnisänderungen pro Lauf. Halte nur Wesentliches fest." });
         var source = string.Create(CultureInfo.InvariantCulture, $"memory.notes · Lauf {proposal.RunId} · Sitzung {sessionId:D}");
+
+        if (request.Action == Action.Create && request.ProfileKind is { } profileKind)
+        {
+            // Derived from the user's prompts and projects: active at once, global unless scope=project.
+            var resolved = await userMemory.ResolveScopeAsync(session, cancellationToken).ConfigureAwait(false);
+            var projectOnly = request.General == false && resolved.ProjectKey is not null;
+            // The chat's profile is frozen, so the model cannot see what it derived earlier: a rephrased
+            // repetition of an active entry is caught here instead of piling up.
+            var visible = await userMemory.ListVisibleAsync(session, cancellationToken).ConfigureAwait(false);
+            if (visible.FirstOrDefault(entry => entry.IsEffective && SameStatement(entry.Content, request.Text!)) is { } known)
+                return Result(proposal, "completed", new { changed = false, kind = profileKind == UserMemoryKind.Preference ? "Vorliebe" : "Persönlichkeit",
+                    note = "Steht sinngemäß bereits im Nutzerprofil: " + known.Content });
+            var saved = await userMemory.RememberAsync(new UserMemoryDraft(
+                profileKind,
+                projectOnly ? UserMemoryScopeKind.Project : UserMemoryScopeKind.Global,
+                request.Text!,
+                UserProfileFormatter.InferredOrigin,
+                UserMemoryStatus.Active,
+                projectOnly ? resolved.ProjectKey : null,
+                projectOnly ? resolved.ProjectId : null,
+                SessionId: sessionId.ToString("D"),
+                ObservedAt: DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false);
+            // The profile of this chat stays frozen for its KV cache; new chats get the entry.
+            return Result(proposal, "completed", new
+            {
+                changed = saved.Created,
+                kind = profileKind == UserMemoryKind.Preference ? "Vorliebe" : "Persönlichkeit",
+                scope = projectOnly ? resolved.Label ?? "Projekt" : "Nutzerprofil",
+                note = saved.SuppressedByForgetmark ? "Nicht übernommen: Der Nutzer hat diese Angabe vergessen lassen."
+                    : !saved.Created ? "Stand bereits im Nutzerprofil; nichts Neues."
+                    : (request.General == false && !projectOnly ? "Dieser Chat gehört zu keinem Projekt; der Eintrag gilt deshalb überall. " : string.Empty)
+                        + (Encoding.UTF8.GetByteCount(request.Text!) > ProfileLineBytes
+                            ? "Gespeichert, aber zu lang für das Nutzerprofil im Kontext; fasse ihn kürzer und ersetze ihn, damit er wirkt."
+                            : "Ins Nutzerprofil übernommen. Neue Chats bekommen es mit."),
+            });
+        }
 
         if (request.Action == Action.Create)
         {
@@ -77,6 +132,7 @@ public sealed partial class LocalToolBroker
                 kind = ProjectMemoryNoteTool.KindLabel(request.Kind!.Value),
                 scope = general ? ProjectMemoryLessons.RoomLabel : target.Label,
                 note = !outcome.Created ? "Das war bereits festgehalten; nichts geändert."
+                    : request.Text!.Length > RecallLineCharacters ? "Festgehalten, aber zu lang, um später im Kontext zu erscheinen; fasse ihn mit update kürzer."
                     : request.Kind == ProjectMemoryKind.ProjectState ? "Projektstand festgehalten. Neue Sitzungen dieses Projekts bekommen ihn mit."
                     : general ? "Festgehalten. Das gilt ab jetzt in allen Projekten und Modi."
                     : "Festgehalten. Spätere Läufe bekommen diese Erkenntnis passend mit.",

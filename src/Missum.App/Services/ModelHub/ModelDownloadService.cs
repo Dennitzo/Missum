@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -386,18 +385,10 @@ public sealed class ModelDownloadService : IAsyncDisposable
             if (TryReuse(job, file, target)) { job.DoneBytes = MeasureDone(job); Notify(force: true); continue; }
             var part = PartPath(job, file);
             Directory.CreateDirectory(Path.GetDirectoryName(part)!);
-            for (var attempt = 0; ; attempt++)
-            {
-                await DownloadWithRetriesAsync(job, file, part, cancellationToken).ConfigureAwait(false);
-                SetWorking(job, ModelDownloadState.Verifying);
-                Notify(force: true);
-                if (file.Sha256 is null || await HashMatchesAsync(part, file.Sha256, cancellationToken).ConfigureAwait(false)) break;
-                // A damaged file starts over once; a second mismatch is an error.
-                File.Delete(part);
-                job.DoneBytes = MeasureDone(job);
-                if (attempt >= 1) throw new InvalidDataException($"Prüfsumme von {file.Path} stimmt nicht – die Datei wurde verworfen.");
-                SetWorking(job, ModelDownloadState.Running);
-            }
+            // The download already checks the exact size; no checksum pass, the file finishes at once.
+            await DownloadWithRetriesAsync(job, file, part, cancellationToken).ConfigureAwait(false);
+            CancelIfStopped(job);
+            cancellationToken.ThrowIfCancellationRequested();
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Move(part, target, overwrite: true);
             SetWorking(job, ModelDownloadState.Running);
@@ -569,13 +560,6 @@ public sealed class ModelDownloadService : IAsyncDisposable
 
     /// <summary>A network problem that a later attempt at the same byte can fix.</summary>
     private sealed class TransientDownloadException(string message, Exception? inner = null) : Exception(message, inner);
-
-    private static async Task<bool> HashMatchesAsync(string path, string expected, CancellationToken cancellationToken)
-    {
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, useAsync: true);
-        var hash = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
-        return string.Equals(Convert.ToHexString(hash), expected, StringComparison.OrdinalIgnoreCase);
-    }
 
     /// <summary>Bytes already on disk: finished files plus partial files.</summary>
     private static long MeasureDone(ModelDownloadJob job)

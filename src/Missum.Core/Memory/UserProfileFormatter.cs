@@ -23,6 +23,9 @@ public static class UserProfileFormatter
         IReadOnlyList<UserMemoryEntry> Included,
         IReadOnlyList<UserMemoryEntry> ExcludedByBudget);
 
+    /// <summary>Origin of profile entries the model derived itself with memory.notes.</summary>
+    public const string InferredOrigin = "inferred";
+
     public static Result Build(
         IEnumerable<UserMemoryEntry> entries,
         string? projectKey = null,
@@ -37,7 +40,9 @@ public static class UserProfileFormatter
         var included = new List<UserMemoryEntry>();
         var excluded = new List<UserMemoryEntry>();
 
-        foreach (var entry in selected.OrderByDescending(entry => entry.Scope == UserMemoryScopeKind.Project)
+        // What the user said comes before what the model derived from prompts and projects ("inferred").
+        foreach (var entry in selected.OrderBy(entry => entry.Origin == InferredOrigin)
+                     .ThenByDescending(entry => entry.Scope == UserMemoryScopeKind.Project)
                      .ThenByDescending(entry => entry.Kind == UserMemoryKind.Correction)
                      .ThenByDescending(entry => entry.CreatedAt)
                      .ThenBy(entry => entry.Id))

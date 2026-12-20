@@ -570,7 +570,7 @@ public sealed class ModelHubTests
     }
 
     [Fact]
-    public async Task CancelDeletesPartialFilesAndABadChecksumFails()
+    public async Task CancelDeletesPartialFilesAndAFinishedDownloadCompletesWithoutChecksumPass()
     {
         var root = Path.Combine(Path.GetTempPath(), "missum-hub-" + Guid.NewGuid().ToString("N"));
         try
@@ -587,10 +587,11 @@ public sealed class ModelHubTests
             await Until(() => job.State == ModelDownloadState.Canceled && !File.Exists(ModelDownloadService.PartPath(job, quant.Parts[0])));
 
             server.Throttle = false;
-            var wrong = new HubQuantization("Q4_K_M", [new HubFile("a-Q4_K_M.gguf", content.Length, new string('0', 64))], []);
-            var bad = service.Enqueue(details with { Commit = "beef2" }, wrong, Path.Combine(root, "models"));
-            await Until(() => bad.State == ModelDownloadState.Failed, 20);
-            Assert.Contains("Prüfsumme", bad.Error, StringComparison.Ordinal);
+            // The size is checked while downloading; no hash pass follows, so even a listed hash that does not match finishes.
+            var unchecked_ = new HubQuantization("Q4_K_M", [new HubFile("a-Q4_K_M.gguf", content.Length, new string('0', 64))], []);
+            var done = service.Enqueue(details with { Commit = "beef2" }, unchecked_, Path.Combine(root, "models"));
+            await Until(() => done.State == ModelDownloadState.Completed, 20);
+            Assert.True(File.Exists(ModelHubCatalogId.FilePath(done.Folder, done.Repo, done.Commit, "a-Q4_K_M.gguf")));
         }
         finally { try { Directory.Delete(root, true); } catch (IOException) { } }
     }

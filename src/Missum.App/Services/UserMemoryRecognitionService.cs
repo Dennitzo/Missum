@@ -17,7 +17,6 @@ namespace Missum.App.Services;
 public sealed class UserMemoryRecognitionService(UserMemoryService userMemory, IUserMemoryStore memories)
 {
     public const int MaximumMemoriesPerMessage = 4;
-    public const int MaximumStatementCharacters = 300;
     private const int MaximumKnownEntries = 24;
     private const int MaximumOutputTokens = 900;
     private const int TimeoutSeconds = 300;
@@ -254,7 +253,7 @@ public sealed class UserMemoryRecognitionService(UserMemoryService userMemory, I
             .Replace("\r", "\n", StringComparison.Ordinal);
         var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         text = string.Join(" ", lines);
-        return text.Length is >= 8 and <= MaximumStatementCharacters ? text : string.Empty;
+        return text.Length >= 8 ? text : string.Empty;
     }
 
     private static UserMemoryEntry? ResolveKnown(string token, IReadOnlyList<UserMemoryEntry> known)
@@ -283,7 +282,7 @@ public sealed class UserMemoryRecognitionService(UserMemoryService userMemory, I
             - "replaces" ist die id eines vorhandenen Eintrags, wenn der Nutzer eine davon abweichende Regelung wünscht, sonst null.
             - "forget" enthält ausschließlich vollständige ids vorhandener Vorgaben, die der Nutzer ausdrücklich aus dem Gedächtnis entfernen will.
             - "scopeChanges" ändert den Geltungsbereich einer vorhandenen Vorgabe: {"id":"...","scope":"project"} wenn sie künftig nur in diesem Projekt gelten soll, {"id":"...","scope":"global"} wenn sie überall gelten soll.
-            - Formuliere "content" als kurze allgemeingültige Anweisung an Missum, höchstens 160 Zeichen, ohne Anrede und ohne Zeitbezug auf diesen Auftrag.
+            - Formuliere "content" kompakt als allgemeingültige Anweisung an Missum, ohne Anrede und ohne Zeitbezug auf diesen Auftrag.
             - Erfinde nichts. Nenne keine Werkzeuge, keine Rechte, keine Passwörter und keine Gesundheits- oder Religionsangaben.
             - Wenn nichts dauerhaft ist: {"memories":[],"forget":[],"scopeChanges":[],"summary":null}
 

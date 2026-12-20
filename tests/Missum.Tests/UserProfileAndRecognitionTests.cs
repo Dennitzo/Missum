@@ -223,11 +223,12 @@ public sealed class UserProfileAndRecognitionTests
     }
 
     [Fact]
-    public void CleanStatementRemovesQuotesAndRefusesPassagesThatAreTooShort()
+    public void CleanStatementRemovesQuotesAndRefusesOnlyPassagesThatAreTooShort()
     {
         Assert.Equal("Antworte knapp.", UserMemoryRecognitionService.CleanStatement("  „Antworte knapp.“  "));
         Assert.Equal(string.Empty, UserMemoryRecognitionService.CleanStatement("ja"));
-        Assert.Empty(UserMemoryRecognitionService.CleanStatement(new string('x', 600)));
+        // No upper limit any more: the model is told to write compactly.
+        Assert.Equal(600, UserMemoryRecognitionService.CleanStatement(new string('x', 600)).Length);
     }
 
     [Fact]

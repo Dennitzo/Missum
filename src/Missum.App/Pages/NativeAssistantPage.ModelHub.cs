@@ -1069,12 +1069,12 @@ public sealed partial class NativeAssistantPage
     private Border HubJobCard(ModelDownloadJob job)
     {
         var stack = new StackPanel { Spacing = 6 };
-        stack.Children.Add(new TextBlock { Text = job.Name, FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-        stack.Children.Add(new TextBlock { Text = job.Label, FontSize = 12, Foreground = ThemeBrush("MissumMutedTextBrush", 160) });
+        stack.Children.Add(new TextBlock { Text = job.Name, FontSize = 13, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        stack.Children.Add(new TextBlock { Text = job.Label, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = ThemeBrush("MissumMutedTextBrush", 160) });
         var progress = new ProgressBar { Minimum = 0, Maximum = 1, Value = job.Progress, IsIndeterminate = job.State == ModelDownloadState.Verifying };
         if (job.State != ModelDownloadState.Completed) stack.Children.Add(progress);
-        // One fixed line: wrapping text of changing width made the card's height jump on every tick.
-        var line = new TextBlock { Text = HubJobLine(job), FontSize = 12, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = ThemeBrush("MissumMutedTextBrush", 175) };
+        // Nothing is cut off: the amount and the rate/remaining time sit on their own lines and wrap.
+        var line = new TextBlock { Text = HubJobLine(job), FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = ThemeBrush("MissumMutedTextBrush", 175) };
         stack.Children.Add(line);
         _hubJobViews[job.Id] = (progress, line);
         if (job.State == ModelDownloadState.Completed && HubReplacedLine(job) is { } replaced)
@@ -1110,20 +1110,21 @@ public sealed partial class NativeAssistantPage
         };
     }
 
-    /// <summary>"42 % · 31,2 / 74 GB · 85 MB/s · noch 9 Min." and the end states.</summary>
+    /// <summary>"42 % · 31,2 / 74 GB", then "85 MB/s · noch 9 Min." on a second line, and the end states.</summary>
     internal static string HubJobLine(ModelDownloadJob job)
     {
         var amount = $"{job.Progress:P0} · {ModelHubFormat.Gigabytes(job.DoneBytes)} / {ModelHubFormat.Gigabytes(job.TotalBytes)}";
         return job.State switch
         {
             // The background service rides out a dropped connection; say so instead of a frozen rate.
-            ModelDownloadState.Running when job.Notice is { } notice => amount + " · " + notice,
+            ModelDownloadState.Running when job.Notice is { } notice => amount + "\n" + notice,
             ModelDownloadState.Running when job.BytesPerSecond > 0 =>
-                amount + $" · {job.BytesPerSecond / 1e6:0} MB/s · noch {Remaining(job)}",
-            ModelDownloadState.Running => amount,
-            ModelDownloadState.Queued => amount + " · wartet",
-            ModelDownloadState.Verifying => amount + " · Prüfsumme wird geprüft",
-            ModelDownloadState.Paused => amount + " · pausiert",
+                amount + $"\n{job.BytesPerSecond / 1e6:0} MB/s · noch {Remaining(job)}",
+            // Two lines from the start, so the card does not grow when the first rate arrives.
+            ModelDownloadState.Running => amount + "\nwird gestartet …",
+            ModelDownloadState.Queued => amount + "\nwartet",
+            ModelDownloadState.Verifying => amount + "\nwird abgeschlossen",
+            ModelDownloadState.Paused => amount + "\npausiert",
             ModelDownloadState.Completed => ModelHubFormat.Gigabytes(job.TotalBytes) + " · " + (job.GatewayReady switch
             {
                 true => "Bereit in Missum",
@@ -1153,7 +1154,7 @@ public sealed partial class NativeAssistantPage
     private static Border HubErrorCard(ModelDownloadJob job)
     {
         var stack = new StackPanel { Spacing = 4 };
-        stack.Children.Add(new TextBlock { Text = job.Name + " · " + job.Label, FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        stack.Children.Add(new TextBlock { Text = job.Name + " · " + job.Label, FontSize = 12, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         stack.Children.Add(new TextBlock { Text = job.Error ?? "Unbekannter Fehler", FontSize = 12, TextWrapping = TextWrapping.Wrap });
         if (job.FailedAt is { } at)
             stack.Children.Add(new TextBlock { Text = at.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture) + " Uhr", FontSize = 11, Foreground = ThemeBrush("MissumMutedTextBrush", 150) });

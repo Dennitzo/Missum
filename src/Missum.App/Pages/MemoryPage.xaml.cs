@@ -215,7 +215,6 @@ public sealed partial class MemoryPage : Page
             Text = entry.Content,
             TextWrapping = TextWrapping.Wrap,
             AcceptsReturn = false,
-            MaxLength = entry.Kind == ProjectMemoryKind.ProjectState ? ProjectMemoryNoteTool.MaximumStateCharacters : ProjectMemoryNoteTool.MaximumCharacters,
             MinWidth = 420,
         };
         var dialog = new ContentDialog
@@ -242,7 +241,6 @@ public sealed partial class MemoryPage : Page
             Text = entry.Content,
             TextWrapping = TextWrapping.Wrap,
             AcceptsReturn = false,
-            MaxLength = UserMemoryRecognitionService.MaximumStatementCharacters,
             MinWidth = 420,
         };
         var dialog = new ContentDialog

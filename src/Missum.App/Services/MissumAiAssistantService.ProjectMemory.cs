@@ -26,9 +26,9 @@ public sealed partial class MissumAiAssistantService
     internal const int MaximumRecalledLessons = 6;
     internal const int MaximumLessonBytes = 1_800;
     internal const int MaximumRecalledStates = 2;
-    private const int RecalledStateCharacters = 700;
     private const int MinimumApproachCharacters = 30;
-    private const int RecalledCharacters = 320;
+    // The gateway accepts at most 6.000 recall characters; whole entries that do not fit wait for a later run.
+    internal const int MaximumRecallCharacters = 5_000;
     private static readonly Action<ILogger, Exception?> ProjectMemorySkipped = LoggerMessage.Define(
         LogLevel.Information,
         new EventId(5313, nameof(ProjectMemorySkipped)),
@@ -208,7 +208,6 @@ public sealed partial class MissumAiAssistantService
         {
             var text = string.Join(' ', state.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
             if (text.Length < ProjectMemoryNoteTool.MinimumCharacters || UserMemoryPermissionGuard.SoundsLikePermission(text)) return;
-            if (text.Length > ProjectMemoryNoteTool.MaximumStateCharacters) text = text[..(ProjectMemoryNoteTool.MaximumStateCharacters - 1)].TrimEnd() + "…";
             var session = await GetExecutionSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
             if (session is null || await userMemory.KnowledgeScopeAsync(session, CancellationToken.None).ConfigureAwait(false) is not { } target) return;
             await projectMemory.SetStateAsync(new ProjectMemoryDraft(target.Scope, ProjectMemoryKind.ProjectState, text,
@@ -241,7 +240,8 @@ public sealed partial class MissumAiAssistantService
         foreach (var entry in pool)
         {
             var cost = Encoding.UTF8.GetByteCount(RecallLine(entry)) + 1;
-            if (bytes + cost > maximumBytes) continue;
+            // Entries are never cut; the first matching one is always shown, even when it is long.
+            if (bytes + cost > maximumBytes && result.Count > 0) continue;
             result.Add(entry);
             bytes += cost;
             if (result.Count == maximumEntries) break;
@@ -249,13 +249,38 @@ public sealed partial class MissumAiAssistantService
         return result;
     }
 
-    internal static string? FormatRecall(IReadOnlyList<ProjectMemoryEntry> entries) =>
-        entries.Count == 0 ? null : string.Join('\n', entries.Select(RecallLine));
+    internal static string? FormatRecall(IReadOnlyList<ProjectMemoryEntry> entries)
+    {
+        var lines = new List<string>();
+        var characters = 0;
+        foreach (var line in entries.Select(RecallLine))
+        {
+            if (characters + line.Length + 1 > MaximumRecallCharacters) continue;
+            lines.Add(line);
+            characters += line.Length + 1;
+        }
+        return lines.Count == 0 ? null : string.Join('\n', lines);
+    }
+
+    /// <summary>
+    /// Every run that may write memory gets this line at the end of its context: the model looks for
+    /// lasting knowledge itself instead of waiting for "Speichere in dein Gedächtnis". It costs no
+    /// extra model run and sits behind the cached prefix.
+    /// </summary>
+    internal const string MemoryReminder =
+        "- [Hinweis Gedächtnis] Prüfe vor deiner Schlussantwort selbstständig, ob dieser Lauf etwas Dauerhaftes ergeben hat "
+        + "(Fallstrick, verworfener Ansatz, Entscheidung, geprüftes Ergebnis, korrigierter Fehler, Projektstand) oder ob sich "
+        + "eine neue Vorliebe, ein Wunsch oder ein Persönlichkeitszug des Nutzers zeigt, und halte es kompakt mit memory.notes "
+        + "fest oder korrigiere einen veralteten Eintrag. Ist nichts Neues dabei, speichere nichts.";
+
+    internal static string? WithMemoryReminder(string? recall, IReadOnlyList<ToolDescriptor>? clientTools) =>
+        clientTools?.Any(static tool => tool.Name == MemoryNoteToolContract.Name) == true
+            ? MemoryReminder + (recall is null ? string.Empty : "\n" + recall)
+            : recall;
 
     private static string RecallLine(ProjectMemoryEntry entry)
     {
-        var limit = entry.Kind == ProjectMemoryKind.ProjectState ? RecalledStateCharacters : RecalledCharacters;
-        var text = entry.Content.Length <= limit ? entry.Content : entry.Content[..(limit - 1)].TrimEnd() + "…";
+        var text = entry.Content;
         // The id lets the model correct or delete an outdated entry with memory.notes.
         return string.Create(CultureInfo.InvariantCulture,
             $"- [{(entry.ProjectKey == ProjectMemoryLessons.Room.ProjectKey ? "Gelernt, gilt überall · " : entry.Kind == ProjectMemoryKind.ProjectState ? "Aus früherer Sitzung · " : string.Empty)}{ProjectMemoryNoteTool.KindLabel(entry.Kind)} · id {ProjectMemoryNoteTool.ShortId(entry.Id)} · {entry.UpdatedAt.ToLocalTime():dd.MM.yyyy}] {text}");
