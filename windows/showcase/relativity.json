@@ -1,6 +1,7 @@
 {
   "windowWidth": 1440,
   "windowHeight": 860,
+  "scale": 2,
   "chatMode": "claudescience",
   "project": "General Relativity",
   "title": "Work as an autonomous researcher on Mercury's perihelion",

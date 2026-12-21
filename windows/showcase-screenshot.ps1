@@ -12,6 +12,7 @@ window. The script copies it to -Output, closes the instance and removes the iso
 
 Content file (JSON, see windows\showcase\relativity.json):
   windowWidth, windowHeight   window size in logical pixels (default 1440 x 860)
+  scale                       render scale of the picture (1-4, default 1; 2 gives a sharp picture on a 100 % monitor)
   chatMode                    claudescience | coding | general (default claudescience)
   project, title              project folder name (sidebar, outputs) and session title
   prompt                      the user's message
@@ -45,7 +46,7 @@ param(
 
     # Accent colour as #RRGGBB.
     [ValidatePattern('^#[0-9A-Fa-f]{6}$')]
-    [string] $AccentColor = '#D95BA8',
+    [string] $AccentColor = '#4C8DFF',
 
     [ValidateSet('en-US', 'de-DE')]
     [string] $Language = 'en-US',
@@ -77,6 +78,29 @@ function Resolve-RepositoryFile([string] $path) {
     if ([IO.Path]::IsPathRooted($path)) { return [IO.Path]::GetFullPath($path) }
     return [IO.Path]::GetFullPath((Join-Path $repository $path))
 }
+# The window capture can contain the invisible resize border as solid black rows and columns at its edges.
+function Save-WithoutBlackEdges([string] $Source, [string] $Destination) {
+    Add-Type -AssemblyName System.Drawing
+    $image = [Drawing.Bitmap]::FromFile($Source)
+    try {
+        $width = $image.Width; $height = $image.Height
+        $isBlack = { param($x, $y) $pixel = $image.GetPixel($x, $y); $pixel.R -lt 12 -and $pixel.G -lt 12 -and $pixel.B -lt 12 }
+        $columnBlack = { param($x) for ($y = 0; $y -lt $height; $y += 3) { if (-not (& $isBlack $x $y)) { return $false } }; $true }
+        $rowBlack = { param($y) for ($x = 0; $x -lt $width; $x += 3) { if (-not (& $isBlack $x $y)) { return $false } }; $true }
+        $left = 0; while ($left -lt $width / 4 -and (& $columnBlack $left)) { $left++ }
+        $right = $width - 1; while ($right -gt $width * 3 / 4 -and (& $columnBlack $right)) { $right-- }
+        $top = 0; while ($top -lt $height / 4 -and (& $rowBlack $top)) { $top++ }
+        $bottom = $height - 1; while ($bottom -gt $height * 3 / 4 -and (& $rowBlack $bottom)) { $bottom-- }
+        $area = New-Object Drawing.Rectangle $left, $top, ($right - $left + 1), ($bottom - $top + 1)
+        $cropped = $image.Clone($area, $image.PixelFormat)
+        try { $cropped.Save($Destination, [Drawing.Imaging.ImageFormat]::Png) } finally { $cropped.Dispose() }
+        if ($area.Width -ne $width -or $area.Height -ne $height) {
+            Write-Host "Black window edges removed: $width x $height -> $($area.Width) x $($area.Height)"
+        }
+    }
+    finally { $image.Dispose() }
+}
+
 $Content = Resolve-RepositoryFile $Content
 $Output = Resolve-RepositoryFile $Output
 if (-not (Test-Path -LiteralPath $Content -PathType Leaf)) { throw "No content file at '$Content'." }
@@ -154,7 +178,7 @@ try {
     }
     else {
         New-Item -ItemType Directory -Path (Split-Path -Parent $Output) -Force | Out-Null
-        Copy-Item -LiteralPath $picture -Destination $Output -Force
+        Save-WithoutBlackEdges -Source $picture -Destination $Output
         $report = Join-Path $smokeData 'native-showcase.json'
         if (Test-Path -LiteralPath $report) { Write-Host (Get-Content -LiteralPath $report -Raw) }
     }

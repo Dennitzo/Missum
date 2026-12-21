@@ -1,6 +1,11 @@
 using System.Text.Json;
 using Missum.Core.Contracts;
 using Missum.Core.Models;
+using Missum.App.Controls;
+
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace Missum.App.Pages;
 
@@ -21,7 +26,8 @@ public sealed partial class NativeAssistantPage
         var spec = JsonSerializer.Deserialize<JsonElement>(await File.ReadAllTextAsync(contentPath, _lifetime.Token));
         int Int(JsonElement value, string name, int fallback) => int.TryParse(S(value, name), out var number) ? number : fallback;
         bool Flag(JsonElement value, string name, bool fallback) => S(value, name) is { Length: > 0 } text ? text == "True" : fallback;
-        if (App.Current.MainWindow is { } window) window.AppWindow.Resize(SmokeWindowSize(Int(spec, "windowWidth", 1440), Int(spec, "windowHeight", 860)));
+        ApplyShowcaseScale(Int(spec, "windowWidth", 1440), Int(spec, "windowHeight", 860),
+            double.TryParse(S(spec, "scale"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var scale) ? Math.Clamp(scale, 1, 4) : 1);
 
         // The project folder lives next to the isolated data folder and is removed with it.
         var mode = S(spec, "chatMode", "claudescience");
@@ -157,5 +163,38 @@ public sealed partial class NativeAssistantPage
             shot, sources = SourcesSummaryCount.Text, processes = BackgroundProcessesSummaryCount.Text,
             context = ContextRing.Value, subagents = _subagents.Count, planSteps = _inspectorWorkingPlanView.StepCount,
         }, SmokeJsonIndented));
+    }
+    /// <summary>
+    /// Lays the window out at width x height but renders it scale times as large: a sharper picture than the
+    /// monitor's own scaling gives. The system caption buttons do not scale, so they are hidden and drawn as XAML.
+    /// </summary>
+    private void ApplyShowcaseScale(int width, int height, double scale)
+    {
+        if (App.Current.MainWindow is not { } window) return;
+        window.AppWindow.Resize(SmokeWindowSize((int)Math.Round(width * scale), (int)Math.Round(height * scale)));
+        if (scale <= 1 || window.Content is not Grid root) return;
+        // Without the system title bar its caption buttons (drawn unscaled) disappear; the window keeps its border.
+        if (window.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(true, false);
+        // The layout fills exactly the client area, which is a little smaller than the window.
+        var monitorScale = XamlRoot?.RasterizationScale ?? 1;
+        var client = window.AppWindow.ClientSize;
+        root.Width = client.Width / monitorScale / scale; root.Height = client.Height / monitorScale / scale;
+        root.HorizontalAlignment = HorizontalAlignment.Left; root.VerticalAlignment = VerticalAlignment.Top;
+        root.RenderTransform = new ScaleTransform { ScaleX = scale, ScaleY = scale };
+        root.RasterizationScale = scale * monitorScale;
+        // A focused menu entry would show its keyboard focus frame in the picture.
+        IsTabStop = true;
+        Focus(FocusState.Programmatic);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
+        foreach (var glyph in new[] { "\uE921", "\uE922", "\uE8BB" })
+            buttons.Children.Add(new Border
+            {
+                Width = 46, Height = 32,
+                Child = new FontIcon { Glyph = glyph, FontSize = 10, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                    Foreground = NativeThemeBrushes.Text, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            });
+        Canvas.SetZIndex(buttons, 1000);
+        root.Children.Add(buttons);
     }
 }
