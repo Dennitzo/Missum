@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using Missum.Ai.Contracts;
@@ -9,7 +8,6 @@ namespace Missum.App.Services;
 
 public sealed partial class LocalToolBroker
 {
-    private const int ListedCharacters = 600;
     // Longest text that still fits the recall (5.000 characters minus the line's label) and one profile line.
     private const int RecallLineCharacters = MissumAiAssistantService.MaximumRecallCharacters - 600;
     private const int ProfileLineBytes = UserProfileFormatter.DefaultTokenBudget - 200;
@@ -26,13 +24,11 @@ public sealed partial class LocalToolBroker
         return shared / (double)(left.Count + right.Count - shared) >= 0.6;
     }
 
-    // Changes per run: a stuck model must not flood or empty the project memory.
-    private readonly ConcurrentDictionary<string, int> _memoryChangesPerRun = new(StringComparer.Ordinal);
-
     /// <summary>
     /// Runs <c>memory.notes</c> on the knowledge of this chat's project (ChatGPT: its own room):
-    /// create, update, delete or list. Entries of other projects are never reachable; rights, an
-    /// off switch and the change limit are answered with a receipt instead of a change.
+    /// create, update, delete or list, as often as the model needs (no limit per run, list shows every entry in
+    /// full). Entries of other projects are never reachable; rights and the off switch are answered with a
+    /// receipt instead of a change.
     /// </summary>
     private async Task<ClientToolResult> ExecuteMemoryNoteAsync(ToolProposal proposal, Guid sessionId, CancellationToken cancellationToken)
     {
@@ -54,14 +50,12 @@ public sealed partial class LocalToolBroker
             var own = await projectMemory.ListAsync(target.Scope, request.Query, cancellationToken).ConfigureAwait(false);
             var learned = await projectMemory.ListAsync(ProjectMemoryLessons.Room, request.Query, cancellationToken).ConfigureAwait(false);
             var listed = learned.Concat(own)
-                .Take(ProjectMemoryNoteTool.MaximumListed)
                 .Select(static entry => new
                 {
                     id = ProjectMemoryNoteTool.ShortId(entry.Id),
                     kind = ProjectMemoryNoteTool.KindLabel(entry.Kind),
                     scope = entry.ProjectKey == ProjectMemoryLessons.Room.ProjectKey ? "general" : "project",
-                    // Only the listing is shortened; the entry itself keeps its full text.
-                    text = entry.Content.Length <= ListedCharacters ? entry.Content : entry.Content[..(ListedCharacters - 1)].TrimEnd() + "…",
+                    text = entry.Content,
                     date = entry.UpdatedAt.ToLocalTime().ToString("dd.MM.yyyy", CultureInfo.InvariantCulture),
                     pinned = entry.IsPinned,
                 }).ToArray();
@@ -72,9 +66,6 @@ public sealed partial class LocalToolBroker
         if (request.Text is { } text && UserMemoryPermissionGuard.SoundsLikePermission(text))
             return Result(proposal, "completed", new { changed = false,
                 note = "Nichts geändert: Das Gedächtnis vergibt keine Rechte und schaltet keine Rückfragen ab." });
-        if (_memoryChangesPerRun.AddOrUpdate(proposal.RunId, 1, static (_, count) => count + 1) > ProjectMemoryNoteTool.MaximumChangesPerRun)
-            return Result(proposal, "completed", new { changed = false,
-                note = $"Nichts geändert: höchstens {ProjectMemoryNoteTool.MaximumChangesPerRun} Gedächtnisänderungen pro Lauf. Halte nur Wesentliches fest." });
         var source = string.Create(CultureInfo.InvariantCulture, $"memory.notes · Lauf {proposal.RunId} · Sitzung {sessionId:D}");
 
         if (request.Action == Action.Create && request.ProfileKind is { } profileKind)

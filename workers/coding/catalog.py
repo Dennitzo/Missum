@@ -2274,7 +2274,14 @@ class GpuLoadManager:
                        if allow_performance else {})
         return vision_batch_policy(model, dict(policy, **performance)), performance
 
-    def load(self, model_id, context_length=None):
+    def load(self, model_id, context_length=None, cancelled=None):
+        """Load a model for the requesting client.
+
+        cancelled tells whether that client went away (its run was cancelled or
+        switched to another model). Nobody waits for the model then: the load
+        stops and the half-loaded instance is unloaded instead of finishing it or
+        retrying it with other settings, which only blocks the next model.
+        """
         with self.lock:
             self._check_model_load_stopped()
             models = self.refresh()
@@ -2310,6 +2317,7 @@ class GpuLoadManager:
                 watch = ModelLoadWatch(model, self.load_progress)
                 while existing.get("status", {}).get("value") == "loading":
                     self._check_model_load_stopped()
+                    self._check_requester_gone(cancelled)
                     if watch.exceeded():
                         raise TimeoutError("Native model load made no progress within its time limit")
                     time.sleep(0.25)
@@ -2371,6 +2379,8 @@ class GpuLoadManager:
                                                    maximum, mtp_options)
             allow_performance = not replica
             for attempt in range(5 + max(0, len(candidates) - 1)):
+                # A failed attempt is retried only while someone still wants the model.
+                self._check_requester_gone(cancelled)
                 policy, performance = self._load_policy(model, device, context_length, maximum, replica, base,
                                                         mtp_options, allow_performance, forced_policy, devices)
                 if attempt == 0:
@@ -2388,6 +2398,13 @@ class GpuLoadManager:
                 watch = ModelLoadWatch(model, self.load_progress)
                 while not watch.exceeded():
                     self._check_model_load_stopped()
+                    if cancelled is not None and cancelled():
+                        try:
+                            self.router("models/unload", {"model": model_id})
+                        except (OSError, ValueError):
+                            pass
+                        self.record(model_id, device, "cancelled", "The requesting run is gone; the load was stopped.")
+                        raise PreparationCancelledError("Native model loading cancelled: the requesting run is gone")
                     item = next(item for item in self.router("v1/models")["data"] if item["id"] == model_id)
                     status = item.get("status", {})
                     if status.get("value") in ("loaded", "sleeping") and not status.get("failed"):
@@ -2480,6 +2497,11 @@ class GpuLoadManager:
                 device = None
                 forced_policy = None
             raise RuntimeError("GPU load attempts exhausted")
+
+    @staticmethod
+    def _check_requester_gone(cancelled):
+        if cancelled is not None and cancelled():
+            raise PreparationCancelledError("Native model loading cancelled: the requesting run is gone")
 
     def _check_model_load_stopped(self):
         # The explicit supervisor stop waits for this lock before checkpointing
@@ -2580,7 +2602,7 @@ def start_gpu_control(manager, host, port):
                         body.get("childSessionCacheKey"), body.get("prefill"),
                         body.get("childSessionId"), body.get("parentSessionId"), self.client_disconnected)
                 else:
-                    result = manager.load(body["model"], body.get("contextLength"))
+                    result = manager.load(body["model"], body.get("contextLength"), self.client_disconnected)
                 status = 200
             except Exception as error:
                 result, status = {"error": str(error)}, 500

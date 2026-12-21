@@ -256,15 +256,28 @@ New-Item -ItemType Directory -Path $StateDirectory -Force | Out-Null
 if (Test-Path -LiteralPath $stopFile -PathType Leaf) { Remove-Item -LiteralPath $stopFile -Force }
 # CPython's embeddable distribution isolates sys.path with a ._pth file. Add
 # the actual support-script directory explicitly before running its entrypoint.
-$pythonBootstrap = "import os,runpy,sys; sys.path.insert(0,os.path.dirname(os.path.abspath(sys.argv[1]))); sys.argv.pop(0); runpy.run_path(sys.argv[0],run_name='__main__')"
+# The supervisor writes its own output to stdout.log and stderr.log (also what
+# the interpreter writes itself), because it is started without the caller's handles.
+$pythonBootstrap = "import os,runpy,sys; " +
+    "[os.dup2(os.open(n,os.O_WRONLY|os.O_CREAT|os.O_TRUNC),f) for f,n in ((1,'stdout.log'),(2,'stderr.log'))]; " +
+    "sys.stdout=open(1,'w',buffering=1,encoding='utf-8',errors='replace',closefd=False); " +
+    "sys.stderr=open(2,'w',buffering=1,encoding='utf-8',errors='replace',closefd=False); " +
+    "sys.path.insert(0,os.path.dirname(os.path.abspath(sys.argv[1]))); sys.argv.pop(0); runpy.run_path(sys.argv[0],run_name='__main__')"
 $arguments = @('-c', $pythonBootstrap, $catalogScript, '--model-root', [IO.Path]::GetFullPath($ModelRoot), '--binary', [IO.Path]::GetFullPath($BinaryPath),
     '--state-directory', $StateDirectory, '--port', [string]$Port, '--fit-target', [string]$FitTargetMiB, '--gpu-layers', $GpuLayers)
 if ($ListenAddress) { $arguments += @('--host', $ListenAddress) }
 $quotedArguments = ($arguments | ForEach-Object {
     ConvertTo-NativeQuotedArgument $_
 }) -join ' '
-$process = Start-Process -FilePath $PythonPath -ArgumentList $quotedArguments -WorkingDirectory $StateDirectory -WindowStyle Hidden `
-    -RedirectStandardOutput (Join-Path $StateDirectory 'stdout.log') -RedirectStandardError (Join-Path $StateDirectory 'stderr.log') -PassThru
+# Started through the shell: the long-lived supervisor inherits none of the caller's handles. With
+# Start-Process -RedirectStandardOutput it inherited them all, so a caller whose output goes into a pipe
+# (a build log, `| Tail`) waited for the supervisor to end before it saw the end of its own output.
+$startInfo = [Diagnostics.ProcessStartInfo]::new($PythonPath, $quotedArguments)
+$startInfo.UseShellExecute = $true
+$startInfo.WorkingDirectory = $StateDirectory
+$startInfo.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+$process = [Diagnostics.Process]::Start($startInfo)
+if ($null -eq $process) { throw "Native model supervisor could not be started: $PythonPath" }
 Write-NativeSupervisorOwner -Process $process
 $startupTimeoutSeconds = Get-NativeStartupTimeoutSeconds $ModelRoot
 $deadline = [DateTime]::UtcNow.AddSeconds($startupTimeoutSeconds)

@@ -226,7 +226,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
             if (loadingStarted is not null) await loadingStarted(cancellationToken).ConfigureAwait(false);
             // Change residency only when the selected model actually needs loading. A resumed tool round reuses it.
             foreach (var loaded in unloadingModels)
-                await UnloadRuntimeInstanceAsync(loaded.Id, timeout.Token).ConfigureAwait(false);
+                await UnloadRuntimeInstanceAsync(loaded.Id, timeout.Token, saveSession: loaded.State != "loading").ConfigureAwait(false);
             if (selected.IsSubagent && selected.BaseModelId is { } baseModelId)
             {
                 var primary = ResolveInstalledModel(runtimeModels, baseModelId)
@@ -292,7 +292,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 var model = ResolveInstalledModel(await GetRuntimeModelsAsync(cancellationToken).ConfigureAwait(false), modelId);
                 if (model is null || model.State is not ("loaded" or "loading" or "sleeping")) return false;
                 BeginModelTransition([model], null);
-                await UnloadRuntimeInstanceAsync(model.Id, cancellationToken).ConfigureAwait(false);
+                await UnloadRuntimeInstanceAsync(model.Id, cancellationToken, saveSession: model.State != "loading").ConfigureAwait(false);
                 return true;
             }
             finally { EndModelTransition(); _modelGate.Release(); }
@@ -315,7 +315,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 var unloading = models.Where(model => model.State is "loaded" or "loading" or "sleeping" && !preserved.Contains(model.Id)).ToArray();
                 BeginModelTransition(unloading, null);
                 foreach (var model in unloading)
-                    await UnloadRuntimeInstanceAsync(model.Id, cancellationToken).ConfigureAwait(false);
+                    await UnloadRuntimeInstanceAsync(model.Id, cancellationToken, saveSession: model.State != "loading").ConfigureAwait(false);
             }
             finally { EndModelTransition(); _modelGate.Release(); }
         }
@@ -794,17 +794,26 @@ public sealed partial class ModelRuntimeClient : IDisposable
         var reload = allowReload
             && DateTimeOffset.UtcNow.UtcTicks - Interlocked.Read(ref _lastCatalogReloadTicks) >= CatalogReloadInterval.Ticks
             && Interlocked.CompareExchange(ref _catalogReloading, 1, 0) == 0;
-        HttpResponseMessage response;
+        if (!reload) return await ReadCatalogAsync("v1/models").ConfigureAwait(false);
         try
         {
-            response = await _httpClient.GetAsync(reload ? "v1/models?reload=1" : "v1/models", cancellationToken).ConfigureAwait(false);
-            if (reload && response.IsSuccessStatusCode) Interlocked.Exchange(ref _lastCatalogReloadTicks, DateTimeOffset.UtcNow.UtcTicks);
+            // A reload restarts router instances that are still starting, which cost a running load its
+            // progress (and a retry with other settings): never while a model is loading.
+            var current = await ReadCatalogAsync("v1/models").ConfigureAwait(false);
+            if (current.Any(static model => model.State == "loading")) return current;
+            var reloaded = await ReadCatalogAsync("v1/models?reload=1").ConfigureAwait(false);
+            Interlocked.Exchange(ref _lastCatalogReloadTicks, DateTimeOffset.UtcNow.UtcTicks);
+            return reloaded;
         }
-        finally { if (reload) Interlocked.Exchange(ref _catalogReloading, 0); }
-        using var _ = response;
-        response.EnsureSuccessStatusCode();
-        using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), cancellationToken: cancellationToken).ConfigureAwait(false);
-        return ReadRuntimeModels(document.RootElement, _options.GeneralContextLength, _options.VisionContextLength, _options.EmbeddingContextLength);
+        finally { Interlocked.Exchange(ref _catalogReloading, 0); }
+
+        async Task<RuntimeModel[]> ReadCatalogAsync(string path)
+        {
+            using var response = await _httpClient.GetAsync(path, cancellationToken).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), cancellationToken: cancellationToken).ConfigureAwait(false);
+            return ReadRuntimeModels(document.RootElement, _options.GeneralContextLength, _options.VisionContextLength, _options.EmbeddingContextLength);
+        }
     }
 
     private void BeginModelTransition(IEnumerable<RuntimeModel> unloadingModels, string? loadingModelId)
@@ -877,16 +886,21 @@ public sealed partial class ModelRuntimeClient : IDisposable
             bufferContent: managedGpuPlacement).ConfigureAwait(false);
     }
 
-    private async Task UnloadRuntimeInstanceAsync(string modelId, CancellationToken cancellationToken)
+    /// <param name="saveSession">
+    /// False for a model that is still loading: it has no session to keep, and the supervisor is busy with that load,
+    /// so a save would only wait (up to its timeout) before the switch to the next model could begin.
+    /// </param>
+    private async Task UnloadRuntimeInstanceAsync(string modelId, CancellationToken cancellationToken, bool saveSession = true)
     {
-        await UpdateSessionCacheAsync("save", modelId, null, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (saveSession) await UpdateSessionCacheAsync("save", modelId, null, cancellationToken: cancellationToken).ConfigureAwait(false);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(1));
         using var response = await SendJsonAsync(HttpMethod.Post, "models/unload", new { model = modelId }, timeout.Token).ConfigureAwait(false);
         // The router acknowledges an unload before the child has exited. Keep
         // the model gate until its residency actually changes; otherwise the
         // next GPU placement request rejects the still-running previous model.
-        while ((await ReadRuntimeCatalogAsync(timeout.Token).ConfigureAwait(false))
+        // Never a catalog reload here: it would restart instances that are still starting.
+        while ((await ReadRuntimeCatalogAsync(timeout.Token, allowReload: false).ConfigureAwait(false))
             .Any(model => model.Id == modelId && model.State is "loaded" or "loading" or "sleeping"))
             await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token).ConfigureAwait(false);
     }

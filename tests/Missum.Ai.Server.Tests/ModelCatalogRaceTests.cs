@@ -187,6 +187,67 @@ public sealed class ModelCatalogRaceTests
         await load.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task SwitchingAwayFromAModelStillLoadingNeitherWaitsForItsCacheNorReloadsTheRouter()
+    {
+        // A model still loading has no session to keep, and the supervisor is busy with that load: a cache save
+        // only waited (up to five minutes) before the switch began, and a catalog reload restarted the loading child.
+        using var handler = new StillLoadingHandler();
+        using var http = new HttpClient(handler);
+        using var client = CreateClient(http);
+
+        await client.EnsureModelLoadedAsync(NextId, 16_384).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.DoesNotContain("/sessions/save", handler.Requests);
+        Assert.Contains("/models/unload " + FirstId, handler.Requests);
+        Assert.Contains("/models/load " + NextId, handler.Requests);
+        Assert.Equal(0, handler.ReloadsWhileLoading);
+    }
+
+    private sealed class StillLoadingHandler : HttpMessageHandler
+    {
+        private string _first = "loading";
+        private string _next = "unloaded";
+        private int _readsWhileNextLoads;
+        public List<string> Requests { get; } = [];
+        public int ReloadsWhileLoading { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path is "/sessions/prepare" or "/sessions/save")
+            {
+                lock (Requests) Requests.Add(path);
+                return Json(new { success = true });
+            }
+            if (path == "/v1/models")
+            {
+                lock (Requests) Requests.Add(path + request.RequestUri.Query);
+                if (request.RequestUri.Query.Contains("reload=1", StringComparison.Ordinal) && (_first == "loading" || _next == "loading"))
+                    ReloadsWhileLoading++;
+                // The next model takes a few catalog reads to load, like a real one.
+                if (_next == "loading" && ++_readsWhileNextLoads >= 3) _next = "loaded";
+                return Json(new { data = new[]
+                {
+                    new { id = FirstId, status = new { value = _first } },
+                    new { id = NextId, status = new { value = _next } },
+                } });
+            }
+            if (path == "/props") return Json(new { default_generation_settings = new { n_ctx = 16_384 } });
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            var model = body.RootElement.GetProperty("model").GetString();
+            lock (Requests) Requests.Add(path + " " + model);
+            if (path == "/models/unload" && model == FirstId) _first = "unloaded";
+            else if (path == "/models/load" && model == NextId) _next = "loading";
+            return Json(new { success = true });
+        }
+
+        private static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json"),
+        };
+    }
+
     private static ModelRuntimeClient CreateClient(HttpClient http) => new(http,
         Options.Create(new MissumAiServerOptions { ModelRuntimeUri = new Uri("http://native.test:8081") }),
         NullLogger<ModelRuntimeClient>.Instance);

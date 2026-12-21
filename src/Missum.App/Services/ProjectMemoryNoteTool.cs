@@ -17,10 +17,9 @@ namespace Missum.App.Services;
 /// </summary>
 internal static class ProjectMemoryNoteTool
 {
-    // No upper length: the model is only told to keep entries compact.
+    // No limits: any length, any number of changes per run, every entry in a list. The model is only told to keep
+    // entries compact. (The automatic project state of a compaction skips fragments shorter than this.)
     internal const int MinimumCharacters = 20;
-    internal const int MaximumChangesPerRun = 8;
-    internal const int MaximumListed = 20;
 
     internal enum NoteAction { Create, Update, Delete, List }
 
@@ -72,17 +71,17 @@ internal static class ProjectMemoryNoteTool
                 id = new { type = "string", minLength = 8, maxLength = 36, description = "Für update und delete: id des Eintrags aus den Erinnerungen oder aus list." },
                 kind = new { type = "string", @enum = Kinds.Keys.Concat(ProfileKinds.Keys).ToArray(),
                     description = "Für create, optional bei update: pitfall, rejected_approach, decision, verified_result, reasoning_error (korrigierter Denkfehler), false_assumption (widerlegte Annahme aus dem Training), project_state (Stand für neue Sitzungen); nur create: user_preference (Vorliebe, Wunsch, Arbeitsweise des Nutzers), user_trait (Persönlichkeit, Rolle, Kenntnisse)." },
-                text = new { type = "string", minLength = MinimumCharacters,
+                text = new { type = "string",
                     description = "Für create und update: kompakt formuliert, allgemein gültig und mit Grund, z. B. 'Falsch: … Richtig: … (Beleg)'. project_state: kompakter Stand für neue Sitzungen." },
                 scope = new { type = "string", @enum = new[] { "project", "general" },
                     description = "Optional bei create: general gilt in allen Projekten (Standard für reasoning_error, false_assumption, user_preference und user_trait), project nur hier." },
-                query = new { type = "string", maxLength = 200, description = "Optional bei list: Suchwort." },
+                query = new { type = "string", description = "Optional bei list: Suchwort." },
             },
             required = new[] { "action" },
             additionalProperties = false,
         }),
         15,
-        16 * 1024,
+        64 * 1024 * 1024,
         ExtensionToolRiskClass.LocalMutation);
 
     internal static Request Parse(JsonElement arguments)
@@ -101,8 +100,6 @@ internal static class ProjectMemoryNoteTool
         if (profileKind is not null && action != NoteAction.Create)
             throw new InvalidDataException("user_preference und user_trait gibt es nur mit create; korrigieren kann der Nutzer sie auf der Gedächtnisseite.");
         var text = String(arguments, "text") is { } raw ? string.Join(' ', raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) : null;
-        if (text is not null && text.Length < MinimumCharacters)
-            throw new InvalidDataException($"text muss mindestens {MinimumCharacters} Zeichen enthalten.");
         bool? general = String(arguments, "scope") switch
         {
             null => null,

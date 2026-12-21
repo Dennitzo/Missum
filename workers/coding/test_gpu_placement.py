@@ -131,6 +131,44 @@ class GpuPlacementTests(unittest.TestCase):
         manager.refresh()
         self.assertEqual(text, manager.preset.read_text())
 
+    def test_load_stops_and_unloads_when_the_requesting_run_is_gone(self):
+        # The run that asked for the model was cancelled or switched models: nobody waits
+        # for it, so the half-loaded instance goes instead of blocking the next model.
+        manager = catalog.GpuLoadManager(self.root, self.root / "models.ini", self.root, 8081)
+        calls, polls = [], []
+
+        def router(path, body=None):
+            calls.append((path, body))
+            if path in ("models/load", "models/unload"):
+                return {}
+            if path.startswith("v1/models"):
+                if any(call == "models/load" for call, _ in calls):
+                    polls.append(path)
+                return {"data": [{"id": self.model["id"], "status": {
+                    "value": "loading" if any(call == "models/load" for call, _ in calls) else "unloaded"}}]}
+            raise AssertionError(path)
+        manager.router = router
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(catalog.time, "sleep"):
+            with self.assertRaises(catalog.PreparationCancelledError):
+                manager.load(self.model["id"], cancelled=lambda: len(polls) >= 3)
+        self.assertEqual(1, sum(path == "models/load" for path, _ in calls))
+        self.assertIn(("models/unload", {"model": self.model["id"]}), calls)
+        self.assertIn('"outcome": "cancelled"', (self.root / "gpu-placement.jsonl").read_text())
+
+    def test_failed_load_is_not_retried_when_the_requesting_run_is_gone(self):
+        # An allocation failure normally retries with other placement settings; not for nobody.
+        manager, attempts = self.scenario("CUDA error: out of memory")
+        checks = []
+
+        def cancelled():
+            # Present for the first attempt and its load; gone when the failure would be retried.
+            checks.append(1)
+            return len(checks) > 2
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus):
+            with self.assertRaises(catalog.PreparationCancelledError):
+                manager.load(self.model["id"], cancelled=cancelled)
+        self.assertEqual(attempts, ["CUDA0"])
+
     def test_gpu_enumeration_uses_pci_order_without_changing_physical_preference(self):
         with patch.object(catalog.subprocess, "run", return_value=type("Result", (), {"stdout": "0, 0000:80:00.0, 10000\n1, 0000:20:00.0, 20000\n"})()):
             devices = catalog.gpu_inventory()
