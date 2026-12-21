@@ -2071,11 +2071,24 @@ class GpuLoadManager:
                     return dict(result, reason="subagent.vram_insufficient", requiredBytes=reserve,
                                 freeBytes=secondary_gpu["free"])
                 return dict(result, allowed=True, contextLength=context)
-            estimate = estimate_replica_bytes(model, context, kv_bytes=self.measured_kv_bytes(model, context))
-            if estimate is None:
-                return dict(result, reason="subagent.resource_estimate_unavailable")
-            required = max(self.allocations.get(base, 0), estimate) + reserve
-            result.update(contextLength=context, requiredBytes=required, freeBytes=secondary_gpu["free"])
+            # The replica is an exact copy of the primary (same weights, context, cache types,
+            # batches and draft), so what the finished primary load really took on GPU0 is what
+            # the replica takes on GPU1. The header estimate only decides before that is measured:
+            # it overstates long contexts by many GiB (Muse-Glimmer at 402k: 48.2 GiB estimated,
+            # 33.4 GiB measured), which kept fitting replicas off a nearly empty GPU1.
+            measured = self.allocations.get(base, 0)
+            weights = model_file_bytes(model) - model_lazy_bytes(model)
+            if measured >= weights:
+                required, basis = measured + reserve, "measured"
+            else:
+                # No measurement, or one too small to hold the weights (memory freed elsewhere
+                # during the load): fall back to the conservative estimate.
+                estimate = estimate_replica_bytes(model, context, kv_bytes=self.measured_kv_bytes(model, context))
+                if estimate is None:
+                    return dict(result, reason="subagent.resource_estimate_unavailable")
+                required, basis = max(measured, estimate) + reserve, "estimated"
+            result.update(contextLength=context, requiredBytes=required, freeBytes=secondary_gpu["free"],
+                          requiredBasis=basis)
             if secondary_gpu["free"] < required:
                 return dict(result, reason="subagent.vram_insufficient")
             return dict(result, allowed=True)

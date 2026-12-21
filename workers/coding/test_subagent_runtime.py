@@ -445,6 +445,33 @@ class SubagentRuntimeTests(unittest.TestCase):
         self.assertEqual("subagent.vram_insufficient", rejected["reason"])
         self.assertGreater(rejected["requiredBytes"], rejected["freeBytes"])
 
+    def test_measured_primary_decides_a_long_context_replica_instead_of_the_header_estimate(self):
+        # The finished GPU0 load is the truth for its exact copy: a long context the header
+        # estimate rejects still fits GPU1 when the primary really took far less.
+        self.contexts[self.base] = 1048576
+        reserve = max(2048, int(self.manager.fit_target)) * 1024**2
+        with patch.object(catalog, "gpu_inventory", return_value=self.devices):
+            self.assertFalse(self.manager.agent_status(self.base)["allowed"])
+            self.manager.allocations[self.base] = 30 * 1024**3
+            fitted = self.manager.agent_status(self.base)
+            self.assertTrue(fitted["allowed"])
+            self.assertEqual("measured", fitted["requiredBasis"])
+            self.assertEqual(30 * 1024**3 + reserve, fitted["requiredBytes"])
+            # Still nothing beyond what GPU1 really has free.
+            self.manager.allocations[self.base] = 39 * 1024**3
+            rejected = self.manager.agent_status(self.base)
+        self.assertEqual("subagent.vram_insufficient", rejected["reason"])
+        self.assertEqual("measured", rejected["requiredBasis"])
+
+    def test_measurement_smaller_than_the_weights_falls_back_to_the_estimate(self):
+        # Memory freed elsewhere during the load makes a measurement too small to be real.
+        self.manager.allocations[self.base] = 1024**3
+        with patch.object(catalog, "gpu_inventory", return_value=self.devices), patch.object(
+                catalog, "model_file_bytes", return_value=30 * 1024**3):
+            result = self.manager.agent_status(self.base)
+        self.assertEqual("estimated", result["requiredBasis"])
+        self.assertGreater(result["requiredBytes"], 30 * 1024**3)
+
     def test_primary_safety_reserve_and_physical_ram_are_required(self):
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
             self.devices[0]["free"] = 1024**3
