@@ -91,6 +91,10 @@ public static class AssistantToolStepHeaders
         }
         if (tool == "research.read") return "Hypothesen, offene Prüfungen und Publikationsstand";
         if (tool == "web.deepResearch") return OneLine(Text(input, "task"), 100);
+        // Computer-Use rows always say what they did: the action (or search) and the page or window it concerned.
+        if (ComputerStepDescriptions.IsComputerTool(tool))
+            return ComputerStepDescriptions.Describe(tool, input, output, withPage: false)
+                + (Text(output, "error") is { Length: > 0 } failure ? " · " + OneLine(failure, 100) : "");
         if (tool is "subagent" or "subagent.spawn" or "subagent.wait")
             return OneLine(Text(output, "title", Text(input, "title", Text(input, "task"))), 80);
 

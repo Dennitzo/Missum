@@ -80,7 +80,7 @@ internal static partial class CodingContextCompactor
         if (latestComputerImage >= 2 && !messages.Skip(latestComputerImage + 1).Any(static message => message.Role == "assistant")
             && messages[latestComputerImage - 1] is { Role: "tool", ToolCallId: { } observationCallId }
             && messages[latestComputerImage - 2].ToolCalls is { Count: 1 } observationCalls
-            && observationCalls[0].Name == "computer.observe" && observationCalls[0].Id == observationCallId)
+            && observationCalls[0].Name is "computer.observe" or "computer.act" && observationCalls[0].Id == observationCallId)
             firstOpen = Math.Min(firstOpen, latestComputerImage - 2);
         var freshReadIds = ContextPlanner.FreshReadCallIds(messages);
         if (freshReadIds.Count > 0)

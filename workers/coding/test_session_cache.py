@@ -163,7 +163,7 @@ class SessionCacheTests(unittest.TestCase):
         self.assertEqual(before + 1, len(self.actions("save")))
 
     def test_external_client_release_saves_deferred_tail_and_next_step_restores(self):
-        # Browser-Use talks to the slot directly; its release persists the owner first.
+        # A direct client of the slot releases it first; the release persists the owner.
         self.cache.prepare("model", "session")
         self.assertEqual("deferred", self.cache.save("model", "session", force=False, new_tokens=10)["status"])
         self.assertFalse(self.actions("save"))

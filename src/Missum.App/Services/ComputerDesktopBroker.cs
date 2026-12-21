@@ -53,6 +53,8 @@ internal interface IComputerDesktopPlatform
     Task<ComputerElement> InspectAsync(ComputerFrame frame, ComputerAction action, CancellationToken cancellationToken);
     /// <summary>Describes the desktop after an action (new or closed windows, foreground, focus).</summary>
     Task<ComputerAfter?> DescribeAsync(ComputerFrame frame, CancellationToken cancellationToken) => Task.FromResult<ComputerAfter?>(null);
+    /// <summary>The process of the window a window observation would show now (null when there is none).</summary>
+    int? SubjectProcessId() => null;
 }
 
 /// <summary>
@@ -79,6 +81,8 @@ public sealed class ComputerDesktopBroker : IDisposable
         public ComputerFrame? Frame { get; set; }
         public IComputerForegroundMonitor Monitor { get; } = monitor;
         public long FrameRevision { get; set; }
+        /// <summary>Where the agent works now: "web" (the Missum browser) or "desktop".</summary>
+        public string? Surface { get; set; }
     }
 
     private readonly IComputerActionApproval _approval;
@@ -94,11 +98,27 @@ public sealed class ComputerDesktopBroker : IDisposable
         : this(approval, new WindowsComputerDesktopPlatform(screenshots)) { } // No foreground hook: the user may work in other windows meanwhile.
 
     internal ComputerDesktopBroker(IComputerActionApproval approval, IComputerDesktopPlatform desktop,
-        Func<IComputerForegroundMonitor>? monitorFactory = null)
+        Func<IComputerForegroundMonitor>? monitorFactory = null, ComputerBrowser? browser = null)
     {
         _approval = approval;
         _desktop = desktop;
         _monitorFactory = monitorFactory ?? (static () => new NoComputerForegroundMonitor());
+        Browser = browser ?? new ComputerBrowser();
+    }
+
+    /// <summary>The Missum browser: web pages of Computer-Use, one tab per chat session.</summary>
+    internal ComputerBrowser Browser { get; }
+
+    /// <summary>The surface the run works on now ("web" or "desktop"); null before its first step.</summary>
+    internal string? Surface(Guid sessionId, string runId) => GetSession(sessionId, runId).Surface;
+
+    internal void SetSurface(Guid sessionId, string runId, string surface) => GetSession(sessionId, runId).Surface = surface;
+
+    /// <summary>The process of the window a window observation would show now.</summary>
+    internal int? SubjectProcessId()
+    {
+        try { return _desktop.SubjectProcessId(); }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }
     }
 
     public void Begin(Guid sessionId, string runId)
@@ -155,8 +175,32 @@ public sealed class ComputerDesktopBroker : IDisposable
         try
         {
             var frame = session.Frame;
+            // Starting a program and waiting need no picture of the screen: they act without an observation.
+            var frameless = action.Kind.Equals("launch", StringComparison.OrdinalIgnoreCase) || action.Kind.Equals("wait", StringComparison.OrdinalIgnoreCase);
+            if (frameless && (frame is null || action.ObservationId != frame.Public.ObservationId))
+            {
+                ValidateAction(action, NoFrame.Public);
+                if (!session.Activated)
+                {
+                    if (!await _approval.ActivateAsync(sessionId, runId, linked.Token).ConfigureAwait(false))
+                        throw new UnauthorizedAccessException("Computer-Use wurde nicht freigegeben.");
+                    session.Activated = true;
+                }
+                await _desktop.ExecuteAsync(frame ?? NoFrame, action, true, linked.Token).ConfigureAwait(false);
+                ComputerAfter? started = null;
+                var launched = action.Kind.Equals("launch", StringComparison.OrdinalIgnoreCase);
+                if (launched)
+                {
+                    try { started = await _desktop.DescribeAsync(frame ?? NoFrame, linked.Token).ConfigureAwait(false); }
+                    catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException)) { }
+                }
+                return new("completed", launched
+                    ? "Programm gestartet. Beobachte das Fenster, bevor du darin klickst oder tippst." : "Gewartet.", null, started);
+            }
             if (!session.Activated || frame is null || frame.Public.ObservationId != action.ObservationId)
-                throw new InvalidOperationException("Die Beobachtung ist nicht mehr gültig. Beobachte den Desktop erneut.");
+                throw new InvalidOperationException(string.IsNullOrEmpty(action.ObservationId)
+                    ? "Für diese Aktion im Programmfenster fehlt observationId. Beobachte das Fenster mit computer.observe."
+                    : "Die Beobachtung ist nicht mehr gültig. Beobachte den Desktop erneut.");
             if (DateTimeOffset.UtcNow - frame.CapturedAt > ObservationLifetime)
                 throw new InvalidOperationException("Die Beobachtung ist abgelaufen. Beobachte den Desktop erneut.");
             action = NormalizeCoordinates(action, frame.Public);
@@ -206,7 +250,12 @@ public sealed class ComputerDesktopBroker : IDisposable
         lock (_lifecycle) _disposed = true;
         foreach (var key in _sessions.Keys) End(key.Item1, key.Item2);
         _gate.Dispose();
+        _ = Browser.DisposeAsync().AsTask();
     }
+
+    /// <summary>Stands in for the frame of a launch or wait that comes without an observation.</summary>
+    private static readonly ComputerFrame NoFrame = new(
+        new ComputerObservation("", [], "image/png", 1, 1, 0, 0, 1, 1, "", 0, []), [], null, 0, null, DateTimeOffset.MinValue);
 
     private Session GetSession(Guid sessionId, string runId) =>
         _sessions.TryGetValue((sessionId, runId), out var value) ? value

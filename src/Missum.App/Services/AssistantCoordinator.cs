@@ -384,10 +384,6 @@ public sealed partial class AssistantCoordinator(
             if (string.Equals(action.ActionId, BuiltInActionIds.ComputerUse, StringComparison.Ordinal)
                 && modelCapabilities?.SupportsComputerUse(CurrentSettings.SelectedModel) == false)
                 disabledReason = "Das ausgewählte lokale Codex-Modell benötigt Bildverarbeitung und Werkzeugaufrufe. Wähle ein geeignetes Vision-Modell.";
-            // Browser-Use drives the browser with the model loaded on this PC.
-            if (string.Equals(action.ActionId, BuiltInActionIds.BrowserUse, StringComparison.Ordinal)
-                && !ComputerLocalEndpoint.IsLocal(Uri.TryCreate(CurrentSettings.MissumAiServerUrl, UriKind.Absolute, out var browserGateway) ? browserGateway : null))
-                disabledReason = "Browser-Use benötigt den lokalen AI-Server auf diesem PC.";
             // ChatGPT forwards no extension tools, so a package's model tools stay in Codex.
             if (chatMode == ChatMode.General && action.ActionKind == ExtensionActionKind.SelectableTool
                 && !action.ActionId.StartsWith("builtin.", StringComparison.Ordinal))
@@ -1138,8 +1134,7 @@ public sealed partial class AssistantCoordinator(
             return;
         }
 
-        if (string.Equals(actionId, BuiltInActionIds.ComputerUse, StringComparison.Ordinal)
-            || string.Equals(actionId, BuiltInActionIds.BrowserUse, StringComparison.Ordinal))
+        if (string.Equals(actionId, BuiltInActionIds.ComputerUse, StringComparison.Ordinal))
         {
             await emit("action.completed", new { actionId, enabled }, envelope.RequestId).ConfigureAwait(false);
             return;

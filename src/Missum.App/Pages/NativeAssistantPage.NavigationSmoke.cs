@@ -30,11 +30,6 @@ public sealed partial class NativeAssistantPage
             await VerifyMovedProjectSmokeAsync(movedProjectDirectory);
             return 0;
         }
-        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_BROWSERUSE") is { Length: > 0 } browserDirectory)
-        {
-            await VerifyBrowserUseSmokeAsync(browserDirectory);
-            return 0;
-        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_LIQUIDGLASS") is { Length: > 0 } glassDirectory)
         {
             await VerifyLiquidGlassSmokeAsync(glassDirectory);

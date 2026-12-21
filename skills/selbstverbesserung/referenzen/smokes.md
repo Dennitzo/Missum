@@ -51,7 +51,7 @@ Mit eigenem Schalter, `windows\smoke-part.ps1 -Variable NAME=wert` (setzt `MISSU
 | `PROCESSES=1`, `SECTIONTAB=1`, `LLAMACARD=1` | Prozesse, Abschnitts-Tabs, Laufzeit-Karte |
 | `MODELHUB=1`, `MODELHUB=context` | Model Hub |
 | `PUBLICATIONBUILD=1`, `LEANNET=growing` | Publikation, Lean-Netz |
-| `BROWSERUSE=<Ordner>`, `LIQUIDGLASS=<Ordner>`, `COMPUTERUSE=<Ordner>` | Browser-Use, Liquid Glass, Computer-Use mit Arbeitsordner |
+| `LIQUIDGLASS=<Ordner>`, `COMPUTERUSE=<Ordner>` | Liquid Glass, Computer-Use (Webseiten und Desktop) mit Arbeitsordner |
 
 Die verbindliche Liste ist der Einstieg selbst: Kommt ein Smoke dazu, steht er dort.
 

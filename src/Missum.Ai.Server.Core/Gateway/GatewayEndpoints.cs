@@ -967,10 +967,11 @@ internal static partial class GatewayEndpoints
         var snapshot = await repository.GetAsync(runId, token).ConfigureAwait(false);
         var checkpoint = await repository.GetCheckpointAsync(runId, token).ConfigureAwait(false);
         var proposal = await repository.GetToolProposalAsync(proposalId, runId, token).ConfigureAwait(false);
-        // Only the run must offer desktop observation; it may offer any other tool next to it.
+        // Only the run must offer Computer-Use; it may offer any other tool next to it. An observation and an action
+        // (with image) may bring a picture.
         if (request?.ClientTools?.Any(t => t.Name == "computer.observe") != true
             || snapshot?.State is not (RunState.WaitingForClient or RunState.Running)
-            || checkpoint?.PendingProposalId != proposalId || proposal?.Name != "computer.observe"
+            || checkpoint?.PendingProposalId != proposalId || proposal?.Name is not ("computer.observe" or "computer.act")
             || proposal.ExpiresAt <= DateTimeOffset.UtcNow
             || await repository.GetClientToolResultAsync(proposalId, token).ConfigureAwait(false) is not null)
             throw new InvalidOperationException("Computer-Beobachtung ist für diesen Lauf nicht freigegeben oder nicht mehr aktuell.");

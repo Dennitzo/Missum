@@ -334,6 +334,7 @@ public sealed partial class NativeAssistantPage
             _fileMutation = tool is "coding.write" or "coding.edit" or "coding.undo";
             _label = NativeText.Get(tool switch {
                 "subagent" or "subagent.spawn" => "Subagent", "subagent.wait" => "Subagent-Ergebnis",
+                Missum.Ai.Contracts.InlineAgents.RunTool => Missum.Ai.Contracts.InlineAgents.DisplayName(S(ReadMetadata(S(step, "inputJson")), "agent")) ?? "Agent",
                 "coding.read" => "Datei lesen", "coding.write" or "coding.edit" or "coding.undo" => "Datei bearbeiten",
                 "coding.command" => "Befehl ausgeführt", "coding.list" => "Dateien aufgelistet", "coding.search" => "Dateien durchsucht",
                 "coding.gitDiff" => "Änderungen geprüft", "coding.updatePlan" => NativeWorkingPlanProjection.ReceiptTitle(step), "assistant.reasoning" => "Denkprozess",
@@ -358,7 +359,7 @@ public sealed partial class NativeAssistantPage
                     "cancelled" or "interrupted" => "Fortsetzung abgebrochen", _ => "Fortsetzung wird vorbereitet",
                 },
                 "web.search" => "Websuche", "web.fetch" => "Webseite lesen", "web.deepResearch" => "Deep Research",
-                "browser.use" => "Browser-Use", "image.generate" => "Bild erstellen", "image.edit" => "Bild bearbeiten",
+                "image.generate" => "Bild erstellen", "image.edit" => "Bild bearbeiten",
                 _ => S(step, "label", tool) });
             _running = S(step, "status") is "running" or "pending";
             var iconKey = ToolStepIconKey(tool);
@@ -553,7 +554,7 @@ public sealed partial class NativeAssistantPage
             }
             _details.Children.Add(new NativeToolResultView(NativeToolResultFormatter.Receipt(
                 tool, input, output, S(_step, "status"), _filePath, _diff, S(_step, "detail")), embedded: _detailsOnly));
-            if (tool is "subagent" or "subagent.spawn" or "subagent.wait")
+            if (tool is "subagent" or "subagent.spawn" or "subagent.wait" or Missum.Ai.Contracts.InlineAgents.RunTool)
             {
                 var agentId = S(output, "agentId", S(input, "agentId", S(_step, "agentId")));
                 if (agentId.Length > 0 && SubagentRequested is not null)

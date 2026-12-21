@@ -1,8 +1,8 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-Helper of run-scenario.ps1: saves each screen the scenario smoke announces (browser-N.json holds the
-window rectangle) as browser-N.png and acknowledges it with browser-N.done. Ends with the app.
+Helper of run-scenario.ps1: saves each screen the scenario smoke announces (screen-N.json holds the
+window rectangle) as screen-N.png and acknowledges it with screen-N.done. Ends with the app.
 #>
 [CmdletBinding()]
 param(
@@ -15,8 +15,8 @@ $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName System.Drawing
 
 while ($true) {
-    foreach ($announcement in @(Get-ChildItem -LiteralPath $Run -Filter 'browser-*.json' -ErrorAction SilentlyContinue)) {
-        if ($announcement.BaseName -notmatch '^browser-\d+$') { continue }
+    foreach ($announcement in @(Get-ChildItem -LiteralPath $Run -Filter 'screen-*.json' -ErrorAction SilentlyContinue)) {
+        if ($announcement.BaseName -notmatch '^screen-\d+$') { continue }
         $done = Join-Path $Run ($announcement.BaseName + '.done')
         if (Test-Path -LiteralPath $done) { continue }
         try {

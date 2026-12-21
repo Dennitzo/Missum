@@ -24,6 +24,16 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
 
     public Task<ComputerFrame> CaptureWindowAsync(CancellationToken cancellationToken) => CaptureAsync(true, cancellationToken);
 
+    /// <summary>The process of the window a window capture would show now (the same choice as CaptureAsync).</summary>
+    public int? SubjectProcessId()
+    {
+        var targets = screenshots.ListTargets();
+        var foreground = CurrentForeground(targets);
+        var subject = RememberedAgentWindow(targets)
+            ?? (foreground is { } front && front.ProcessId != Environment.ProcessId ? front : NextWindowBelowMissum(targets));
+        return subject?.ProcessId;
+    }
+
     private async Task<ComputerFrame> CaptureAsync(bool focusedWindow, CancellationToken cancellationToken)
     {
         EnsureInteractiveDesktop();
@@ -35,7 +45,19 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
         var foreground = CurrentForeground(targets);
         // When Missum itself is in front (the user just sent the prompt), the subject is the
         // window right behind it; Missum is never the target of Computer-Use.
-        var subject = foreground is { } front && front.ProcessId != Environment.ProcessId ? front : NextWindowBelowMissum(targets);
+        // A window capture follows the window the agent last worked in, even when the user has clicked elsewhere
+        // since; otherwise the window in front (or the one right behind Missum).
+        var subject = (focusedWindow ? RememberedAgentWindow(targets) : null)
+            ?? (foreground is { } front && front.ProcessId != Environment.ProcessId ? front : NextWindowBelowMissum(targets));
+        if (focusedWindow && subject is not null && (foreground is null || foreground.Id != subject.Id))
+        {
+            // A window capture shows only the program it acts on, so that program has to be in front: otherwise
+            // Missum or another window would cover the cropped region and keys would go elsewhere.
+            BringToFront(ParseHandle(subject.Id));
+            targets = screenshots.ListTargets();
+            foreground = CurrentForeground(targets);
+            if (foreground is { } refreshed && refreshed.ProcessId != Environment.ProcessId && refreshed.Id == subject.Id) subject = refreshed;
+        }
         var pixels = DesktopScreenshotService.CaptureVideoFrame(desktop, desktop.Width, desktop.Height);
         cancellationToken.ThrowIfCancellationRequested();
         var region = focusedWindow && subject is not null
@@ -154,8 +176,20 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
         if (kind == "launch")
         {
             var launch = ComputerAppRecognizer.ResolveLaunch(action.Target!, action.Arguments);
+            // Missum is rarely the foreground program while the agent works: without this right Windows opens the
+            // started program behind the window in front, and the following steps act on the wrong window.
+            _ = AllowSetForegroundWindow(-1);
             using var process = ComputerAppRecognizer.Start(launch);
             await Task.Delay(1200, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (process is { HasExited: false })
+                {
+                    process.Refresh();
+                    if (process.MainWindowHandle != 0) BringToFront(process.MainWindowHandle);
+                }
+            }
+            catch (InvalidOperationException) { } // The launcher may hand over to an already running instance and exit.
             return;
         }
         var desktop = screenshots.ListTargets().SingleOrDefault(t => t.Kind == DesktopCaptureTargetKind.VirtualDesktop) ?? throw Changed();
@@ -180,6 +214,9 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
         }
         var pointAction = kind is "move" or "click" or "double_click" or "right_click" or "middle_click" or "drag" or "scroll";
         if (pointAction && IsMissumPoint(x, y)) throw new UnauthorizedAccessException("Missum kann sich nicht selbst steuern.");
+        // The window under the target gets the focus first: a click would otherwise only activate a background
+        // window, and keys would go to whatever window happens to be in front.
+        if (kind != "move" && (pointAction || target is not null)) FocusWindowAt(x, y);
 
         if (kind is "type" or "keypress" or "set_value")
         {
@@ -417,6 +454,21 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
         return root != 0 && GetWindowThreadProcessId(root, out var pid) != 0 && pid == (uint)Environment.ProcessId;
     }
 
+    /// <summary>Brings the top-level window at a screen point to the front, unless it already belongs to the program in front.</summary>
+    private static void FocusWindowAt(int x, int y)
+    {
+        var root = GetAncestor(WindowFromPoint(new Point(x, y)), 2);
+        if (root == 0 || GetWindowThreadProcessId(root, out var pid) == 0) return;
+        if (root == GetForegroundWindow()) { RememberAgentWindow(root); return; }
+        // Menus, dropdowns and dialogs of the program in front stay as they are; Missum and the shell (taskbar,
+        // desktop) are never brought forward.
+        if (pid == (uint)Environment.ProcessId || pid == (uint)GetForegroundProcessId()) return;
+        var className = new char[64];
+        var length = GetClassName(root, className, className.Length);
+        if (new string(className, 0, Math.Max(0, length)) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Progman" or "WorkerW") return;
+        BringToFront(root);
+    }
+
     private static void EnsureNotMissum(nint handle)
     {
         if (GetWindowThreadProcessId(handle, out var pid) != 0 && pid == (uint)Environment.ProcessId)
@@ -439,9 +491,32 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
         }
     }
 
+    // The window the agent last launched, focused or acted in; observations of scope window stay with it.
+    private static nint _agentWindow;
+    private static long _agentWindowTicks;
+    private static readonly TimeSpan AgentWindowLifetime = TimeSpan.FromMinutes(10);
+
+    private static void RememberAgentWindow(nint handle)
+    {
+        if (handle == 0 || GetWindowThreadProcessId(handle, out var pid) == 0 || pid == (uint)Environment.ProcessId) return;
+        Volatile.Write(ref _agentWindow, handle);
+        Volatile.Write(ref _agentWindowTicks, Environment.TickCount64);
+    }
+
+    private static ComputerWindow? RememberedAgentWindow(IReadOnlyList<DesktopCaptureTarget> targets)
+    {
+        var handle = Volatile.Read(ref _agentWindow);
+        if (handle == 0 || Environment.TickCount64 - Volatile.Read(ref _agentWindowTicks) > AgentWindowLifetime.TotalMilliseconds
+            || !IsWindowVisible(handle)) return null;
+        var target = targets.FirstOrDefault(t => t.Kind == DesktopCaptureTargetKind.Window && t.Handle == handle
+            && t.ProcessId != Environment.ProcessId);
+        return target is null ? null : ToWindow(target);
+    }
+
     /// <summary>Brings a window to the front even when another process owns the foreground.</summary>
     private static void BringToFront(nint handle)
     {
+        RememberAgentWindow(handle);
         if (handle == 0 || GetForegroundWindow() == handle) return;
         if (IsIconic(handle)) ShowWindow(handle, 9);
         // A synthetic Alt tap lets this process change the foreground window (Windows foreground lock).
@@ -591,6 +666,8 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
     [DllImport("user32.dll")] private static extern int SetForegroundWindow(nint window);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool BringWindowToTop(nint window);
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool AllowSetForegroundWindow(int processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW")] private static extern int GetClassName(nint window, char[] className, int maximumCount);
     [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flags);
     [DllImport("user32.dll")] private static extern nint GetTopWindow(nint window);
     [DllImport("user32.dll")] private static extern nint GetWindow(nint window, uint command);

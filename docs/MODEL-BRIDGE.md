@@ -89,7 +89,7 @@ Die Instanz startet und stoppt weder Docker noch llama.cpp.
 
 | Parameter | Bedeutung |
 | --- | --- |
-| `-Tool` | Menüeintrag: `Unreal Engine`, `Blender`, `Computer-Use`, `Browser-Use` oder `none` |
+| `-Tool` | Menüeintrag: `Unreal Engine`, `Blender`, `Computer-Use` oder `none` (Webseiten im Missum-Browser kann jeder Lauf auch ohne Auswahl bedienen) |
 | `-ActionId` | Aktion hinter dem Menüeintrag einer Programmintegration (für Unreal automatisch `com.missum.unreal/edit`) |
 | `-Workspace` | vorhandener Projektordner; ohne ihn entsteht ein leerer Ordner im Laufordner |
 | `-Prompt` / `-PromptFile` | der Auftrag |
@@ -102,9 +102,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\model-bridge\send-prom
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\model-bridge\send-prompt.ps1 -End
 ```
 
-Im Laufordner entstehen `browser-progress.txt` (Fortschritt), `turn-N.json` (Antwort und alle
-Werkzeugschritte je Auftrag), `browser-N.png` (Fensteraufnahmen) und am Ende
-`browser-report.json`.
+Im Laufordner entstehen `scenario-progress.txt` (Fortschritt), `turn-N.json` (Antwort und alle
+Werkzeugschritte je Auftrag), `screen-N.png` (Fensteraufnahmen) und am Ende
+`scenario-report.json`.
 
 ## Was nach welcher Änderung neu gebaut werden muss
 

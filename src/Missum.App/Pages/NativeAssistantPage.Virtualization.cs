@@ -113,7 +113,7 @@ public sealed partial class NativeAssistantPage
         {
             // Small messages are laid out together with their card: nothing appears empty first and fills in later.
             var logical = BuildLogicalBlocks(message, input.Content, input.Steps, input.Artifacts, input.HasOlder, state.TextIndices,
-                input.Waiting, state.PreparedSources, input.ShowReasoning);
+                input.Waiting, state.PreparedSources, input.ShowReasoning, bundleComputerSteps: _activeSubagentId is null);
             PublishMessageSections(id, message, input, version, state, logical);
             return;
         }
@@ -127,10 +127,11 @@ public sealed partial class NativeAssistantPage
         long version, long generation, string owner, VirtualMessageState state)
     {
         IReadOnlyList<LogicalBlock> logical;
+        var bundle = _activeSubagentId is null;
         try
         {
             logical = await Task.Run(() => BuildLogicalBlocks(message, input.Content, input.Steps, input.Artifacts, input.HasOlder, state.TextIndices, input.Waiting, state.PreparedSources,
-                input.ShowReasoning),
+                input.ShowReasoning, bundle),
                 _lifetime.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { return; }
@@ -215,7 +216,7 @@ public sealed partial class NativeAssistantPage
     internal static List<LogicalBlock> BuildLogicalBlocks(JsonElement message, string content,
         JsonElement[] steps, JsonElement[] artifacts, bool hasOlder, Dictionary<string, NativeTextBlockIndex> indices,
         bool waitingForModel = false, Dictionary<string, NativeStreamingMarkdown.PreparedSource>? preparedSources = null,
-        bool showReasoning = false)
+        bool showReasoning = false, bool bundleComputerSteps = true)
     {
         var result = new List<LogicalBlock>();
         var assistant = S(message, "role") == "assistant";
@@ -287,9 +288,11 @@ public sealed partial class NativeAssistantPage
                 offset = next;
             }
             // Computer-Use steps and the comments between them read as one receipt.
-            var eligible = ComputerStepBundling.Bundle(steps.Where(step => !IsDeepResearchReceipt(step)
+            // An agent tab shows its steps one by one like an ordinary run; the main chat folds them.
+            var candidates = steps.Where(step => !IsDeepResearchReceipt(step)
                 && !IsAcceptedSubagentManagementStep(step, receipts)
-                && (S(step, "tool") != "assistant.continuation" || S(step, "status") == "completed")), content);
+                && (S(step, "tool") != "assistant.continuation" || S(step, "status") == "completed"));
+            var eligible = bundleComputerSteps ? ComputerStepBundling.Bundle(candidates, content) : candidates;
             foreach (var activity in NativeActivityProjection.Build(eligible, S(message, "status") is "streaming" or "pending", content.Length, waitingForModel,
                 showReasoning))
             {
@@ -318,7 +321,7 @@ public sealed partial class NativeAssistantPage
                     else result.Add(new(activity.Key, tool is "subagent" or "subagent.completed" ? "subagent" : tool == "assistant.continuation" ? "continuationReceipt" : tool == "context.compact" ? "compactionReceipt" : "tool",
                         "", 0, step, Number: tool == "assistant.activity" ? number : ++number, ReplacesKey: activity.ReplacesKey, OwnsActivitySlot: true));
                     // The comments between bundled computer steps are shown inside the receipt.
-                    if (tool == ComputerStepBundling.GroupTool && ComputerStepBundling.ContentEnd(step) is { } groupEnd)
+                    if (tool is ComputerStepBundling.GroupTool && ComputerStepBundling.ContentEnd(step) is { } groupEnd)
                         offset = Math.Clamp(groupEnd, offset, content.Length);
                 }
                 if (artifactGroups.Remove(stepId, out var images))

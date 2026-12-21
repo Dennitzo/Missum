@@ -237,4 +237,33 @@ public sealed class AssistantToolStepHeadersTests
         var restored = JsonSerializer.Deserialize<AssistantToolStep>(serialized, JsonSerializerOptions.Web);
         Assert.Equal(withHeader, restored);
     }
+
+    [Theory]
+    // Every Computer-Use row says what it did, running (no result yet) or done.
+    [InlineData("computer.act", """{"kind":"click","elementIndex":21}""", "", "Klick · Element 21")]
+    [InlineData("computer.act", """{"kind":"click","elementIndex":21}""", """{"surface":"web","changes":{"title":"Formen"}}""", "Klick · Element 21")]
+    [InlineData("computer.act", """{"kind":"navigate","url":"http://localhost:5173/lernen"}""", "", "Geöffnet · http://localhost:5173/lernen")]
+    [InlineData("computer.act", """{"kind":"scroll","text":"Ausprobieren"}""", "", "Scrollen zu „Ausprobieren“")]
+    [InlineData("computer.act", """{"kind":"scroll","scrollY":600}""", "", "Scrollen · nach unten")]
+    [InlineData("computer.act", """{"kind":"type","elementIndex":3,"text":"Spiegel","submit":true}""", "", "Text eingeben · Element 3 · „Spiegel“ · absenden")]
+    [InlineData("computer.act", """{"kind":"keypress","key":"Enter"}""", "", "Taste · Enter")]
+    [InlineData("computer.act", """{"kind":"back"}""", """{"status":"completed","result":{"surface":"web","page":{"title":"Start"}}}""", "Zurück · Start")]
+    [InlineData("computer.act", """{"kind":"launch","target":"calc"}""", "", "Programm starten · calc")]
+    [InlineData("computer.act", """{"kind":"window","windowAction":"maximize"}""", "", "Fenster maximieren")]
+    [InlineData("computer.act", """{"actions":[{"kind":"click","elementIndex":25},{"kind":"click","elementIndex":31},{"kind":"click","elementIndex":32},{"kind":"type","text":"x"},{"kind":"click","elementIndex":21}]}""", "",
+        "5 Aktionen: Klick · Element 25, 31, 32; Text eingeben · „x“; Klick · Element 21")]
+    [InlineData("computer.act", """{"kind":"click","x":120,"y":40}""", """{"error":"Kein Fenster"}""", "Klick · 120, 40 · Kein Fenster")]
+    [InlineData("computer.observe", """{"query":"Spiegel"}""", "", "Seite durchsucht · „Spiegel“")]
+    [InlineData("computer.observe", """{"query":"Andere Figur"}""", """{"surface":"web","search":{"query":"Andere Figur","found":"exact","hits":[{"i":42,"tag":"button","text":"Andere Figur"}]}}""", "Seite durchsucht · „Andere Figur“ · gefunden (Element 42)")]
+    [InlineData("computer.observe", """{"query":"Geheim"}""", """{"surface":"web","search":{"found":"hidden","hits":[{"tag":"p","text":"Geheim","revealBy":{"i":7,"text":"Reiter"}}]}}""", "Seite durchsucht · „Geheim“ · verborgen (öffnen mit Element 7)")]
+    [InlineData("computer.observe", """{"query":"Mehr Aufklapper"}""", """{"surface":"web","search":{"found":"words","section":"Mehr Details"}}""", "Seite durchsucht · „Mehr Aufklapper“ · nur die Wörter in „Mehr Details“")]
+    [InlineData("computer.observe", """{"query":"Gibt es nicht"}""", """{"surface":"web","search":{"found":"none","note":"…"}}""", "Seite durchsucht · „Gibt es nicht“ · nicht auf der Seite")]
+    [InlineData("computer.observe", """{"image":true}""", """{"surface":"web","page":{"title":"Formen und Muster"}}""", "Seite gelesen · mit Bild · Formen und Muster")]
+    [InlineData("computer.observe", "{}", """{"surface":"desktop","foregroundTitle":"Rechner"}""", "Bildschirm beobachtet · Rechner")]
+    public void ComputerUseRowsAlwaysDescribeTheirStep(string tool, string input, string output, string expected)
+    {
+        var step = new AssistantToolStep("c", tool, output.Length == 0 ? "running" : "completed",
+            InputJson: input, OutputJson: output.Length == 0 ? null : output);
+        Assert.Equal(expected, AssistantToolStepHeaders.Create(step).Summary);
+    }
 }

@@ -21,6 +21,11 @@ internal static class SessionToolCatalog
         SessionMemoryToolContract.Name,
     };
 
+    private static readonly HashSet<string> AmbientCapabilities = new(StringComparer.OrdinalIgnoreCase)
+    {
+        InlineAgents.DesktopCapability,
+    };
+
     /// <summary>
     /// True when the previous run of the session used this model. An older checkpoint without a
     /// recorded model counts as the same model: its cache file is keyed by session and model anyway.
@@ -41,8 +46,12 @@ internal static class SessionToolCatalog
                 .ToHashSet(StringComparer.Ordinal);
         static HashSet<string> Set(IReadOnlyList<string>? values) =>
             (values ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // The desktop stage of Computer-Use changes neither a tool nor an instruction: selecting it keeps the list.
+        static HashSet<string> Capabilities(RunRequest request) =>
+            (request.ClientCapabilities ?? []).Where(static capability => !AmbientCapabilities.Contains(capability))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
         return ClientTools(previous).SetEquals(ClientTools(current))
-            && Set(previous.ClientCapabilities).SetEquals(Set(current.ClientCapabilities))
+            && Capabilities(previous).SetEquals(Capabilities(current))
             && Set(previous.AllowedServerTools).SetEquals(Set(current.AllowedServerTools));
     }
 

@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 
 namespace Missum.Core.Extensions;
 
@@ -231,8 +231,18 @@ public static class BuiltInExtensionCatalog
         new(GroupIntegrations, "Programmintegrationen", 60),
     ];
 
-    /// <summary>Model tool name of Browser-Use (runs browser-use in the app, driven by the local model).</summary>
-    public const string BrowserUseToolName = "browser.use";
+    /// <summary>
+    /// Kinds of <c>computer.act</c>. navigate, back, forward and select act on the page of the Missum browser over its
+    /// DOM; the others act on the surface of the current observation (a web page or a program window).
+    /// </summary>
+    public static readonly string[] ComputerActionKinds =
+    [
+        "navigate", "back", "forward", "click", "double_click", "right_click", "middle_click", "type", "set_value", "select",
+        "keypress", "scroll", "drag", "move", "inspect", "focus", "window", "launch", "wait",
+    ];
+
+    /// <summary>Most steps one <c>computer.act</c> call may chain.</summary>
+    public const int ComputerMaximumBatchActions = 24;
 
     public static IReadOnlyDictionary<string, string> GroupLabels { get; } =
         Groups.ToDictionary(static group => group.GroupId, static group => group.Label, StringComparer.Ordinal);
@@ -245,13 +255,11 @@ public static class BuiltInExtensionCatalog
         Immediate(BuiltInActionIds.ExportChatPdf, "Chat als PDF exportieren", "Den vollständigen Chat über den Speicherdialog als PDF exportieren", "pdf", GroupFiles, 10, 30),
         Selectable(BuiltInActionIds.PlanMode, "Planmodus", "Projekt schreibgeschützt analysieren und vor Änderungen einen umsetzbaren Plan abstimmen", "plan", GroupPlanning, 20, 10,
             [ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience]),
-        Selectable(BuiltInActionIds.ComputerUse, "Computer-Use", "Windows und beliebige Programme sehen, verstehen und direkt mit Maus und Tastatur bedienen", "computer", GroupIntegrations, 60, 30,
-            [.. ModesWithoutChatGpt]),
+        Selectable(BuiltInActionIds.ComputerUse, "Computer-Use", "Windows und beliebige Programme sehen und mit Maus und Tastatur bedienen; Webseiten steuert es ohne Auswahl im Missum-Browser", "computer", GroupIntegrations, 60, 30),
         // Self-improvement builds Missum's own source code: a Codex task only, not offered in the other modes.
         Selectable(BuiltInActionIds.SelfImprovement, "Selbstverbesserung", "Den zugeordneten Anwendungsquellcode bauen und prüfen", "computer", GroupIntegrations, 60, 40,
             [ExtensionChatMode.Coding]),
         Selectable(BuiltInActionIds.WebSearch, "Websuche", "Aktuelle Quellen im Web durchsuchen", "web", GroupResearch, 30, 10),
-        Selectable(BuiltInActionIds.BrowserUse, "Browser-Use", "Webseiten in einem echten Browser öffnen, durchsuchen, anklicken, ausfüllen und Ergebnisse auslesen", "browser", GroupResearch, 30, 15),
         Selectable(BuiltInActionIds.DeepResearch, "Deep Research", "Eine mehrstufige, quellenbasierte Recherche starten", "research", GroupResearch, 30, 20),
         Selectable(BuiltInActionIds.Lean, "Lean", "Mathematische Aussagen mit Lean 4 und Mathlib formalisieren und Beweise prüfen", "lean", GroupResearch, 30, 30,
             [.. ModesWithoutChatGpt]),
@@ -286,45 +294,71 @@ public static class BuiltInExtensionCatalog
             }, required = new[] { "candidateId" }, additionalProperties = false }),
         Tool(BuiltInActionIds.SelfImprovement, "selfimprovement.apply", "Prüft einen vollständig geprüften Kandidaten erneut und übernimmt ihn. Liefert bei Abweichungen einen konkreten Fehlerbericht.", 3600, 64 * 1024,
             ExtensionToolRiskClass.Process, new { type = "object", properties = new { candidateId = new { type = "string" } }, required = new[] { "candidateId" }, additionalProperties = false }),
-        Tool(BuiltInActionIds.BrowserUse, BrowserUseToolName, "Erledigt eine Webaufgabe in einem echten Chrome- oder Edge-Browser, den die lokale AI Schritt für Schritt bedient, und liefert das Ergebnis als Text. Für Seiten, die geklickt, ausgefüllt oder durchsucht werden müssen.", 900, 256 * 1024,
-            ExtensionToolRiskClass.Process, new
+        Tool(BuiltInActionIds.ComputerUse, "computer.observe", "Beobachtet das Arbeitsfenster (observationId). Webseite im Missum-Browser: Seitenzustand als Text (url, title, headings, elements mit i und Mitte at, graphics, text); query durchsucht sie, image liefert ein Bild. Programmfenster: Bild mit nummerierten Bedienelementen, Programm und Fensterliste.", 300, 4 * 1024 * 1024,
+            schema: new
             {
                 type = "object", properties = new
                 {
-                    task = new { type = "string", description = "Vollständige Aufgabe für den Browser in natürlicher Sprache, inklusive gewünschtem Ergebnis." },
-                    startUrl = new { type = "string", description = "Optionale http(s)-Adresse, mit der der Browser beginnt." },
-                    maxSteps = new { type = "integer", minimum = 1, maximum = 60, description = "Optionale Höchstzahl an Browser-Schritten (Standard 25)." },
+                    scope = new { type = "string", @enum = new[] { "desktop", "window" }, description = "window: das Arbeitsfenster (Standard); desktop: gesamter Desktop mit Taskleiste, etwa um ein Fenster zu finden." },
+                    image = new { type = "boolean", description = "Bild anhängen. Standard: bei Programmfenstern ja, bei Webseiten nein (nur für Bildinhalte, Canvas oder Layout nötig)." },
+                    query = new { type = "string", description = "Nur Webseiten: Text wie auf der Seite. Sucht die ganze Seite ab, auch beim Scrollen nachgeladene und verborgene Bereiche; found sagt, ob er dort steht, Treffer mit i sind direkt klickbar." },
+                    maxTextCharacters = new { type = "integer", minimum = 200, maximum = 20000, description = "Nur Webseiten: Höchstzahl an Textzeichen (Standard 3000)." },
                 },
-                required = new[] { "task" }, additionalProperties = false,
+                required = Array.Empty<string>(), additionalProperties = false,
             }),
-        Tool(BuiltInActionIds.ComputerUse, "computer.observe", "Beobachtet den Desktop: Bild mit nummerierten Bedienelementen (elements für elementIndex), erkanntes Programm (app, etwa Unreal Editor), Fensterliste und Beobachtungskennung.", 300, 4 * 1024 * 1024,
-            schema: new { type = "object", properties = new { scope = new { type = "string", @enum = new[] { "desktop", "window" }, description = "desktop: gesamter Desktop mit Taskleiste (Standard); window: nur das Programmfenster." } }, required = Array.Empty<string>(), additionalProperties = false }),
-        Tool(BuiltInActionIds.ComputerUse, "computer.act", "Führt eine Aktion zur aktuellen Beobachtung aus, bevorzugt per elementIndex, sonst x/y mit coordinateSpace. kind: click, double_click, right_click, type, set_value, keypress (ctrl+s, alt+f4, win, f5), scroll, drag, window, launch, wait. Bei Bedarf erneut beobachten.", 300, 1024 * 1024,
+        Tool(BuiltInActionIds.ComputerUse, "computer.act", "Führt eine Aktion aus. Webseiten: navigate (url) im Missum-Browser, click, type (text, submit), select, keypress, scroll, back, forward; das Ergebnis nennt Änderungen. Programme: click, type, keypress, scroll, drag, window, launch, wait zur Beobachtung. actions: mehrere Schritte; image: Bild danach.", 300, 1024 * 1024,
             ExtensionToolRiskClass.LocalMutation, new
             {
                 type = "object", properties = new
                 {
-                    observationId = new { type = "string" },
-                    kind = new { type = "string", @enum = new[] { "click", "double_click", "right_click", "middle_click", "type", "set_value", "keypress", "scroll", "drag", "move", "inspect", "focus", "window", "launch", "wait" } },
-                    elementIndex = new { type = "integer", minimum = 1, description = "Nummer eines markierten Elements aus elements; zuverlässiger als Koordinaten." },
-                    x = new { type = "number", description = "Horizontale Bildkoordinate, wenn kein elementIndex passt." },
-                    y = new { type = "number", description = "Vertikale Bildkoordinate, wenn kein elementIndex passt." },
+                    observationId = new { type = "string", description = "Kennung der Beobachtung, auf die sich elementIndex oder x/y beziehen; für navigate, back, forward, launch und wait nicht nötig." },
+                    kind = new { type = "string", @enum = ComputerActionKinds },
+                    elementIndex = new { type = "integer", minimum = 1, description = "i eines Elements aus elements; zuverlässiger als Koordinaten." },
+                    // Before x/y: the tool grammar of llama.cpp allows optional fields only in this order, so a coordinate
+                    // space written first must not shut out the coordinates.
+                    coordinateSpace = new { type = "string", @enum = new[] { "pixels", "normalized1000" },
+                        description = "Vor x/y angeben; Pflicht bei Programmfenstern. pixels: Bild- bzw. Seitenpixel; normalized1000: je Achse 0 bis 999." },
+                    x = new { type = "number", description = "Horizontale Koordinate (Webseite: at in Seitenpixeln; Programm: Bildpixel), wenn kein elementIndex passt." },
+                    y = new { type = "number", description = "Vertikale Koordinate, wie x." },
                     endX = new { type = "number", description = "Zielpunkt bei drag." }, endY = new { type = "number", description = "Zielpunkt bei drag." },
                     button = new { type = "string", @enum = new[] { "left", "right", "middle" }, description = "Maustaste bei drag (Standard left). In 3D-Viewports: right schaut sich um, middle verschiebt die Sicht." },
                     modifiers = new { type = "string", description = "Gehaltene Tasten bei Mausaktionen: ctrl, shift, alt, verbunden mit + (alt+drag kreist im 3D-Viewport um das Ziel, ctrl+click wählt mehrere aus)." },
                     imageWidth = new { type = "integer" }, imageHeight = new { type = "integer" },
-                    text = new { type = "string", description = "Text für type oder set_value (set_value ersetzt den Inhalt des Elements)." },
-                    key = new { type = "string", description = "Taste oder Kombination, z. B. enter, ctrl+s, alt+f4, ctrl+shift+esc, win, win+r, f2, f5." },
-                    scrollY = new { type = "integer", description = "Vertikal scrollen: positiv nach unten, negativ nach oben; 120 je Mausradrastung." },
+                    text = new { type = "string", description = "Text für type oder set_value (ersetzt den Inhalt), Option für select; bei scroll auf Webseiten die Textstelle, zu der gesprungen wird (auch in nachgeladenen Bereichen)." },
+                    submit = new { type = "boolean", description = "Webseiten: bei type danach Enter drücken (Suche oder Formular abschicken)." },
+                    url = new { type = "string", description = "Adresse für navigate." },
+                    key = new { type = "string", description = "Taste oder Kombination, z. B. enter, tab, escape, ctrl+s, alt+f4, win, win+r, f5." },
+                    scrollY = new { type = "integer", description = "Vertikal scrollen: positiv nach unten, negativ nach oben (Programme: 120 je Mausradrastung, Webseiten: Pixel)." },
                     scrollX = new { type = "integer", description = "Horizontal scrollen: positiv nach rechts." },
+                    seconds = new { type = "integer", minimum = 1, maximum = 10, description = "Wartezeit bei wait (Standard 2)." },
                     windowId = new { type = "string", description = "Fenster aus windows für focus oder window." },
                     windowAction = new { type = "string", @enum = new[] { "focus", "maximize", "minimize", "restore", "close" } },
-                    target = new { type = "string", description = "Für launch: Programm (notepad, calc, explorer, chrome, unreal), Pfad, Ordner, .uproject-Datei oder URL." },
+                    target = new { type = "string", description = "Für launch: Programm (notepad, calc, explorer, unreal), Pfad, Ordner oder .uproject-Datei. Webseiten öffnet navigate." },
                     arguments = new { type = "string", description = "Optionale Startparameter für launch." },
-                    coordinateSpace = new { type = "string", @enum = new[] { "pixels", "normalized1000" },
-                        description = "Pflicht bei x/y oder endX/endY. pixels: Bildpixel; normalized1000: je Bildachse 0 bis 999." },
+                    image = new { type = "boolean", description = "Nach der Aktion ein Bild des Arbeitsfensters anhängen (spart einen eigenen observe-Schritt)." },
+                    actions = new
+                    {
+                        type = "array", minItems = 1, maxItems = ComputerMaximumBatchActions,
+                        description = "Mehrere Schritte nacheinander zur selben Beobachtung (etwa Formular ausfüllen und absenden, Tasten einer Rechnung); bricht beim ersten Fehler ab. Jeder Schritt hat kind und dieselben Felder wie eine einzelne Aktion.",
+                        items = new
+                        {
+                            type = "object", properties = new
+                            {
+                                kind = new { type = "string", @enum = ComputerActionKinds },
+                                elementIndex = new { type = "integer", minimum = 1 },
+                                coordinateSpace = new { type = "string", @enum = new[] { "pixels", "normalized1000" } },
+                                x = new { type = "number" }, y = new { type = "number" },
+                                endX = new { type = "number" }, endY = new { type = "number" }, button = new { type = "string" }, modifiers = new { type = "string" },
+                                text = new { type = "string" }, submit = new { type = "boolean" }, url = new { type = "string" }, key = new { type = "string" },
+                                scrollY = new { type = "integer" }, scrollX = new { type = "integer" }, seconds = new { type = "integer", minimum = 1, maximum = 10 },
+                                windowId = new { type = "string" }, windowAction = new { type = "string" }, target = new { type = "string" },
+                                arguments = new { type = "string" },
+                            },
+                            required = new[] { "kind" }, additionalProperties = false,
+                        },
+                    },
                 },
-                required = new[] { "observationId", "kind" }, additionalProperties = false,
+                required = Array.Empty<string>(), additionalProperties = false,
             }),
     ];
 

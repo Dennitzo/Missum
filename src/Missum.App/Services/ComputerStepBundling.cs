@@ -1,12 +1,13 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Missum.Core.Models;
 
 namespace Missum.App.Services;
 
 /// <summary>
-/// Folds a run of Computer-Use steps (observe/act and the short model comments
-/// between them) into one chat receipt. The individual steps stay durable; only
+/// Folds a run of Computer-Use steps (observe/act on web pages and program windows, and the short model
+/// comments between them) into one chat receipt. The individual steps stay durable; only
 /// the chat projection shows them as a single expandable "Computer-Use" row.
 /// </summary>
 internal static class ComputerStepBundling
@@ -16,6 +17,8 @@ internal static class ComputerStepBundling
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     internal static bool IsComputerStep(string tool) => tool is "computer.observe" or "computer.act";
+
+    private static bool Bundled(string tool) => IsComputerStep(tool);
 
     /// <summary>Content offset after the last bundled step; text before it belongs to the group.</summary>
     internal static int? ContentEnd(JsonElement step) =>
@@ -29,7 +32,7 @@ internal static class ComputerStepBundling
         foreach (var step in steps)
         {
             var tool = Text(step, "tool");
-            if (IsComputerStep(tool))
+            if (Bundled(tool))
             {
                 run.Add(step);
                 continue;
@@ -75,12 +78,13 @@ internal static class ComputerStepBundling
         var running = run.Any(step => Text(step, "status") is "running" or "pending");
         var status = running ? "running" : Text(run[^1], "status") is { Length: > 0 } last ? last : "completed";
         var count = run.Count;
+        const string name = "Computer-Use";
         return JsonSerializer.SerializeToElement(new
         {
             id = "computer-group:" + Text(run[0], "id"),
             tool = GroupTool,
             status,
-            label = count == 1 ? "Computer-Use · 1 Schritt" : $"Computer-Use · {count} Schritte",
+            label = count == 1 ? name + " · 1 Schritt" : $"{name} · {count} Schritte",
             detail = detail.ToString().TrimEnd(),
             contentOffset = start,
             contentEnd = end,
@@ -89,29 +93,8 @@ internal static class ComputerStepBundling
         }, Json);
     }
 
-    private static string Describe(JsonElement step)
-    {
-        var input = Metadata(Text(step, "inputJson"));
-        if (Text(step, "tool") == "computer.observe")
-        {
-            var output = Metadata(Text(step, "outputJson"));
-            var title = Text(output, "foregroundTitle");
-            return title.Length > 0 ? "Bildschirm beobachtet · " + OneLine(title, 80) : "Bildschirm beobachtet";
-        }
-        var kind = Text(input, "kind");
-        var target = Text(input, "elementIndex") is { Length: > 0 } element ? " · Element " + element
-            : Text(input, "target") is { Length: > 0 } program ? " · " + OneLine(program, 80)
-            : Text(input, "x") is { Length: > 0 } x && Text(input, "y") is { Length: > 0 } y ? $" · {x}, {y}" : "";
-        var extra = Text(input, "key") is { Length: > 0 } key ? " · " + key
-            : Text(input, "text") is { Length: > 0 } text ? " · „" + OneLine(text, 60) + "“" : "";
-        return (kind switch
-        {
-            "click" => "Klick", "double_click" => "Doppelklick", "right_click" => "Rechtsklick", "middle_click" => "Mittelklick",
-            "drag" => "Ziehen", "scroll" => "Scrollen", "type" => "Text eingeben", "set_value" => "Wert setzen",
-            "keypress" => "Taste", "focus" => "Fenster wechseln", "window" => "Fenster", "launch" => "Programm starten",
-            "wait" => "Warten", "move" => "Maus bewegen", "" => "Aktion", _ => kind,
-        }) + target + extra;
-    }
+    private static string Describe(JsonElement step) => ComputerStepDescriptions.Describe(Text(step, "tool"),
+        Metadata(Text(step, "inputJson")), Metadata(Text(step, "outputJson")));
 
     private static int? Offset(JsonElement step, int length) =>
         step.TryGetProperty("contentOffset", out var position) && position.ValueKind == JsonValueKind.Number

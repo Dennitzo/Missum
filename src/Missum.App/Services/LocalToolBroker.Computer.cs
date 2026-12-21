@@ -1,10 +1,36 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Missum.Ai.Contracts;
+using Missum.Ai.Client;
+using Missum.Core.Extensions;
 
 namespace Missum.App.Services;
 
+/// <summary>Outcome of one step of a computer.act call.</summary>
+internal sealed record ComputerStepOutcome(string Kind, string Status, string Message);
+
+/// <summary>
+/// Computer-Use: one pair of tools for two surfaces. Web pages run in the Missum browser and are read and driven over
+/// their DOM (no picture, no mouse, available in every run); program windows on the desktop are seen as pictures and
+/// driven with mouse and keyboard, only when the owner selected Computer-Use. Each step goes to the surface it names
+/// (its kind or observationId) or the one the run works on.
+/// </summary>
 public sealed partial class LocalToolBroker
 {
+    internal const string DesktopNotAllowedMessage = "Programme auf dem Desktop sind in diesem Lauf nicht freigegeben (Computer-Use ist nicht "
+        + "ausgewählt). Webseiten öffnest du mit kind navigate im Missum-Browser.";
+
+    internal const string PlanModeComputerMessage = "Im Planmodus wird nur angesehen: navigate, back, forward, scroll und wait auf Webseiten.";
+
+    private static readonly string[] ComputerObserveProperties = ["scope", "image", "query", "maxTextCharacters"];
+
+    private static readonly string[] ComputerStepProperties =
+    [
+        "kind", "elementIndex", "x", "y", "endX", "endY", "imageWidth", "imageHeight", "text", "submit", "url", "key", "scrollY",
+        "scrollX", "seconds", "windowId", "windowAction", "target", "arguments", "coordinateSpace", "button", "modifiers",
+    ];
+
     internal void EndComputerRun(Guid sessionId, string runId)
     {
         computerDesktop?.End(sessionId, runId);
@@ -15,72 +41,333 @@ public sealed partial class LocalToolBroker
     {
         if (name == "computer.observe")
         {
-            // Computersteuerung sees the Windows desktop only.
-            ValidateProperties(arguments, [], ["scope"]);
+            ValidateProperties(arguments, [], ComputerObserveProperties);
             if (arguments.TryGetProperty("scope", out _)
                 && ValidateString(arguments, "scope", 1, 16) is not ("desktop" or "window"))
                 throw new InvalidDataException("Beobachtungsbereich muss desktop oder window sein.");
+            _ = OptionalBoolean(arguments, "image");
+            if (arguments.TryGetProperty("query", out _)) _ = ValidateString(arguments, "query", 1, 200);
+            if (arguments.TryGetProperty("maxTextCharacters", out _))
+                _ = ValidateInteger(arguments, "maxTextCharacters", 200, ComputerBrowser.MaximumTextCharacters);
             return;
         }
-        ValidateProperties(arguments, ["observationId", "kind"],
-            ["observationId", "kind", "elementIndex", "x", "y", "endX", "endY", "imageWidth", "imageHeight", "text", "key",
-                "scrollY", "scrollX", "windowId", "windowAction", "target", "arguments", "coordinateSpace", "button", "modifiers"]);
-        _ = ValidateString(arguments, "observationId", 1, 128);
-        _ = ValidateString(arguments, "kind", 1, 32);
-        if (arguments.TryGetProperty("text", out _)) _ = ValidateString(arguments, "text", 0, 10_000);
-        if (arguments.TryGetProperty("key", out _)) _ = ValidateString(arguments, "key", 1, 100);
-        if (arguments.TryGetProperty("windowId", out _)) _ = ValidateString(arguments, "windowId", 1, 128);
-        if (arguments.TryGetProperty("windowAction", out _)) _ = ValidateString(arguments, "windowAction", 1, 16);
-        if (arguments.TryGetProperty("target", out _)) _ = ValidateString(arguments, "target", 1, 1024);
-        if (arguments.TryGetProperty("arguments", out _)) _ = ValidateString(arguments, "arguments", 0, 2048);
-        if (arguments.TryGetProperty("coordinateSpace", out _)) _ = ValidateString(arguments, "coordinateSpace", 1, 32);
-        if (arguments.TryGetProperty("button", out _)) _ = ValidateString(arguments, "button", 1, 16);
-        if (arguments.TryGetProperty("modifiers", out _)) _ = ValidateString(arguments, "modifiers", 1, 32);
-        _ = JsonSerializer.Deserialize<ComputerAction>(arguments, JsonOptions)
+        ValidateProperties(arguments, [], [.. ComputerStepProperties, "observationId", "image", "actions"]);
+        if (arguments.TryGetProperty("observationId", out _)) _ = ValidateString(arguments, "observationId", 1, 128);
+        _ = OptionalBoolean(arguments, "image");
+        if (arguments.TryGetProperty("actions", out var actions))
+        {
+            if (arguments.TryGetProperty("kind", out _))
+                throw new InvalidDataException("Entweder kind für eine Aktion oder actions für mehrere Schritte angeben, nicht beides.");
+            if (actions.ValueKind != JsonValueKind.Array || actions.GetArrayLength() is 0 or > BuiltInExtensionCatalog.ComputerMaximumBatchActions)
+                throw new InvalidDataException($"actions muss 1 bis {BuiltInExtensionCatalog.ComputerMaximumBatchActions} Schritte enthalten.");
+            foreach (var step in actions.EnumerateArray())
+            {
+                if (step.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Jeder Schritt in actions muss ein Objekt sein.");
+                ValidateProperties(step, ["kind"], ComputerStepProperties);
+                ValidateComputerStep(step);
+            }
+            return;
+        }
+        if (!arguments.TryGetProperty("kind", out _)) throw new InvalidDataException("Das Werkzeugargument 'kind' fehlt.");
+        ValidateComputerStep(arguments);
+    }
+
+    private static void ValidateComputerStep(JsonElement step)
+    {
+        var kind = ValidateString(step, "kind", 1, 32);
+        if (!BuiltInExtensionCatalog.ComputerActionKinds.Contains(kind, StringComparer.Ordinal))
+            throw new InvalidDataException("kind muss eines davon sein: " + string.Join(", ", BuiltInExtensionCatalog.ComputerActionKinds) + ".");
+        if (step.TryGetProperty("text", out _)) _ = ValidateString(step, "text", 0, 10_000);
+        if (step.TryGetProperty("url", out _)) _ = ValidateString(step, "url", 1, 2048);
+        if (step.TryGetProperty("key", out _)) _ = ValidateString(step, "key", 1, 100);
+        if (step.TryGetProperty("windowId", out _)) _ = ValidateString(step, "windowId", 1, 128);
+        if (step.TryGetProperty("windowAction", out _)) _ = ValidateString(step, "windowAction", 1, 16);
+        if (step.TryGetProperty("target", out _)) _ = ValidateString(step, "target", 1, 1024);
+        if (step.TryGetProperty("arguments", out _)) _ = ValidateString(step, "arguments", 0, 2048);
+        if (step.TryGetProperty("coordinateSpace", out _)) _ = ValidateString(step, "coordinateSpace", 1, 32);
+        if (step.TryGetProperty("button", out _)) _ = ValidateString(step, "button", 1, 16);
+        if (step.TryGetProperty("modifiers", out _)) _ = ValidateString(step, "modifiers", 1, 32);
+        if (step.TryGetProperty("seconds", out _)) _ = ValidateInteger(step, "seconds", 1, 10);
+        _ = OptionalBoolean(step, "submit");
+        // Type check of the desktop fields; web-only fields (url, submit) and observationId are read elsewhere.
+        _ = JsonSerializer.Deserialize<ComputerAction>(step, ComputerStepJson)
             ?? throw new InvalidDataException("Die Computeraktion ist ungültig.");
     }
 
+    private static bool? OptionalBoolean(JsonElement arguments, string name) =>
+        !arguments.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null ? null
+            : value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean()
+            : throw new InvalidDataException($"Das Werkzeugargument '{name}' muss true oder false sein.");
+
     private async Task<ClientToolResult> ExecuteComputerToolAsync(ToolProposal proposal, Guid sessionId,
-        Uri? gatewayOverride, CancellationToken token)
+        Uri? gatewayOverride, bool desktopAllowed, bool planMode, CancellationToken token)
     {
-        var broker = computerDesktop ?? throw new InvalidOperationException("Der Desktop-Broker ist nicht verfügbar.");
+        var broker = computerDesktop ?? throw new InvalidOperationException("Der Computer-Broker ist nicht verfügbar.");
         broker.Begin(sessionId, proposal.RunId);
+        var arguments = proposal.Arguments;
+        var image = OptionalBoolean(arguments, "image");
         if (proposal.Name == "computer.observe")
         {
-            using var client = gatewayOverride is null
-                ? await connection.CreateClientAsync(token).ConfigureAwait(false)
-                : await connection.CreateClientAsync(gatewayOverride, ensureProfileNativeRuntime: false, token).ConfigureAwait(false);
-            if (!ComputerLocalEndpoint.IsLocal(client.BaseAddress))
-                throw new InvalidOperationException("Bildschirmbilder dürfen nur an ein lokales Missum-Gateway übertragen werden.");
-            var scope = proposal.Arguments.TryGetProperty("scope", out var requestedScope) ? requestedScope.GetString()! : "desktop";
-            var observation = await broker.ObserveAsync(sessionId, proposal.RunId, scope, token).ConfigureAwait(false);
-            var transferId = await client.UploadComputerObservationAsync(proposal.RunId, proposal.ProposalId, observation.Content, token).ConfigureAwait(false);
-            // Only an opaque, short-lived transfer reference is journalled. Never
-            // put screenshot bytes or a base64 image into the durable tool result.
-            // Compact window list: the id is what focus/window actions need; bounds are in the image.
-            var windows = observation.Windows.Select(window => new { window.Id, window.Title, window.Process }).ToArray();
-            return Result(proposal, "completed", new
-            {
-                observation.ObservationId, observationTransferId = transferId, observation.Width, observation.Height,
-                observation.DesktopX, observation.DesktopY, observation.DesktopWidth, observation.DesktopHeight,
-                observation.ForegroundTitle, observation.ForegroundProcessId, app = observation.App, windows, observation.ImageRegion,
-                url = observation.Url, viewport = observation.Viewport, elements = observation.Elements,
-                grid = observation.Grid
-                    ? "Das Programm meldet kaum Bedienelemente; gelbe Rasterlinien mit Werten je 100 zeigen normalized1000-Koordinaten. "
-                        + "Ziele dann mit x/y und coordinateSpace normalized1000 anhand des Rasters."
-                    : null,
-                instruction = observation.Url is null
-                    ? "Nummerierte Rahmen im Bild entsprechen elements (i = elementIndex, Bildpixel x/y/w/h). Bevorzuge elementIndex statt Koordinaten; "
-                        + "area popup markiert offene Menüs, taskbar die Taskleiste. Programme startest du mit launch, Fenster mit window."
-                    : "Beobachtung des Tabs Design. elements nennt sichtbare Bedienelemente in Bildpixeln (x, y, width, height); "
-                        + "elementIndex n wählt das n-te Element, sonst ziele auf deren Mitte.",
-            });
+            var scope = arguments.TryGetProperty("scope", out var requestedScope) ? requestedScope.GetString()! : "window";
+            if (scope != "desktop" && await WorksOnWebAsync(broker, sessionId, proposal.RunId, desktopAllowed, token).ConfigureAwait(false))
+                return await ObserveWebAsync(broker, proposal, sessionId, gatewayOverride, image == true, token).ConfigureAwait(false);
+            if (!desktopAllowed) throw new UnauthorizedAccessException(DesktopNotAllowedMessage);
+            broker.SetSurface(sessionId, proposal.RunId, "desktop");
+            return await ObserveDesktopAsync(broker, proposal, sessionId, scope, gatewayOverride, image != false, token).ConfigureAwait(false);
         }
-        var action = JsonSerializer.Deserialize<ComputerAction>(proposal.Arguments, JsonOptions)
-            ?? throw new InvalidDataException("Die Computeraktion ist ungültig.");
-        var result = await broker.ExecuteAsync(sessionId, proposal.RunId, action, token).ConfigureAwait(false);
-        var completed = result.Status is "completed" or "manual";
-        return Result(proposal, completed ? "completed" : "failed", result,
-            completed ? null : "computer.action_not_executed", result.Message);
+        return await ActAsync(broker, proposal, sessionId, gatewayOverride, desktopAllowed, planMode, image == true, token).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Whether an observation without a named surface looks at the web: always without the desktop stage; otherwise
+    /// the surface the run works on, and at its first look the Missum browser when its window is the one in front.
+    /// </summary>
+    private static async Task<bool> WorksOnWebAsync(ComputerDesktopBroker broker, Guid sessionId, string runId, bool desktopAllowed,
+        CancellationToken token)
+    {
+        if (!desktopAllowed) return true;
+        if (broker.Surface(sessionId, runId) is { } surface) return surface == "web";
+        return broker.SubjectProcessId() is { } subject && await broker.Browser.ProcessIdAsync(token).ConfigureAwait(false) == subject;
+    }
+
+    private async Task<ClientToolResult> ObserveWebAsync(ComputerDesktopBroker broker, ToolProposal proposal, Guid sessionId,
+        Uri? gatewayOverride, bool image, CancellationToken token)
+    {
+        broker.SetSurface(sessionId, proposal.RunId, "web");
+        var arguments = proposal.Arguments;
+        var characters = arguments.TryGetProperty("maxTextCharacters", out var maximum) ? maximum.GetInt32() : ComputerBrowser.DefaultTextCharacters;
+        if (arguments.TryGetProperty("query", out var query) && query.GetString() is { Length: > 0 } words)
+        {
+            // The search names what it found; when it had to scroll to the find, the page state there comes along.
+            var (search, moved) = await broker.Browser.QueryAsync(sessionId, proposal.RunId, words,
+                Math.Max(characters, ComputerBrowser.DefaultTextCharacters), token).ConfigureAwait(false);
+            var found = new JsonObject { ["surface"] = "web", ["search"] = search };
+            if (moved is not null)
+                foreach (var (key, value) in WebPayload(moved, null).Where(static pair => pair.Key != "surface").ToList())
+                    found[key] = value?.DeepClone();
+            if (image) await AttachWebImageAsync(broker, proposal, sessionId, gatewayOverride, found, token).ConfigureAwait(false);
+            return Result(proposal, "completed", found);
+        }
+        var state = await broker.Browser.ObserveAsync(sessionId, proposal.RunId, characters, token).ConfigureAwait(false);
+        var payload = WebPayload(state, null);
+        if (image) await AttachWebImageAsync(broker, proposal, sessionId, gatewayOverride, payload, token).ConfigureAwait(false);
+        return Result(proposal, "completed", payload);
+    }
+
+    private async Task<ClientToolResult> ObserveDesktopAsync(ComputerDesktopBroker broker, ToolProposal proposal, Guid sessionId,
+        string scope, Uri? gatewayOverride, bool image, CancellationToken token)
+    {
+        using var client = await GatewayClientAsync(gatewayOverride, token).ConfigureAwait(false);
+        if (image && !ComputerLocalEndpoint.IsLocal(client.BaseAddress))
+            throw new InvalidOperationException("Bildschirmbilder dürfen nur an ein lokales Missum-Gateway übertragen werden.");
+        var observation = await broker.ObserveAsync(sessionId, proposal.RunId, scope, token).ConfigureAwait(false);
+        // Only an opaque, short-lived transfer reference is journalled. Never put screenshot bytes or a base64 image
+        // into the durable tool result.
+        var transferId = image
+            ? await client.UploadComputerObservationAsync(proposal.RunId, proposal.ProposalId, observation.Content, token).ConfigureAwait(false)
+            : null;
+        return Result(proposal, "completed", DesktopObservationPayload(observation, transferId));
+    }
+
+    /// <summary>What the model reads about a desktop observation (how to use it is in the Computer-Use skill).</summary>
+    private static Dictionary<string, object?> DesktopObservationPayload(ComputerObservation observation, string? transferId)
+    {
+        // Compact window list: the id is what focus/window actions need; bounds are in the image.
+        var windows = observation.Windows.Select(window => new { window.Id, window.Title, window.Process }).ToArray();
+        var payload = new Dictionary<string, object?>
+        {
+            ["surface"] = "desktop", ["observationId"] = observation.ObservationId, ["width"] = observation.Width, ["height"] = observation.Height,
+            ["desktopX"] = observation.DesktopX, ["desktopY"] = observation.DesktopY, ["desktopWidth"] = observation.DesktopWidth,
+            ["desktopHeight"] = observation.DesktopHeight, ["foregroundTitle"] = observation.ForegroundTitle,
+            ["foregroundProcessId"] = observation.ForegroundProcessId, ["app"] = observation.App, ["windows"] = windows,
+            ["imageRegion"] = observation.ImageRegion, ["elements"] = observation.Elements,
+        };
+        if (transferId is not null) payload["observationTransferId"] = transferId;
+        if (observation.Url is not null) { payload["url"] = observation.Url; payload["viewport"] = observation.Viewport; }
+        if (observation.Grid)
+            payload["grid"] = "Das Programm meldet kaum Bedienelemente; gelbe Rasterlinien mit Werten je 100 zeigen normalized1000-Koordinaten.";
+        return payload;
+    }
+
+    private async Task<ClientToolResult> ActAsync(ComputerDesktopBroker broker, ToolProposal proposal, Guid sessionId, Uri? gatewayOverride,
+        bool desktopAllowed, bool planMode, bool image, CancellationToken token)
+    {
+        var arguments = proposal.Arguments;
+        var observationId = arguments.TryGetProperty("observationId", out var observed) ? observed.GetString() : null;
+        IReadOnlyList<JsonElement> steps = arguments.TryGetProperty("actions", out var batch) ? [.. batch.EnumerateArray()] : [arguments];
+        var outcomes = new List<ComputerStepOutcome>();
+        ComputerWebState? web = null;
+        ComputerActionResult? desktop = null;
+        string? lastSurface = null;
+        string? failure = null;
+        var index = 0;
+        while (index < steps.Count && failure is null)
+        {
+            var surface = SurfaceOf(steps[index], observationId, broker.Surface(sessionId, proposal.RunId));
+            if (surface == "desktop")
+            {
+                if (planMode) { failure = PlanModeComputerMessage; break; }
+                if (!desktopAllowed) { failure = DesktopNotAllowedMessage; break; }
+                var action = DesktopAction(steps[index], observationId);
+                broker.SetSurface(sessionId, proposal.RunId, "desktop");
+                desktop = await broker.ExecuteAsync(sessionId, proposal.RunId, action, token).ConfigureAwait(false);
+                outcomes.Add(new(action.Kind, desktop.Status, desktop.Message));
+                if (desktop.Status is not ("completed" or "manual")) failure = desktop.Message;
+                lastSurface = "desktop";
+                index++;
+                continue;
+            }
+            // Consecutive web steps run together; the page is read once after the last of them.
+            var group = new List<ComputerWebAction>();
+            while (index < steps.Count && SurfaceOf(steps[index], observationId, broker.Surface(sessionId, proposal.RunId)) == "web")
+            {
+                var step = WebAction(steps[index]);
+                if (planMode && step.Kind is not ("navigate" or "back" or "forward" or "scroll" or "wait")) { failure = PlanModeComputerMessage; break; }
+                group.Add(step);
+                index++;
+                broker.SetSurface(sessionId, proposal.RunId, "web");
+            }
+            if (group.Count == 0) break;
+            var (results, state) = await broker.Browser.ActAsync(sessionId, proposal.RunId, group, token).ConfigureAwait(false);
+            web = state;
+            lastSurface = "web";
+            foreach (var result in results) outcomes.Add(new(result.Kind, result.Success ? "completed" : "failed", result.Message));
+            if (results.FirstOrDefault(static result => !result.Success) is { } failed) failure ??= failed.Message;
+        }
+        if (lastSurface is null)
+            return Result(proposal, "failed", new { failed = true, message = failure }, "computer.action_not_executed", failure);
+
+        object payload;
+        if (lastSurface == "web")
+        {
+            var content = WebPayload(web!, outcomes.Count == 1 ? null : outcomes);
+            if (outcomes.Count == 1) content["message"] = outcomes[0].Message;
+            if (failure is not null && outcomes.All(outcome => outcome.Message != failure)) content["failed"] = failure;
+            if (image) await AttachWebImageAsync(broker, proposal, sessionId, gatewayOverride, content, token).ConfigureAwait(false);
+            payload = content;
+        }
+        else
+        {
+            var content = new Dictionary<string, object?>
+            {
+                ["surface"] = "desktop", ["status"] = desktop!.Status, ["message"] = failure ?? desktop.Message,
+                ["element"] = desktop.Element, ["after"] = desktop.After,
+            };
+            if (outcomes.Count > 1) content["steps"] = outcomes;
+            // A picture right after the action spares the model a separate observe step.
+            if (image && failure is null)
+            {
+                using var client = await GatewayClientAsync(gatewayOverride, token).ConfigureAwait(false);
+                if (ComputerLocalEndpoint.IsLocal(client.BaseAddress))
+                {
+                    var observation = await broker.ObserveAsync(sessionId, proposal.RunId, "window", token).ConfigureAwait(false);
+                    var transferId = await client.UploadComputerObservationAsync(proposal.RunId, proposal.ProposalId, observation.Content, token).ConfigureAwait(false);
+                    content["observation"] = DesktopObservationPayload(observation, null);
+                    content["observationTransferId"] = transferId;
+                }
+            }
+            payload = content;
+        }
+        return failure is null
+            ? Result(proposal, "completed", payload)
+            : Result(proposal, "failed", payload, "computer.action_not_executed", failure);
+    }
+
+    /// <summary>
+    /// The surface of a step: kinds that exist only on web pages (and launch with a web address) go to the Missum
+    /// browser, window kinds to the desktop; otherwise the observation it names, else the surface of the run.
+    /// </summary>
+    internal static string SurfaceOf(JsonElement step, string? observationId, string? current)
+    {
+        var kind = step.GetProperty("kind").GetString();
+        if (kind is "navigate" or "back" or "forward" or "select") return "web";
+        if (kind == "launch") return step.TryGetProperty("target", out var target) && WebAddress(target.GetString()) is not null ? "web" : "desktop";
+        if (kind is "window" or "focus" or "inspect") return "desktop";
+        if (observationId is { Length: > 0 })
+            return observationId.StartsWith(ComputerBrowser.ObservationPrefix, StringComparison.Ordinal) ? "web" : "desktop";
+        return current ?? "web";
+    }
+
+    /// <summary>An http(s) address for a web target ("example.com", "localhost:5173/x"); null for programs and files.</summary>
+    internal static string? WebAddress(string? target)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return null;
+        target = target.Trim();
+        if (Uri.TryCreate(target, UriKind.Absolute, out var absolute) && absolute.Scheme is "http" or "https") return absolute.AbsoluteUri;
+        if (target.Contains("://", StringComparison.Ordinal) || target.Contains('\\') || target.Contains(' ') || target.Contains(':') && !target.StartsWith("localhost:", StringComparison.OrdinalIgnoreCase)
+            && !target.StartsWith("127.0.0.1:", StringComparison.Ordinal)) return null;
+        var host = target.Split('/', 2)[0];
+        var local = host.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) || host.StartsWith("127.0.0.1", StringComparison.Ordinal);
+        var labels = host.Split('.');
+        var domain = labels.Length >= 2 && labels[^1].Length >= 2 && labels[^1].All(char.IsAsciiLetter)
+            && labels[^1].ToLowerInvariant() is not ("exe" or "lnk" or "uproject" or "txt" or "bat" or "cmd" or "msi" or "png" or "jpg" or "pdf");
+        if (!local && !domain) return null;
+        return Uri.TryCreate((local ? "http://" : "https://") + target, UriKind.Absolute, out var web) ? web.AbsoluteUri : null;
+    }
+
+    internal static ComputerWebAction WebAction(JsonElement step)
+    {
+        var kind = step.GetProperty("kind").GetString()!;
+        string? Text(string name) => step.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        int? Integer(string name) => step.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
+        double? Number(string name) => step.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetDouble() : null;
+        var url = kind == "launch" ? WebAddress(Text("target")) : Text("url") is { } address ? WebAddress(address) : null;
+        if (kind == "launch") kind = "navigate";
+        if (Text("coordinateSpace") is "normalized1000")
+            throw new InvalidDataException("Auf Webseiten gelten Seitenpixel wie at: x/y mit coordinateSpace pixels oder elementIndex.");
+        var action = new ComputerWebAction(kind, Integer("elementIndex"), Number("x"), Number("y"), Number("endX"), Number("endY"), url,
+            Text("text"), OptionalBoolean(step, "submit") == true, Text("key")?.ToLowerInvariant(), Integer("scrollY"), Integer("scrollX"),
+            Integer("seconds"), Text("modifiers"), Text("button"));
+        var pointed = action.ElementIndex is not null || action.X is not null && action.Y is not null;
+        var problem = kind switch
+        {
+            "navigate" when url is null => "navigate benötigt url (eine http- oder https-Adresse). Quelltext (view-source) ist nicht nötig: der Seitenzustand ist die gerenderte Seite.",
+            "click" or "double_click" or "right_click" or "middle_click" or "move" when !pointed => kind + " benötigt elementIndex oder x und y.",
+            "drag" when !pointed || action.EndX is null || action.EndY is null => "drag benötigt elementIndex oder x/y sowie endX und endY.",
+            "type" or "set_value" when action.Text is null => kind + " benötigt text.",
+            "select" when action.ElementIndex is null || string.IsNullOrWhiteSpace(action.Text) => "select benötigt elementIndex und text (Option).",
+            "keypress" when action.Key is null || ComputerBrowser.ParseKey(action.Key) is null => "keypress benötigt key, etwa enter, tab, escape, ctrl+a oder f5.",
+            "focus" or "window" or "inspect" => kind + " gilt nur für Programmfenster.",
+            _ => null,
+        };
+        return problem is null ? action : throw new InvalidDataException(problem);
+    }
+
+    // The allowed properties are checked against the catalog first; this only reads the desktop fields of a step.
+    private static readonly JsonSerializerOptions ComputerStepJson = new(MissumAiProtocol.CreateJsonOptions()) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Skip };
+
+    private static ComputerAction DesktopAction(JsonElement step, string? observationId)
+    {
+        var action = JsonSerializer.Deserialize<ComputerAction>(step, ComputerStepJson) ?? throw new InvalidDataException("Die Computeraktion ist ungültig.");
+        return action with { ObservationId = observationId ?? action.ObservationId ?? "" };
+    }
+
+    private static JsonObject WebPayload(ComputerWebState state, IReadOnlyList<ComputerStepOutcome>? steps)
+    {
+        var payload = new JsonObject { ["surface"] = "web", ["observationId"] = state.ObservationId };
+        if (steps is not null) payload["steps"] = JsonSerializer.SerializeToNode(steps, JsonOptions);
+        if (state.Notice is not null) payload["notice"] = state.Notice;
+        if (state.Complete) payload["page"] = state.Content;
+        else payload["changes"] = state.Content.Count == 0 ? "keine sichtbare Änderung" : state.Content;
+        return payload;
+    }
+
+    /// <summary>A picture of the visible page, sent only to a local gateway (the page state works everywhere).</summary>
+    private async Task AttachWebImageAsync(ComputerDesktopBroker broker, ToolProposal proposal, Guid sessionId, Uri? gatewayOverride,
+        JsonObject payload, CancellationToken token)
+    {
+        using var client = await GatewayClientAsync(gatewayOverride, token).ConfigureAwait(false);
+        if (!ComputerLocalEndpoint.IsLocal(client.BaseAddress))
+        {
+            payload["image"] = "Kein Bild: Bilder gehen nur an ein lokales Missum-Gateway.";
+            return;
+        }
+        var png = await broker.Browser.CaptureAsync(sessionId, token).ConfigureAwait(false);
+        payload["observationTransferId"] = await client.UploadComputerObservationAsync(proposal.RunId, proposal.ProposalId, png, token).ConfigureAwait(false);
+        payload["image"] = "Bild der sichtbaren Seite in Seitenpixeln (dieselben Koordinaten wie at).";
+    }
+
+    private async Task<MissumAiClient> GatewayClientAsync(Uri? gatewayOverride, CancellationToken token) => gatewayOverride is null
+        ? await connection.CreateClientAsync(token).ConfigureAwait(false)
+        : await connection.CreateClientAsync(gatewayOverride, ensureProfileNativeRuntime: false, token).ConfigureAwait(false);
 }

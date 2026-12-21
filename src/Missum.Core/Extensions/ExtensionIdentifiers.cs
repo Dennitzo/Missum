@@ -161,11 +161,10 @@ public static class BuiltInExtensionIds
     public const string Workspace = "builtin.workspace";
     public const string Math = "builtin.math";
     public const string Computer = "builtin.computer";
-    public const string Browser = "builtin.browser";
 
     public static IReadOnlyList<string> All { get; } =
     [
-        Coding, Web, Media, Image, Speech, Documents, Workspace, Math, Computer, Browser,
+        Coding, Web, Media, Image, Speech, Documents, Workspace, Math, Computer,
     ];
 }
 
@@ -183,7 +182,6 @@ public static class BuiltInActionIds
     public const string PlanMode = BuiltInExtensionIds.Coding + "/plan-mode";
     public const string Lean = BuiltInExtensionIds.Math + "/lean";
     public const string ComputerUse = BuiltInExtensionIds.Computer + "/use";
-    public const string BrowserUse = BuiltInExtensionIds.Browser + "/use";
     public const string SelfImprovement = "builtin.self-improvement/build";
 }
 

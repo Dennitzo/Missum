@@ -36,6 +36,24 @@ public sealed class SciencePresentationBudgetTests
         }
     }
 
+    [Theory]
+    [InlineData("computer.observe")]
+    [InlineData("computer.act")]
+    public void ChatRunsWithStepwiseComputerToolsGetTheAgentBudget(string toolName)
+    {
+        var options = new MissumAiServerOptions { MaximumModelRounds = 12, MaximumToolCalls = 30, WorkspaceMaximumModelRounds = 64 };
+        var tool = new ToolDescriptor(toolName, "Schrittweise Steuerung.", ToolRiskClass.ReadOnly,
+            System.Text.Json.JsonSerializer.SerializeToElement(new { type = "object", properties = new { }, additionalProperties = false }), 60, 65_536);
+        var request = Request(sandbox: false) with { DeepResearch = false, ResearchOptions = null, ClientTools = [tool] };
+        var tools = new AgentToolCatalog().GetAvailableTools(request);
+        Assert.Equal(64, RunProcessor.ResolveMaximumModelRounds(request, options, tools));
+        Assert.Equal(64, RunProcessor.ResolveMaximumToolCalls(request, options, tools));
+        // An ordinary chat keeps its short answer budget.
+        var plain = request with { ClientTools = null };
+        Assert.Equal(12, RunProcessor.ResolveMaximumModelRounds(plain, options, tools));
+        Assert.Equal(30, RunProcessor.ResolveMaximumToolCalls(plain, options, tools));
+    }
+
     [Fact]
     public void ConfiguredChatBudgetsDoNotTerminateLongResearch()
     {

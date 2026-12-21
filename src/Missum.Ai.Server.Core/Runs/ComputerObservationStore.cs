@@ -8,9 +8,12 @@ namespace Missum.Ai.Server.Core.Runs;
 public sealed class ComputerObservationStore : IDisposable
 {
     public const int MaximumBytes = 7 * 1024 * 1024;
-    private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
+    // A run's recent frames stay in its prompt (see ComputerPromptProjection) and are sent again on every step.
+    private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
+    private const int MaximumFramesPerRun = ComputerPromptProjection.MaximumRetainedObservations + 1;
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly object _gate = new();
+    private long _sequence;
     private readonly Timer _cleanup;
 
     public ComputerObservationStore() => _cleanup = new Timer(_ => RemoveExpired(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
@@ -26,9 +29,10 @@ public sealed class ComputerObservationStore : IDisposable
             RemoveExpired();
             if (_entries.Values.Any(entry => entry.RunId == runId && entry.ProposalId == proposalId))
                 throw new InvalidOperationException("Diese Computer-Beobachtung wurde bereits übertragen.");
-            foreach (var prior in _entries.Where(pair => pair.Value.RunId == runId)) _entries.TryRemove(prior.Key, out _);
+            foreach (var prior in _entries.Where(pair => pair.Value.RunId == runId).OrderByDescending(pair => pair.Value.Sequence)
+                .Skip(MaximumFramesPerRun - 1).ToArray()) _entries.TryRemove(prior.Key, out _);
             var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-            if (!_entries.TryAdd(id, new(runId, proposalId, png, DateTimeOffset.UtcNow.Add(Lifetime))))
+            if (!_entries.TryAdd(id, new(runId, proposalId, png, DateTimeOffset.UtcNow.Add(Lifetime), ++_sequence)))
                 throw new InvalidOperationException("Computer-Beobachtung konnte nicht gespeichert werden.");
             return id;
         }
@@ -54,7 +58,7 @@ public sealed class ComputerObservationStore : IDisposable
         foreach (var pair in _entries.Where(pair => pair.Value.ExpiresAt <= now)) _entries.TryRemove(pair.Key, out _);
     }
 
-    private sealed record Entry(string RunId, string ProposalId, byte[] Png, DateTimeOffset ExpiresAt);
+    private sealed record Entry(string RunId, string ProposalId, byte[] Png, DateTimeOffset ExpiresAt, long Sequence);
 
     public void Dispose() { _cleanup.Dispose(); _entries.Clear(); }
 }

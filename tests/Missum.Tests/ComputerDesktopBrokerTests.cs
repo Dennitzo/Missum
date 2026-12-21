@@ -332,7 +332,7 @@ public sealed class ComputerDesktopBrokerTests
         Assert.False(WindowsComputerDesktopPlatform.MatchesPatch(original, same, 40, 40, 20, 20));
     }
 
-    private sealed class FakeApproval : IComputerActionApproval
+    internal sealed class FakeApproval : IComputerActionApproval
     {
         public bool Activate { get; set; } = true;
         public int Activations { get; private set; }
@@ -363,7 +363,7 @@ public sealed class ComputerDesktopBrokerTests
         public void Dispose() { }
     }
 
-    private sealed class FakePlatform : IComputerDesktopPlatform
+    internal sealed class FakePlatform : IComputerDesktopPlatform
     {
         public int Captures { get; private set; }
         public TimeSpan Age { get; set; }

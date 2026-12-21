@@ -83,15 +83,13 @@ public sealed partial class LocalToolBroker(
             }
             if (proposal.Name is "computer.observe" or "computer.act")
             {
-                // Computer tools exist only in runs where Computersteuerung was selected.
-                if (!(computerUseEnabled || computerToolsAllowed) || researchActorAgentId is not null)
-                    throw new UnauthorizedAccessException("Computer-Use ist für diesen Lauf nicht freigegeben.");
+                // Web pages in the Missum browser belong to every run; the desktop only to runs that selected
+                // Computer-Use (checked per step). Research actors work with their own tools.
+                if (researchActorAgentId is not null)
+                    throw new UnauthorizedAccessException("Computer-Use ist für Recherche-Teilagenten nicht freigegeben.");
                 ValidateProposal(proposal);
-                return await ExecuteComputerToolAsync(proposal, sessionId, gatewayOverride, cancellationToken).ConfigureAwait(false);
-            }
-            if (proposal.Name == BuiltInExtensionCatalog.BrowserUseToolName)
-            {
-                return await ExecuteBrowserUseAsync(proposal, sessionId, codingWorkspacePath, researchActorAgentId, cancellationToken).ConfigureAwait(false);
+                return await ExecuteComputerToolAsync(proposal, sessionId, gatewayOverride, computerUseEnabled || computerToolsAllowed,
+                    runAction == PromptTriggerAction.PlanMode, cancellationToken).ConfigureAwait(false);
             }
             if (proposal.Name == SessionMemoryToolContract.Name)
                 return await ExecuteSessionMemorySearchAsync(proposal, sessionId, cancellationToken).ConfigureAwait(false);

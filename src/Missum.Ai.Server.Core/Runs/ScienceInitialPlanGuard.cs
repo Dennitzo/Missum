@@ -15,9 +15,10 @@ internal static class ScienceInitialPlanGuard
     // agents retain their own bounded workflows.
     internal static bool Applies(RunRequest request) => request.Mode == RunMode.Coding
         && request.Subagent is null && request.ConversationProfile is not (ConversationProfile.ContextPreparation or ConversationProfile.PlanMode)
-        // Computer control intentionally exposes only its two brokered tools;
-        // requiring coding.updatePlan here would make every such run fail.
-        && request.ClientTools?.Any(tool => tool.Name is "computer.observe" or "computer.act") != true;
+        // Desktop control (Computer-Use selected) works through its brokered tools; requiring coding.updatePlan there
+        // would make such a run fail. Computer-Use for web pages comes with every run and changes nothing here.
+        && !(request.ClientTools?.Any(tool => tool.Name is "computer.observe" or "computer.act") == true
+            && request.ClientCapabilities?.Contains(InlineAgents.DesktopCapability, StringComparer.OrdinalIgnoreCase) == true);
 
     internal static bool IsPlanOnly(IReadOnlyList<LmToolCall> calls) => calls.Count == 1
         && calls[0].Name == CodingWorkingStateTools.PlanTool;

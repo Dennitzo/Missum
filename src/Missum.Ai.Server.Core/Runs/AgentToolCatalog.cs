@@ -84,13 +84,18 @@ public sealed partial class AgentToolCatalog
             .OrderBy(static name => name, StringComparer.Ordinal)
             .Select(name => _tools[name])
             .ToList();
+        // Tools of an agent that runs through the main agent (Computer-Use, ...) belong to that agent
+        // alone: the main agent starts it with agent.run and gets its report instead of every single step.
+        var inlineAgents = InlineAgentCatalog.Available(request);
         foreach (var descriptor in request.ClientTools ?? [])
         {
+            if (InlineAgentCatalog.OwnsTool(inlineAgents, descriptor.Name)) continue;
             if (IsReservedToolName(descriptor.Name)
                 || result.Any(tool => string.Equals(tool.Name, descriptor.Name, StringComparison.Ordinal)))
                 throw new ArgumentException($"Dynamic client tool collides with a reserved tool: {descriptor.Name}");
             result.Add(CreateDynamicClientTool(descriptor));
         }
+        if (inlineAgents.Count > 0) result.Add(InlineAgentCatalog.CreateRunTool(inlineAgents));
         // A loaded skill with reference files gets skill.read (its schema lists exactly those files).
         if (CreateSkillReadTool(result.Select(static tool => tool.Name)) is { } skillRead) result.Add(skillRead);
         // Delegated tools execute in the parent's local session/workspace. The
@@ -187,6 +192,7 @@ public sealed partial class AgentToolCatalog
 
     public static bool IsReservedToolName(string? name) =>
         IsSelectorToolName(name) || name is not null && (name.StartsWith("research.", StringComparison.Ordinal)
+            || name == InlineAgentCatalog.RunTool
             || CreateTools().ContainsKey(name));
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Validation intentionally stays on the catalog service API.")]
@@ -261,6 +267,11 @@ public sealed partial class AgentToolCatalog
         }
         switch (name)
         {
+            case InlineAgentCatalog.RunTool:
+                if (InlineAgentCatalog.Find(value.GetProperty("agent").GetString()) is null)
+                    throw new ArgumentException("agent.run kennt diesen Agenten nicht.");
+                RequireString(value, "task", 1, InlineAgentCatalog.MaximumTaskCharacters);
+                break;
             case SubagentToolNames.Spawn:
                 RequireString(value, "task", 1, 32_000);
                 OptionalString(value, "resumeRunId", 1, 128);

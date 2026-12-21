@@ -7,13 +7,12 @@ public sealed class ComputerActionApprovalServiceTests
 {
     private static readonly string[] ComputerToolNames = ["computer.act", "computer.observe"];
     [Fact]
-    public void ComputerActionIsAvailableOutsideChatGptAndDeclaresBothTools()
+    public void ComputerActionIsAvailableInEveryModeAndDeclaresBothTools()
     {
         var catalog = ExtensionActionCatalog.CreateWithBuiltIns();
-        foreach (var mode in new[] { ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience })
+        // ChatGPT, Codex and Claude Science all offer Computer-Use in the "+" menu.
+        foreach (var mode in new[] { ExtensionChatMode.General, ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience })
             Assert.Contains(catalog.GetActions(mode), action => action.ActionId == BuiltInActionIds.ComputerUse);
-        // ChatGPT never controls the computer.
-        Assert.DoesNotContain(catalog.GetActions(ExtensionChatMode.General), action => action.ActionId == BuiltInActionIds.ComputerUse);
         Assert.True(catalog.TryGetTools(BuiltInActionIds.ComputerUse, out var tools));
         Assert.Equal(ComputerToolNames, tools!.Select(tool => tool.ModelToolName).Order().ToArray());
     }

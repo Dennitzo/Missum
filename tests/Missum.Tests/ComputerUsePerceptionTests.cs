@@ -132,7 +132,8 @@ public sealed class ComputerUsePerceptionTests
         Assert.Equal(ComputerAppRecognizer.UnrealAccessibilityArgument, unreal.Arguments);
         Assert.Equal("calc.exe", ComputerAppRecognizer.ResolveLaunch("Rechner", null).FileName);
         Assert.Equal("notepad.exe", ComputerAppRecognizer.ResolveLaunch("editor", null).FileName);
-        var url = ComputerAppRecognizer.ResolveLaunch("https://example.com", null);
+        // Addresses open in a new window of the default browser (see ComputerBrowserTests); unknown default: the shell.
+        var url = ComputerAppRecognizer.ResolveLaunch("https://example.com", null, defaultBrowser: () => null);
         Assert.True(url.UseShellExecute);
         Assert.Equal("https://example.com", url.FileName);
         Assert.Throws<InvalidOperationException>(() => ComputerAppRecognizer.ResolveLaunch("unreal", null, _ => true, () => []));
@@ -170,7 +171,10 @@ public sealed class ComputerUsePerceptionTests
         var properties = act.InputSchema.GetProperty("properties");
         Assert.True(properties.TryGetProperty("elementIndex", out _));
         Assert.True(properties.TryGetProperty("target", out _));
-        Assert.Equal(ComputerDesktopBroker.Kinds.Order(), properties.GetProperty("kind").GetProperty("enum").EnumerateArray().Select(item => item.GetString()!).Order());
+        // One kind list for web pages and program windows: the desktop kinds plus the web-only navigation.
+        var kinds = properties.GetProperty("kind").GetProperty("enum").EnumerateArray().Select(item => item.GetString()!).ToArray();
+        Assert.Equal(BuiltInExtensionCatalog.ComputerActionKinds, kinds);
+        Assert.Equal(ComputerDesktopBroker.Kinds.Order(), kinds.Except(["navigate", "back", "forward", "select"]).Order());
     }
 
     [Fact]

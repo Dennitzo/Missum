@@ -1,12 +1,13 @@
 {
   "id": "computer",
   "title": "Computer-Use",
-  "description": "Den Windows-Desktop sehen und bedienen: beobachten, Bedienelemente gezielt ansteuern, Programme starten und jedes Ergebnis prüfen.",
+  "description": "Webseiten im Missum-Browser über ihre Seitenstruktur und den Windows-Desktop mit Maus und Tastatur bedienen: beobachten, Elemente gezielt ansteuern, Änderungen lesen und jedes Ergebnis prüfen.",
   "icon": "computer",
-  "marker": "MISSUM_COMPUTER_SKILL_V1",
+  "marker": "MISSUM_COMPUTER_SKILL_V2",
   "entry": "SKILL.md",
   "tools": ["computer.observe", "computer.act"],
-  "modes": ["codex", "claude-science"],
+  "modes": ["chatgpt", "codex", "claude-science"],
   "detect": [],
+  "preload": true,
   "readable": []
 }

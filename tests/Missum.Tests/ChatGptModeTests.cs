@@ -17,7 +17,7 @@ namespace Missum.Tests;
 
 /// <summary>
 /// ChatGPT (General) is limited to text answers, research and memory: no file changes, no project
-/// tools and no computer control, while Codex keeps every tool.
+/// tools, while Codex keeps every tool. Computer-Use works in ChatGPT too.
 /// </summary>
 public sealed class ChatGptModeTests
 {
@@ -28,14 +28,14 @@ public sealed class ChatGptModeTests
     private static readonly string[] ChatGptActions =
     [
         BuiltInActionIds.AttachFilesAndFolders, BuiltInActionIds.ExportChatPdf, BuiltInActionIds.WebSearch,
-        BuiltInActionIds.DeepResearch, BuiltInActionIds.BrowserUse, BuiltInActionIds.ImageAnalysis,
-        BuiltInActionIds.VideoAnalysis, BuiltInActionIds.AudioAnalysis,
+        BuiltInActionIds.DeepResearch, BuiltInActionIds.ImageAnalysis,
+        BuiltInActionIds.VideoAnalysis, BuiltInActionIds.AudioAnalysis, BuiltInActionIds.ComputerUse,
     ];
 
     private static readonly string[] CodexOnlyActions =
     [
         BuiltInActionIds.CreateDocument, BuiltInActionIds.GenerateImage,
-        BuiltInActionIds.ComputerUse, BuiltInActionIds.SelfImprovement, BuiltInActionIds.Lean, BuiltInActionIds.PlanMode,
+        BuiltInActionIds.SelfImprovement, BuiltInActionIds.Lean, BuiltInActionIds.PlanMode,
     ];
 
     private static readonly string[] WriteOrWorkspaceCapabilities =
@@ -72,31 +72,34 @@ public sealed class ChatGptModeTests
         Assert.Equal(MissumAiAssistantService.ChatGptServerTools, request.AllowedServerTools);
         Assert.DoesNotContain("image.generate", request.AllowedServerTools!);
         Assert.DoesNotContain("speech.synthesize", request.AllowedServerTools!);
-        // The extended memory (searching earlier chats) is always part of a ChatGPT run, and Browser-Use
-        // comes along without being selected (local gateway).
-        Assert.Equal([BuiltInExtensionCatalog.BrowserUseToolName, SessionMemoryToolContract.Name],
+        // The extended memory (searching earlier chats) is always part of a ChatGPT run, and Computer-Use
+        // is a fixed part of every tool list: web pages work without a selection, the desktop stays locked.
+        Assert.Equal(["computer.observe", "computer.act", SessionMemoryToolContract.Name],
             request.ClientTools!.Select(static tool => tool.Name));
+        Assert.DoesNotContain(InlineAgents.DesktopCapability, request.ClientCapabilities!);
         Assert.Equal(ToolRiskClass.ReadOnly, request.ClientTools!.Single(static tool => tool.Name == SessionMemoryToolContract.Name).RiskClass);
         // The project grouping itself is untouched.
         Assert.NotNull((await environment.Get<IChatRepository>().GetSessionAsync(session.Id))!.CodingWorkspacePath);
     }
 
     [Fact]
-    public async Task ChatGptKeepsBrowserUseNextToTheMemorySearchButRefusesComputerControl()
+    public async Task ChatGptKeepsTheSameComputerUseToolsWithAndWithoutTheSelection()
     {
         await using var environment = await TestEnvironment.CreateAsync();
         using var fixture = await RequestFixture.CreateAsync(environment);
         var session = await fixture.CreateProjectSessionAsync("Recherche", ChatMode.General);
 
-        var browser = await fixture.BuildAsync(session.Id, "Lies die Preisliste.",
-            AssistantCoordinator.CreateExtensionMatch(BuiltInActionIds.BrowserUse, "Lies die Preisliste."));
-        Assert.Equal([BuiltInExtensionCatalog.BrowserUseToolName, SessionMemoryToolContract.Name],
-            browser.ClientTools!.Select(static tool => tool.Name));
-        Assert.Null(browser.WorkspacePath);
-
-        var computer = AssistantCoordinator.CreateExtensionMatch(BuiltInActionIds.ComputerUse, "Öffne den Editor.");
-        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.BuildAsync(session.Id, "Öffne den Editor.", computer));
-        Assert.Contains("Codex", refused.Message, StringComparison.Ordinal);
+        var web = await fixture.BuildAsync(session.Id, "Lies die Preisliste.", null);
+        var computer = await fixture.BuildAsync(session.Id, "Öffne den Editor.",
+            AssistantCoordinator.CreateExtensionMatch(BuiltInActionIds.ComputerUse, "Öffne den Editor."));
+        // The selection unlocks the desktop; the tool list (and with it the cached prompt) stays the same.
+        Assert.Equal(web.ClientTools!.Select(static tool => tool.Name), computer.ClientTools!.Select(static tool => tool.Name));
+        Assert.Equal(web.ClientTools!.Select(static tool => tool.InputSchema.GetRawText()), computer.ClientTools!.Select(static tool => tool.InputSchema.GetRawText()));
+        Assert.Equal(["computer.observe", "computer.act"], computer.ClientTools!.Take(2).Select(static tool => tool.Name));
+        Assert.Null(web.WorkspacePath);
+        // Still no project: no workspace and no file tools.
+        Assert.Null(computer.WorkspacePath);
+        Assert.DoesNotContain(computer.ClientTools!, static tool => tool.Name.StartsWith("coding.", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -115,8 +118,8 @@ public sealed class ChatGptModeTests
             Assert.Contains(capability, request.ClientCapabilities!);
         Assert.Contains("image.generate", request.AllowedServerTools!);
         Assert.DoesNotContain(request.ClientTools ?? [], static tool => tool.Name == SessionMemoryToolContract.Name);
-        // Browser-Use is offered to every Codex run on the local gateway without being selected.
-        Assert.Contains(request.ClientTools ?? [], static tool => tool.Name == BuiltInExtensionCatalog.BrowserUseToolName);
+        // Computer-Use is a fixed part of every Codex run's tools, selected or not.
+        Assert.Equal(["computer.observe", "computer.act"], request.ClientTools!.Take(2).Select(static tool => tool.Name));
     }
 
     [Theory]
@@ -124,8 +127,6 @@ public sealed class ChatGptModeTests
     [InlineData("coding.edit", ToolRiskClass.LocalMutation)]
     [InlineData("coding.command", ToolRiskClass.Process)]
     [InlineData(ClientToolNames.DocumentCreate, ToolRiskClass.LocalMutation)]
-    [InlineData("computer.act", ToolRiskClass.LocalMutation)]
-    [InlineData("computer.observe", ToolRiskClass.ReadOnly)]
     [InlineData("image.input", ToolRiskClass.ReadOnly)]
     [InlineData("coding.read", ToolRiskClass.ReadOnly)]
     [InlineData("selfimprovement.build", ToolRiskClass.Process)]
@@ -143,7 +144,8 @@ public sealed class ChatGptModeTests
     [InlineData(ClientToolNames.DocumentsSearch, ToolRiskClass.ReadOnly)]
     [InlineData(ClientToolNames.DocumentsReadPages, ToolRiskClass.ReadOnly)]
     [InlineData(SessionMemoryToolContract.Name, ToolRiskClass.ReadOnly)]
-    [InlineData(BuiltInExtensionCatalog.BrowserUseToolName, ToolRiskClass.Process)]
+    [InlineData("computer.observe", ToolRiskClass.ReadOnly)]
+    [InlineData("computer.act", ToolRiskClass.LocalMutation)]
     public void ChatGptKeepsReadingResearchAndMemoryTools(string name, ToolRiskClass risk) =>
         Assert.True(MissumAiAssistantService.IsClientToolAllowed(null, name, risk, ChatMode.General));
 
@@ -151,8 +153,8 @@ public sealed class ChatGptModeTests
     public void ChatGptRefusesCodexDesktopAndProjectRunsBeforeAnyPreparation()
     {
         var computer = AssistantCoordinator.CreateExtensionMatch(BuiltInActionIds.ComputerUse, "Öffne Paint");
-        Assert.Throws<InvalidOperationException>(() =>
-            MissumAiAssistantService.EnsureChatGptRunStaysReadOnly(ChatMode.General, PromptTriggerAction.Extension, computer));
+        // Computer-Use is an ordinary tool in ChatGPT as well.
+        MissumAiAssistantService.EnsureChatGptRunStaysReadOnly(ChatMode.General, PromptTriggerAction.Extension, computer);
         foreach (var action in new[] { PromptTriggerAction.Coding, PromptTriggerAction.PlanMode, PromptTriggerAction.Lean,
                      PromptTriggerAction.DocumentCreate, PromptTriggerAction.ImageGeneration })
             Assert.Throws<InvalidOperationException>(() => MissumAiAssistantService.EnsureChatGptRunStaysReadOnly(ChatMode.General, action, null));

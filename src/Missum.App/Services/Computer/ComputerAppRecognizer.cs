@@ -67,7 +67,8 @@ internal static class ComputerAppRecognizer
 
     /// <summary>Resolves a launch target. Unknown words fall back to the Windows shell (App Paths, protocols).</summary>
     public static ComputerLaunch ResolveLaunch(string target, string? arguments,
-        Func<string, bool>? fileExists = null, Func<IReadOnlyList<UnrealEngineInstallation>>? unrealEngines = null)
+        Func<string, bool>? fileExists = null, Func<IReadOnlyList<UnrealEngineInstallation>>? unrealEngines = null,
+        Func<string?>? defaultBrowser = null)
     {
         if (string.IsNullOrWhiteSpace(target)) throw new ArgumentException("launch benötigt ein Ziel (Programm, Datei, Ordner oder URL).");
         fileExists ??= File.Exists;
@@ -75,6 +76,7 @@ internal static class ComputerAppRecognizer
         var value = target.Trim().Trim('"');
         var extra = string.IsNullOrWhiteSpace(arguments) ? null : arguments.Trim();
         var lower = value.ToLowerInvariant();
+        if (ResolveBrowserLaunch(value, lower, extra, defaultBrowser ?? DefaultBrowser) is { } browserLaunch) return browserLaunch;
         if (lower is "unreal" or "unreal engine" or "unrealengine" or "unreal editor" or "unrealeditor" or "ue" or "ue5"
             || lower.EndsWith(".uproject", StringComparison.Ordinal))
         {
@@ -111,6 +113,59 @@ internal static class ComputerAppRecognizer
         };
         // The shell resolves App Paths aliases, documents, folders and URLs exactly like Win+R.
         return new(alias ?? value, extra, true, alias ?? value);
+    }
+
+    /// <summary>
+    /// A web address or a browser always opens a new window of the default browser (or of the named browser),
+    /// never a tab in a window the user is working in, so the observation shows exactly the page that was launched.
+    /// </summary>
+    internal static ComputerLaunch? ResolveBrowserLaunch(string value, string lower, string? extra, Func<string?> defaultBrowser)
+    {
+        string? url = lower.StartsWith("http://", StringComparison.Ordinal) || lower.StartsWith("https://", StringComparison.Ordinal) ? value
+            : lower.StartsWith("www.", StringComparison.Ordinal) ? "https://" + value : null;
+        var named = lower switch
+        {
+            "browser" or "webbrowser" or "web browser" or "standardbrowser" or "default browser" or "internet" => "",
+            "chrome" or "google chrome" or "chrome.exe" => "chrome.exe",
+            "edge" or "microsoft edge" or "msedge" or "msedge.exe" => "msedge.exe",
+            "firefox" or "mozilla firefox" or "firefox.exe" => "firefox.exe",
+            _ => null,
+        };
+        if (url is null && named is null) return null;
+        var program = named is { Length: > 0 } ? named : defaultBrowser();
+        if (string.IsNullOrWhiteSpace(program))
+            return url is null ? null : new(url, extra, true, url); // Unknown default browser: the shell opens the address.
+        var firefox = Path.GetFileName(program).StartsWith("firefox", StringComparison.OrdinalIgnoreCase);
+        var page = url ?? (extra is { } argument && (argument.StartsWith("http", StringComparison.OrdinalIgnoreCase) || argument.StartsWith("www.", StringComparison.OrdinalIgnoreCase)) ? argument : null);
+        var rest = url is null && page is not null ? null : extra;
+        var launchArguments = string.Join(' ', new[] { firefox ? "-new-window" : "--new-window", page is null ? null : Quote(page), rest }
+            .Where(part => !string.IsNullOrWhiteSpace(part)));
+        var rooted = Path.IsPathRooted(program);
+        return new(program, launchArguments, !rooted, "Neues Browserfenster" + (page is null ? "" : " · " + page));
+    }
+
+    /// <summary>The program of the user's default browser for https links (read from the Windows association).</summary>
+    internal static string? DefaultBrowser()
+    {
+        try
+        {
+            using var choice = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice");
+            if (choice?.GetValue("ProgId") is not string progId || progId.Length == 0) return null;
+            using var command = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(progId + @"\shell\open\command");
+            return ProgramFromCommand(command?.GetValue(null) as string);
+        }
+        catch (Exception exception) when (exception is System.Security.SecurityException or UnauthorizedAccessException or IOException) { return null; }
+    }
+
+    /// <summary>The executable of a shell open command such as <c>"C:\…\chrome.exe" --single-argument %1</c>.</summary>
+    internal static string? ProgramFromCommand(string? command)
+    {
+        if (string.IsNullOrWhiteSpace(command)) return null;
+        var text = command.Trim();
+        var program = text.StartsWith('"') ? text[1..Math.Max(1, text.IndexOf('"', 1))]
+            : text.Split(' ', 2)[0];
+        return program.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? program : null;
     }
 
     public static Process? Start(ComputerLaunch launch)

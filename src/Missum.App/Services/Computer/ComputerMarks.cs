@@ -4,7 +4,7 @@ namespace Missum.App.Services;
 internal readonly record struct ComputerMark(int Index, int X, int Y, int Width, int Height);
 
 /// <summary>
-/// Set-of-Mark rendering for desktop observations (the robust browser-use pattern applied to
+/// Set-of-Mark rendering for desktop observations (the robust set-of-mark pattern of browser agents applied to
 /// Windows): every UI Automation target gets a coloured outline and a number label, so a vision
 /// model can act on "element 12" instead of guessing pixel coordinates. Images are BGRA.
 /// </summary>

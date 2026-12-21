@@ -29,6 +29,16 @@ internal static class ComputerObservationGuard
         return result + "\n" + Instruction;
     }
 
+    /// <summary>
+    /// False for a result that already shows the new state: a web page state (surface web) or an attached picture.
+    /// Only a desktop action without either asks for a fresh observation.
+    /// </summary>
+    internal static bool NeedsInstruction(Missum.Ai.Contracts.ClientToolResult result) =>
+        result.Result.ValueKind != System.Text.Json.JsonValueKind.Object
+        || !(result.Result.TryGetProperty("observationTransferId", out _)
+            || result.Result.TryGetProperty("surface", out var surface) && surface.ValueKind == System.Text.Json.JsonValueKind.String
+                && surface.GetString() == "web");
+
     /// <summary>True when the newest message already carries the observation request.</summary>
     internal static bool InstructionPending(IReadOnlyList<LmChatMessage> messages) =>
         messages.Count > 0 && messages[^1] is { Role: "tool" } last

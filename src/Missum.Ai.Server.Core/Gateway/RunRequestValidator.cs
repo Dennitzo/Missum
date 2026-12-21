@@ -314,7 +314,7 @@ public static class RunRequestValidator
     private static void ValidateClientTools(IReadOnlyList<ToolDescriptor>? tools)
     {
         if (tools is null) return;
-        // Several selected tools (program integrations, Computer-Use, Browser-Use) bring their model tools together.
+        // Several selected tools (program integrations, Computer-Use) bring their model tools together.
         if (tools.Count < 1 || tools.Count > MaximumClientTools)
             throw new ArgumentException($"Dynamic client tools must contain between one and {MaximumClientTools} descriptors.");
         var names = new HashSet<string>(StringComparer.Ordinal);

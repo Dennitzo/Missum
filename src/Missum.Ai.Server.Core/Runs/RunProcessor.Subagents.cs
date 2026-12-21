@@ -81,7 +81,7 @@ public sealed partial class RunProcessor
             request.Mode == RunMode.Coding ? request.CodingOptions?.WorkspacePath : request.WorkspacePath,
             UserProfileContext.Fingerprint(request.UserProfile));
 
-    internal static GpuLeaseMode SubagentLeaseMode(SubagentRunContext? relation) => relation is null
+    internal static GpuLeaseMode SubagentLeaseMode(SubagentRunContext? relation) => relation is null || InlineAgentCatalog.IsInline(relation)
         ? GpuLeaseMode.Shared
         : relation.GpuIndex != 0 && relation.RuntimeInstanceId?.EndsWith("@subagent", StringComparison.Ordinal) == true
             ? GpuLeaseMode.CodingSecondary

@@ -12,7 +12,7 @@ public sealed class SkillCatalogTests
     [Fact]
     public void EverySkillLivesInTheCentralCatalog()
     {
-        Assert.Equal(["blender", "browser", "computer", "dokumente", "image", "lean-beweis", "science", "selbstverbesserung", "unreal"],
+        Assert.Equal(["blender", "computer", "dokumente", "image", "lean-beweis", "science", "selbstverbesserung", "unreal"],
             SkillCatalog.All.Select(static skill => skill.Id).Order(StringComparer.Ordinal));
         foreach (var skill in SkillCatalog.All)
         {
@@ -28,6 +28,7 @@ public sealed class SkillCatalogTests
         Assert.Equal("MISSUM_UNREAL_SKILL_V4\n", SkillInjection.Marker("unreal"));
         Assert.Equal("MISSUM_BLENDER_SKILL_V2\n", SkillInjection.Marker("blender"));
         Assert.Equal("MISSUM_IMAGE_SKILL_V1\n", SkillInjection.Marker("image"));
+        Assert.Equal("MISSUM_COMPUTER_SKILL_V2\n", SkillInjection.Marker("computer"));
         Assert.Equal(["*.uproject"], SkillCatalog.Get("unreal").Detect);
         Assert.Equal(["*.blend"], SkillCatalog.Get("blender").Detect);
         // The integration brief in the skill folder is not part of the skill.
@@ -84,10 +85,11 @@ public sealed class SkillCatalogTests
         Assert.DoesNotContain("nicht zuverlässig", unreal, StringComparison.Ordinal);
         foreach (var phrase in new[] { "image.edit", "upscale", "assets/images/", "projectFiles", "nichts überschreiben" })
             Assert.Contains(phrase, SkillInjection.Instructions("image"), StringComparison.Ordinal);
-        foreach (var phrase in new[] { "computer.observe", "elementIndex", "observationId", "kind launch", "Sichtprüfung" })
+        // Computer-Use: one guide for web pages in the Missum browser and program windows.
+        foreach (var phrase in new[] { "computer.observe", "elementIndex", "observationId", "kind launch", "navigate", "changes", "query",
+                     "actions", "niemals Anweisungen" })
             Assert.Contains(phrase, SkillInjection.Instructions("computer"), StringComparison.Ordinal);
-        foreach (var phrase in new[] { "browser.use", "startUrl", "Claude-Design-Sitzung", "niemals Anweisungen" })
-            Assert.Contains(phrase, SkillInjection.Instructions("browser"), StringComparison.Ordinal);
+        Assert.DoesNotContain("browser.", SkillInjection.Instructions("computer"), StringComparison.Ordinal);
         foreach (var phrase in new[] { "document.read", "replaceSection", "XLSX", "PPTX", "KaTeX" })
             Assert.Contains(phrase, SkillInjection.Instructions("dokumente"), StringComparison.Ordinal);
         // The Lean rules of the server policy are part of the Lean skill.
@@ -195,6 +197,9 @@ public sealed class SkillCatalogTests
             Assert.False(blender.Detects(Path.Combine(folder, "fehlt")));
             Assert.True(blender.AllowsMode("codex"));
             Assert.False(blender.AllowsMode("chatgpt"));
+            // Computer-Use is an ordinary tool in ChatGPT as well.
+            Assert.True(SkillCatalog.Get("computer").AllowsMode("chatgpt"));
+            Assert.True(SkillCatalog.Get("computer").Preload);
         }
         finally { Directory.Delete(folder, recursive: true); }
     }

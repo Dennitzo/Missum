@@ -60,7 +60,6 @@ internal static class PortableToolAcceptance
             [BuiltInActionIds.GenerateImage] = "gateway-server-media-speech",
             [BuiltInActionIds.ExportChatPdf] = "native-tool-contracts",
             [BuiltInActionIds.ComputerUse] = "native-computer-use-contracts",
-            [BuiltInActionIds.BrowserUse] = "native-browser-use-contracts",
             [BuiltInActionIds.SelfImprovement] = "self-improvement-tool-contract",
         };
 }

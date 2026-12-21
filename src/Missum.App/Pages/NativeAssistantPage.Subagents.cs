@@ -265,7 +265,14 @@ public sealed partial class NativeAssistantPage
 
     private static bool IsAcceptedSubagentManagementStep(JsonElement step, IReadOnlyList<JsonElement> receipts)
     {
-        if (S(step, "tool") is not ("subagent.spawn" or "subagent.wait" or "subagent.resume")
+        // agent.run (Computer-Use): its agent's lifecycle row and tab stand for the call, from its start
+        // on and in every projection (compact headers carry no input or receipt yet). Only a refused or failed call,
+        // which never got an agent, stays visible.
+        if (S(step, "tool") == Missum.Ai.Contracts.InlineAgents.RunTool)
+            return S(step, "status") is not ("failed" or "denied" or "cancelled" or "interrupted")
+                || S(step, "id") is { Length: > 0 } callId
+                    && receipts.Any(receipt => S(ToolStepView.ReadMetadata(S(receipt, "outputJson")), "originToolStepId") == callId);
+        if (S(step, "tool") is not ("subagent.spawn" or "subagent.wait" or "subagent.resume" or Missum.Ai.Contracts.InlineAgents.RunTool)
             || S(step, "status") is "failed" or "denied" or "cancelled" or "interrupted") return false;
         var output = ToolStepView.ReadMetadata(S(step, "outputJson"));
         var input = ToolStepView.ReadMetadata(S(step, "inputJson"));

@@ -1763,8 +1763,8 @@ class GpuLoadManager:
             return self.sessions.prefill(model, key, request_body, cancelled, report, prompt_tokens)
 
     def session_external(self, model):
-        # A local tool (Browser-Use) talks to the OpenAI endpoint directly and
-        # replaces the single slot. Save and release its owner first.
+        # A local client that talks to the OpenAI endpoint directly replaces the
+        # single slot. Save and release its owner first.
         with self.lock:
             return self.sessions.release_external(model)
 

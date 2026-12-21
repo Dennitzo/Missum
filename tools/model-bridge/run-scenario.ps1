@@ -11,13 +11,13 @@ stack or llama.cpp, and talks only to the bridge gateway. Every model request of
 
   -Workspace   existing project folder (for Unreal: the folder with the .uproject). Without it the
                app creates an empty scratch project inside the run folder.
-  -Tool        menu entry to select: "Unreal Engine", "Blender", "Computer-Use", "Browser-Use" or "none"
+  -Tool        menu entry to select: "Unreal Engine", "Blender", "Computer-Use" or "none"
   -FollowUps   keeps the session open: after run N write prompt-(N+1).txt into the run folder
                (send-prompt.ps1 does it); a file named "end" closes the app
   -InstallUnreal  packs extensions\unreal from the working tree, signs it and puts it into the profile
 
-The script returns as soon as the app has started. The run folder holds browser-progress.txt,
-turn-N.json (with -FollowUps), tool-steps.json and browser-report.json at the end.
+The script returns as soon as the app has started. The run folder holds scenario-progress.txt,
+turn-N.json (with -FollowUps), tool-steps.json and scenario-report.json at the end.
 #>
 [CmdletBinding()]
 param(
@@ -96,8 +96,8 @@ foreach ($name in $environment.Keys) { Set-Item -Path ("Env:" + $name) -Value $e
 $process = Start-Process -FilePath $Executable -PassThru
 [IO.File]::WriteAllText((Join-Path $run 'app.pid'), [string]$process.Id)
 
-# The smoke announces each screen as browser-N.json and waits for browser-N.done: this helper saves the
-# announced window area as browser-N.png. It ends with the app.
+# The smoke announces each screen as screen-N.json and waits for screen-N.done: this helper saves the
+# announced window area as screen-N.png. It ends with the app.
 $watcher = Join-Path $PSScriptRoot 'scenario-capture.ps1'
 Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $watcher), '-Run', ('"{0}"' -f $run), '-ProcessId', $process.Id) | Out-Null

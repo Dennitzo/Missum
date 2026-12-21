@@ -23,7 +23,7 @@ public sealed partial class AssistantCoordinator
         BuiltInActionIds.DeepResearch => 2,
         BuiltInActionIds.ComputerUse => 3,
         _ when !actionId.StartsWith("builtin.", StringComparison.Ordinal) => 3,
-        BuiltInActionIds.BrowserUse or BuiltInActionIds.SelfImprovement => 4,
+        BuiltInActionIds.SelfImprovement => 4,
         BuiltInActionIds.ImageAnalysis or BuiltInActionIds.VideoAnalysis or BuiltInActionIds.AudioAnalysis => 5,
         BuiltInActionIds.Lean => 6,
         BuiltInActionIds.CreateDocument => 7,
@@ -96,11 +96,10 @@ public sealed partial class AssistantCoordinator
                 DeepResearchProfile = DeepResearchProfiles.Auto,
             };
         var computerUse = string.Equals(actionId, BuiltInActionIds.ComputerUse, StringComparison.Ordinal);
-        // ChatGPT never controls the computer; the catalog already hides the action there.
-        if (computerUse && session.ChatMode == ChatMode.General)
-            throw new InvalidOperationException("Computer-Use ist im ChatGPT-Modus nicht verfügbar. Wechsle für Desktop-Aufgaben zu Codex.");
-        // Computer-Use always runs as a Codex run (the gateway's desktop loop) in the modes offering it.
-        if ((session.ChatMode is ChatMode.Coding || computerUse) && match.Trigger.Action == PromptTriggerAction.Extension)
+        // Computer-Use runs as a Codex run (the gateway's desktop loop) in Codex and Claude Science; in ChatGPT it is an
+        // ordinary chat run that additionally offers computer.observe and computer.act, without a project folder.
+        if ((session.ChatMode is ChatMode.Coding || computerUse && session.ChatMode != ChatMode.General)
+            && match.Trigger.Action == PromptTriggerAction.Extension)
             match = match with { Trigger = match.Trigger with { Action = PromptTriggerAction.Coding } };
         return match;
     }

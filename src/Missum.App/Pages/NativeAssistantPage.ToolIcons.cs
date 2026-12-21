@@ -19,7 +19,7 @@ public sealed partial class NativeAssistantPage
 
     private static string ToolStepIconKey(string tool) => tool switch
     {
-        "subagent" or "subagent.completed" or "subagent.spawn" or "subagent.wait" => "subagent",
+        "subagent" or "subagent.completed" or "subagent.spawn" or "subagent.wait" or Missum.Ai.Contracts.InlineAgents.RunTool => "subagent",
         "assistant.reasoning" or "assistant.progress" or "context.compact" => "research",
         "assistant.continuation" => "success",
         "coding.updatePlan" => "plan",
@@ -28,7 +28,6 @@ public sealed partial class NativeAssistantPage
         "media.analyze" or "media.inspect" or "image.generate" or "image.edit" or "image.input" => "image",
         "context.embed" or "context.retrieve" => "research",
         "workspace.open" => "project",
-        "browser.use" => "browser",
         "computer.session" or "computer.observe" or "computer.act" => "computer",
         "speech.translate" => "translate",
         _ when tool.StartsWith("research.code.", StringComparison.OrdinalIgnoreCase) => "code",

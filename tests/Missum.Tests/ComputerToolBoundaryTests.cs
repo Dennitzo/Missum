@@ -12,13 +12,27 @@ public sealed class ComputerToolBoundaryTests
         "Test", DateTimeOffset.UtcNow.AddMinutes(1));
 
     [Fact]
-    public async Task ComputerProposalsAreRejectedUnlessTheRunExplicitlyEnabledThem()
+    public async Task DesktopStepsNeedTheComputerUseSelection()
     {
-        var broker = new LocalToolBroker(null!, null!, null!, EmptyChatRepository.Create());
-        var result = await broker.ExecuteForAgentAsync(Proposal("computer.observe", new { }, ToolRiskClass.ReadOnly),
-            Guid.NewGuid(), null, runAction: PromptTriggerAction.Coding);
-        Assert.Equal("failed", result.Status);
-        Assert.Contains("nicht freigegeben", result.Message);
+        // Web pages belong to every run; programs on the desktop only to runs that selected Computer-Use.
+        using var desktop = new ComputerDesktopBroker(new ComputerDesktopBrokerTests.FakeApproval(), new ComputerDesktopBrokerTests.FakePlatform());
+        var broker = new LocalToolBroker(null!, null!, null!, EmptyChatRepository.Create(), computerDesktop: desktop);
+        foreach (var proposal in new[]
+        {
+            Proposal("computer.observe", new { scope = "desktop" }, ToolRiskClass.ReadOnly),
+            Proposal("computer.act", new { kind = "launch", target = "notepad" }, ToolRiskClass.LocalMutation),
+            Proposal("computer.act", new { kind = "window", windowAction = "focus", windowId = "1" }, ToolRiskClass.LocalMutation),
+        })
+        {
+            var result = await broker.ExecuteForAgentAsync(proposal, Guid.NewGuid(), null, runAction: PromptTriggerAction.Coding);
+            Assert.NotEqual("completed", result.Status);
+            Assert.Contains("nicht freigegeben", result.Message ?? JsonSerializer.Serialize(result.Result));
+        }
+        // Research actors never use Computer-Use.
+        var research = await broker.ExecuteForAgentAsync(Proposal("computer.act", new { kind = "navigate", url = "https://example.com" }, ToolRiskClass.LocalMutation),
+            Guid.NewGuid(), null, runAction: PromptTriggerAction.Coding, researchActorAgentId: "research-1");
+        Assert.Equal("failed", research.Status);
+        Assert.Contains("Recherche", research.Message);
     }
 
     [Fact]

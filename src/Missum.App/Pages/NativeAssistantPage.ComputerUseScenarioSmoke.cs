@@ -18,7 +18,7 @@ public sealed partial class NativeAssistantPage
     /// Real Computer-Use scenario (MISSUM_SMOKE_UI_COMPUTERUSE=&lt;dir&gt;, prompt in
     /// MISSUM_SMOKE_UI_COMPUTERUSE_PROMPT): selects Computersteuerung in ChatGPT mode through the
     /// real "+" menu, sends the task and records every computer.* step and the final answer.
-    /// Screens are announced like the Browser-Use smoke (browser-N.json, answered with .done).
+    /// Each screen is announced as screen-N.json (window rectangle) and answered with screen-N.done.
     /// MISSUM_SMOKE_UI_COMPUTERUSE_TOOL may also name a program integration of the menu (for example
     /// "Unreal Engine"); its tool steps, image.input and media.analyze are recorded as well.
     /// MISSUM_SMOKE_UI_COMPUTERUSE_MINUTES raises the run limit (a cold large model plus an editor start).
@@ -36,27 +36,29 @@ public sealed partial class NativeAssistantPage
         window.AppWindow.Move(new Windows.Graphics.PointInt32(40, 40));
         window.AppWindow.Resize(SmokeWindowSize(1100, 760));
         void Progress(string text) =>
-            File.AppendAllText(Path.Combine(directory, "browser-progress.txt"), $"{DateTime.Now:HH:mm:ss} {text}{Environment.NewLine}");
+            File.AppendAllText(Path.Combine(directory, "scenario-progress.txt"), $"{DateTime.Now:HH:mm:ss} {text}{Environment.NewLine}");
         try
         {
             Progress("Warte auf die lokale AI.");
             var shell = App.Current.GetService<ShellViewModel>();
-            await WaitForBrowserUseSmokeAsync(() => shell.IsAiServerReady, TimeSpan.FromMinutes(20), "Die lokale AI wurde nicht bereit.");
-            // MISSUM_SMOKE_UI_COMPUTERUSE_TOOL=none sends a plain ChatGPT prompt (e.g. a cold model start check);
-            // Computersteuerung belongs to Codex and runs in a scratch project there.
-            // TOOL = menu entry name (default Computer-Use, e.g. "Browser-Use").
+            await WaitForScenarioAsync(() => shell.IsAiServerReady, TimeSpan.FromMinutes(20), "Die lokale AI wurde nicht bereit.");
+            // MISSUM_SMOKE_UI_COMPUTERUSE_TOOL=none sends the prompt without a selected tool: Computer-Use is still part of
+            // the run and works on web pages in the Missum browser (the desktop stays locked).
+            // TOOL = menu entry name (default Computer-Use).
             var toolName = Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE_TOOL") is { Length: > 0 } named ? named : "Computer-Use";
             var withTool = toolName != "none";
-            var mode = withTool && toolName != "Browser-Use" ? "coding" : "general";
+            // MISSUM_SMOKE_UI_COMPUTERUSE_MODE=general runs Computer-Use in ChatGPT mode (no project folder).
+            var mode = Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE_MODE") is "general" or "coding" or "claudescience"
+                ? Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE_MODE")!
+                : withTool ? "coding" : "general";
             // A program integration is only listed once its mode is open: resolved when it is needed, not here.
             string ExpectedAction() => toolName switch
             {
-                "Browser-Use" => BuiltInActionIds.BrowserUse,
                 "Computer-Use" => BuiltInActionIds.ComputerUse,
                 _ => Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE_ACTION") is { Length: > 0 } actionId ? actionId
                     : S(Items(_snapshot, "actionDescriptors").FirstOrDefault(descriptor => S(descriptor, "displayName") == toolName), "actionId"),
             };
-            if (mode == "coding")
+            if (mode is "coding" or "claudescience")
             {
                 var project = Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE_WORKSPACE") is { Length: > 0 } existing
                     ? Path.GetFullPath(existing) : Path.Combine(directory, "project");
@@ -65,7 +67,7 @@ public sealed partial class NativeAssistantPage
                 await NavigateAsync("session.projectCreate", new { workspacePath = project, chatMode = mode });
             }
             else if (_mode != mode) await NavigateAsync("mode.switch", new { chatMode = mode });
-            await WaitForBrowserUseSmokeAsync(() => _mode == mode, TimeSpan.FromSeconds(30), "Der Modus " + mode + " wurde nicht geöffnet.");
+            await WaitForScenarioAsync(() => _mode == mode, TimeSpan.FromSeconds(30), "Der Modus " + mode + " wurde nicht geöffnet.");
             async Task SelectToolAsync(string name, Func<bool> selected)
             {
                 Progress("Wähle " + name + " im Werkzeugmenü.");
@@ -82,9 +84,9 @@ public sealed partial class NativeAssistantPage
                         .FirstOrDefault(descriptor => S(descriptor, "displayName") == name), "disabledReason");
                     if (entry is not { IsEnabled: true })
                         throw new InvalidOperationException(name + " fehlt im Werkzeugmenü oder ist gesperrt.");
-                    await CaptureBrowserUseSmokeAsync(directory, ++step, "tools-menu");
+                    await CaptureScenarioScreenAsync(directory, ++step, "tools-menu");
                     if (new ButtonAutomationPeer(entry).GetPattern(PatternInterface.Invoke) is IInvokeProvider invoke) invoke.Invoke();
-                    await WaitForBrowserUseSmokeAsync(() => !_composerToolSelectionBusy && selected(), TimeSpan.FromSeconds(20), name + " wurde nicht aktiviert.");
+                    await WaitForScenarioAsync(() => !_composerToolSelectionBusy && selected(), TimeSpan.FromSeconds(20), name + " wurde nicht aktiviert.");
                 }
                 finally { menu.Hide(); }
             }
@@ -110,7 +112,7 @@ public sealed partial class NativeAssistantPage
                 Composer.Text = next;
                 Progress($"Sende Prompt {turn}.");
                 if (new ButtonAutomationPeer(SendButton).GetPattern(PatternInterface.Invoke) is IInvokeProvider send) send.Invoke();
-                await WaitForBrowserUseSmokeAsync(() => _running, TimeSpan.FromSeconds(60), "Der AI-Lauf startete nicht.");
+                await WaitForScenarioAsync(() => _running, TimeSpan.FromSeconds(60), "Der AI-Lauf startete nicht.");
                 var lastCount = 0;
                 var lastStepState = "";
                 while (_running && watch.Elapsed < limit)
@@ -155,6 +157,7 @@ public sealed partial class NativeAssistantPage
             report["turns"] = turn;
             report["runFinished"] = !_running;
             report["elapsedSeconds"] = (int)watch.Elapsed.TotalSeconds;
+            report["agents"] = await AgentTabSmokeReportAsync();
             var steps = ComputerScenarioSteps().ToArray();
             report["computerSteps"] = steps.Select(item => new
             {
@@ -176,7 +179,14 @@ public sealed partial class NativeAssistantPage
             }), ComputerScenarioReportOptions));
             report["answer"] = _messages.Values.Where(message => S(message, "role") == "assistant").Select(message => S(message, "content")).LastOrDefault();
             report["errorBar"] = ErrorBar.IsOpen ? $"{ErrorBar.Title} {ErrorBar.Message}".Trim() : null;
-            await CaptureBrowserUseSmokeAsync(directory, ++step, "desktop-result");
+            await CaptureScenarioScreenAsync(directory, ++step, "desktop-result");
+            // The agent tab with its tool rows (each Computer-Use row names its step).
+            if (_subagents.Values.FirstOrDefault(child => child.SessionId == _session) is { } agent)
+            {
+                await ActivateSubagentTabAsync(agent);
+                await Task.Delay(1500, _lifetime.Token);
+                await CaptureScenarioScreenAsync(directory, ++step, "agent-tab");
+            }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -184,18 +194,79 @@ public sealed partial class NativeAssistantPage
         }
         finally
         {
-            await File.WriteAllTextAsync(Path.Combine(directory, "browser-report.json"), JsonSerializer.Serialize(report, ComputerScenarioReportOptions));
+            await File.WriteAllTextAsync(Path.Combine(directory, "scenario-report.json"), JsonSerializer.Serialize(report, ComputerScenarioReportOptions));
             DispatcherQueue.TryEnqueue(() => App.Current.MainWindow?.Close());
         }
     }
 
     // MISSUM_SMOKE_UI_COMPUTERUSE_ALLSTEPS=1 records every tool step, not only those of the tool under test.
+    // Inline agents (Computer-Use) act in their own tab: their steps count as the run's steps.
     private IEnumerable<JsonElement> ComputerScenarioSteps() => _messages.Values
-        .SelectMany(MessageSteps)
+        .Concat(_subagents.Values.Where(child => child.SessionId == _session).SelectMany(child => child.Messages.Values))
+        .SelectMany(MessageSteps).DistinctBy(item => S(item, "id"))
         .Where(item => S(item, "tool") is var tool && (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_COMPUTERUSE_ALLSTEPS") == "1"
-            || tool is "computer.observe" or "computer.act" or "browser.use"
+            || tool is "computer.observe" or "computer.act"
             or "memory.sessions.search" or "image.input" or "media.analyze"
             || tool.StartsWith("unreal.", StringComparison.Ordinal) || tool.StartsWith("blender.", StringComparison.Ordinal)));
 
+    /// <summary>The agent tabs of this session: title, kind, state and the main agent's task as their first prompt.</summary>
+    private async Task<object[]> AgentTabSmokeReportAsync()
+    {
+        var children = _subagents.Values.Where(child => child.SessionId == _session).ToArray();
+        foreach (var child in children) _ = await EnsureSubagentTranscriptAsync(child);
+        return children.Select(child =>
+        {
+            var ordered = child.Messages.Values.OrderBy(message => S(message, "createdAt"), StringComparer.Ordinal).ToArray();
+            return (object)new
+            {
+                agentId = child.AgentId, title = child.Title, kind = S(child.Snapshot, "kind"), status = child.Status, tabOpen = child.TabOpen,
+                firstRole = ordered.Select(message => S(message, "role")).FirstOrDefault(),
+                firstPrompt = Cut(ordered.Where(message => S(message, "role") == "user").Select(message => S(message, "content")).FirstOrDefault() ?? ""),
+                steps = ordered.SelectMany(MessageSteps).Count(),
+                rows = ordered.SelectMany(MessageSteps).Where(item => S(item, "tool").StartsWith("computer.", StringComparison.Ordinal))
+                    .Select(item => S(item, "tool") + " · " + RowSummary(item)).ToArray(),
+                answer = Cut(ordered.Where(message => S(message, "role") == "assistant").Select(message => S(message, "content")).LastOrDefault() ?? ""),
+            };
+        }).ToArray();
+    }
+
+    /// <summary>The header summary a tool row shows (its saved display header, or one made from its input and result).</summary>
+    private static string RowSummary(JsonElement item) =>
+        item.TryGetProperty("displayHeader", out var header) && header.ValueKind == JsonValueKind.Object
+            && header.TryGetProperty("summary", out var summary) && summary.GetString() is { Length: > 0 } saved
+            ? saved
+            : ToolStepView.ToolSummary(S(item, "tool"), ToolStepView.ReadMetadata(S(item, "inputJson")),
+                ToolStepView.ReadMetadata(S(item, "outputJson")));
+
     private static string Cut(string value) => value.Length <= 4000 ? value : value[..4000] + "…";
+
+    private async Task WaitForScenarioAsync(Func<bool> condition, TimeSpan timeout, string failure)
+    {
+        var watch = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (watch.Elapsed > timeout) throw new TimeoutException(failure);
+            await Task.Delay(250, _lifetime.Token);
+        }
+    }
+
+    /// <summary>Announces the window area as screen-N.json and waits until the harness saved it (screen-N.done).</summary>
+    private async Task CaptureScenarioScreenAsync(string directory, int step, string name)
+    {
+        var window = App.Current.MainWindow!;
+        await Task.Delay(500, _lifetime.Token);
+        var position = window.AppWindow.Position;
+        var size = window.AppWindow.Size;
+        await File.WriteAllTextAsync(Path.Combine(directory, $"screen-{step}.json"), JsonSerializer.Serialize(new
+        {
+            step, name, x = position.X, y = position.Y, width = size.Width, height = size.Height,
+        }), _lifetime.Token);
+        var done = Path.Combine(directory, $"screen-{step}.done");
+        var watch = Stopwatch.StartNew();
+        while (!File.Exists(done))
+        {
+            if (watch.Elapsed > TimeSpan.FromSeconds(90)) throw new TimeoutException($"Keine Bildschirmaufnahme für {name} erhalten.");
+            await Task.Delay(100, _lifetime.Token);
+        }
+    }
 }

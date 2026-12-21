@@ -1405,9 +1405,11 @@ public sealed partial class MissumAiAssistantService(
                 && !string.IsNullOrWhiteSpace(ownerSession.CodingWorkspacePath))
                 await CodingWorkspaceGit.EnsureRepositoryAsync(ownerSession.CodingWorkspacePath, cancellationToken).ConfigureAwait(false);
             var selectedActionId = trigger?.Trigger.ExtensionActionId;
-            // Outside Codex, Browser-Use is an ordinary chat run that additionally offers browser.use;
-            // the run store has no persisted form for a built-in Extension adapter action.
-            var persistedAction = action == PromptTriggerAction.Extension && selectedActionId == BuiltInActionIds.BrowserUse
+            // Outside Codex, Computer-Use is an ordinary chat run that additionally may use the desktop; the run store
+            // has no persisted form for a built-in Extension adapter action. Computer-Use stays selected through
+            // AdditionalActionIds (execution, stop bar and continuations read it there).
+            var persistedAction = action == PromptTriggerAction.Extension
+                && selectedActionId is BuiltInActionIds.ComputerUse
                 ? null : action;
             var attempt = new MissumAiRunRecord(
                 Guid.NewGuid(), assistant.SessionId, assistant.Id, persistedAction, idempotencyKey, null, 0, "queued",
@@ -1419,8 +1421,6 @@ public sealed partial class MissumAiAssistantService(
                 ExtensionActionId: action == PromptTriggerAction.PlanMode ? BuiltInActionIds.PlanMode
                     : action == PromptTriggerAction.Coding
                     && selectedActionId is not null && (selectedActionId == "builtin.computer/use"
-                        // Codex runs keep Browser-Use across a continuation like Computer Use.
-                        || selectedActionId == BuiltInActionIds.BrowserUse
                         || !selectedActionId.StartsWith("builtin.", StringComparison.Ordinal))
                     ? selectedActionId : null);
             // The other tools selected next to it: they decide which program tools the run may execute and come back
@@ -1431,7 +1431,9 @@ public sealed partial class MissumAiAssistantService(
                 || await ComputerToolsAvailableAsync(client, action, ownerSession, cancellationToken).ConfigureAwait(false);
             attempt = attempt with { AdditionalActionIds = ToolSelectionIds.Format((trigger?.SelectedActionIds ?? [])
                 .Concat(computerTools && attempt.ExtensionActionId != BuiltInActionIds.ComputerUse ? [BuiltInActionIds.ComputerUse] : Array.Empty<string>())
-                .Where(id => id != attempt.ExtensionActionId && id != trigger?.Trigger.ExtensionActionId
+                .Where(id => id != attempt.ExtensionActionId
+                    // A ChatGPT Computer-Use run persists no action: the selection is kept here instead.
+                    && (id != trigger?.Trigger.ExtensionActionId || id == BuiltInActionIds.ComputerUse)
                     && id != PromptActionExtensionIds.CodingRun).Distinct(StringComparer.Ordinal)) };
             localRun = await runs.BeginAttemptAsync(attempt, cancellationToken).ConfigureAwait(false);
             await StartFileChangesAsync(localRun, assistant, resume: false, update, cancellationToken).ConfigureAwait(false);
@@ -2429,6 +2431,9 @@ public sealed partial class MissumAiAssistantService(
                                 try
                                 {
                                     CodingCommandProgress? lastProgress = null;
+                                    // An inline agent (Computer-Use) works for the main agent with the main
+                                    // run's selected tools; a delegated research subagent stays limited to its own scope.
+                                    var childActor = InlineAgents.IsInline(childState.Kind) ? null : childEvent.AgentId;
                                     var result = await ExecuteClientToolOnceAsync(client, localRun, childItem, childProposal,
                                         progress => { lastProgress = progress; return pump.PostAsync(async () =>
                                         {
@@ -2440,7 +2445,7 @@ public sealed partial class MissumAiAssistantService(
                                                 new(childProposal.ProposalId, childProposal.Name, "running", FormatProgressOutputDetail(progress),
                                                     InputJson: childProposal.Arguments.GetRawText(), OutputJson: SerializeToolProgress(progress),
                                                     ContentOffset: old?.ContentOffset ?? current.AssistantMessage.Content.Length, UpdatedAt: at, AgentId: childEvent.AgentId)) }).ConfigureAwait(false);
-                                        }).AsTask(); }, evidenceStore, () => childClaimed.TrySetResult(), token, childEvent.AgentId).ConfigureAwait(false);
+                                        }).AsTask(); }, evidenceStore, () => childClaimed.TrySetResult(), token, childActor).ConfigureAwait(false);
                                     await pump.PostAsync(async () =>
                                     {
                                         await RecordSubagentToolResultAsync(childEvent.AgentId, childProposal, result, lastProgress).ConfigureAwait(false);
@@ -3322,13 +3327,13 @@ public sealed partial class MissumAiAssistantService(
                 proposal = proposal with { Arguments = CompleteReviewHash(proposal.Name, proposal.Arguments,
                     precedingToolSteps ?? [], localRun.CreatedAt) };
             if (proposal.Name is "computer.observe" or "computer.act"
-                // Plan mode may look at the desktop; its read-only rule below still refuses computer.act.
-                && (!UsesCodingAgent(localRun.Action) || !AllowsComputerTools(localRun)
-                    || researchActorAgentId is not null || !string.Equals(proposal.RunId, item.RunId, StringComparison.Ordinal)))
+                // Web pages belong to every run; whether a step may use the desktop (selected Computer-Use) or act in
+                // plan mode is decided per step when it runs.
+                && (researchActorAgentId is not null || !string.Equals(proposal.RunId, item.RunId, StringComparison.Ordinal)))
             {
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
                     JsonSerializer.SerializeToElement(new { failed = true }, JsonOptions),
-                    "computer.action_not_selected", "Computer-Use ist für diesen Codex-Lauf nicht aktiviert.");
+                    "computer.action_not_selected", "Computer-Use ist für diesen Lauf nicht aktiviert.");
             }
             else if (proposal.Name.StartsWith("blender.", StringComparison.Ordinal)
                 && (localRun.Action != PromptTriggerAction.Coding || !localRun.Selects("com.missum.blender/edit")
@@ -3848,27 +3853,34 @@ public sealed partial class MissumAiAssistantService(
         // even when the chat belongs to a project.
         var isChatGpt = codingSession.ChatMode == ChatMode.General;
         EnsureChatGptRunStaysReadOnly(codingSession.ChatMode, action, trigger);
-        // Browser-Use drives the browser with the model of this PC: every run on the local gateway gets it,
-        // selected or not, so the model never has to ask for a tool it lacks.
-        var extensionClientTools = ResolveExtensionClientTools(trigger, browserOnly: isChatGpt,
-            includeBrowser: ComputerLocalEndpoint.IsLocal(client.BaseAddress));
-        if (extensionClientTools is { Count: > 0 })
+        // Desktop images stay on this PC: the desktop stage of Computer-Use needs the local gateway in every mode.
+        var desktopSelected = trigger?.Selects(BuiltInActionIds.ComputerUse) == true;
+        if (isChatGpt && desktopSelected && !ComputerLocalEndpoint.IsLocal(client.BaseAddress))
+            throw new InvalidOperationException("Computer-Use benötigt ein lokales Missum-Gateway auf diesem Rechner; Bildschirmbilder werden nicht an entfernte Gateways gesendet.");
+        // Computer-Use is part of every run's tool list, selected or not: its schema never changes, so the cached prompt
+        // of a session stays valid. Selecting it only unlocks the desktop (capability computer.use).
+        var extensionClientTools = ResolveExtensionClientTools(trigger, chatGpt: isChatGpt);
+        var selectedClientTools = extensionClientTools?.Where(tool => InlineAgents.OwnerOf(tool.Name) is null || desktopSelected).ToArray() ?? [];
+        if (selectedClientTools.Length > 0)
         {
             // A selected integration can unlock several tools for the same run (Blender: status,
             // scene read, scene edit, view capture). Name all of them so the model uses them.
-            var toolNames = string.Join(", ", extensionClientTools.Select(static tool => $"'{tool.Name}'"));
+            // Computer-Use acts through its agent: the main agent only sees agent.run for it.
+            var namedTools = selectedClientTools.Select(static tool => InlineAgents.MainAgentToolName(tool.Name))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            var toolNames = string.Join(", ", namedTools.Select(static name => $"'{name}'"));
             // Added by automatic recognition: a recommendation next to all Codex tools, not the owner's explicit choice.
             if (trigger?.Trigger.Description == RetainedToolsDescription) { }
             else if (trigger?.Trigger.Description == RecommendedToolsDescription)
                 originalPrompt = $"Empfehlung der Werkzeugerkennung: Zusätzlich zu allen übrigen Werkzeugen stehen dir {toolNames} zur Verfügung. "
                     + "Nutze sie, wenn sie zum Auftrag passen.\n\n" + originalPrompt;
-            else originalPrompt = extensionClientTools.Count == 1
+            else originalPrompt = namedTools.Length == 1
                 ? $"Nutze für diesen Auftrag das ausdrücklich ausgewählte Erweiterungswerkzeug {toolNames}."
                     + " Führe es aus, statt seine Wirkung nur zu beschreiben.\n\n" + originalPrompt
                 : $"Nutze für diesen Auftrag die ausdrücklich ausgewählten Erweiterungswerkzeuge {toolNames}."
                     + " Führe sie aus, statt ihre Wirkung nur zu beschreiben.\n\n" + originalPrompt;
         }
-        // How Blender, Unreal, Computer-Use, Browser-Use and documents are used comes from their skills (skills/):
+        // How Blender, Unreal, Computer-Use and documents are used comes from their skills (skills/):
         // the server lists them with the offered tools and adds the full text with the first call of one of them.
         if (action == PromptTriggerAction.DocumentCreate) originalPrompt = "Dokumentauftrag (Werkzeug „Dokumente erstellen“): " + originalPrompt;
         if (AdditionalToolsHint(trigger, isChatGpt) is { } additionalTools) originalPrompt = additionalTools + "\n\n" + originalPrompt;
@@ -3943,7 +3955,7 @@ public sealed partial class MissumAiAssistantService(
                 UploadIds: uploaded.Select(item => item.Upload.UploadId).ToArray(),
                 ClientCapabilities: codingConfiguration.Capabilities.Concat(WorkspaceClientCapabilities).Concat(researchSandbox is not null ? LeanClientCapabilities : Array.Empty<string>())
                     .Concat(serverCapabilities.ServerTools.Contains("subagent.spawn", StringComparer.Ordinal) ? ["subagents"] : Array.Empty<string>())
-                    .Concat(computerUse ? ["computer.use"] : Array.Empty<string>()).Distinct().ToArray(),
+                    .Concat(computerUse ? [InlineAgents.DesktopCapability] : Array.Empty<string>()).Distinct().ToArray(),
                 Limits: CreateChatRunLimits(availableCodingModel.ContextTokens),
                 SessionId: sessionId.ToString("D"),
                 AllowedServerTools: GetAllowedServerTools(isScienceSession && !isPlanMode ? PromptTriggerAction.Coding : action),
@@ -4038,6 +4050,9 @@ public sealed partial class MissumAiAssistantService(
 
         var capabilities = BuildGeneralClientCapabilities(codingSession,
             serverCapabilities.ServerTools.Contains("subagent.spawn", StringComparer.Ordinal), researchSandbox is not null);
+        // The desktop stage of Computer-Use: selected (or offered to a Codex run whose model can see) on this PC's gateway.
+        if ((desktopSelected || computerTools) && ComputerLocalEndpoint.IsLocal(client.BaseAddress))
+            capabilities.Add(InlineAgents.DesktopCapability);
         var generalWorkspace = !isChatGpt && !string.IsNullOrWhiteSpace(codingSession.CodingWorkspacePath)
             && Directory.Exists(codingSession.CodingWorkspacePath)
             ? Path.GetFullPath(codingSession.CodingWorkspacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
@@ -4189,21 +4204,18 @@ public sealed partial class MissumAiAssistantService(
     internal static readonly string[] WorkspaceClientCapabilities =
         ["documentIo", "documents", "visual-tools", "workspace", "coding.process", "workspace.open", "image.edit"];
 
-    private List<ToolDescriptor>? ResolveExtensionClientTools(PromptTriggerMatch? trigger, bool browserOnly = false,
-        bool includeBrowser = false)
+    private List<ToolDescriptor>? ResolveExtensionClientTools(PromptTriggerMatch? trigger, bool chatGpt = false)
     {
         if (extensionActions is null) return null;
         var result = new List<ToolDescriptor>();
-        var actionIds = (trigger?.SelectedActionIds ?? []).ToList();
-        if (includeBrowser && !actionIds.Contains(BuiltInActionIds.BrowserUse, StringComparer.Ordinal))
-            actionIds.Add(BuiltInActionIds.BrowserUse);
-        // Every selected tool brings its model tools: several program integrations (Blender and Unreal) and
-        // Browser-Use can work in the same run. Computer-Use's desktop tools come from its own client tool set.
+        // Computer-Use comes first and always: a fixed part of every run's tools in ChatGPT, Codex and Claude Science.
+        var actionIds = new List<string> { BuiltInActionIds.ComputerUse };
+        actionIds.AddRange((trigger?.SelectedActionIds ?? []).Where(static id => id != BuiltInActionIds.ComputerUse));
+        // Every selected tool brings its model tools: several program integrations (Blender and Unreal) can work in the
+        // same run. ChatGPT forwards no program integrations.
         foreach (var actionId in actionIds)
         {
-            if (browserOnly ? actionId != BuiltInActionIds.BrowserUse
-                : actionId.StartsWith("builtin.", StringComparison.Ordinal) && actionId != "builtin.computer/use"
-                    && actionId != BuiltInActionIds.BrowserUse)
+            if (actionId != BuiltInActionIds.ComputerUse && (chatGpt || actionId.StartsWith("builtin.", StringComparison.Ordinal)))
                 continue;
             // One selected action can unlock several model tools. Integrations that only declare a
             // single tool keep working unchanged, because TryGetTools returns exactly that one entry.
@@ -4236,7 +4248,7 @@ public sealed partial class MissumAiAssistantService(
                 BuiltInActionIds.AudioAnalysis => "Audioanalyse (media.analyze): werte angehängte Audioaufnahmen aus",
                 BuiltInActionIds.Lean => chatGpt ? null : "Lean 4 (math.formalProof): formalisiere und prüfe mathematische Aussagen, soweit das Werkzeug angeboten wird",
                 BuiltInActionIds.GenerateImage => chatGpt ? null : "Bild erstellen (image.generate): erzeuge Bilder, wo der Auftrag sie braucht",
-                BuiltInActionIds.ComputerUse => chatGpt ? null : "Computer-Use (computer.observe, computer.act): sieh und bediene den Desktop und beliebige Programme",
+                BuiltInActionIds.ComputerUse => "Computer-Use (agent.run mit agent=computer-use): ein Agent sieht und bedient den Desktop und beliebige Programme",
                 _ => null,
             };
             if (hint is not null) hints.Add("- " + hint);
@@ -4715,7 +4727,7 @@ public sealed partial class MissumAiAssistantService(
     }
 
     internal const string ChatGptReadOnlyMessage =
-        "Der ChatGPT-Modus ist auf Antworten, Recherche und Gedächtnis beschränkt: Dateiänderungen, Projektwerkzeuge und Computer-Use gibt es nur in Codex.";
+        "Der ChatGPT-Modus ist auf Antworten, Recherche und Gedächtnis beschränkt: Dateiänderungen und Projektwerkzeuge gibt es nur in Codex.";
 
     /// <summary>Refuses Codex, desktop and project work in a ChatGPT session before anything is prepared.</summary>
     internal static void EnsureChatGptRunStaysReadOnly(ChatMode? chatMode, PromptTriggerAction? action, PromptTriggerMatch? trigger)
@@ -4723,25 +4735,29 @@ public sealed partial class MissumAiAssistantService(
         if (chatMode != ChatMode.General) return;
         if (UsesCodingAgent(action) || action is PromptTriggerAction.Lean or PromptTriggerAction.DocumentCreate
                 or PromptTriggerAction.ImageGeneration
-            || trigger?.Selects(BuiltInActionIds.ComputerUse) == true || trigger?.Selects(BuiltInActionIds.SelfImprovement) == true)
+            || trigger?.Selects(BuiltInActionIds.SelfImprovement) == true)
             throw new InvalidOperationException(ChatGptReadOnlyMessage);
     }
 
-    /// <summary>Client tools a ChatGPT run may execute: reading attachments, the session memory and Browser-Use.</summary>
+    /// <summary>
+    /// Client tools a ChatGPT run may execute: reading attachments, the session memory and Computer-Use (web pages
+    /// always, the desktop only when the owner selected it; no file or process tool of a project).
+    /// </summary>
     internal static bool IsChatGptClientToolAllowed(string name, ToolRiskClass riskClass) => riskClass == ToolRiskClass.ReadOnly
         ? name is ClientToolNames.DocumentsList or ClientToolNames.DocumentsSearch or ClientToolNames.DocumentsReadPages
-            or ClientToolNames.DocumentRead or SessionMemoryToolContract.Name
-        : name is BuiltInExtensionCatalog.BrowserUseToolName or MemoryNoteToolContract.Name;
+            or ClientToolNames.DocumentRead or SessionMemoryToolContract.Name or "computer.observe"
+        : name is MemoryNoteToolContract.Name or "computer.act";
 
     internal static bool IsClientToolAllowed(PromptTriggerAction? action, ToolRiskClass riskClass) =>
         action != PromptTriggerAction.PlanMode || riskClass == ToolRiskClass.ReadOnly;
 
+    /// <summary>Plan mode only reads; computer.act decides per step (web pages may be opened and scrolled, nothing more).</summary>
     internal static bool IsClientToolAllowed(PromptTriggerAction? action, string name, ToolRiskClass riskClass) =>
-        IsClientToolAllowed(action, riskClass);
+        IsClientToolAllowed(action, riskClass) || name == "computer.act";
 
     /// <summary>Plan-mode rule plus the ChatGPT backstop: no file, process or desktop tool in a ChatGPT session.</summary>
     internal static bool IsClientToolAllowed(PromptTriggerAction? action, string name, ToolRiskClass riskClass, ChatMode? chatMode) =>
-        IsClientToolAllowed(action, riskClass) && (chatMode != ChatMode.General || IsChatGptClientToolAllowed(name, riskClass));
+        IsClientToolAllowed(action, name, riskClass) && (chatMode != ChatMode.General || IsChatGptClientToolAllowed(name, riskClass));
 
     internal static string BuildWebResearchPrompt(string prompt)
     {
