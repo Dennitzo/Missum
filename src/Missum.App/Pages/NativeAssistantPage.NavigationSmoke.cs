@@ -50,6 +50,11 @@ public sealed partial class NativeAssistantPage
             await VerifyToolMenuSmokeAsync();
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_SHOWCASE") is { Length: > 0 } showcaseContent)
+        {
+            await ShowShowcaseSmokeAsync(showcaseContent);
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_PROCESSES") == "1")
         {
             await VerifyProcessesSmokeAsync();

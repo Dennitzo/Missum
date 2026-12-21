@@ -379,7 +379,8 @@ public sealed partial class NativeAssistantPage
         {
             if (_displayTitle.Length == 0) _displayTitle = SubagentChatState.TaskTitle(title);
             TaskLabel.Text = ResearchTaskLabel(_displayTitle, _deepResearch);
-            StateLabel.Text = _completion || _legacyCompletion ? "hat die Arbeit beendet" : "hat die Arbeit begonnen";
+            StateLabel.Text = _completion || _legacyCompletion
+                ? NativeText.Select("hat die Arbeit beendet", "has finished") : NativeText.Select("hat die Arbeit begonnen", "has started");
             Icon.SetAgentId(AgentId, AgentId.Length == 0 ? null : _planetIndexFor(AgentId));
             IsEnabled = canOpen;
             var label = TaskLabel.Text + " " + StateLabel.Text;
@@ -433,8 +434,9 @@ public sealed partial class NativeAssistantPage
         var working = children.Where(child => child.IsRunning).ToArray();
         var active = working.Length;
         var inactive = children.Length - active;
-        var caption = active > 0 ? active + (active == 1 ? " arbeitet" : " arbeiten") : inactive + " fertig";
-        var finished = active > 0 && inactive > 0 ? inactive + " fertig" : "";
+        var caption = active > 0 ? active + (active == 1 ? NativeText.Select(" arbeitet", " working") : NativeText.Select(" arbeiten", " working"))
+            : inactive + NativeText.Select(" fertig", " done");
+        var finished = active > 0 && inactive > 0 ? inactive + NativeText.Select(" fertig", " done") : "";
         if (_subagentSummaryLabel!.Text != caption) _subagentSummaryLabel.Text = caption;
         _subagentSummaryLabel.Foreground = NativeThemeBrushes.Text;
         if (_subagentSummaryFinished!.Text != finished) _subagentSummaryFinished.Text = finished;
