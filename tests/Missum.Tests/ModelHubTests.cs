@@ -43,6 +43,30 @@ public sealed class ModelHubTests
     }
 
     [Fact]
+    public void DflashDraftsBelongToTheirModelInsteadOfBeingAModelOfTheirOwn()
+    {
+        // The real unsloth/Muse-Glimmer-1.5-30B-GGUF layout: the hub listed "dflash-Muse-Glimmer-1" as a model
+        // with vision, and the Glimmer quantizations came without their draft.
+        var files = new[]
+        {
+            new HubFile("Muse-Glimmer-1.5-30B-Q8_0.gguf", 29_612_982_336, "a"),
+            new HubFile("Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", 15_690_000_000, "b"),
+            new HubFile("dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf", 1_880_000_000, "c"),
+            new HubFile("dflash/dflash-Muse-Glimmer-1.5-30B-BF16.gguf", 5_560_000_000, "d"),
+            new HubFile("dflash/dflash-Muse-Glimmer-1.5-30B-NVFP4.gguf", 1_880_000_000, "e"),
+            new HubFile("dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf", 2_960_000_000, "f"),
+            new HubFile("mmproj-Muse-Glimmer-1.5-30B-BF16.gguf", 3_852_786_720, "g"),
+            new HubFile("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", 2_060_000_000, "h"),
+        };
+        var groups = ModelHubQuantizations.Group(files);
+        Assert.Equal(["UD-Q4_K_XL", "Q8_0"], groups.Select(g => g.Label));
+        // Every quantization brings the 8-bit DFlash draft along (fast and supported on Turing, unlike BF16/NVFP4).
+        Assert.All(groups, quantization => Assert.Equal("dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+            Assert.Single(quantization.Companions, companion => ModelHubQuantizations.IsDraft(companion.Path)).Path));
+        Assert.True(ModelHubQuantizations.IsDraft("dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"));
+    }
+
+    [Fact]
     public void OnlyOneSelfContainedEightBitMtpHeadIsDownloaded()
     {
         // The real unsloth/Qwen3.8-Flash-Next-GGUF layout.

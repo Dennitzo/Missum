@@ -44,7 +44,7 @@ public sealed class SubagentLiveTests(ITestOutputHelper output)
                 Workspace: {workspace}
                 Kennung: {marker}
                 Führe diese Arbeit vollständig mit genau einem Subagenten aus:
-                1. Starte sofort subagent.spawn mit diesem Auftrag: Lies input.csv genau einmal mit coding.read. Ermittle count aus den Datenzeilen. Berechne weighted_sum zwingend mit math.evaluate, operation=dot, left=Vektor der aus input.csv gelesenen value-Werte, right=Vektor der zugehörigen weight-Werte. Berechne auch sum der value-Spalte mit math.evaluate, operation=dot, left=derselbe value-Vektor, right=gleich langer Vektor aus Einsen. Übernimm die tatsächlichen Werkzeugergebnisse; rechne die Summen nicht selbst im Modell aus. Schreibe ausschließlich result.txt mit coding.write und exakt drei Zeilen count=<Zahl>, sum=<Zahl>, weighted_sum=<Zahl>. Verwende ausschließlich coding.read, math.evaluate und coding.write, keine Shellbefehle und lies das geschriebene Ergebnis nicht noch einmal. Antworte anschließend mit diesen drei tatsächlichen Zahlen und dem erzeugten Dateipfad. Dein Schreibpfad ist ausschließlich result.txt; der Hauptagent bearbeitet main.txt.
+                1. Starte sofort subagent.spawn mit access="edit" und diesem Auftrag: Lies input.csv genau einmal mit coding.read. Ermittle count aus den Datenzeilen. Berechne weighted_sum zwingend mit math.evaluate, operation=dot, left=Vektor der aus input.csv gelesenen value-Werte, right=Vektor der zugehörigen weight-Werte. Berechne auch sum der value-Spalte mit math.evaluate, operation=dot, left=derselbe value-Vektor, right=gleich langer Vektor aus Einsen. Übernimm die tatsächlichen Werkzeugergebnisse; rechne die Summen nicht selbst im Modell aus. Schreibe ausschließlich result.txt mit coding.write und exakt drei Zeilen count=<Zahl>, sum=<Zahl>, weighted_sum=<Zahl>. Verwende ausschließlich coding.read, math.evaluate und coding.write, keine Shellbefehle und lies das geschriebene Ergebnis nicht noch einmal. Antworte anschließend mit diesen drei tatsächlichen Zahlen und dem erzeugten Dateipfad. Dein Schreibpfad ist ausschließlich result.txt; der Hauptagent bearbeitet main.txt.
                 2. Arbeite währenddessen selbst: Schreibe mit coding.write main.txt mit den Zeilen marker={marker} und parent_stage=prepared. Deine eigene Aufgabe benötigt keine Datei-Leseoperation.
                 3. Hole anschließend das echte Subagent-Ergebnis mit subagent.wait und der erhaltenen runId ab. Verwende count, sum und weighted_sum direkt aus dieser Rückgabe. Lies weder input.csv noch result.txt, wiederhole keine Rechnung des Subagenten und starte keinen zweiten Subagenten.
                 4. Aktualisiere main.txt mit coding.write und expectedSha256 aus deinem ersten Schreibbeleg. Inhalt: marker={marker}, parent_stage=completed und die drei vom Subagenten gelieferten Zeilen count, sum, weighted_sum. Verwende nur zwei eigene coding.write-Aufrufe auf main.txt, keine coding.read-/coding.edit-/coding.command-Aufrufe. Beende mit einer kurzen Antwort, welche die übernommenen drei Zahlen enthält.
@@ -98,7 +98,8 @@ public sealed class SubagentLiveTests(ITestOutputHelper output)
                             Assert.Equal(model, info.ModelId);
                             if (!children.TryGetValue(info.AgentId, out var state))
                                 state = SubagentChatState.Create(info, parentSession, item.CreatedAt);
-                            state = state with { Status = SubagentChatState.StateName(info.State), Model = info.ModelId };
+                            state = state with { Status = SubagentChatState.StateName(info.State), Model = info.ModelId,
+                                Access = info.Access ?? state.Access, Mode = info.Mode ?? state.Mode };
                             if (!state.IsRunning)
                                 state = state with { AssistantMessage = SubagentChatState.Finish(state.AssistantMessage,
                                     info.State == RunState.Completed ? MessageStatus.Completed : info.State == RunState.Cancelled ? MessageStatus.Cancelled : MessageStatus.Failed, item.CreatedAt) };
@@ -183,32 +184,31 @@ public sealed class SubagentLiveTests(ITestOutputHelper output)
             Assert.Contains(mathCompletions, item => item.Data.GetProperty("success").GetBoolean()
                 && item.Data.GetProperty("result").GetProperty("operation").GetString() == "dot"
                 && item.Data.GetProperty("result").GetProperty("result").GetDouble() == 308d);
-            var fork = Assert.Single(childEvents, item => item.Type == "subagent.contextForked");
-            var forkMetadata = fork.Data;
-            Assert.Equal(1, forkMetadata.GetProperty("gpuIndex").GetInt32());
-            Assert.Equal("forked", forkMetadata.GetProperty("cacheStatus").GetString());
-            var forkedTokens = forkMetadata.GetProperty("cachedTokens").GetInt32();
-            Assert.True(forkedTokens > 0, "The child must load the evaluated parent KV prefix.");
+            Assert.Equal(SubagentAccess.Edit, child.Access);
+            Assert.Equal(SubagentPlacement.Parallel, child.Mode);
+            Assert.DoesNotContain(childEvents, item => item.Type == "subagent.contextForked");
+            var prepared = Assert.Single(childEvents, item => item.Type == "subagent.sessionPrepared");
+            Assert.Equal(1, prepared.Data.GetProperty("gpuIndex").GetInt32());
+            Assert.NotEqual("failed", prepared.Data.GetProperty("cacheStatus").GetString());
+            var preparedTokens = prepared.Data.TryGetProperty("prefixTokens", out var prefix) && prefix.ValueKind == JsonValueKind.Number
+                ? prefix.GetInt32() : prepared.Data.GetProperty("cachedTokens").GetInt32();
             var firstCompletedTurn = childEvents.First(item => item.Type == RunEventTypes.CodingMetrics);
             var firstTurnMetrics = firstCompletedTurn.Data.Deserialize<CodingTurnMetricsEvent>(ProtocolJson)!;
             Assert.Equal(1, firstTurnMetrics.Round);
             // CompleteChatAsync emits this final progress record with native usage counters.
-            // Restrict it to the first turn: subsequent child turns could reuse their own KV
-            // even when the inherited parent prefix was restored but never used.
+            // Restrict it to the first turn: later turns reuse the child's own earlier turns.
             var firstTurnGeneration = childEvents.Where(item => item.Type == RunEventTypes.ModelGeneration
                     && item.Id < firstCompletedTurn.Id)
                 .Select(item => new { Event = item, Progress = item.Data.Deserialize<ModelGenerationEvent>(ProtocolJson)! })
                 .Last(item => item.Progress.State == "tokenProgress");
             var cachedPromptTokens = firstTurnGeneration.Progress.CachedPromptTokens;
-            var reusedForkFraction = cachedPromptTokens is { } cached ? (double)cached / forkedTokens : (double?)null;
-            cacheReuse = new LiveCacheReuse(child.AgentId, child.RunId, fork.CreatedAt, firstTurnGeneration.Event.CreatedAt,
-                firstTurnMetrics.Round, forkedTokens, cachedPromptTokens, firstTurnGeneration.Progress.PromptTokens,
-                firstTurnMetrics.Metrics.PromptEvaluatedTokens, reusedForkFraction);
+            cacheReuse = new LiveCacheReuse(child.AgentId, child.RunId, prepared.CreatedAt, firstTurnGeneration.Event.CreatedAt,
+                firstTurnMetrics.Round, preparedTokens, cachedPromptTokens, firstTurnGeneration.Progress.PromptTokens,
+                firstTurnMetrics.Metrics.PromptEvaluatedTokens);
             Assert.Equal(1d, firstTurnGeneration.Progress.PromptProgress);
-            Assert.True(cachedPromptTokens is > 0, "The first completed child inference must actually reuse native prompt KV; a restored slot alone is insufficient.");
+            // Preparing evaluates the child's whole first prompt, so its first turn starts from that cache.
+            Assert.True(cachedPromptTokens is > 0, "The first child inference must use the session prepared for it.");
             Assert.Equal(cachedPromptTokens, firstTurnMetrics.Metrics.CachedPromptTokens);
-            Assert.True(reusedForkFraction is > 0.5,
-                $"The first child inference must reuse more than half of the stable parent prefix: cachedPromptTokens={cachedPromptTokens}, forkedTokens={forkedTokens}, reusedForkFraction={reusedForkFraction}.");
             await File.WriteAllTextAsync(Path.Combine(evidenceRoot, "native-subagent-live-input.json"),
                 JsonSerializer.Serialize(ToNativeChild(child), EvidenceJson));
             passed = true;
@@ -237,8 +237,8 @@ public sealed class SubagentLiveTests(ITestOutputHelper output)
                 error = failure?.ToString(), parentSnapshot, childSnapshot, parentAnswer, cacheReuse,
                 children = children.Values.Select(ToNativeChild),
                 executions, events,
-                contextForks = events.Where(item => item.Type == RunEventTypes.SubagentEvent
-                    && item.Data.GetProperty("event").GetProperty("type").GetString() == "subagent.contextForked")
+                preparedSessions = events.Where(item => item.Type == RunEventTypes.SubagentEvent
+                    && item.Data.GetProperty("event").GetProperty("type").GetString() == "subagent.sessionPrepared")
                     .Select(item => new { item.CreatedAt, metadata = item.Data.GetProperty("event").GetProperty("data") }),
                 mathEvaluations = events.Where(item => item.Type == RunEventTypes.SubagentEvent
                     && item.Data.GetProperty("event").GetProperty("type").GetString() == RunEventTypes.ServerToolCompleted
@@ -315,6 +315,6 @@ public sealed class SubagentLiveTests(ITestOutputHelper output)
     };
 
     private sealed record LiveToolExecution(string? AgentId, ToolProposal Proposal, ClientToolResult Result, DateTimeOffset StartedAt, DateTimeOffset CompletedAt);
-    private sealed record LiveCacheReuse(string AgentId, string RunId, DateTimeOffset ForkedAt, DateTimeOffset FirstInferenceCompletedAt,
-        long Round, int ForkedTokens, int? CachedPromptTokens, int? PromptTokens, int? PromptEvaluatedTokens, double? ReusedForkFraction);
+    private sealed record LiveCacheReuse(string AgentId, string RunId, DateTimeOffset PreparedAt, DateTimeOffset FirstInferenceCompletedAt,
+        long Round, int PreparedTokens, int? CachedPromptTokens, int? PromptTokens, int? PromptEvaluatedTokens);
 }

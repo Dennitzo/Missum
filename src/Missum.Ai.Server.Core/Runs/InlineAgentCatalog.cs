@@ -6,8 +6,7 @@ using System.Text.Json.Nodes;
 namespace Missum.Ai.Server.Core.Runs;
 
 /// <summary>
-/// An agent that the main agent runs on its own model instance: one after the other, never on a second GPU.
-/// It owns a set of client or server tools that only it sees, works with its own short context (its
+/// An agent with its own tools that the main agent starts. It owns a set of client or server tools that only it sees, works with its own short context (its
 /// instructions, the main agent's task, its tool steps) and reports its result back to the main agent.
 /// </summary>
 public sealed record InlineAgentDefinition(
@@ -18,9 +17,10 @@ public sealed record InlineAgentDefinition(
     string Instructions);
 
 /// <summary>
-/// Framework for agents that run through the main agent. A new agent only needs an entry in <see cref="All"/>:
-/// the main agent then sees <see cref="RunTool"/> instead of the agent's own tools, the gateway runs the agent as
-/// a child run on the main model instance, and the app shows that run in its own agent tab.
+/// Framework for agents with their own tools. A new agent only needs an entry in <see cref="All"/>: the main agent
+/// then sees it as a value of the argument agent in subagent.spawn (a client without subagents gets
+/// <see cref="RunTool"/>) instead of the agent's own tools, the gateway runs the agent as a child run, and the app
+/// shows that run in its own agent tab.
 /// </summary>
 public static class InlineAgentCatalog
 {
@@ -45,7 +45,7 @@ public static class InlineAgentCatalog
     public static InlineAgentDefinition? Find(string? id) =>
         All.FirstOrDefault(agent => string.Equals(agent.Id, id, StringComparison.Ordinal));
 
-    /// <summary>The definition of an inline child run; null for the main run and for parallel GPU subagents.</summary>
+    /// <summary>The definition of an inline child run; null for the main run and for ordinary subagents.</summary>
     public static InlineAgentDefinition? For(SubagentRunContext? relation) => relation is null ? null : Find(relation.Specialization);
 
     public static bool IsInline(SubagentRunContext? relation) => For(relation) is not null;
@@ -62,7 +62,8 @@ public static class InlineAgentCatalog
         agents.Any(agent => agent.ToolNames.Contains(name, StringComparer.Ordinal));
 
     /// <summary>
-    /// The one tool through which the main agent starts an agent. Its schema depends only on the available agents,
+    /// The one tool through which the main agent of a client without subagents starts an agent; sessions from before
+    /// the independent subagents keep it as well. Its schema depends only on the available agents,
     /// so it stays identical between rounds and keeps the cached tool block at the start of the prompt.
     /// </summary>
     public static AgentToolSpec CreateRunTool(IReadOnlyList<InlineAgentDefinition> agents)
@@ -124,7 +125,7 @@ public static class InlineAgentCatalog
         ContextProfileVersion = null,
         IncludeReasoningText = null,
         Subagent = new(parentRunId, agentId, task, parent.SessionId, Specialization: agent.Id,
-            OriginToolStepId: operationId, GpuIndex: 0),
+            OriginToolStepId: operationId),
     };
 
     /// <summary>

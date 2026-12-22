@@ -2432,7 +2432,7 @@ public sealed partial class MissumAiAssistantService(
                                 {
                                     CodingCommandProgress? lastProgress = null;
                                     // An inline agent (Computer-Use) works for the main agent with the main
-                                    // run's selected tools; a delegated research subagent stays limited to its own scope.
+                                    // run's selected tools; every other subagent acts under its own id.
                                     var childActor = InlineAgents.IsInline(childState.Kind) ? null : childEvent.AgentId;
                                     var result = await ExecuteClientToolOnceAsync(client, localRun, childItem, childProposal,
                                         progress => { lastProgress = progress; return pump.PostAsync(async () =>
@@ -2445,7 +2445,12 @@ public sealed partial class MissumAiAssistantService(
                                                 new(childProposal.ProposalId, childProposal.Name, "running", FormatProgressOutputDetail(progress),
                                                     InputJson: childProposal.Arguments.GetRawText(), OutputJson: SerializeToolProgress(progress),
                                                     ContentOffset: old?.ContentOffset ?? current.AssistantMessage.Content.Length, UpdatedAt: at, AgentId: childEvent.AgentId)) }).ConfigureAwait(false);
-                                        }).AsTask(); }, evidenceStore, () => childClaimed.TrySetResult(), token, childActor).ConfigureAwait(false);
+                                        }).AsTask(); }, evidenceStore, () => childClaimed.TrySetResult(), token, childActor,
+                                        precedingToolSteps: childState.AssistantMessage.ToolSteps,
+                                        refusal: SubagentToolRefusal(childState.Kind, childState.Access, childProposal,
+                                            _codingWorkspaces.GetValueOrDefault(childItem.RunId) ?? localRun.WorkspacePath),
+                                        keepProjectUnchanged: childActor is not null
+                                            && SubagentAccess.Effective(childState.Access) != SubagentAccess.Edit).ConfigureAwait(false);
                                     await pump.PostAsync(async () =>
                                     {
                                         await RecordSubagentToolResultAsync(childEvent.AgentId, childProposal, result, lastProgress).ConfigureAwait(false);
@@ -3278,6 +3283,38 @@ public sealed partial class MissumAiAssistantService(
         return fence + language + "\n" + content + "\n" + fence;
     }
 
+    /// <summary>
+    /// The refusal of a tool call that does not belong to this subagent, null when it may run. The gateway offers and
+    /// checks the tools of a subagent; this is the last check before something happens on this PC.
+    /// </summary>
+    internal static ClientToolResult? SubagentToolRefusal(string? kind, string? access, ToolProposal proposal, string? workspace = null)
+    {
+        if (InlineAgents.IsInline(kind) ? InlineAgents.OwnerOf(proposal.Name) == kind
+            : SubagentAccess.AllowsTool(access, proposal.Name, proposal.RiskClass))
+            return proposal.Name == ClientToolNames.CodingUndo && ResetsFolder(proposal.Arguments, workspace)
+                ? new ClientToolResult(proposal.ProposalId, "rejected", JsonSerializer.SerializeToElement(new { failed = true }, JsonOptions),
+                    "subagent.write_leased", "Ein Subagent darf keinen ganzen Ordner zurücksetzen, weil andere Agenten "
+                        + "darin arbeiten. Nenne mit path genau eine deiner Dateien.")
+                : null;
+        var level = SubagentAccess.Effective(access);
+        return new ClientToolResult(proposal.ProposalId, "rejected",
+            JsonSerializer.SerializeToElement(new { failed = true, access = InlineAgents.IsInline(kind) ? null : level }, JsonOptions),
+            "subagent.access_denied", InlineAgents.IsInline(kind)
+                ? $"Das Werkzeug {proposal.Name} gehört nicht zu diesem Agenten und wurde nicht ausgeführt."
+                : $"Dieser Subagent hat den Zugriff access={level}; das Werkzeug {proposal.Name} gehört nicht dazu und wurde nicht ausgeführt. "
+                    + "Arbeite mit den angebotenen Werkzeugen weiter und nenne dem Hauptagenten im Ergebnis, was offen bleibt.");
+    }
+
+    /// <summary>True when coding.undo names no path or, resolved as on this PC, a folder: git then resets everything below it.</summary>
+    private static bool ResetsFolder(JsonElement arguments, string? workspace)
+    {
+        var path = arguments.TryGetProperty("path", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        if (string.IsNullOrWhiteSpace(path)) return true;
+        // Without a project folder, or with a path the executor refuses anyway, nothing is reset.
+        if (!Path.IsPathFullyQualified(workspace ?? "") || path.Contains('\0')) return false;
+        return Directory.Exists(Path.GetFullPath(Path.Combine(workspace!, path)));
+    }
+
     private async Task<ClientToolResult> ExecuteClientToolOnceAsync(
         MissumAiClient client,
         MissumAiRunRecord localRun,
@@ -3288,7 +3325,9 @@ public sealed partial class MissumAiAssistantService(
         Action executionClaimed,
         CancellationToken cancellationToken,
         string? researchActorAgentId = null,
-        IReadOnlyList<AssistantToolStep>? precedingToolSteps = null)
+        IReadOnlyList<AssistantToolStep>? precedingToolSteps = null,
+        ClientToolResult? refusal = null,
+        bool keepProjectUnchanged = false)
     {
         var execution = await toolExecutions.GetAsync(proposal.ProposalId, cancellationToken).ConfigureAwait(false);
         if (execution is null)
@@ -3326,7 +3365,8 @@ public sealed partial class MissumAiAssistantService(
             if (proposal.Name is "unreal.status" or "blender.status")
                 proposal = proposal with { Arguments = CompleteReviewHash(proposal.Name, proposal.Arguments,
                     precedingToolSteps ?? [], localRun.CreatedAt) };
-            if (proposal.Name is "computer.observe" or "computer.act"
+            if (refusal is not null) result = refusal;
+            else if (proposal.Name is "computer.observe" or "computer.act"
                 // Web pages belong to every run; whether a step may use the desktop (selected Computer-Use) or act in
                 // plan mode is decided per step when it runs.
                 && (researchActorAgentId is not null || !string.Equals(proposal.RunId, item.RunId, StringComparison.Ordinal)))
@@ -3336,16 +3376,14 @@ public sealed partial class MissumAiAssistantService(
                     "computer.action_not_selected", "Computer-Use ist für diesen Lauf nicht aktiviert.");
             }
             else if (proposal.Name.StartsWith("blender.", StringComparison.Ordinal)
-                && (localRun.Action != PromptTriggerAction.Coding || !localRun.Selects("com.missum.blender/edit")
-                    || researchActorAgentId is not null))
+                && (localRun.Action != PromptTriggerAction.Coding || !localRun.Selects("com.missum.blender/edit")))
             {
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
                     JsonSerializer.SerializeToElement(new { failed = true }, JsonOptions),
                     "blender.action_not_selected", "Wähle Blender für diesen Codex-Lauf aus.");
             }
             else if (proposal.Name.StartsWith("unreal.", StringComparison.Ordinal)
-                && (localRun.Action != PromptTriggerAction.Coding || !localRun.Selects("com.missum.unreal/edit")
-                    || researchActorAgentId is not null))
+                && (localRun.Action != PromptTriggerAction.Coding || !localRun.Selects("com.missum.unreal/edit")))
             {
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
                     JsonSerializer.SerializeToElement(new { failed = true }, JsonOptions),
@@ -3396,7 +3434,8 @@ public sealed partial class MissumAiAssistantService(
                     cancellationToken: cancellationToken,
                     researchActorAgentId: researchActorAgentId,
                     computerUseEnabled: AllowsComputerTools(localRun),
-                    computerToolsAllowed: AllowsComputerTools(localRun)).ConfigureAwait(false);
+                    computerToolsAllowed: AllowsComputerTools(localRun),
+                    keepProjectUnchanged: keepProjectUnchanged).ConfigureAwait(false);
             }
             if (evidenceStore is not null && proposal.Name is not (ClientToolNames.CodingReadOutput or ClientToolNames.CodingSearchRunEvidence))
             {
@@ -3847,6 +3886,7 @@ public sealed partial class MissumAiAssistantService(
         }
         var serverCapabilities = await client.GetCapabilitiesAsync(cancellationToken).ConfigureAwait(false);
         var compactContext = serverCapabilities.ContextProfiles?.Contains("compact-v1", StringComparer.Ordinal) == true;
+        var subagentsOffered = serverCapabilities.ServerTools.Contains(InlineAgents.SpawnTool, StringComparer.Ordinal);
         var userProfileSection = await ResolveUserProfileSectionAsync(codingSession, memoryNote, cancellationToken).ConfigureAwait(false);
         var action = trigger?.Trigger.Action;
         // ChatGPT: text, research and memory only. No file, workspace or desktop tools reach its runs,
@@ -3865,8 +3905,8 @@ public sealed partial class MissumAiAssistantService(
         {
             // A selected integration can unlock several tools for the same run (Blender: status,
             // scene read, scene edit, view capture). Name all of them so the model uses them.
-            // Computer-Use acts through its agent: the main agent only sees agent.run for it.
-            var namedTools = selectedClientTools.Select(static tool => InlineAgents.MainAgentToolName(tool.Name))
+            // Computer-Use acts through its agent: the main agent only sees the tool that starts it.
+            var namedTools = selectedClientTools.Select(tool => InlineAgents.MainAgentToolName(tool.Name, subagentsOffered))
                 .Distinct(StringComparer.Ordinal).ToArray();
             var toolNames = string.Join(", ", namedTools.Select(static name => $"'{name}'"));
             // Added by automatic recognition: a recommendation next to all Codex tools, not the owner's explicit choice.
@@ -3883,7 +3923,7 @@ public sealed partial class MissumAiAssistantService(
         // How Blender, Unreal, Computer-Use and documents are used comes from their skills (skills/):
         // the server lists them with the offered tools and adds the full text with the first call of one of them.
         if (action == PromptTriggerAction.DocumentCreate) originalPrompt = "Dokumentauftrag (Werkzeug „Dokumente erstellen“): " + originalPrompt;
-        if (AdditionalToolsHint(trigger, isChatGpt) is { } additionalTools) originalPrompt = additionalTools + "\n\n" + originalPrompt;
+        if (AdditionalToolsHint(trigger, isChatGpt, subagentsOffered) is { } additionalTools) originalPrompt = additionalTools + "\n\n" + originalPrompt;
         var isScienceSession = codingSession.ChatMode == ChatMode.ClaudeScience;
         var isPlanMode = action == PromptTriggerAction.PlanMode;
         var deepResearch = trigger?.DeepResearch == true;
@@ -3954,7 +3994,7 @@ public sealed partial class MissumAiAssistantService(
                 codingMessages,
                 UploadIds: uploaded.Select(item => item.Upload.UploadId).ToArray(),
                 ClientCapabilities: codingConfiguration.Capabilities.Concat(WorkspaceClientCapabilities).Concat(researchSandbox is not null ? LeanClientCapabilities : Array.Empty<string>())
-                    .Concat(serverCapabilities.ServerTools.Contains("subagent.spawn", StringComparer.Ordinal) ? ["subagents"] : Array.Empty<string>())
+                    .Concat(subagentsOffered ? ["subagents"] : Array.Empty<string>())
                     .Concat(computerUse ? [InlineAgents.DesktopCapability] : Array.Empty<string>()).Distinct().ToArray(),
                 Limits: CreateChatRunLimits(availableCodingModel.ContextTokens),
                 SessionId: sessionId.ToString("D"),
@@ -4049,7 +4089,7 @@ public sealed partial class MissumAiAssistantService(
         messages.Add(new RunMessage("user", latestParts));
 
         var capabilities = BuildGeneralClientCapabilities(codingSession,
-            serverCapabilities.ServerTools.Contains("subagent.spawn", StringComparer.Ordinal), researchSandbox is not null);
+            subagentsOffered, researchSandbox is not null);
         // The desktop stage of Computer-Use: selected (or offered to a Codex run whose model can see) on this PC's gateway.
         if ((desktopSelected || computerTools) && ComputerLocalEndpoint.IsLocal(client.BaseAddress))
             capabilities.Add(InlineAgents.DesktopCapability);
@@ -4233,7 +4273,7 @@ public sealed partial class MissumAiAssistantService(
     /// Built-in tools selected next to the one that decided the run: the run already offers their server tools, the
     /// hint tells the model the owner wants them used for this order.
     /// </summary>
-    internal static string? AdditionalToolsHint(PromptTriggerMatch? trigger, bool chatGpt)
+    internal static string? AdditionalToolsHint(PromptTriggerMatch? trigger, bool chatGpt, bool subagentsOffered = true)
     {
         var hints = new List<string>();
         foreach (var actionId in trigger?.AdditionalActionIds ?? [])
@@ -4248,7 +4288,7 @@ public sealed partial class MissumAiAssistantService(
                 BuiltInActionIds.AudioAnalysis => "Audioanalyse (media.analyze): werte angehängte Audioaufnahmen aus",
                 BuiltInActionIds.Lean => chatGpt ? null : "Lean 4 (math.formalProof): formalisiere und prüfe mathematische Aussagen, soweit das Werkzeug angeboten wird",
                 BuiltInActionIds.GenerateImage => chatGpt ? null : "Bild erstellen (image.generate): erzeuge Bilder, wo der Auftrag sie braucht",
-                BuiltInActionIds.ComputerUse => "Computer-Use (agent.run mit agent=computer-use): ein Agent sieht und bedient den Desktop und beliebige Programme",
+                BuiltInActionIds.ComputerUse => $"Computer-Use ({(subagentsOffered ? InlineAgents.SpawnTool : InlineAgents.RunTool)} mit agent={InlineAgents.ComputerUse}): ein Agent sieht und bedient den Desktop und beliebige Programme",
                 _ => null,
             };
             if (hint is not null) hints.Add("- " + hint);
@@ -4787,8 +4827,9 @@ public sealed partial class MissumAiAssistantService(
         + "Wenn ein Werkzeug fehlschlägt oder der Ordner leer ist, benenne den konkreten Befund; erfinde keine Projektstruktur.\n"
         + "Analysiere den Auftrag und den Workspace gründlich. Nutze nur schreibgeschützte Werkzeuge wie coding.list, coding.search, coding.read, coding.gitDiff und Dokument-/Medienanalyse. "
         + "Führe keine Befehle aus, schreibe oder ändere keine Datei und starte keine Anwendung. Behaupte keine Umsetzung.\n"
-        + "Schreibende Werkzeuge, coding.command, coding.updatePlan und Subagenten sind sichtbar, weil die Umsetzung denselben Kontext fortsetzt; "
-        + "im Planmodus werden sie abgelehnt. Rufe sie nicht auf, halte Schritte und Arbeitsstand stattdessen im Plan fest.\n"
+        + "Schreibende Werkzeuge, coding.command und coding.updatePlan sind sichtbar, weil die Umsetzung denselben Kontext fortsetzt; "
+        + "im Planmodus werden sie abgelehnt. Rufe sie nicht auf, halte Schritte und Arbeitsstand stattdessen im Plan fest. "
+        + "Subagenten darfst du im Planmodus nur zum Lesen starten (subagent.spawn mit access=\"read\"); jeder andere Start wird abgelehnt.\n"
         + "Entscheide vor der Antwort: Sind Entscheidungen zum Umfang, Ergebnis oder zu benötigten Nutzerdateien offen, gib zuerst ausschließlich einen questions-Block mit diesen Pflichtfragen aus, optional mit einer kurzen Einleitung. "
         + "Vergib eindeutige IDs, biete bei klaren Alternativen konkrete Auswahloptionen an und erlaube Freitext, wenn eigene Antworten sinnvoll sind. Formuliere noch keinen fertigen Plan. Ausgabeformat:\n"
         + "```assistant-plan\n{\"kind\":\"questions\",\"questions\":[{\"id\":\"q1\",\"text\":\"Frage\",\"options\":[{\"id\":\"a\",\"label\":\"Empfohlen\",\"description\":\"Auswirkung\"}],\"allowFreeText\":true}]}\n```\n"

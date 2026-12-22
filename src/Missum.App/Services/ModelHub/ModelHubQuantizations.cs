@@ -158,7 +158,7 @@ public static partial class ModelHubQuantizations
         return stem.EndsWith("BF16", StringComparison.OrdinalIgnoreCase) ? order.Length + 1 : order.Length;
     }
 
-    /// <summary>An MTP/draft head: an mtp-, dspark-, eagle- or draft- file or one in such a folder.</summary>
+    /// <summary>An MTP/draft head: an mtp-, dspark-, dflash-, eagle- or draft- file or one in such a folder.</summary>
     public static bool IsDraft(string path)
     {
         var name = FileName(path);
@@ -169,8 +169,10 @@ public static partial class ModelHubQuantizations
     /// <summary>A vision projector (mmproj-*).</summary>
     public static bool IsProjector(string path) => FileName(path).StartsWith("mmproj", StringComparison.OrdinalIgnoreCase);
 
-    // Speculative-decoding drafts (mtp, dspark, eagle, draft) belong to a model; they are no model of their own.
-    private static readonly string[] DraftPrefixes = ["mtp", "dspark", "eagle", "draft"];
+    // Speculative-decoding drafts (mtp, dspark, dflash, eagle, draft) belong to a model; they are no model of their
+    // own. unsloth ships DFlash drafts as "dflash-<model>-<quant>.gguf" at the root and in a "dflash/" folder
+    // (unsloth/Muse-Glimmer-1.5-30B-GGUF); the runtime loads them with --spec-type draft-dflash.
+    private static readonly string[] DraftPrefixes = ["mtp", "dspark", "dflash", "eagle", "draft"];
 
     private static bool IsCompanion(string path)
     {

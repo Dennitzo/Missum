@@ -63,11 +63,11 @@ public sealed class LeanToolCatalogTests
         var child = parent with
         {
             SessionId = childSession, DeepResearch = false,
-            Subagent = new("parent-run", "child-agent", "Beweise die Teilidentität", parentSession),
+            Subagent = new("parent-run", "child-agent", "Beweise die Teilidentität", parentSession, Access: SubagentAccess.ReadAndRun),
         };
         var catalog = new AgentToolCatalog();
-        var parentProof = Assert.Single(catalog.GetAvailableTools(parent, subagentAvailable: true), tool => tool.Name == ClientToolNames.MathFormalProof);
-        var childProof = Assert.Single(catalog.GetAvailableTools(child, subagentAvailable: true), tool => tool.Name == ClientToolNames.MathFormalProof);
+        var parentProof = Assert.Single(catalog.GetAvailableTools(parent), tool => tool.Name == ClientToolNames.MathFormalProof);
+        var childProof = Assert.Single(catalog.GetAvailableTools(child), tool => tool.Name == ClientToolNames.MathFormalProof);
 
         Assert.Equal(expectedProject, Assert.Single(childProof.Schema.GetProperty("properties").GetProperty("projectId").GetProperty("enum").EnumerateArray()).GetString());
         Assert.Equal(parentProof.Schema.GetRawText(), childProof.Schema.GetRawText());

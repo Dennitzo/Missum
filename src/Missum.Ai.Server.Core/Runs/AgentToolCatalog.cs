@@ -22,7 +22,11 @@ public sealed partial class AgentToolCatalog
     ];
     private readonly Dictionary<string, AgentToolSpec> _tools = CreateTools();
 
-    public IReadOnlyList<AgentToolSpec> GetAvailableTools(RunRequest request, bool subagentAvailable = false)
+    /// <summary>
+    /// The complete tool list of a run. It depends only on the request and, for a session from before the independent
+    /// subagents, on the definitions that session was evaluated with; never on the state of the GPUs.
+    /// </summary>
+    public IReadOnlyList<AgentToolSpec> GetAvailableTools(RunRequest request, SubagentToolset subagentToolset = SubagentToolset.Current)
     {
         var requestedServerTools = request.AllowedServerTools ?? (request.Mode == RunMode.Coding ? [] : DefaultServerTools);
         if (requestedServerTools.Contains(CodingDeepResearchPipeline.ToolName, StringComparer.Ordinal)
@@ -32,18 +36,14 @@ public sealed partial class AgentToolCatalog
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var name in requestedServerTools)
         {
+            if (SubagentToolNames.All.Contains(name, StringComparer.Ordinal)) continue; // Offered by capability only.
             if (!_tools.TryGetValue(name, out var tool) || !tool.ServerSide)
             {
                 throw new ArgumentException($"Unknown or unavailable server tool: {name}");
             }
             names.Add(name);
         }
-        // Parent and child share the exact schema prefix used by native KV
-        // caches. Resource admission and recursion are enforced at dispatch.
-        names.ExceptWith(SubagentToolNames.All);
         names.ExceptWith(BackgroundProcessPolicy.ToolNames);
-        if (subagentAvailable)
-            names.UnionWith(SubagentToolNames.All);
         if (names.Contains(CodingWorkingStateTools.PlanTool))
             throw new ArgumentException("Coding state tools are selected by coding capabilities/options, not server-tool permissions.");
         var capabilities = request.ClientCapabilities ?? [];
@@ -84,18 +84,23 @@ public sealed partial class AgentToolCatalog
             .OrderBy(static name => name, StringComparer.Ordinal)
             .Select(name => _tools[name])
             .ToList();
-        // Tools of an agent that runs through the main agent (Computer-Use, ...) belong to that agent
-        // alone: the main agent starts it with agent.run and gets its report instead of every single step.
+        // Tools of an agent with its own tools (Computer-Use, ...) belong to that agent alone: the main
+        // agent starts it and gets its report instead of every single step.
         var inlineAgents = InlineAgentCatalog.Available(request);
+        var subagent = IndependentSubagent(request);
         foreach (var descriptor in request.ClientTools ?? [])
         {
             if (InlineAgentCatalog.OwnsTool(inlineAgents, descriptor.Name)) continue;
+            if (subagent is not null && InlineAgents.OwnerOf(descriptor.Name) is not null) continue;
             if (IsReservedToolName(descriptor.Name)
                 || result.Any(tool => string.Equals(tool.Name, descriptor.Name, StringComparison.Ordinal)))
                 throw new ArgumentException($"Dynamic client tool collides with a reserved tool: {descriptor.Name}");
             result.Add(CreateDynamicClientTool(descriptor));
         }
-        if (inlineAgents.Count > 0) result.Add(InlineAgentCatalog.CreateRunTool(inlineAgents));
+        result.AddRange(AgentTools(request, subagentToolset, inlineAgents));
+        // A subagent gets a fixed list for its access level; the skills below follow from the tools that are left.
+        if (subagent is not null)
+            result.RemoveAll(tool => !SubagentAccess.AllowsTool(subagent.Access, tool.Name, tool.RiskClass));
         // A loaded skill with reference files gets skill.read (its schema lists exactly those files).
         if (CreateSkillReadTool(result.Select(static tool => tool.Name)) is { } skillRead) result.Add(skillRead);
         // Delegated tools execute in the parent's local session/workspace. The
@@ -127,10 +132,13 @@ public sealed partial class AgentToolCatalog
         return result.OrderBy(static tool => tool.Name, StringComparer.Ordinal).ToArray();
     }
 
-    /// <summary>Plan mode only inspects: no writes, processes, subagents, plan commits or generated media.</summary>
+    /// <summary>
+    /// Plan mode only inspects: no writes, processes, plan commits or generated media. Subagents may inspect as well;
+    /// <see cref="PlanModeSpawnRefusal"/> checks what kind of subagent a call starts.
+    /// </summary>
     public static bool PlanModeAllowsTool(RunRequest request, AgentToolSpec tool) =>
         request.ConversationProfile != ConversationProfile.PlanMode
-        || (tool.RiskClass == ToolRiskClass.ReadOnly && !SubagentToolNames.All.Contains(tool.Name)
+        || (tool.RiskClass == ToolRiskClass.ReadOnly
             && tool.Name is not (CodingWorkingStateTools.PlanTool or "image.generate" or "speech.synthesize" or "context.embed"));
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Resolution intentionally stays on the catalog service API.")]
@@ -192,7 +200,7 @@ public sealed partial class AgentToolCatalog
 
     public static bool IsReservedToolName(string? name) =>
         IsSelectorToolName(name) || name is not null && (name.StartsWith("research.", StringComparison.Ordinal)
-            || name == InlineAgentCatalog.RunTool
+            || name == InlineAgentCatalog.RunTool || SubagentToolNames.All.Contains(name, StringComparer.Ordinal)
             || CreateTools().ContainsKey(name));
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Validation intentionally stays on the catalog service API.")]
@@ -273,7 +281,9 @@ public sealed partial class AgentToolCatalog
                 RequireString(value, "task", 1, InlineAgentCatalog.MaximumTaskCharacters);
                 break;
             case SubagentToolNames.Spawn:
-                RequireString(value, "task", 1, 32_000);
+                RequireString(value, "task", 1, SubagentToolNames.MaximumTaskCharacters);
+                OptionalEnum(value, "agent", SubagentToolNames.Agents);
+                OptionalEnum(value, "access", SubagentAccess.All);
                 OptionalString(value, "resumeRunId", 1, 128);
                 break;
             case SubagentToolNames.Wait:
@@ -439,8 +449,6 @@ public sealed partial class AgentToolCatalog
     {
         var tools = new[]
         {
-            Server(SubagentToolNames.Spawn, "Beauftrage einen Subagenten mit einer klar abgegrenzten Teilaufgabe. Der Gateway startet ausschließlich eine unabhängig budgetierte parallele Modellinstanz bei nachgewiesener freier Kapazität. Ein Fallback auf die Hauptinstanz ist ausgeschlossen; ohne Kapazität bleibt die Aufgabe beim Hauptagenten. Er übernimmt den aktuellen Kontext, dasselbe lokale Modell sowie alle autorisierten Werkzeuge und Workspace-Rechte. Gib konkrete Schreibpfade an, die du währenddessen nicht selbst bearbeitest. Optional resumeRunId: einen tatsächlich abgebrochenen eigenen Subagenten mit unverändertem task und gespeichertem eigenen Kontext fortsetzen; neue runId verwenden, abgeschlossene Arbeit bewahren. Der Aufruf startet asynchron und liefert runId; arbeite parallel an deiner eigenen Aufgabe und hole danach das Ergebnis mit subagent.wait ab.", ToolRiskClass.ReadOnly, Parse("""{"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":32000},"resumeRunId":{"type":"string","minLength":1,"maxLength":128}},"required":["task"],"additionalProperties":false}""")),
-            Server(SubagentToolNames.Wait, "Warte auf den eigenen beauftragten Subagenten und übernimm sein Ergebnis einschließlich Dateien und Werkzeugbelegen direkt zur weiteren Verarbeitung. Wiederhole oder überprüfe seine abgeschlossene Teilaufgabe nicht erneut. Bei einem Fehler bearbeite nur die ausdrücklich offenen Punkte.", ToolRiskClass.ReadOnly, Parse("""{"type":"object","properties":{"runId":{"type":"string","minLength":1,"maxLength":128}},"required":["runId"],"additionalProperties":false}""")),
             Server(BackgroundProcessPolicy.StatusTool, "Zeige die Hintergrundprozesse dieses Laufs: ohne processId eine Liste mit Befehl, Zustand (running, completed, failed), Laufzeit, Exitcode und den letzten Ausgabezeilen; mit processId die Details eines Prozesses. Lange Befehle laufen nach etwa zehn Sekunden automatisch im Hintergrund weiter; ihr Endergebnis liefert Missum automatisch. Zum Warten nicht wiederholt abfragen, sondern process.wait aufrufen; Missum setzt fort, sobald ein Prozess endet.", ToolRiskClass.ReadOnly, Parse("""{"type":"object","properties":{"processId":{"type":"string","minLength":1,"maxLength":200,"description":"processId aus dem Hintergrundbeleg; ohne Angabe werden alle Prozesse dieses Laufs gelistet."}},"required":[],"additionalProperties":false}""")),
             Server(BackgroundProcessPolicy.OutputTool, "Lies die Ausgabe eines eigenen Hintergrundprozesses: solange er läuft, den zuletzt gemeldeten Ausgabeausschnitt; nach dem Ende die vollständige Standard- und Fehlerausgabe des Endergebnisses. stream wählt stdout, stderr oder both; maximumCharacters begrenzt optional auf das jeweilige Ende.", ToolRiskClass.ReadOnly, Parse("""{"type":"object","properties":{"processId":{"type":"string","minLength":1,"maxLength":200},"stream":{"type":"string","enum":["stdout","stderr","both"],"default":"both"},"maximumCharacters":{"type":"integer","minimum":1,"maximum":4194304}},"required":["processId"],"additionalProperties":false}""")),
             Server(BackgroundProcessPolicy.StopTool, "Beende einen eigenen Hintergrundprozess samt Kindprozessen, wenn er nicht mehr benötigt wird oder nachweislich fehlerhaft läuft. reason nennt den konkreten Grund. Der tatsächliche Abbruchbeleg kommt danach automatisch als Endergebnis; starte den Prozess nicht ohne Änderung erneut.", ToolRiskClass.Process, Parse("""{"type":"object","properties":{"processId":{"type":"string","minLength":1,"maxLength":200},"reason":{"type":"string","minLength":1,"maxLength":2000}},"required":["processId","reason"],"additionalProperties":false}""")),

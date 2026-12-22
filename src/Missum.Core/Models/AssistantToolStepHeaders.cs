@@ -8,7 +8,8 @@ namespace Missum.Core.Models;
 
 /// <summary>Small display-only facts. Large tool inputs, outputs and code remain independently deferred.</summary>
 public sealed record ToolStepDisplayHeader(int Version = 1, string Summary = "", string FilePath = "",
-    long? AddedLines = null, long? RemovedLines = null, string? PlanReceiptKind = null, long? SteeringSequence = null);
+    long? AddedLines = null, long? RemovedLines = null, string? PlanReceiptKind = null, long? SteeringSequence = null,
+    string? Agent = null, string? Access = null, string? Mode = null);
 
 public static class AssistantToolStepHeaders
 {
@@ -54,7 +55,12 @@ public static class AssistantToolStepHeaders
             counts = UnifiedDiffCounts(diff);
         return new(CurrentVersion, Summary(step.Tool, input, output, path),
             OneLine(path, MaximumFilePathCharacters), counts?.Added, counts?.Removed,
-            step.Tool == "coding.updatePlan" ? GetPlanReceiptKind(step.Status, output, input) : null);
+            step.Tool == "coding.updatePlan" ? GetPlanReceiptKind(step.Status, output, input) : null,
+            Agent: AgentFact("agent"), Access: AgentFact("access"), Mode: AgentFact("mode"));
+
+        // Which agent a call starts, what it may do and where it works. The view names these values in its language.
+        string? AgentFact(string name) => step.Tool is "subagent.spawn" or "agent.run"
+            && OneLine(Text(output, name, Text(input, name)), 32) is { Length: > 0 } fact ? fact : null;
     }
 
     public static string GetPlanReceiptKind(string status, JsonElement output, JsonElement input = default) =>
@@ -96,7 +102,7 @@ public static class AssistantToolStepHeaders
             return ComputerStepDescriptions.Describe(tool, input, output, withPage: false)
                 + (Text(output, "error") is { Length: > 0 } failure ? " · " + OneLine(failure, 100) : "");
         if (tool is "subagent" or "subagent.spawn" or "subagent.wait")
-            return OneLine(Text(output, "title", Text(input, "title", Text(input, "task"))), 80);
+            return OneLine(Text(output, "title", Text(input, "title", FirstLine(Text(input, "task", Text(output, "task"))))), 80);
 
         var path = Text(output, "path", Text(output, "file", Text(input, "path")));
         if (path.Length == 0) path = fallbackPath ?? "";
@@ -141,6 +147,9 @@ public static class AssistantToolStepHeaders
         if (Flag(output, "truncated")) facts.Add("Ausgabe gekürzt");
         return string.Join(" · ", facts);
     }
+
+    // The first line of a task is its title; everything after it belongs to the detail tab.
+    private static string FirstLine(string value) => value.TrimStart().Split('\n', 2)[0];
 
     private static int CountLines(string value)
     {

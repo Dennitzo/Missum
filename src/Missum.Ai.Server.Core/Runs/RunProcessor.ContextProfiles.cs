@@ -17,10 +17,6 @@ public sealed partial class RunProcessor
         return ToolContextProfiles.Current;
     }
 
-    private static bool CanDescribeSubagents(RunRequest request) =>
-        request.ConversationProfile != ConversationProfile.ContextPreparation
-        && request.ClientCapabilities?.Contains("subagents", StringComparer.OrdinalIgnoreCase) == true;
-
     internal static bool HaveEquivalentContextTools(IReadOnlyList<LmToolDefinition> saved,
         IReadOnlyList<LmToolDefinition> current)
     {
@@ -40,10 +36,13 @@ public sealed partial class RunProcessor
         tools.FirstOrDefault(tool => tool.Name == name) is { } tool
             ? new { tool.Name, tool.Description, parameters = tool.Schema } : null;
 
-    internal static void AppendRuntimeContext(List<LmChatMessage> messages, RunRequest request,
-        bool subagentAvailable, bool beforeLatestUser = false)
+    internal static void AppendRuntimeContext(List<LmChatMessage> messages, RunRequest request, bool beforeLatestUser = false)
     {
-        var runtime = CompactAgentContextPolicy.RuntimeData(request, subagentAvailable);
+        // A session from before the independent subagents delegates only when the run data names an admission. Its
+        // policy is evaluated and stays; the answer is constant now, so it is never announced again.
+        bool? legacyAdmission = messages.Any(static message => message.Role == "system"
+            && CompactAgentContextPolicy.ExpectsSubagentAdmission(message.Content)) ? AgentToolCatalog.OffersSubagents(request) : null;
+        var runtime = CompactAgentContextPolicy.RuntimeData(request, legacyAdmission);
         if (messages.LastOrDefault(message => message.Role == "user"
             && message.Content?.StartsWith(CompactAgentContextPolicy.RuntimeMarker, StringComparison.Ordinal) == true)?.Content == runtime)
             return;

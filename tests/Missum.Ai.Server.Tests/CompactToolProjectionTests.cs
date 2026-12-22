@@ -161,7 +161,7 @@ public sealed class CompactToolProjectionTests
             ClientCapabilities: ["coding", "coding.evidence", "coding.process", "workspace", "workspace.open", "visual-tools", "documents", "documentIo", "research.sandbox", "research.deliverables"],
             AllowedServerTools: ["web.search", "web.fetch", "web.deepResearch", "math.evaluate"],
             ResearchOptions: new(ProtocolVersion: 2));
-        var tools = new AgentToolCatalog().GetAvailableTools(request, subagentAvailable: true)
+        var tools = new AgentToolCatalog().GetAvailableTools(request)
             .Select(static tool => tool.ToLmDefinition() with { ContextProfileVersion = ToolContextProfiles.Current }).ToArray();
         var transport = ModelRuntimeClient.PrepareTransportTools("coding/Qwen3.8", tools);
         Assert.Equal(tools.Length, transport.GetArrayLength());
@@ -172,6 +172,28 @@ public sealed class CompactToolProjectionTests
             == ModelRuntimeClient.ToTransportToolName(ClientToolNames.CodingEdit)).GetProperty("function").GetProperty("parameters");
         Assert.False(edit.GetProperty("additionalProperties").GetBoolean());
         Assert.False(edit.GetProperty("properties").TryGetProperty("expectedSha256", out _));
+    }
+
+    [Fact]
+    public void SubagentDescriptionsFollowTheDefinitionTheSessionWasEvaluatedWith()
+    {
+        var request = new RunRequest(MissumAiProtocol.Version, RunMode.Coding,
+            [new RunMessage("user", [new ContentPart("text", Text: "Research")])], ClientCapabilities: ["coding", "subagents"]);
+        var former = Describe(SubagentToolset.Legacy);
+        Assert.StartsWith("Subagent asynchron auf einer unabhängigen Modellinstanz bei nachgewiesener freier Kapazität beauftragen;", former[SubagentToolNames.Spawn], StringComparison.Ordinal);
+        Assert.StartsWith("Eigenen Subagenten abwarten; Ergebnisse/Dateien/Belege direkt übernehmen,", former[SubagentToolNames.Wait], StringComparison.Ordinal);
+        var current = Describe(SubagentToolset.Current);
+        foreach (var text in new[] { "kennt dein Gespräch nicht", "read+run", "mode=parallel", "mode=sequential" })
+            Assert.Contains(text, current[SubagentToolNames.Spawn], StringComparison.Ordinal);
+        Assert.Contains("status=running", current[SubagentToolNames.Wait], StringComparison.Ordinal);
+
+        Dictionary<string, string> Describe(SubagentToolset toolset) => ModelRuntimeClient.PrepareTransportTools("coding/Qwen3.8",
+            new AgentToolCatalog().GetAvailableTools(request, toolset).Where(static tool => SubagentToolNames.All.Contains(tool.Name))
+                // Stored definitions come back from the checkpoint as JSON.
+                .Select(static tool => JsonSerializer.Deserialize<LmToolDefinition>(JsonSerializer.Serialize(
+                    tool.ToLmDefinition() with { ContextProfileVersion = ToolContextProfiles.Current }))!).ToArray())
+            .EnumerateArray().Select(static item => item.GetProperty("function"))
+            .Zip(SubagentToolNames.All).ToDictionary(static pair => pair.Second, static pair => pair.First.GetProperty("description").GetString()!);
     }
 
     [Fact]

@@ -333,8 +333,9 @@ public sealed partial class NativeAssistantPage
             var tool = S(step, "tool");
             _fileMutation = tool is "coding.write" or "coding.edit" or "coding.undo";
             _label = NativeText.Get(tool switch {
-                "subagent" or "subagent.spawn" => "Subagent", "subagent.wait" => "Subagent-Ergebnis",
-                Missum.Ai.Contracts.InlineAgents.RunTool => Missum.Ai.Contracts.InlineAgents.DisplayName(S(ReadMetadata(S(step, "inputJson")), "agent")) ?? "Agent",
+                "subagent" => "Subagent", "subagent.wait" => "Subagent-Ergebnis",
+                Missum.Ai.Contracts.InlineAgents.SpawnTool or Missum.Ai.Contracts.InlineAgents.RunTool =>
+                    SubagentPresentation.StepLabel(tool, S(ReadMetadata(S(step, "inputJson")), "agent")),
                 "coding.read" => "Datei lesen", "coding.write" or "coding.edit" or "coding.undo" => "Datei bearbeiten",
                 "coding.command" => "Befehl ausgeführt", "coding.list" => "Dateien aufgelistet", "coding.search" => "Dateien durchsucht",
                 "coding.gitDiff" => "Änderungen geprüft", "coding.updatePlan" => NativeWorkingPlanProjection.ReceiptTitle(step), "assistant.reasoning" => "Denkprozess",
@@ -389,6 +390,11 @@ public sealed partial class NativeAssistantPage
                 {
                     _filePath = header.FilePath ?? "";
                     _summary = tool == "coding.updatePlan" ? "" : header.Summary ?? "";
+                    if (tool is Missum.Ai.Contracts.InlineAgents.SpawnTool or Missum.Ai.Contracts.InlineAgents.RunTool)
+                    {
+                        if (header.Agent is not null) _label = SubagentPresentation.StepLabel(tool, header.Agent);
+                        AppendSummary(SubagentPresentation.StepFacts(tool, header.Agent, header.Access, header.Mode));
+                    }
                     if (_fileMutation && header.AddedLines is { } added && header.RemovedLines is { } removed)
                     {
                         _hasCounts = true;
@@ -431,9 +437,16 @@ public sealed partial class NativeAssistantPage
             _diff = diff;
             var input = ReadMetadata(S(step, "inputJson"));
             _summary = AssistantToolStepHeaders.Summary(tool, input, output, _filePath);
+            AppendSummary(SubagentPresentation.StepFacts(tool, S(output, "agent", S(input, "agent")),
+                S(output, "access", S(input, "access")), S(output, "mode")));
             if (_details.Visibility == Visibility.Visible) RenderDetails();
             // Updates never change the user's fold state or open a completed file operation automatically.
             UpdateHeader();
+        }
+
+        private void AppendSummary(string facts)
+        {
+            if (facts.Length > 0) _summary += (_summary.Length > 0 ? " · " : "") + facts;
         }
 
         private async Task LoadDetailsAsync(bool force = false)
@@ -559,7 +572,7 @@ public sealed partial class NativeAssistantPage
                 var agentId = S(output, "agentId", S(input, "agentId", S(_step, "agentId")));
                 if (agentId.Length > 0 && SubagentRequested is not null)
                 {
-                    var open = new Button { Content = "Subagent öffnen", HorizontalAlignment = HorizontalAlignment.Left };
+                    var open = new Button { Content = NativeText.Get("Subagent öffnen"), HorizontalAlignment = HorizontalAlignment.Left };
                     open.Click += (_, _) => SubagentRequested?.Invoke(agentId);
                     _details.Children.Add(open);
                 }

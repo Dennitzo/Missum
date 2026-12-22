@@ -55,6 +55,20 @@ internal static class SessionToolCatalog
             && Set(previous.AllowedServerTools).SetEquals(Set(current.AllowedServerTools));
     }
 
+    /// <summary>Marks checkpoints whose tool list and policy use the independent subagents.</summary>
+    internal const int SubagentToolsetVersion = 1;
+
+    /// <summary>
+    /// The subagent tools a stored run or session was evaluated with. An older checkpoint keeps its former
+    /// definitions, so an update of the gateway causes no cold prompt; its calls stay dispatchable.
+    /// </summary>
+    internal static SubagentToolset SubagentToolsOf(AgentRunCheckpoint? checkpoint) => checkpoint switch
+    {
+        null or { SubagentToolsetVersion: >= SubagentToolsetVersion } => SubagentToolset.Current,
+        { UseStableSubagentToolCatalog: true } => SubagentToolset.Legacy,
+        _ => SubagentToolset.LegacyWithoutSubagents,
+    };
+
     /// <summary>
     /// The list to keep: the evaluated context tools, or for a legacy coding session the full list
     /// of its last model turn. A turn without tools (budget summary) freezes nothing.

@@ -26,7 +26,7 @@ public sealed partial class AssistantCoordinator
         state.TranscriptRevision,
         canStop = !state.IsDeepResearch,
         canResume = !state.IsDeepResearch,
-        state.GpuIndex,
+        state.GpuIndex, state.Access, state.Mode,
         sourceUpdates,
         state.TranscriptDeferred, state.ParentMessageId,
         planetIndex = _browserPlanetIdentities.Value.GetOrAssign(state.AgentId),

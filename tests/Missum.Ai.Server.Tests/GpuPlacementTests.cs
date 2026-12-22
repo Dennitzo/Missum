@@ -10,7 +10,6 @@ namespace Missum.Ai.Server.Tests;
 
 public sealed class GpuPlacementTests
 {
-    private static readonly string[] ExpectedRestoredLoads = ["coding/test", "coding/test", "coding/test@subagent"];
     private static readonly string[] ManagedTags = ["missum-gpu-policy:single-preferred-v1"];
     private static readonly string[] ReplicaTags = ["missum-gpu-policy:single-preferred-v1", "missum-agent-instance:subagent", "missum-base-model:coding/test"];
     [Theory]
@@ -53,14 +52,16 @@ public sealed class GpuPlacementTests
     }
 
     [Fact]
-    public async Task ChildRestoreReconcilesDroppedBasePairLoadBeforePreparingChild()
+    public async Task AMissingSubagentCopyIsNeverLoadedForAChild()
     {
-        using var handler = new PlacementHandler(true) { DropInitialResponse = true, IncludeReplica = true };
+        using var handler = new PlacementHandler(true) { IncludeReplica = true };
         using var runtime = new ModelRuntimeClient(new HttpClient(handler), Options.Create(new MissumAiServerOptions
             { ModelRuntimeUri = new("http://native.test:8081") }), NullLogger<ModelRuntimeClient>.Instance);
-        var prepared = await runtime.EnsureModelPreparedAsync("coding/test", 0, null, "coding/test@subagent");
-        Assert.Equal("coding/test@subagent", prepared.InstanceId);
-        Assert.Equal(ExpectedRestoredLoads, handler.LoadedModels);
+        // The copy loads and unloads with its main model only; a subagent decides its place again instead.
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => runtime.EnsureModelPreparedAsync("coding/test", 0, null, "coding/test@subagent"));
+        Assert.StartsWith("subagent.instance_not_loaded", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(handler.LoadedModels);
     }
 
     [Fact]

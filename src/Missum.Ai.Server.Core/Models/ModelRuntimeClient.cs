@@ -134,7 +134,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
         string modelId, int contextLength, Func<CancellationToken, Task>? loadingStarted,
         string? runtimeInstanceId, CancellationToken cancellationToken = default)
     {
-        var turnGate = await AcquireTurnAsync(runtimeInstanceId ?? modelId, cancellationToken).ConfigureAwait(false);
+        var turnGate = await AcquireTurnAsync(runtimeInstanceId ?? modelId, cancellationToken, contextLength).ConfigureAwait(false);
         try { return await PrepareNativeModelAsync(modelId, contextLength, loadingStarted, cancellationToken, runtimeInstanceId).ConfigureAwait(false); }
         finally { turnGate.Release(); }
     }
@@ -188,8 +188,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
             var runtimeModels = await GetRuntimeModelsAsync(timeout.Token).ConfigureAwait(false);
             var selected = ResolveInstalledModel(runtimeModels, runtimeInstanceId ?? modelId)
                 ?? throw new FileNotFoundException($"Das lokale Modell '{modelId}' ist nicht installiert.");
-            var requestedBaseModel = ResolveInstalledModel(runtimeModels, modelId);
-            var requestedBase = requestedBaseModel?.Id;
+            var requestedBase = ResolveInstalledModel(runtimeModels, modelId)?.Id;
             if (runtimeInstanceId is not null && !(selected.IsSubagent
                 ? string.Equals(selected.BaseModelId, requestedBase, StringComparison.Ordinal)
                 : string.Equals(selected.Id, requestedBase, StringComparison.Ordinal)))
@@ -197,19 +196,13 @@ public sealed partial class ModelRuntimeClient : IDisposable
             // Remote GGUF weights can take longer than either local startup
             // deadline to cross SMB. Storage is advertised with the existing
             // model catalog; only the caller controls cancellation in that case.
-            var owningModel = selected.IsSubagent && selected.BaseModelId is { } owningModelId
-                ? ResolveInstalledModel(runtimeModels, owningModelId) : requestedBaseModel;
-            loadTimeout = ResolveModelLoadTimeout(selected, owningModel);
+            loadTimeout = ResolveModelLoadTimeout(selected);
             timeout.CancelAfter(loadTimeout);
             if (contextLength > selected.MaximumContextLength)
                 throw new ModelContextLengthException(selected.Id, contextLength, selected.MaximumContextLength);
             if (selected.State is "loaded" or "sleeping")
             {
-                // Every round prepares again: only a different window needs the controller (llama pads
-                // n_ctx to its attention block, 258000 -> 258048), which otherwise re-reads the model
-                // folder, the GPUs and the subagent replica for nothing.
-                if (selected.ManagedGpuPlacement && !selected.IsSubagent && contextLength > 0
-                    && !(selected.LoadedContextLength >= contextLength && selected.LoadedContextLength - contextLength < 1024))
+                if (NeedsAnotherContext(selected, contextLength))
                 {
                     // The controller compares the requested context with the
                     // resident allocation, including llama's context padding.
@@ -219,27 +212,19 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 var resident = (await GetRuntimeModelsAsync(timeout.Token).ConfigureAwait(false)).FirstOrDefault(item => item.Id == selected.Id);
                 return new ModelPreparation(selected.Id, WasAlreadyLoaded: true, resident?.LoadedContextLength ?? selected.LoadedContextLength);
             }
+            // The copy belongs to its main model: the supervisor loads and unloads both together. A subagent whose copy
+            // is gone finds its place again instead of loading one.
+            if (selected.IsSubagent)
+                throw new InvalidOperationException("subagent.instance_not_loaded: Die Kopie des Hauptmodells für Subagenten ist nicht geladen. "
+                    + "Für einen Subagenten wird kein Modell geladen.");
             var unloadingModels = runtimeModels.Where(model => model.Id != selected.Id
                 && model.State is "loaded" or "loading" or "sleeping"
-                && !(selected.IsSubagent ? model.Id == selected.BaseModelId : model.IsSubagent && model.BaseModelId == selected.Id)).ToArray();
+                && !(model.IsSubagent && model.BaseModelId == selected.Id)).ToArray();
             BeginModelTransition(unloadingModels, selected.Id);
             if (loadingStarted is not null) await loadingStarted(cancellationToken).ConfigureAwait(false);
             // Change residency only when the selected model actually needs loading. A resumed tool round reuses it.
             foreach (var loaded in unloadingModels)
                 await UnloadRuntimeInstanceAsync(loaded.Id, timeout.Token, saveSession: loaded.State != "loading").ConfigureAwait(false);
-            if (selected.IsSubagent && selected.BaseModelId is { } baseModelId)
-            {
-                var primary = ResolveInstalledModel(runtimeModels, baseModelId)
-                    ?? throw new FileNotFoundException("Das Hauptmodell der Subagent-Instanz ist nicht installiert.");
-                if (primary.State is not ("loaded" or "sleeping"))
-                {
-                    // An exclusive media/embedding tool or a supervisor restart
-                    // can evict both slots. Restore the same primary first;
-                    // the secondary load then rechecks its actual VRAM policy.
-                    await LoadRuntimeModelWithControlRetryAsync(primary.Id, primary.ManagedGpuPlacement, timeout.Token, contextLength).ConfigureAwait(false);
-                    await WaitForNativeModelLoadedAsync(primary.Id, timeout.Token).ConfigureAwait(false);
-                }
-            }
             try { await LoadRuntimeModelAsync(selected.Id, timeout.Token, selected.ManagedGpuPlacement, contextLength).ConfigureAwait(false); }
             catch (Exception exception) when (IsTransientInferenceFailure(exception) && !timeout.IsCancellationRequested)
             {
@@ -268,17 +253,21 @@ public sealed partial class ModelRuntimeClient : IDisposable
         finally { EndModelTransition(); _modelGate.Release(); }
     }
 
-    internal static TimeSpan ResolveModelLoadTimeout(RuntimeModel selected, RuntimeModel? owningModel = null)
+    /// <summary>
+    /// Every round prepares again: only a different window needs the controller (llama pads n_ctx to its attention
+    /// block, 258000 -> 258048), which otherwise re-reads the model folder, the GPUs and the subagent replica for nothing.
+    /// </summary>
+    private static bool NeedsAnotherContext(RuntimeModel loaded, int contextLength) =>
+        loaded.ManagedGpuPlacement && !loaded.IsSubagent && contextLength > 0
+        && !(loaded.LoadedContextLength >= contextLength && loaded.LoadedContextLength - contextLength < 1024);
+
+    internal static TimeSpan ResolveModelLoadTimeout(RuntimeModel selected)
     {
-        if (selected.NetworkStorage || selected.IsSubagent && owningModel?.NetworkStorage == true)
-            return Timeout.InfiniteTimeSpan;
-        var restoresManagedPair = selected.IsSubagent
-            && owningModel is { ManagedGpuPlacement: true, State: not ("loaded" or "sleeping") };
+        if (selected.NetworkStorage) return Timeout.InfiniteTimeSpan;
         // Managed loads run through the native supervisor, which gives up only when the load stops reading
         // weights (no progress for 10 minutes). A slow drive (e.g. hundreds of GB from an HDD) therefore gets
         // all the time it needs; the gateway keeps no own wall-clock limit that would cut it off earlier.
-        return selected.ManagedGpuPlacement && !selected.IsSubagent || restoresManagedPair
-            ? Timeout.InfiniteTimeSpan : ModelLoadTimeout;
+        return selected.ManagedGpuPlacement ? Timeout.InfiniteTimeSpan : ModelLoadTimeout;
     }
 
     public async Task<bool> UnloadModelAsync(string modelId, CancellationToken cancellationToken = default)
@@ -411,7 +400,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 // Do not let llama.cpp choose another slot after a restart.
                 ["id_slot"] = 0,
                 ["stream_options"] = new { include_usage = true },
-                ["parallel_tool_calls"] = coding && !tools.Any(tool => tool.Name is "computer.observe" or "computer.act"),
+                ["parallel_tool_calls"] = AllowsParallelToolCalls(modelRole, tools),
             };
             ApplyModelSampling(body, modelId);
             if (responseSchema is { } schema)
@@ -924,8 +913,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
         }
         // The native cache is an optimization. Older portable runtimes and incompatible
         // cache files must fall back to the authoritative persisted conversation.
-        var path = new UriBuilder(_options.ModelRuntimeUri)
-        { Port = _options.ModelRuntimeUri.Port + 1, Path = "/sessions/" + operation, Query = "" }.Uri.AbsoluteUri;
+        var path = SessionControlUri(operation);
         // Once dispatched, retain the caller's turn gate until the control response
         // returns. Cancelling an HTTP waiter does not cancel llama's slot operation.
         // Prepare may save an outgoing slot and restore another (120 s each).
@@ -963,6 +951,9 @@ public sealed partial class ModelRuntimeClient : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         return generatedTail;
     }
+
+    private string SessionControlUri(string operation) => new UriBuilder(_options.ModelRuntimeUri)
+        { Port = _options.ModelRuntimeUri.Port + 1, Path = "/sessions/" + operation, Query = "" }.Uri.AbsoluteUri;
 
     private static readonly Action<ILogger, string, string, Exception?> LogSessionCache = LoggerMessage.Define<string, string>(
         LogLevel.Information, new EventId(4110, "NativeSessionCache"), "Native session cache {Operation}: {Status}.");
@@ -1092,9 +1083,10 @@ public sealed partial class ModelRuntimeClient : IDisposable
                             FinishObserved: snapshot.FinishObserved),
                         cancellationToken).ConfigureAwait(false);
                 }
-                if (attempt >= maximumAttempts)
+                // The second attempt already starts from an empty slot; the same prompt gives the same broken numbers.
+                if (attempt >= maximumAttempts || attempt >= 2 && IsNonFiniteOutput(exception))
                 {
-                    if (incomplete is null) throw new ModelProviderRequestException(requestPhase, maximumAttempts, exception);
+                    if (incomplete is null) throw new ModelProviderRequestException(requestPhase, attempt, exception);
                     // An oversized tool call is a model output problem, not a transport outage: it must not
                     // become an unlimited durable provider retry.
                     throw new ModelGenerationTerminatedException(
@@ -1434,6 +1426,17 @@ public sealed partial class ModelRuntimeClient : IDisposable
         /// rejected request this depends on sampling, so a new attempt can produce valid output.
         /// </summary>
         internal bool ModelOutputMismatch { get; } = modelOutputMismatch;
+    }
+
+    /// <summary>
+    /// llama.cpp ended the request because the model computed NaN or infinity. With a picture in the prompt this is
+    /// usually the picture itself (an overflow in the vision part), and every repetition fails the same way.
+    /// </summary>
+    internal static bool IsNonFiniteOutput(Exception? exception)
+    {
+        for (; exception is not null; exception = exception.InnerException)
+            if (exception.Message.Contains("non-finite logits", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     internal static bool IsModelOutputFormatMismatch(string? message) => message is not null
@@ -2563,10 +2566,10 @@ public sealed partial class ModelRuntimeClient : IDisposable
         public void Release() { second?.Release(); first.Release(); }
     }
 
-    private async Task<TurnLease> AcquireTurnAsync(string? modelId, CancellationToken token)
+    private async Task<TurnLease> AcquireTurnAsync(string? modelId, CancellationToken token, int contextLength = 0)
     {
-        if (modelId?.EndsWith("@subagent", StringComparison.Ordinal) == true
-            && TryGetRuntimeModel(modelId, out var secondary) && secondary.State is "loaded" or "sleeping")
+        // A subagent's turn never loads anything (PrepareNativeModelAsync refuses a missing copy), so it owns GPU1 only.
+        if (modelId?.EndsWith("@subagent", StringComparison.Ordinal) == true)
         {
             await _subagentTurnGate.WaitAsync(token).ConfigureAwait(false);
             return new TurnLease(_subagentTurnGate);
@@ -2574,7 +2577,9 @@ public sealed partial class ModelRuntimeClient : IDisposable
         await _turnGate.WaitAsync(token);
         // Stateless/model-switch operations own both instances. A resident
         // primary turn only owns GPU0 and may overlap its child's GPU1 turn.
-        if (modelId is not null && TryGetRuntimeModel(modelId, out var model) && model.State is "loaded" or "sleeping")
+        // Another context reloads the copy as well, so that waits for the child's turn.
+        if (modelId is not null && TryGetRuntimeModel(modelId, out var model) && model.State is "loaded" or "sleeping"
+            && !NeedsAnotherContext(model, contextLength))
             return new TurnLease(_turnGate);
         try
         {

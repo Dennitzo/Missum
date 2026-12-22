@@ -117,12 +117,12 @@ public sealed class NativeThinkingToggleTests
         Assert.Equal("Fertig", result.Content);
         Assert.Equal(enabled, result.HadReasoning);
         Assert.Equal(enabled ? "Ich prüfe den Ansatz." : "", string.Concat(progress.Select(item => item.ReasoningDelta)));
-        await runtime.PrepareSubagentAsync(TemplateRuntimeHandler.Model, "parent-key", "child-key",
-            [new("user", "Eigene Teilaufgabe.")], [], "general", requested);
+        await runtime.PrepareSubagentAsync(new(TemplateRuntimeHandler.Model, TemplateRuntimeHandler.Model + "@subagent", "child-key", "child", "parent",
+            [new("system", "Regeln."), new("user", "Eigene Teilaufgabe.")], [], "general", requested));
         var field = thinkingOnly ? "thinking" : "enable_thinking";
         AssertControl(Assert.Single(handler.CountBodies), field, enabled);
         AssertControl(handler.ChatBody!.Value, field, enabled);
-        AssertControl(handler.PrepareBody!.Value.GetProperty("prefill"), field, enabled);
+        AssertControl(handler.PrepareBody!.Value.GetProperty("prefixRequest"), field, enabled);
 
         static void AssertControl(JsonElement body, string field, bool enabled)
         {
@@ -165,7 +165,7 @@ public sealed class NativeThinkingToggleTests
             if (path == "/agents/prepare")
             {
                 PrepareBody = body;
-                return Json(new { allowed = true, modelId = Model, instanceId = Model + "@subagent", gpuIndex = 1, contextLength = 32768, cacheStatus = "forked", executionMode = "parallel", requiredBytes = 1_000L, freeBytes = 2_000L });
+                return Json(new { allowed = true, modelId = Model, instanceId = Model + "@subagent", gpuIndex = 1, contextLength = 32768, cacheStatus = "seeded", executionMode = "parallel", requiredBytes = 1_000L, freeBytes = 2_000L });
             }
             if (path == "/v1/chat/completions")
             {

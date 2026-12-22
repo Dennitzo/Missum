@@ -383,6 +383,8 @@ public sealed partial class NativeAssistantPage
                 throw new InvalidOperationException("Returning to a warm session reopened its historical completed child tab.");
             await InvokeLifecycleAsync(lifecycle, agentId);
             ShowParentConversation(); VerifyParentStillStreaming();
+            await VerifySubagentPlacementSmokeAsync(child);
+            VerifyParentStillStreaming();
             await VerifySubagentOverviewSmokeAsync(child, parentMessage);
             VerifyParentStillStreaming();
             if (live.ValueKind == JsonValueKind.Object)
@@ -568,6 +570,60 @@ public sealed partial class NativeAssistantPage
             await Task.Delay(10);
         }
         throw new InvalidOperationException("The subagent overview button did not open its intended session view.");
+    }
+
+    /// <summary>The parent waits in subagent.wait: badges and the paused notice follow the place of its child.</summary>
+    private async Task VerifySubagentPlacementSmokeAsync(JsonElement template)
+    {
+        var id = "placement-smoke:" + _session;
+        NativeSubagentState Observe(string? kind, string? access, string? mode, bool running = true)
+        {
+            var child = template.Deserialize<Dictionary<string, JsonElement>>(JsonOptions)!;
+            foreach (var (name, value) in new[] { ("kind", kind), ("access", access), ("mode", mode), ("generationState", null) })
+                if (value is null) child.Remove(name); else child[name] = JsonSerializer.SerializeToElement(value);
+            child["agentId"] = JsonSerializer.SerializeToElement(id);
+            child["status"] = JsonSerializer.SerializeToElement(running ? "running" : "completed");
+            child["isRunning"] = JsonSerializer.SerializeToElement(running);
+            ApplyEvent("subagent.snapshot", JsonSerializer.SerializeToElement(child)); UpdateLayout();
+            return _subagents[id];
+        }
+        void Verify(NativeSubagentState child, bool paused, params string[] expected)
+        {
+            if (!SubagentBadges(child).SequenceEqual(expected) || SubagentPausedHint.Visibility != (paused ? Visibility.Visible : Visibility.Collapsed)
+                || ToolTipService.GetToolTip(child.Select) is not string tooltip || !tooltip.EndsWith(string.Join(" · ", expected), StringComparison.Ordinal))
+                throw new InvalidOperationException("Subagent badges or the paused notice do not match: " + string.Join(" · ", SubagentBadges(child)));
+        }
+        try
+        {
+            Verify(Observe("subagent", "read", null), false, "Subagent", "Lesen", "Wartet");
+            Verify(Observe("subagent", "read+run", "parallel"), false, "Subagent", "Lesen + Ausführen", "Parallel · GPU 1");
+            Verify(Observe("computer-use", null, "sequential"), true, "Computer-Use", "Hauptagent pausiert");
+            var child = Observe("subagent", "edit", "sequential");
+            Verify(child, true, "Subagent", "Bearbeiten", "Hauptagent pausiert");
+            await SaveMathPreviewAsync(ComposerDock, "native-subagent-paused-preview.png");
+            OpenSubagentOverview(); UpdateLayout();
+            var row = SubagentOverviewRows().Single(button => button.Tag as string == id);
+            if (!Descendants(row).OfType<TextBlock>().Any(text => text.Text == "Bearbeiten"))
+                throw new InvalidOperationException("The overview row does not show the access of its subagent.");
+            await SaveMathPreviewAsync(row, "native-subagent-row-preview.png");
+            ShowChatView();
+            _subagentOverviewTabs.Remove(_session); RenderSessionTabs();
+            await ActivateSubagentTabAsync(child); UpdateLayout();
+            if (SubagentPausedHint.Visibility != Visibility.Collapsed || SubagentBadgesHost.Visibility != Visibility.Visible
+                || !SubagentBadgesHost.Children.OfType<Border>().Select(badge => ((TextBlock)badge.Child).Text).SequenceEqual(SubagentBadges(child)))
+                throw new InvalidOperationException("The subagent's own tab must show its badges instead of the main chat's notice.");
+            await SaveMathPreviewAsync(ComposerDock, "native-subagent-badges-preview.png");
+            ShowParentConversation(); UpdateLayout();
+            if (SubagentPausedHint.Visibility != Visibility.Visible || SubagentBadgesHost.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Returning to the main chat must restore its paused notice.");
+            Verify(Observe("subagent", "edit", "sequential", running: false), false, "Subagent", "Bearbeiten");
+        }
+        finally
+        {
+            ShowParentConversation();
+            if (_subagents.Remove(id, out var child)) SessionTabsPanel.Children.Remove(child.Container);
+            RenderSubagentOverlay(); RenderSessionTabs();
+        }
     }
 
     private async Task VerifySubagentOverviewSmokeAsync(JsonElement template, string parentMessage)

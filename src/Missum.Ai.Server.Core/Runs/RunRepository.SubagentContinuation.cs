@@ -95,8 +95,10 @@ public sealed partial class RunRepository
 
     private static bool SameSubagentContinuationScope(RunRequest child, RunRequest parent) =>
         child.Subagent is { } relation && relation.ParentSessionId == parent.SessionId
-        && child.Mode == parent.Mode && !string.IsNullOrWhiteSpace(parent.SessionId)
-        && string.Equals(Workspace(child), Workspace(parent), StringComparison.OrdinalIgnoreCase);
+        && !string.IsNullOrWhiteSpace(parent.SessionId)
+        // An agent with its own tools has no mode or workspace of the main run.
+        && (InlineAgentCatalog.IsInline(relation) || child.Mode == parent.Mode
+            && string.Equals(Workspace(child), Workspace(parent), StringComparison.OrdinalIgnoreCase));
 
     private static string? Workspace(RunRequest request) =>
             (request.Mode == RunMode.Coding ? request.CodingOptions?.WorkspacePath : request.WorkspacePath)

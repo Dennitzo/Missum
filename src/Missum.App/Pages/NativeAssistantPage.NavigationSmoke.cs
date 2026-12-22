@@ -329,6 +329,11 @@ public sealed partial class NativeAssistantPage
             await VerifySteeringPromptSmokeAsync(_snapshot.Clone());
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "subagents")
+        {
+            await VerifySubagentSmokeAsync(_snapshot.Clone());
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_RESPONSIVENESS") == "deep-research")
         {
             await VerifyDeepResearchSmokeAsync(_snapshot.Clone());

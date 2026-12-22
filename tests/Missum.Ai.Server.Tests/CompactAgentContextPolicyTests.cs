@@ -31,7 +31,16 @@ public sealed class CompactAgentContextPolicyTests
         var parentPolicy = CompactAgentContextPolicy.Build(main, ScienceTools);
         var childPolicy = CompactAgentContextPolicy.Build(child, ScienceTools.Reverse().ToArray());
 
-        Assert.Equal(parentPolicy, childPolicy);
+        // A subagent gets its own section instead of the delegation rules; everything else is the same policy.
+        Assert.Contains("Arbeitsteilung:", parentPolicy, StringComparison.Ordinal);
+        Assert.EndsWith(SubagentAgentPolicy.Worker(child.Subagent!.Access), childPolicy, StringComparison.Ordinal);
+        Assert.Equal(parentPolicy[..parentPolicy.IndexOf("Arbeitsteilung:", StringComparison.Ordinal)],
+            childPolicy[..childPolicy.IndexOf(SubagentAgentPolicy.Worker(child.Subagent.Access), StringComparison.Ordinal)]);
+        Assert.Equal(childPolicy, CompactAgentContextPolicy.Build(child with
+        {
+            WorkspacePath = "D:/third", SessionId = "third-session", Subagent = new("another-run", "another-agent", "Andere Aufgabe", "another-parent"),
+        }, ScienceTools));
+        Assert.DoesNotContain("child-agent", childPolicy, StringComparison.Ordinal);
         Assert.StartsWith(CompactAgentContextPolicy.Marker, parentPolicy, StringComparison.Ordinal);
         foreach (var runtimeValue in new[] { main.WorkspacePath!, "science-project", "child-agent", "other-session", "other-project" })
             Assert.DoesNotContain(runtimeValue, parentPolicy, StringComparison.Ordinal);
@@ -39,7 +48,7 @@ public sealed class CompactAgentContextPolicyTests
     }
 
     [Fact]
-    public void RuntimeDataIsDeterministicEscapedDataWithExplicitAdmissionAndModeCorrectWorkspace()
+    public void RuntimeDataIsDeterministicEscapedDataWithModeCorrectWorkspace()
     {
         var request = Request(RunMode.General) with
         {
@@ -48,26 +57,26 @@ public sealed class CompactAgentContextPolicyTests
             DeepResearch = true,
         };
         var date = new DateOnly(2026, 10, 3);
-        var unavailable = CompactAgentContextPolicy.RuntimeData(request, false, date);
-        Assert.Equal(unavailable, CompactAgentContextPolicy.RuntimeData(request, false, date));
-        Assert.StartsWith(CompactAgentContextPolicy.RuntimeMarker + "\n{", unavailable, StringComparison.Ordinal);
+        var runtime = CompactAgentContextPolicy.RuntimeData(request, date);
+        Assert.Equal(runtime, CompactAgentContextPolicy.RuntimeData(request, date));
+        Assert.StartsWith(CompactAgentContextPolicy.RuntimeMarker + "\n{", runtime, StringComparison.Ordinal);
 
-        using var unavailableJson = JsonDocument.Parse(unavailable[(CompactAgentContextPolicy.RuntimeMarker.Length + 1)..]);
-        var data = unavailableJson.RootElement;
+        using var runtimeJson = JsonDocument.Parse(runtime[(CompactAgentContextPolicy.RuntimeMarker.Length + 1)..]);
+        var data = runtimeJson.RootElement;
         Assert.Equal("2026-10-03", data.GetProperty("currentDateEuropeBerlin").GetString());
         Assert.Equal(request.WorkspacePath, data.GetProperty("workspacePath").GetString());
         Assert.Equal("science-project", data.GetProperty("projectId").GetString());
         Assert.Equal("compact-v1", data.GetProperty("contextProfileVersion").GetString());
-        Assert.False(data.GetProperty("subagentAvailable").GetBoolean());
+        Assert.False(data.TryGetProperty("subagentAvailable", out _));
         Assert.True(data.GetProperty("deepResearch").GetBoolean());
         Assert.Equal("main", data.GetProperty("agentRole").GetString());
 
         var child = request with { Mode = RunMode.Coding, DeepResearch = false,
             Subagent = new("parent", "child-agent", "Rechnen", request.SessionId) };
-        var available = CompactAgentContextPolicy.RuntimeData(child, true, date);
-        using var childJson = JsonDocument.Parse(available[(CompactAgentContextPolicy.RuntimeMarker.Length + 1)..]);
+        var childRuntime = CompactAgentContextPolicy.RuntimeData(child, date);
+        using var childJson = JsonDocument.Parse(childRuntime[(CompactAgentContextPolicy.RuntimeMarker.Length + 1)..]);
         Assert.Equal("C:/unused-coding-workspace", childJson.RootElement.GetProperty("workspacePath").GetString());
-        Assert.True(childJson.RootElement.GetProperty("subagentAvailable").GetBoolean());
+        Assert.False(childJson.RootElement.TryGetProperty("subagentAvailable", out _));
         Assert.False(childJson.RootElement.GetProperty("deepResearch").GetBoolean());
         Assert.Equal("subagent", childJson.RootElement.GetProperty("agentRole").GetString());
         Assert.Equal("child-agent", childJson.RootElement.GetProperty("agentId").GetString());
@@ -77,21 +86,56 @@ public sealed class CompactAgentContextPolicyTests
     public void ASessionWithoutAnExplicitResearchProjectUsesTheExistingProjectConvention()
     {
         var request = Request(RunMode.General) with { SessionId = "1234-5678", ResearchOptions = null };
-        var runtime = CompactAgentContextPolicy.RuntimeData(request, false, new(2026, 10, 3));
+        var runtime = CompactAgentContextPolicy.RuntimeData(request, new DateOnly(2026, 10, 3));
         using var json = JsonDocument.Parse(runtime[(CompactAgentContextPolicy.RuntimeMarker.Length + 1)..]);
         Assert.Equal("research-12345678", json.RootElement.GetProperty("projectId").GetString());
+
+        // A subagent has its own session but works in its main agent's project.
+        var child = CompactAgentContextPolicy.RuntimeData(request with { SessionId = "9999-0000",
+            Subagent = new("parent", "agent", "Rechnen", "1234-5678") }, new DateOnly(2026, 10, 3));
+        using var childJson = JsonDocument.Parse(child[(CompactAgentContextPolicy.RuntimeMarker.Length + 1)..]);
+        Assert.Equal("research-12345678", childJson.RootElement.GetProperty("projectId").GetString());
     }
 
     [Fact]
-    public void ToolSchemasCannotOverrideAdmissionOrCreateRecursiveDelegation()
+    public void ASessionEvaluatedWithTheFormerAdmissionRuleGetsAConstantAnswer()
+    {
+        // Its stored policy delegates only when the run data says so. The policy stays evaluated, the answer never changes.
+        var request = Request(RunMode.General) with { ClientCapabilities = ["subagents"] };
+        const string formerPolicy = CompactAgentContextPolicy.Marker + "\nArbeitsteilung: Nur wenn subagentAvailable=true und du Hauptagent bist, nutze subagent.spawn.";
+        List<Missum.Ai.Server.Core.Models.LmChatMessage> former = [new("system", formerPolicy), new("user", "Aufgabe")];
+        RunProcessor.AppendRuntimeContext(former, request);
+        Assert.Contains("\"subagentAvailable\":true", former[^1].Content, StringComparison.Ordinal);
+        RunProcessor.AppendRuntimeContext(former, request);
+        Assert.Equal(3, former.Count);
+        Assert.Equal(formerPolicy, former[0].Content);
+
+        List<Missum.Ai.Server.Core.Models.LmChatMessage> current =
+            [new("system", CompactAgentContextPolicy.Build(request, ScienceTools)), new("user", "Aufgabe")];
+        RunProcessor.AppendRuntimeContext(current, request);
+        Assert.DoesNotContain("subagentAvailable", current[^1].Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DelegationIsAlwaysPossibleExplainsAccessAndNeverRecurses()
     {
         var policy = CompactAgentContextPolicy.Build(Request(RunMode.General), ScienceTools);
-        Assert.Contains("subagentAvailable=true und du Hauptagent bist", policy, StringComparison.Ordinal);
+        Assert.DoesNotContain("subagentAvailable", policy, StringComparison.Ordinal);
+        Assert.DoesNotContain("Admission", policy, StringComparison.Ordinal);
+        Assert.Contains("kennt dieses Gespräch nicht", policy, StringComparison.Ordinal);
+        foreach (var access in new[] { "read zum Ansehen", "read+run zusätzlich", "edit zum Ändern", "mode=parallel", "mode=sequential",
+            "nicht durch Schreibsperren geschützt" })
+            Assert.Contains(access, policy, StringComparison.Ordinal);
         Assert.DoesNotContain("Bei DeepResearch", policy, StringComparison.Ordinal);
-        Assert.Contains("niemals die bloße Präsenz eines Werkzeugschemas", policy, StringComparison.Ordinal);
-        Assert.Contains("starten keine weiteren Subagenten", policy, StringComparison.Ordinal);
-        Assert.Contains("Ohne Admission selbst weiterarbeiten", policy, StringComparison.Ordinal);
-        Assert.Contains("ohne erneute Ausführung", policy, StringComparison.Ordinal);
+        Assert.Contains("erneute Ausführung", policy, StringComparison.Ordinal);
+        foreach (var access in SubagentAccess.All)
+        {
+            var worker = CompactAgentContextPolicy.Build(Request(RunMode.General) with
+                { Subagent = new("parent", "agent", "Aufgabe", "session", Access: access) }, ScienceTools);
+            Assert.Contains("starte keine weiteren Subagenten", worker, StringComparison.Ordinal);
+            Assert.Contains("Dein Zugriff ist " + access + ":", worker, StringComparison.Ordinal);
+            Assert.DoesNotContain("Arbeitsteilung:", worker, StringComparison.Ordinal);
+        }
         Assert.DoesNotContain("keine manuelle Child-Nachprüfung", policy, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Arbeitsteilung:", CompactAgentContextPolicy.Build(Request(RunMode.General), []), StringComparison.Ordinal);
     }
@@ -133,7 +177,7 @@ public sealed class CompactAgentContextPolicyTests
         Assert.Contains("keine Werkzeuge zum Schreiben oder Bearbeiten von Dateien", policy, StringComparison.Ordinal);
         Assert.Contains("Schneller Antwortmodus", policy, StringComparison.Ordinal);
         Assert.Contains("documents.readPages", policy, StringComparison.Ordinal);
-        Assert.Contains("ohne erneute Ausführung", policy, StringComparison.Ordinal);
+        Assert.DoesNotContain("Subagent", policy, StringComparison.Ordinal);
         Assert.Contains(MathFormattingPolicy.Instructions, policy, StringComparison.Ordinal);
 
         var memory = CompactAgentContextPolicy.Build(Request(RunMode.General), [.. chatGptTools, SessionMemoryToolContract.Name]);
@@ -150,7 +194,7 @@ public sealed class CompactAgentContextPolicyTests
         // The split sections join with their own line breaks, so Codex keeps its exact native prefix.
         Assert.Contains("als Abschluss. Berichte knapp neue Befunde; die abschließende Antwort ist direktes valides Markdown." + newline
             + "Systemweit lesen ist erlaubt; Dateien schreiben/bearbeiten nur im ausgewählten Workspace. Ein reiner", policy, StringComparison.Ordinal);
-        Assert.Contains("offene eigene Aufgaben bearbeiten." + newline + "Der jüngste [MISSUM_RUNTIME_CONTEXT]-Block", policy, StringComparison.Ordinal);
+        Assert.Contains("wiederholen." + newline + "Der jüngste [MISSUM_RUNTIME_CONTEXT]-Block", policy, StringComparison.Ordinal);
         Assert.Contains("Ein Bildtreffer belegt keine Textfakten." + newline + "Dokumente: zuerst list/outline", policy, StringComparison.Ordinal);
         Assert.Contains("full bedeutet vollständig." + newline + "Sichtprüfung: image.input", policy, StringComparison.Ordinal);
         Assert.DoesNotContain("Schneller Antwortmodus", policy, StringComparison.Ordinal);

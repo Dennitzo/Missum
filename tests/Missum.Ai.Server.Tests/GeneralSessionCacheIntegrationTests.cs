@@ -56,7 +56,7 @@ public sealed class GeneralSessionCacheIntegrationTests
             ClientCapabilities = ["coding", "subagents", "math.lean"],
             CodingOptions = new(WorkspacePath: "C:/cache-test", ContinueSessionContext: true),
         };
-        var available = new AgentToolCatalog().GetAvailableTools(request, subagentAvailable: true);
+        var available = new AgentToolCatalog().GetAvailableTools(request);
         var tools = RunProcessor.CreateModelToolDefinitions(available, null, directTools: true).Reverse().ToArray();
         var original = RunProcessor.CreateInitialMessages(request, "coding", available.Select(tool => tool.Name).ToArray());
         Assert.Contains(SubagentAgentPolicy.Manager, original[0].Content, StringComparison.Ordinal);
@@ -68,7 +68,8 @@ public sealed class GeneralSessionCacheIntegrationTests
         var evaluated = ModelRuntimeClient.PrepareLanguageBoundMessages(original);
         var checkpoint = new AgentRunCheckpoint([.. evaluated, new("assistant", "Gespeicherte Prüfung.")], 1, 0, 100, 10,
             PreserveSessionPromptPrefix: true, UseStableSubagentToolCatalog: true,
-            ContextTools: tools, ToolCatalogSignature: ToolContextProfiles.Signature(tools, NativeHandler.ModelA));
+            ContextTools: tools, ToolCatalogSignature: ToolContextProfiles.Signature(tools, NativeHandler.ModelA),
+            SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion);
         var previousRun = (await services.Repository.CreateAsync(request, null)).Snapshot.RunId;
         await services.Repository.SaveCheckpointAsync(previousRun, checkpoint);
         Assert.True(await services.Repository.FinalizeConversationAsync(previousRun, new(null, NativeHandler.ModelA, 100, 10)));
@@ -86,8 +87,89 @@ public sealed class GeneralSessionCacheIntegrationTests
         }
         Assert.Equal(ModelRuntimeClient.PrepareTransportTools(NativeHandler.ModelA, tools).GetRawText(),
             sent.GetProperty("tools").GetRawText());
-        Assert.True(native.SubagentAdmissionChecks >= 2);
+        // The offer never depends on the GPUs, so no round asks for an admission.
+        Assert.Equal(0, native.SubagentAdmissionChecks);
         Assert.DoesNotContain(native.Operations, operation => operation.Path == "/agents/prepare");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASessionFromBeforeTheIndependentSubagentsKeepsItsExactPolicyAndTools(bool subagentsWereOffered)
+    {
+        using var context = new TestServerContext();
+        context.Options.ModelRuntimeUri = new("http://native.test:19090");
+        context.Options.CodingModelId = NativeHandler.ModelA;
+        using var native = new NativeHandler();
+        using var services = new Services(context, native);
+        var request = Request("former-subagents-session-" + subagentsWereOffered, [Message("user", "Prüfe das Projekt.")], NativeHandler.ModelA) with
+        {
+            Mode = RunMode.Coding, PreferredCodingModelId = NativeHandler.ModelA, ClientCapabilities = ["coding", "subagents"],
+            CodingOptions = new(WorkspacePath: "C:/cache-test", ContinueSessionContext: true),
+        };
+        var toolset = subagentsWereOffered ? SubagentToolset.Legacy : SubagentToolset.LegacyWithoutSubagents;
+        var available = new AgentToolCatalog().GetAvailableTools(request, toolset);
+        var saved = RunProcessor.CreateModelToolDefinitions(available, null, directTools: true).ToArray();
+        Assert.Equal(subagentsWereOffered, saved.Any(static tool => AgentToolCatalog.IsLegacySubagentTool(tool)));
+        var evaluated = ModelRuntimeClient.PrepareLanguageBoundMessages([new("system", "Frühere Regeln mit früherer Delegation."),
+            new("user", "Prüfe das Projekt.")]);
+        // The stored checkpoint has no toolset version: that is how an older gateway wrote it.
+        var checkpoint = new AgentRunCheckpoint([.. evaluated, new("assistant", "Gespeicherte Prüfung.")], 1, 0, 100, 10,
+            PreserveSessionPromptPrefix: true, UseStableSubagentToolCatalog: subagentsWereOffered, SelectedModelId: NativeHandler.ModelA,
+            ContextTools: saved, ToolCatalogSignature: ToolContextProfiles.Signature(saved, NativeHandler.ModelA));
+        Assert.Equal(toolset, SessionToolCatalog.SubagentToolsOf(checkpoint));
+        var previousRun = (await services.Repository.CreateAsync(request, null)).Snapshot.RunId;
+        await services.Repository.SaveCheckpointAsync(previousRun, checkpoint);
+        Assert.True(await services.Repository.FinalizeConversationAsync(previousRun, new(null, NativeHandler.ModelA, 100, 10)));
+        var followUp = request with { Messages = [.. request.Messages,
+            Message("assistant", "Gespeicherte Prüfung."), Message("user", "Setze die Prüfung nach dem Update fort.")] };
+
+        await services.CompleteAsync(followUp);
+
+        var sent = Assert.Single(native.Requests).Body;
+        Assert.Equal(ModelRuntimeClient.PrepareTransportTools(NativeHandler.ModelA, saved).GetRawText(), sent.GetProperty("tools").GetRawText());
+        var sentMessages = sent.GetProperty("messages").EnumerateArray().ToArray();
+        for (var index = 0; index < checkpoint.Messages.Count; index++)
+            Assert.Equal(checkpoint.Messages[index].Content, sentMessages[index].GetProperty("content").GetString());
+        // It stays a former session, and its spawn calls without access keep their full rights.
+        var nextRun = (await services.Repository.CreateAsync(followUp, null)).Snapshot.RunId;
+        var next = (await services.Repository.GetSessionContextAsync(nextRun, followUp))!;
+        Assert.Equal(toolset, SessionToolCatalog.SubagentToolsOf(next));
+        var spawn = JsonSerializer.SerializeToElement(new { task = "Teilaufgabe" });
+        Assert.Equal(SubagentAccess.Edit, AgentToolCatalog.RequestedAccess(spawn, toolset));
+        Assert.Equal(SubagentAccess.Read, AgentToolCatalog.RequestedAccess(spawn, SubagentToolset.Current));
+    }
+
+    [Fact]
+    public async Task AFormerSessionGetsTheCurrentSubagentToolsWithTheNextModel()
+    {
+        using var context = new TestServerContext();
+        context.Options.ModelRuntimeUri = new("http://native.test:19090");
+        context.Options.CodingModelId = NativeHandler.ModelA;
+        using var native = new NativeHandler();
+        using var services = new Services(context, native);
+        var request = Request("former-subagents-next-model", [Message("user", "Prüfe das Projekt.")], NativeHandler.ModelA) with
+        {
+            Mode = RunMode.Coding, PreferredCodingModelId = NativeHandler.ModelA, ClientCapabilities = ["coding", "subagents"],
+            CodingOptions = new(WorkspacePath: "C:/cache-test", ContinueSessionContext: true),
+        };
+        var saved = RunProcessor.CreateModelToolDefinitions(new AgentToolCatalog().GetAvailableTools(request, SubagentToolset.Legacy),
+            null, directTools: true).ToArray();
+        saved[0] = saved[0] with { Description = saved[0].Description + " (ältere Fassung)" };
+        var checkpoint = new AgentRunCheckpoint([new("system", "Frühere Regeln."), new("user", "Prüfe das Projekt."), new("assistant", "Gespeicherte Prüfung.")],
+            1, 0, 100, 10, PreserveSessionPromptPrefix: true, UseStableSubagentToolCatalog: true, SelectedModelId: NativeHandler.ModelB, ContextTools: saved);
+        var previousRun = (await services.Repository.CreateAsync(request, null)).Snapshot.RunId;
+        await services.Repository.SaveCheckpointAsync(previousRun, checkpoint);
+        Assert.True(await services.Repository.FinalizeConversationAsync(previousRun, new(null, NativeHandler.ModelB, 100, 10)));
+        var followUp = request with { Messages = [.. request.Messages,
+            Message("assistant", "Gespeicherte Prüfung."), Message("user", "Weiter mit dem anderen Modell.")] };
+
+        await services.CompleteAsync(followUp);
+
+        var current = RunProcessor.CreateModelToolDefinitions(new AgentToolCatalog().GetAvailableTools(followUp), null, directTools: true);
+        Assert.DoesNotContain(current, static tool => AgentToolCatalog.IsLegacySubagentTool(tool));
+        Assert.Equal(ModelRuntimeClient.PrepareTransportTools(NativeHandler.ModelA, current).GetRawText(),
+            Assert.Single(native.Requests).Body.GetProperty("tools").GetRawText());
     }
 
     [Theory]
@@ -109,12 +191,13 @@ public sealed class GeneralSessionCacheIntegrationTests
             ClientCapabilities = ["coding", "subagents"], ClientTools = removeTool ? [extension] : [],
             CodingOptions = new(WorkspacePath: "C:/cache-test", ContinueSessionContext: true),
         };
-        var available = new AgentToolCatalog().GetAvailableTools(request, subagentAvailable: true);
+        var available = new AgentToolCatalog().GetAvailableTools(request);
         var savedTools = RunProcessor.CreateModelToolDefinitions(available, null, directTools: true).Reverse().ToArray();
         var evaluated = ModelRuntimeClient.PrepareLanguageBoundMessages(RunProcessor.CreateInitialMessages(request, "coding",
             available.Select(tool => tool.Name).ToArray()));
         var checkpoint = new AgentRunCheckpoint([.. evaluated, new("assistant", "Gespeicherte Prüfung.")], 1, 0, 100, 10,
-            PreserveSessionPromptPrefix: true, UseStableSubagentToolCatalog: true, ContextTools: savedTools);
+            PreserveSessionPromptPrefix: true, UseStableSubagentToolCatalog: true, ContextTools: savedTools,
+            SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion);
         var previousRun = (await services.Repository.CreateAsync(request, null)).Snapshot.RunId;
         await services.Repository.SaveCheckpointAsync(previousRun, checkpoint);
         Assert.True(await services.Repository.FinalizeConversationAsync(previousRun, new(null, NativeHandler.ModelA, 100, 10)));
@@ -131,7 +214,7 @@ public sealed class GeneralSessionCacheIntegrationTests
             Assert.Equal(checkpoint.Messages[index].Content, sentMessages[index].GetProperty("content").GetString());
         }
         var currentTools = RunProcessor.CreateModelToolDefinitions(new AgentToolCatalog()
-            .GetAvailableTools(followUp, subagentAvailable: true), null, directTools: true);
+            .GetAvailableTools(followUp), null, directTools: true);
         var sentTools = sent.GetProperty("tools");
         Assert.Equal(ModelRuntimeClient.PrepareTransportTools(NativeHandler.ModelA, currentTools).GetRawText(), sentTools.GetRawText());
         Assert.Equal(!removeTool, sentTools.EnumerateArray().Any(tool => tool.GetProperty("function").GetProperty("name").GetString()
@@ -162,7 +245,7 @@ public sealed class GeneralSessionCacheIntegrationTests
             Mode = RunMode.Coding, PreferredCodingModelId = NativeHandler.ModelA, ClientCapabilities = ["coding"],
             CodingOptions = new(WorkspacePath: "C:/cache-test", ContinueSessionContext: true),
         };
-        var available = new AgentToolCatalog().GetAvailableTools(request, subagentAvailable: false);
+        var available = new AgentToolCatalog().GetAvailableTools(request);
         var saved = RunProcessor.CreateModelToolDefinitions(available, null, directTools: true).ToArray();
         saved[0] = saved[0] with { Description = saved[0].Description + " (ältere Fassung)" };
         var evaluated = ModelRuntimeClient.PrepareLanguageBoundMessages(RunProcessor.CreateInitialMessages(request, "coding",
@@ -198,7 +281,7 @@ public sealed class GeneralSessionCacheIntegrationTests
             Mode = RunMode.Coding, PreferredCodingModelId = NativeHandler.ModelA, ClientCapabilities = ["coding"],
             CodingOptions = new(WorkspacePath: "C:/cache-test", ContinueSessionContext: true),
         };
-        var available = new AgentToolCatalog().GetAvailableTools(request, subagentAvailable: false);
+        var available = new AgentToolCatalog().GetAvailableTools(request);
         var saved = RunProcessor.CreateModelToolDefinitions(available, null, directTools: true).ToArray();
         saved[0] = saved[0] with { Description = saved[0].Description + " (ältere Fassung)" };
         var evaluated = ModelRuntimeClient.PrepareLanguageBoundMessages(RunProcessor.CreateInitialMessages(request, "coding",
@@ -214,7 +297,7 @@ public sealed class GeneralSessionCacheIntegrationTests
         await services.CompleteAsync(followUp);
 
         var sent = Assert.Single(native.Requests).Body;
-        var current = RunProcessor.CreateModelToolDefinitions(new AgentToolCatalog().GetAvailableTools(followUp, subagentAvailable: false),
+        var current = RunProcessor.CreateModelToolDefinitions(new AgentToolCatalog().GetAvailableTools(followUp),
             null, directTools: true);
         Assert.Equal(ModelRuntimeClient.PrepareTransportTools(NativeHandler.ModelA, current).GetRawText(), sent.GetProperty("tools").GetRawText());
     }
@@ -233,12 +316,13 @@ public sealed class GeneralSessionCacheIntegrationTests
             ClientCapabilities = ["coding", "subagents"],
             CodingOptions = new(WorkspacePath: "C:/cache-test", ContinueSessionContext: true),
         };
-        var available = new AgentToolCatalog().GetAvailableTools(request, subagentAvailable: true);
+        var available = new AgentToolCatalog().GetAvailableTools(request);
         var evaluated = ModelRuntimeClient.PrepareLanguageBoundMessages(RunProcessor.CreateInitialMessages(request, "coding",
             available.Select(tool => tool.Name).ToArray()));
         var checkpoint = new AgentRunCheckpoint([.. evaluated, new("assistant", "Gespeicherte Prüfung.")], 1, 0, 100, 10,
             PreserveSessionPromptPrefix: true, UseStableSubagentToolCatalog: true,
-            ContextTools: RunProcessor.CreateModelToolDefinitions(available, null, directTools: true));
+            ContextTools: RunProcessor.CreateModelToolDefinitions(available, null, directTools: true),
+            SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion);
         var previousRun = (await services.Repository.CreateAsync(request, null)).Snapshot.RunId;
         await services.Repository.SaveCheckpointAsync(previousRun, checkpoint);
         Assert.True(await services.Repository.FinalizeConversationAsync(previousRun, new(null, NativeHandler.ModelA, 100, 10)));
@@ -255,7 +339,7 @@ public sealed class GeneralSessionCacheIntegrationTests
             Assert.Equal(checkpoint.Messages[index].Content, sentMessages[index].GetProperty("content").GetString());
         }
         var currentTools = RunProcessor.CreateModelToolDefinitions(new AgentToolCatalog()
-            .GetAvailableTools(followUp, subagentAvailable: false), null, directTools: true);
+            .GetAvailableTools(followUp), null, directTools: true);
         Assert.Equal(ModelRuntimeClient.PrepareTransportTools(NativeHandler.ModelA, currentTools).GetRawText(),
             sent.GetProperty("tools").GetRawText());
         Assert.Equal(0, native.SubagentAdmissionChecks);

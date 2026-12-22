@@ -29,6 +29,26 @@ public sealed class GpuLeaseSchedulerTests
     }
 
     [Fact]
+    public async Task ACancelledCallerNeverLeavesALaneOccupied()
+    {
+        using var context = new TestServerContext();
+        using var scheduler = new GpuLeaseScheduler(context.Database, new ServerRuntimeState());
+        // The cancellation hits every point of the acquisition, also after the lane was already granted.
+        for (var attempt = 0; attempt < 60; attempt++)
+        {
+            using var cancellation = new CancellationTokenSource();
+            var acquiring = scheduler.AcquireAsync("subagent-prepare", "run-" + attempt, GpuLeaseMode.CodingSecondary, cancellation.Token);
+            await Task.Delay(TimeSpan.FromMicroseconds(attempt * 100));
+            await cancellation.CancelAsync();
+            try { await (await acquiring).DisposeAsync(); }
+            catch (OperationCanceledException) { }
+        }
+        await using var next = await scheduler.AcquireAsync("subagent", "next", GpuLeaseMode.CodingSecondary).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(next.LeaseId, scheduler.ActiveLease);
+        Assert.Equal(0, scheduler.QueueLength);
+    }
+
+    [Fact]
     public async Task SpeechRemainsAvailableWhileAnExclusiveWorkerOwnsTheGpuLane()
     {
         using var context = new TestServerContext();

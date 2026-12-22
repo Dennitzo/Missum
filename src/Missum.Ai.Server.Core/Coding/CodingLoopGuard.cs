@@ -20,11 +20,11 @@ public static class CodingLoopGuard
     {
         // Bounded file searches, fresh reads, complete plans and delegated results must reach context planning intact,
         // including JSON escaping. A finished agent's report is the parent's only
-        // complete result, not a disposable console preview. This also covers a
-        // completed resume returned by subagent.spawn. The normal model-context
+        // complete result, not a disposable console preview. subagent.spawn returns
+        // it as well (one model instance, or a completed resume). The normal model-context
         // planner still handles actual context pressure after this handoff.
         if (toolName is "coding.read" or "coding.search" or CodingWorkingStateTools.PlanTool or CodingDeepResearchPipeline.ToolName
-            or SubagentToolNames.Wait or SubagentToolNames.Spawn) return value;
+            or SubagentToolNames.Wait or SubagentToolNames.Spawn or InlineAgentCatalog.RunTool) return value;
         // Process output (commands, Lean, numerics, builds) is the evidence the model
         // needs to diagnose failures; it is delivered complete, never as a console preview.
         if (BackgroundProcessPolicy.IsDetachable(toolName) || BackgroundProcessPolicy.IsProcessTool(toolName)) return value;
@@ -147,7 +147,16 @@ public static class CodingLoopGuard
         catch (JsonException) { return false; }
     }
 
-    private static bool IsFailure(JsonElement value) => !IsInterimResult(value) && CodingWorkingStateReducer.IsFailedResult(value);
+    private static bool IsFailure(JsonElement value) => !IsInterimResult(value) && CodingWorkingStateReducer.IsFailedResult(value)
+        && !IsTemporaryRefusal(value);
+
+    /// <summary>
+    /// A refusal that ends with the work of another agent (its file is free again, the line has room again), so the
+    /// same call may succeed later.
+    /// </summary>
+    internal static bool IsTemporaryRefusal(JsonElement value) => value.ValueKind == JsonValueKind.Object
+        && value.TryGetProperty("errorCode", out var code) && code.ValueKind == JsonValueKind.String
+        && code.GetString() is SubagentWriteConflictException.ErrorCode or SubagentToolNames.QueueFullCode;
 
     private static bool IsInterimResult(JsonElement value) => value.ValueKind == JsonValueKind.Object
         && value.TryGetProperty("final", out var final) && final.ValueKind == JsonValueKind.False;

@@ -73,6 +73,7 @@ internal static partial class NativeText
         ("UiPromptTimeline", "Chronologische Prompt-Navigation", "Prompt timeline"),
         ("UiGoToLatestMessage", "Zum neuesten Beitrag", "Go to latest message"),
         ("UiComputerUseStatus", "Status von Computer-Use", "Computer Use status"),
+        ("UiMainAgentPaused", "Hauptagent pausiert – Subagent arbeitet", "Main agent paused – subagent is working"),
         ("UiAttachedFiles", "Angehängte Dateien", "Attached files"),
         ("UiAddingFiles", "Dateien werden hinzugefügt…", "Adding files…"),
         ("UiAskAnything", "Frag etwas", "Ask anything"),

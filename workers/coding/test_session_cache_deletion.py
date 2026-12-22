@@ -82,10 +82,11 @@ class SessionCacheDeletionTests(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertFalse(list(self.root.glob("*.bin")))
 
-    def test_fork_records_parent_ownership_before_first_child_inference(self):
+    def test_a_child_records_parent_ownership_before_its_first_inference(self):
         parent = self.snapshot("qwen", "parent", "owner")
-        result = self.cache.fork("qwen", "parent", "qwen@subagent", "child", session_id="child-owner", parent_session_id="owner")
-        self.assertEqual("forked", result["status"])
+        result = self.cache.prepare_child("qwen@subagent", "child", "child-owner", "owner")
+        self.assertEqual("miss", result["status"])
+        self.cache.save("qwen@subagent", "child")
         child = self.root / (self.cache._identity("qwen@subagent", "child") + ".bin")
         metadata = json.loads(child.with_suffix(".json").read_text())
         self.assertEqual("child-owner", metadata["sessionId"])
@@ -94,11 +95,13 @@ class SessionCacheDeletionTests(unittest.TestCase):
         self.assertFalse(parent.exists())
         self.assertFalse(child.exists())
 
-    def test_legacy_key_alias_and_descendant_fork_keys_are_deleted_together(self):
+    def test_legacy_key_alias_and_recorded_branch_keys_are_deleted_together(self):
         current = "missum-session-v2-" + "a" * 64
         legacy = "go-session-v2-" + "a" * 64
         parent = self.snapshot("qwen", current, "owner")
-        self.assertEqual("forked", self.cache.fork("qwen", legacy, "qwen@subagent", "child")["status"])
+        # Ledgers of earlier versions name the parent of a branched child by its session key.
+        child = self.snapshot("qwen@subagent", "child", None)
+        self.cache.owners[child.stem]["parentSessionKey"] = legacy
         self.assertEqual(2, self.cache.delete(session_keys=[legacy])["removedSnapshots"])
         self.assertFalse(parent.exists())
         self.assertFalse(list(self.root.glob("*.bin")))

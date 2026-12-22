@@ -37,6 +37,8 @@ public sealed partial class SqliteConversationSnapshotRepository
                     'originToolStepId',json_extract(s.value,'$.outputJson')->>'$.originToolStepId',
                     'originMessageId',json_extract(s.value,'$.outputJson')->>'$.originMessageId',
                     'gpuIndex',json_extract(s.value,'$.outputJson')->>'$.gpuIndex',
+                    'access',json_extract(s.value,'$.outputJson')->>'$.access',
+                    'mode',json_extract(s.value,'$.outputJson')->>'$.mode',
                     'resultDelivered',json_extract(s.value,'$.outputJson')->>'$.resultDelivered',
                     'projectionRevision',json_extract(s.value,'$.outputJson')->>'$.projectionRevision',
                     'transcriptRevision',json_extract(s.value,'$.outputJson')->>'$.transcriptRevision',

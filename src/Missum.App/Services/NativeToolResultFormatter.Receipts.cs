@@ -98,6 +98,11 @@ internal static partial class NativeToolResultFormatter
                     yield return new((failed ? "Gespeicherte " : "") + title, string.Join("\n", items.Select(item =>
                         (item.Status == "completed" ? "✓ " : item.Status == "in_progress" ? "◌ " : "○ ") + item.Title)), "text");
         }
+        else if (tool == Missum.Ai.Contracts.InlineAgents.SpawnTool)
+        {
+            foreach (var block in SubagentStartReceipt(input, output)) yield return block;
+            foreach (var block in Essentials(output, errorsOnly: failed && Text(output, "result").Length == 0)) yield return block;
+        }
         else if (!failed && tool is "document.read" or "document.search" or "documents.list" or "documents.search" or "documents.readPages")
         {
             foreach (var block in DocumentReceipt(tool, input, output)) yield return block;
@@ -126,6 +131,22 @@ internal static partial class NativeToolResultFormatter
         }
         if (Property(output, "truncated").ValueKind == JsonValueKind.True || Property(output, "diffTruncated").ValueKind == JsonValueKind.True)
             yield return new("Hinweis", "Die Werkzeugausgabe ist gekürzt.", "text");
+    }
+
+    /// <summary>What a subagent.spawn call ordered: the complete task, then what the agent may do and where it works.</summary>
+    private static IEnumerable<Block> SubagentStartReceipt(JsonElement input, JsonElement output)
+    {
+        if (First(Text(input, "task"), Text(output, "task")) is { Length: > 0 } task)
+            yield return new(NativeText.Get("Auftrag"), task, "text");
+        var agent = First(Text(output, "agent"), Text(input, "agent"));
+        var access = Missum.Ai.Contracts.InlineAgents.IsInline(agent) ? null
+            : SubagentPresentation.AccessLabel(First(Text(output, "access"), Text(input, "access")));
+        var facts = new List<string>();
+        if (access is not null) facts.Add(NativeText.Get("Zugriff") + ": " + access);
+        if (SubagentPresentation.ModeLabel(Text(output, "mode")) is { } mode) facts.Add(NativeText.Get("Ausführung") + ": " + mode);
+        if (Text(output, "queuedBehind") is { Length: > 0 } ahead)
+            facts.Add(NativeText.Format("Wartet hinter {0} anderen Subagenten", "Waiting behind {0} other subagents", ahead));
+        if (facts.Count > 0) yield return new(SubagentPresentation.KindLabel(agent), string.Join("\n", facts), "text");
     }
 
     /// <summary>

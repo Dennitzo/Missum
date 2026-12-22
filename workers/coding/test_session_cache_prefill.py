@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from catalog import GpuLoadManager, start_gpu_control
+from catalog import GpuLoadManager, InstanceLocks, start_gpu_control
 from session_cache import NativeSessionCache, PreparationCancelledError
 
 
@@ -80,7 +80,7 @@ class PrefillTests(unittest.TestCase):
 
         self.cache.prepare_completion = completion
         manager = GpuLoadManager.__new__(GpuLoadManager)
-        manager.lock = threading.Lock()
+        manager.locks = InstanceLocks()
         manager.sessions = self.cache
         server = start_gpu_control(manager, "127.0.0.1", 0)
         self.addCleanup(server.server_close)
@@ -170,10 +170,10 @@ class PrefillTests(unittest.TestCase):
         self.assertEqual("shortResidentTail", result["reason"])
         self.assertFalse(any(path in ("apply-template", "tokenize") for path, _ in self.calls))
 
-    def test_fork_on_the_parent_slot_requires_verification_again(self):
+    def test_a_slot_without_proof_of_its_owner_requires_verification_again(self):
         self.tokens = self.prompt[:-2]
         self.cache.save("model", "key", force=False, new_tokens=5)
-        self.cache.resident["model"]["clean"] = False  # what _prefill_fork records
+        self.cache.resident["model"]["clean"] = False  # what an interrupted turn records
         self.calls.clear()
         self.assertNotEqual("shortResidentTail", self.cache.prefill("model", "key", self.body).get("reason"))
 
@@ -246,12 +246,12 @@ class PrefillTests(unittest.TestCase):
 
 
 class BarrierTests(unittest.TestCase):
-    def test_barrier_acquires_manager_lock_and_waits_for_idle(self):
+    def test_barrier_acquires_the_lock_of_its_instance_and_waits_for_idle(self):
         manager = GpuLoadManager.__new__(GpuLoadManager)
-        manager.lock = threading.Lock()
+        manager.locks = InstanceLocks()
         class Sessions:
             def _idle_slot(inner, model, timeout):
-                self.assertTrue(manager.lock.locked())
+                self.assertEqual({"main"}, set(manager.locks._holders))
                 self.assertEqual("model", model)
                 self.assertGreaterEqual(timeout, 60)
         manager.sessions = Sessions()

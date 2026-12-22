@@ -25,7 +25,9 @@ public sealed partial record SubagentChatState(
     [property: JsonIgnore] bool TranscriptDeferred = false,
     [property: JsonIgnore] Guid? ParentMessageId = null,
     string Kind = "subagent", string? OriginToolStepId = null, long DeepResearchSequence = 0, Guid? OriginMessageId = null,
-    long TranscriptRevision = 0, int? GpuIndex = null)
+    long TranscriptRevision = 0, int? GpuIndex = null,
+    // One of SubagentAccess and SubagentPlacement; null in chats from before the independent subagents.
+    string? Access = null, string? Mode = null)
 {
     internal const string ReceiptTool = "subagent";
     internal const string CompletionTool = "subagent.completed";
@@ -68,7 +70,8 @@ public sealed partial record SubagentChatState(
             new(StableId(data.RunId + ":user"), session, ChatRole.User, data.Task, MessageStatus.Completed, at, at),
             new(StableId(data.RunId + ":assistant"), session, ChatRole.Assistant, "", MessageStatus.Streaming, at, at),
             Model: data.ModelId, RunStatus: "Aufgabe übernommen", ResultDelivered: false,
-            Kind: data.Specialization ?? "subagent", OriginToolStepId: data.OriginToolStepId, GpuIndex: data.GpuIndex);
+            Kind: data.Specialization ?? "subagent", OriginToolStepId: data.OriginToolStepId, GpuIndex: data.GpuIndex,
+            Access: data.Access, Mode: data.Mode);
     }
 
     internal SubagentChatState ObserveLifecycle(SubagentRunEvent data, long eventId, DateTimeOffset at, bool started)
@@ -97,7 +100,7 @@ public sealed partial record SubagentChatState(
         if (data.ParentRunId != ParentRunId || eventId <= LifecycleEventId) return this;
         var next = this with { Status = StateName(data.State), Model = data.ModelId, LifecycleEventId = eventId,
             Kind = data.Specialization ?? Kind, OriginToolStepId = data.OriginToolStepId ?? OriginToolStepId,
-            GpuIndex = data.GpuIndex ?? GpuIndex };
+            GpuIndex = data.GpuIndex ?? GpuIndex, Access = data.Access ?? Access, Mode = data.Mode ?? Mode };
         if (!next.IsRunning)
             next = next with { TranscriptRevision = next.TranscriptRevision + 1, AssistantMessage = Finish(next.AssistantMessage,
                 data.State == RunState.Completed ? MessageStatus.Completed
@@ -184,7 +187,7 @@ public sealed partial record SubagentChatState(
         !IsDeepResearch && ResultDelivered is true && Status == "completed" && AssistantMessage.Status == MessageStatus.Completed
             ? new(CompletionReceiptId, CompletionTool, "completed", TaskTitle(Title) + " hat die Arbeit beendet",
                 OutputJson: JsonSerializer.Serialize(new { AgentId, RunId, ParentRunId, SessionId, Title, Kind, OriginToolStepId,
-                    OriginMessageId, GpuIndex, status = "completed", resultDelivered = true }, JsonOptions),
+                    OriginMessageId, GpuIndex, Access, Mode, status = "completed", resultDelivered = true }, JsonOptions),
                 ContentOffset: contentOffset, StartedAt: at, CompletedAt: at, UpdatedAt: at, AgentId: AgentId)
             : null;
 
@@ -241,7 +244,8 @@ public sealed partial record SubagentChatState(
                     && transcriptRevision.ValueKind == JsonValueKind.Number
                     && transcriptRevision.TryGetInt64(out var parsedTranscriptRevision) ? parsedTranscriptRevision : 0,
                 GpuIndex: root.TryGetProperty("gpuIndex", out var gpuIndex) && gpuIndex.ValueKind == JsonValueKind.Number
-                    && gpuIndex.TryGetInt32(out var parsedGpu) ? parsedGpu : null)
+                    && gpuIndex.TryGetInt32(out var parsedGpu) ? parsedGpu : null,
+                Access: Text(root, "access"), Mode: Text(root, "mode"))
             {
                 WorkingPlan = root.TryGetProperty("workingPlan", out var plan) && plan.ValueKind == JsonValueKind.Object
                     ? plan.Clone() : null,
@@ -336,7 +340,7 @@ public sealed partial record SubagentChatState(
         await PersistTranscriptAsync(Path.Combine(directory, key + ".json")).ConfigureAwait(false);
         return JsonSerializer.Serialize(new { subagentStorageKey = key, agentId = AgentId, runId = RunId,
             ParentRunId, SessionId, title = Title, status = Status, resultDelivered = ResultDelivered,
-            ProjectionRevision, attemptStartedAt = AssistantMessage.CreatedAt, Kind, OriginToolStepId, OriginMessageId, TranscriptRevision, GpuIndex,
+            ProjectionRevision, attemptStartedAt = AssistantMessage.CreatedAt, Kind, OriginToolStepId, OriginMessageId, TranscriptRevision, GpuIndex, Access, Mode,
             workingPlan = WorkingPlanForDisplay() }, JsonOptions);
     }
 

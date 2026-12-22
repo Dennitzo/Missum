@@ -2,7 +2,15 @@
 
 Only opaque, hashed keys become filenames. llama.cpp validates restored state and
 still compares prompt tokens before reusing it. No model is loaded by this module.
+
+Threads: the caller holds the lock of the native instance whose slot an operation
+uses (catalog.InstanceLocks), so both instances work here at the same time.
+``_state`` guards what they share: the ownership ledger, the event journal, the
+snapshot directory's pruning and pins, and dropping a resident owner. It is a leaf
+lock: never held across a router call, a snapshot copy or another lock.
 """
+from collections import Counter
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -10,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import threading
 import time
 import urllib.parse
 import uuid
@@ -38,6 +47,13 @@ PREFILL_CHECKPOINT_TOKENS = 65536
 # Tool turns inside an agent loop: save only after this much new work or time.
 DEFERRED_SAVE_TOKENS = 24576
 DEFERRED_SAVE_SECONDS = 600.0
+# Shorter shared child prefixes are evaluated faster than a base snapshot is written, copied and restored.
+SHARED_PREFIX_MINIMUM_TOKENS = 1024
+# Stand-ins for the task text: they start differently, so their common tokens end before any task text.
+SHARED_PREFIX_PROBES = ("0", "A")
+# Windows refuses to replace a snapshot while the other instance still copies it. Retry every 50 ms for ten seconds.
+PUBLISH_ATTEMPTS = 200
+SUBAGENT_SUFFIX = "@subagent"
 # Native versions 3 and 4 retain the same leading token payload layout. Their
 # KV tensors differ and remain bound to the native binary/model fingerprint;
 # accepting this header for bounded inspection does not make KV interchangeable.
@@ -105,7 +121,7 @@ class PreparationProgress:
 class NativeSessionCache:
     def __init__(self, directory, router, fingerprint, maximum_bytes=64 * 1024**3,
                  free_reserve=4 * 1024**3, estimate_bytes=None, prepare_completion=None,
-                 fingerprint_aliases=None, measured=None):
+                 fingerprint_aliases=None, measured=None, stopping=None):
         self.directory = Path(directory).resolve()
         # Called with (model, saved tokens, bytes) after every written snapshot: a KV measurement of this build.
         self.measured = measured
@@ -117,13 +133,39 @@ class NativeSessionCache:
         self.maximum_bytes, self.free_reserve = maximum_bytes, free_reserve
         self.estimate_bytes = estimate_bytes
         self.prepare_completion = prepare_completion
+        # Tells whether the runtime is shutting down; nobody waits for a native batch then.
+        self.stopping = stopping
         self.resident = {}
         self.owners = {}
         self.deleted_keys = set()
         self.deleted_sessions = set()
         self.lifecycle_error = None
         self.save_progress = {}
+        self._state = threading.RLock()
+        # File names in use by a running operation, which the other instance's pruning must keep.
+        self._pins = Counter()
         self._read_ownership()
+
+    @contextmanager
+    def _pin(self, *names):
+        with self._state:
+            self._pins.update(names)
+        try:
+            yield
+        finally:
+            with self._state:
+                self._pins.subtract(names)
+                self._pins += Counter()
+
+    @staticmethod
+    def _sibling(model):
+        """The other instance of the same model: the GPU0 main instance or its GPU1 copy."""
+        base = model.removesuffix(SUBAGENT_SUFFIX)
+        return base if base != model else model + SUBAGENT_SUFFIX
+
+    @staticmethod
+    def _identity_of(model, canonical_key, fingerprint):
+        return hashlib.sha256(json.dumps([model, canonical_key, fingerprint], sort_keys=True).encode()).hexdigest()
 
     @staticmethod
     def _canonical_key(key):
@@ -168,37 +210,37 @@ class NativeSessionCache:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def _remember(self, model, key, identity, session_id=None, parent_session_id=None, parent_key=None):
+    def _remember(self, model, key, identity, session_id=None, parent_session_id=None):
         if self.lifecycle_error:
             raise RuntimeError("Native cache ownership is unavailable: " + self.lifecycle_error)
         if key is None:
             return
         key = self._canonical_key(key)
-        if key in self.deleted_keys or session_id in self.deleted_sessions or parent_session_id in self.deleted_sessions:
-            raise ValueError("Native cache session was deleted")
-        entry = dict(self.owners.get(identity, {}), model=model, sessionKey=key)
-        if session_id is not None and entry.get("sessionId") not in (None, session_id):
-            raise ValueError("Native cache key is already bound to a different session owner")
-        if session_id is not None and entry.get("sessionId") != session_id:
-            if any(owner.get("sessionId") not in (None, session_id)
-                   for owner in self.owners.values() if self._canonical_key(owner.get("sessionKey")) == key):
+        with self._state:
+            if key in self.deleted_keys or session_id in self.deleted_sessions or parent_session_id in self.deleted_sessions:
+                raise ValueError("Native cache session was deleted")
+            entry = dict(self.owners.get(identity, {}), model=model, sessionKey=key)
+            if session_id is not None and entry.get("sessionId") not in (None, session_id):
                 raise ValueError("Native cache key is already bound to a different session owner")
-        if (parent_session_id is not None and entry.get("parentSessionId") not in (None, parent_session_id)):
-            raise ValueError("Native cache session is already bound to a different parent owner")
-        for name, value in (("sessionId", session_id), ("parentSessionId", parent_session_id),
-                            ("parentSessionKey", self._canonical_key(parent_key))):
-            if value is not None:
-                if not isinstance(value, str) or not 1 <= len(value) <= 2048:
-                    raise ValueError("Invalid native cache owner")
-                entry[name] = value
-        if entry.get("sessionId") in self.deleted_sessions or entry.get("parentSessionId") in self.deleted_sessions:
-            raise ValueError("Native cache session was deleted")
-        if self.owners.get(identity) != entry:
-            self.owners[identity] = entry
-            self._write_ownership()
+            if session_id is not None and entry.get("sessionId") != session_id:
+                if any(owner.get("sessionId") not in (None, session_id)
+                       for owner in self.owners.values() if self._canonical_key(owner.get("sessionKey")) == key):
+                    raise ValueError("Native cache key is already bound to a different session owner")
+            if (parent_session_id is not None and entry.get("parentSessionId") not in (None, parent_session_id)):
+                raise ValueError("Native cache session is already bound to a different parent owner")
+            for name, value in (("sessionId", session_id), ("parentSessionId", parent_session_id)):
+                if value is not None:
+                    if not isinstance(value, str) or not 1 <= len(value) <= 2048:
+                        raise ValueError("Invalid native cache owner")
+                    entry[name] = value
+            if entry.get("sessionId") in self.deleted_sessions or entry.get("parentSessionId") in self.deleted_sessions:
+                raise ValueError("Native cache session was deleted")
+            if self.owners.get(identity) != entry:
+                self.owners[identity] = entry
+                self._write_ownership()
 
     def delete(self, session_ids=(), session_keys=(), known_models=()):
-        """Erase only the selected logical owners, including all delegated forks.
+        """Erase only the selected logical owners, including all delegated children.
 
         Tombstones commit before files or resident slots are touched. A delayed
         cancelled turn therefore cannot recreate its snapshot after deletion.
@@ -249,8 +291,7 @@ class NativeSessionCache:
             except (OSError, ValueError):
                 continue
             for key in selected_keys:
-                identities.add(hashlib.sha256(json.dumps([model, self._canonical_key(key), fingerprint],
-                                   sort_keys=True).encode()).hexdigest())
+                identities.add(self._identity_of(model, self._canonical_key(key), fingerprint))
         self.deleted_sessions.update(selected_sessions)
         self.deleted_keys.update(selected_keys)
         self._write_ownership()
@@ -291,17 +332,17 @@ class NativeSessionCache:
         # Legacy hash compatibility: only the wire prefix changed. Reuse the exact
         # existing opaque snapshot filenames, including cached interrupted turns.
         key = self._canonical_key(key)
-        return hashlib.sha256(json.dumps([model, key, self.fingerprint(model)],
-                            sort_keys=True).encode()).hexdigest()
+        return self._identity_of(model, key, self.fingerprint(model))
 
     def _record(self, model, operation, result):
         try:
-            log = self.directory / "events.jsonl"
-            if log.exists() and log.stat().st_size > 10 * 1024**2:
-                log.replace(self.directory / "events.previous.jsonl")
-            with log.open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(dict(time=time.time(), model=model,
-                                  operation=operation, **result)) + "\n")
+            with self._state:
+                log = self.directory / "events.jsonl"
+                if log.exists() and log.stat().st_size > 10 * 1024**2:
+                    log.replace(self.directory / "events.previous.jsonl")
+                with log.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(dict(time=time.time(), model=model,
+                                      operation=operation, **result)) + "\n")
         except OSError:
             pass  # Cache diagnostics must not break inference on a full disk.
         return result
@@ -309,7 +350,7 @@ class NativeSessionCache:
     def _slots(self, model):
         return self.router("slots?model=" + urllib.parse.quote(model, safe=""))
 
-    def _idle_slot(self, model, timeout=2):
+    def _idle_slot(self, model, timeout=2, cancelled=None):
         # Closing a streaming HTTP request is acknowledged before llama.cpp has
         # necessarily finished cancelling its slot. Briefly drain that race;
         # never erase the session identity or restore an older snapshot over it.
@@ -320,7 +361,7 @@ class NativeSessionCache:
                 raise RuntimeError("Native slot is not available")
             if not slot.get("is_processing"):
                 return slot
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= deadline or cancelled and cancelled():
                 raise RuntimeError("Native slot is not idle")
             time.sleep(0.05)
 
@@ -398,39 +439,42 @@ class NativeSessionCache:
                 current.pop("restored_token_count", None)
                 # This turn changes the slot itself; the next completed turn records it again.
                 current.pop("idle_tokens", None)
-                return self._record(model, "prepare", dict(status="resident"))
+                return self._record(model, "prepare", dict(status="resident", residentTokens=tokens))
             if current and tokens > 0 and not current.get("restore_preserved_snapshot"):
                 self._save(model)
             self.resident.pop(model, None)
             result = dict(status="bypass" if identity is None else "miss")
-            path = self.directory / (identity + ".bin") if identity else None
-            if path and not path.is_file():
-                self._adopt_alias_snapshot(model, key, identity)
-            if path and path.is_file():
-                try:
-                    response = self.router("slots/0?action=restore",
-                                 dict(model=model, filename=path.name), timeout=120)
-                    restored = response.get("n_restored")
-                    if not isinstance(restored, int) or restored <= 0:
-                        raise RuntimeError("Native server did not restore reusable session tokens")
-                    path.touch()
-                    result = dict(status="restored", restoredTokens=restored)
-                except Exception as error:
-                    # A partial/incompatible cache is disposable; saved messages
-                    # still permit a correct cold prompt, with a visible reason.
-                    result = dict(status="unavailable", detail=str(error)[:500])
             if identity:
-                self.resident[model] = dict(identity=identity, key=key, dirty=True)
-                if result["status"] == "restored":
-                    self.resident[model]["restored_token_count"] = result["restoredTokens"]
-                    # The slot now holds exactly this session's snapshot: a prefill needs no proof snapshot.
-                    self.resident[model]["clean"] = True
-                if (result["status"] == "unavailable" and current and current["identity"] == identity
-                        and current.get("restore_preserved_snapshot")):
-                    # A transient failed restore must not let a following
-                    # shutdown save overwrite the still-preserved disk branch.
-                    self.resident[model].update(restore_preserved_snapshot=True,
-                        interrupted_prompt_tokens=current.get("interrupted_prompt_tokens"))
+                path = self.directory / (identity + ".bin")
+                # The restored session owns no slot yet, so only the pin protects its file.
+                with self._pin(path.name):
+                    if not path.is_file():
+                        self._adopt_alias_snapshot(model, key, identity)
+                    if path.is_file():
+                        try:
+                            response = self.router("slots/0?action=restore",
+                                         dict(model=model, filename=path.name), timeout=120)
+                            restored = response.get("n_restored")
+                            if not isinstance(restored, int) or restored <= 0:
+                                raise RuntimeError("Native server did not restore reusable session tokens")
+                            path.touch()
+                            result = dict(status="restored", restoredTokens=restored)
+                        except Exception as error:
+                            # A partial/incompatible cache is disposable; saved messages
+                            # still permit a correct cold prompt, with a visible reason.
+                            result = dict(status="unavailable", detail=str(error)[:500])
+                    owner = dict(identity=identity, key=key, dirty=True)
+                    if result["status"] == "restored":
+                        owner["restored_token_count"] = result["restoredTokens"]
+                        # The slot now holds exactly this session's snapshot: a prefill needs no proof snapshot.
+                        owner["clean"] = True
+                    if (result["status"] == "unavailable" and current and current["identity"] == identity
+                            and current.get("restore_preserved_snapshot")):
+                        # A transient failed restore must not let a following
+                        # shutdown save overwrite the still-preserved disk branch.
+                        owner.update(restore_preserved_snapshot=True,
+                            interrupted_prompt_tokens=current.get("interrupted_prompt_tokens"))
+                    self.resident[model] = owner
             return self._record(model, "prepare", result)
         except Exception as error:
             # An unavailable/busy slot does not invalidate its logical owner.
@@ -449,52 +493,127 @@ class NativeSessionCache:
         except Exception:
             return False
         for alias in aliases:
-            alias_identity = hashlib.sha256(json.dumps([model, canonical, alias], sort_keys=True).encode()).hexdigest()
+            alias_identity = self._identity_of(model, canonical, alias)
             source = self.directory / (alias_identity + ".bin")
             if alias_identity != identity and source.is_file():
                 candidates.append((source.stat().st_mtime, alias_identity))
         if not candidates:
             return False
         _, alias_identity = max(candidates)
-        for suffix in (".bin", ".json", ".prefill.bin"):
-            source = self.directory / (alias_identity + suffix)
-            if source.is_file():
-                source.replace(self.directory / (identity + suffix))
+        with self._state:
+            for suffix in (".bin", ".json", ".prefill.bin"):
+                source = self.directory / (alias_identity + suffix)
+                if source.is_file():
+                    source.replace(self.directory / (identity + suffix))
         self._record(model, "prepare", dict(status="adopted", fromIdentity=alias_identity[:12]))
         return True
 
-    def _prune(self, required=0, protected=None, replacing=None):
-        protected = set(protected or ()) | {
-            value["identity"] + suffix for value in self.resident.values() for suffix in (".bin", ".prefill.bin")}
-        files = sorted((path for path in self.directory.glob("*.bin")
-                        if re.fullmatch(r"[0-9a-f]{64}(?:\.prefill)?\.bin", path.name)),
-                       key=lambda path: path.stat().st_mtime)
-        pending_bytes = 0
-        for pending in self.directory.glob("*.pending"):
-            if not re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f]{32}\.pending", pending.name):
-                continue
+    def _adopt_sibling_snapshot(self, model, key, identity):
+        """Copy the snapshot this session left on the other instance of the same model.
+
+        A slot snapshot does not depend on the GPU that wrote it; every other fingerprint
+        component has to match. The other instance may be unloaded or unknown to this
+        supervisor process, so its placement is tried instead of being looked up only.
+        """
+        sibling, canonical = self._sibling(model), self._canonical_key(key)
+        own, fingerprints = self.fingerprint(model), []
+        if not isinstance(own, dict):
+            return False
+        try:
+            other = self.fingerprint(sibling)
+            if dict(other, placement=None) == dict(own, placement=None):
+                fingerprints.append(other)
+        except (OSError, ValueError, TypeError):
+            pass
+        if "placement" in own:
+            fingerprints += [dict(own, placement=placement) for placement in ("single-gpu", None)]
+        for fingerprint in fingerprints:
+            source = self.directory / (self._identity_of(sibling, canonical, fingerprint) + ".bin")
+            with self._pin(source.name):
+                if not source.is_file():
+                    continue
+                try:
+                    self._copy_snapshot(source, identity)
+                except (OSError, ValueError, struct.error) as error:
+                    self._record(model, "prepare", dict(status="notAdopted", fromInstance=sibling, detail=str(error)[:500]))
+                    return False
+                self._record(model, "prepare", dict(status="adopted", fromInstance=sibling, fromIdentity=source.stem[:12]))
+                return True
+        return False
+
+    def _copy_snapshot(self, source, identity):
+        """Copy a complete snapshot, pinned by the caller, under another identity."""
+        target = self.directory / (identity + ".bin")
+        temporary = self.directory / (identity + "." + uuid.uuid4().hex + ".pending")
+        tokens = self._snapshot_token_count(source)
+        self._prune(required=source.stat().st_size, protected=[source.name, target.name])
+        try:
+            shutil.copyfile(source, temporary)
+            self._publish(temporary, target, tokens)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _publish(self, temporary, target, tokens, model=None, owner=None):
+        """Atomically replace a snapshot and its metadata; False when `owner` was dropped meanwhile."""
+        for attempt in range(PUBLISH_ATTEMPTS):
             try:
-                if time.time() - pending.stat().st_mtime > 300:
-                    pending.unlink()
-                else:
-                    pending_bytes += pending.stat().st_size
-            except OSError:
-                pending_bytes += pending.stat().st_size if pending.exists() else 0
-        total = pending_bytes + sum(path.stat().st_size for path in files)
-        # The old snapshot survives until atomic replacement. It counts toward
-        # peak filesystem use, but not toward the eventual snapshot allowance.
-        replaced_bytes = replacing.stat().st_size if replacing and replacing.exists() else 0
-        final_growth = required - replaced_bytes
-        for path in files:
-            if total + final_growth <= self.maximum_bytes and shutil.disk_usage(self.directory).free >= self.free_reserve + required:
-                break
-            if path.name in protected:
-                continue
-            total -= path.stat().st_size
-            path.unlink()
-            path.with_suffix(".json").unlink(missing_ok=True)
-        if total + final_growth > self.maximum_bytes or shutil.disk_usage(self.directory).free < self.free_reserve + required:
-            raise OSError("Insufficient native session cache space; conversation remains saved")
+                with self._state:
+                    if owner is not None and self.resident.get(model) is not owner:
+                        return False
+                    temporary.replace(target)
+                    target.with_suffix(".json").write_text(json.dumps(dict(self.owners.get(target.stem, {}),
+                        bytes=target.stat().st_size, tokens=tokens)), encoding="utf-8")
+                    return True
+            except PermissionError:
+                if attempt == PUBLISH_ATTEMPTS - 1:
+                    raise
+            time.sleep(0.05)
+
+    def _prune(self, required=0, protected=None, replacing=None):
+        with self._state:
+            # Every resident owner of both instances and every file in use stays.
+            protected = set(protected or ()) | set(self._pins) | {
+                value["identity"] + suffix for value in list(self.resident.values()) for suffix in (".bin", ".prefill.bin")}
+            files, pending_bytes = [], 0
+            for path in self.directory.iterdir():
+                snapshot = re.fullmatch(r"[0-9a-f]{64}(?:\.prefill)?\.bin", path.name)
+                if not snapshot and not re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f]{32}\.pending", path.name):
+                    continue
+                try:
+                    status = path.stat()
+                except FileNotFoundError:
+                    continue  # The other instance has just finished with this file.
+                if snapshot:
+                    files.append((status.st_mtime, path, status.st_size))
+                    continue
+                try:
+                    if time.time() - status.st_mtime > 300:
+                        path.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
+                pending_bytes += status.st_size
+            files.sort(key=lambda item: item[0])
+            total = pending_bytes + sum(size for _, _, size in files)
+            # The old snapshot survives until atomic replacement. It counts toward
+            # peak filesystem use, but not toward the eventual snapshot allowance.
+            replaced_bytes = replacing.stat().st_size if replacing and replacing.exists() else 0
+            final_growth = required - replaced_bytes
+            for _, path, size in files:
+                if total + final_growth <= self.maximum_bytes and shutil.disk_usage(self.directory).free >= self.free_reserve + required:
+                    break
+                if path.name in protected:
+                    continue
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    continue  # Still open elsewhere; the next older snapshot has to go instead.
+                total -= size
+                path.with_suffix(".json").unlink(missing_ok=True)
+            if total + final_growth > self.maximum_bytes or shutil.disk_usage(self.directory).free < self.free_reserve + required:
+                raise OSError("Insufficient native session cache space; conversation remains saved")
 
     @staticmethod
     def _snapshot_token_count(path):
@@ -645,9 +764,8 @@ class NativeSessionCache:
                 return preserved
             if temporary.stat().st_size > self.maximum_bytes:
                 raise OSError("Native session cache exceeds its disk allowance")
-            temporary.replace(target)
-            metadata.write_text(json.dumps(dict(self.owners.get(identity, {}), bytes=target.stat().st_size,
-                                               tokens=response["n_saved"])), encoding="utf-8")
+            if not self._publish(temporary, target, response["n_saved"], model, current):
+                return self._record(model, "save", dict(status="unchanged", reason="discarded"))
             (self.directory / (identity + ".prefill.bin")).unlink(missing_ok=True)
             current["dirty"] = False
             self.save_progress[identity] = dict(time=time.monotonic(), new_tokens=0)
@@ -699,7 +817,7 @@ class NativeSessionCache:
                 current["clean"] = True
                 # This counter is supplied only after a completed model turn.
                 # A shorter completed prompt can be intentional compaction and
-                # must replace the old cache. Flush/unload/fork calls carry no
+                # must replace the old cache. Flush/unload calls carry no
                 # such completion evidence and cannot remove the Stop guard.
                 current.pop("interrupted_prompt_tokens", None)
                 current.pop("restore_preserved_snapshot", None)
@@ -749,7 +867,7 @@ class NativeSessionCache:
                 raise ValueError("Incomplete native session token vector")
             tokens = list(struct.unpack("<" + "i" * token_count, encoded))
             if any(token < 0 for token in tokens):
-                raise ValueError("Canonical cache preparation requires text tokens")
+                raise ValueError("Cache preparation requires text tokens")
             return tokens
 
     @staticmethod
@@ -938,46 +1056,32 @@ class NativeSessionCache:
                 except OSError:
                     pass
 
-    def _prefill_fork(self, source_model, target, temporary, prefill, cancelled=None, preparation=None):
-        """Evaluate a canonical branch on the source's live rollback checkpoints.
-
-        Legacy llama slot files contain only the final recurrent state; newer
-        files also persist earlier rollback checkpoints. Prepare the exact child
-        prefix on the live source so re-rendered tool calls cannot silently make
-        it incompatible. The sampled terminal token is never decoded into KV;
-        verify the serialized vector rather than assuming n_predict=0 means no
-        sampling (current native servers still sample one token with that value).
-        """
-        body = dict(prefill, model=source_model, add_generation_prompt=False)
-        owner = self.resident.get(source_model)
-        if owner:
-            owner["clean"] = False  # The child branch now extends the parent's live slot.
-            owner.pop("idle_tokens", None)  # This manager changes the slot; it is not foreign use.
-        self._check_preparation_cancelled(cancelled)
-        rendered = self.router("apply-template", body, timeout=120).get("prompt")
+    def _render_tokens(self, model, body):
+        """The exact prompt tokens of a chat request, rendered by the instance's own template and tokenizer."""
+        rendered = self.router("apply-template", dict(body, model=model), timeout=120).get("prompt")
         if not isinstance(rendered, str) or not rendered:
-            raise ValueError("Native template did not return a text prefix")
-        tokens = self.router("tokenize", dict(model=source_model, content=rendered,
+            raise ValueError("Native template did not return a text prompt")
+        tokens = self.router("tokenize", dict(model=model, content=rendered,
             add_special=True, parse_special=True), timeout=120).get("tokens")
         if (not isinstance(tokens, list) or not 1 <= len(tokens) <= 1_048_576
                 or any(type(token) is not int or token < 0 for token in tokens)):
-            raise ValueError("Native tokenizer did not return a bounded text prefix")
-        first_prompt = self.router("apply-template", dict(body, add_generation_prompt=True), timeout=120).get("prompt")
-        if not isinstance(first_prompt, str) or not first_prompt:
-            raise ValueError("Native template did not return the first inference prompt")
-        first_tokens = self.router("tokenize", dict(model=source_model, content=first_prompt,
-            add_special=True, parse_special=True), timeout=120).get("tokens")
-        if (not isinstance(first_tokens, list) or not len(tokens) < len(first_tokens) <= 1_048_576
-                or first_tokens[:len(tokens)] != tokens):
-            raise ValueError("The first inference prompt does not append to the canonical KV prefix")
-        estimate = self.estimate_bytes(source_model, len(tokens)) if self.estimate_bytes else None
+            raise ValueError("Native tokenizer did not return a bounded text prompt")
+        return tokens
+
+    def _evaluate_snapshot(self, model, tokens, target, temporary, cancelled, preparation):
+        """Evaluate exactly these tokens in the instance's slot and publish them as a snapshot.
+
+        The sampled terminal token is never decoded into KV; verify the serialized vector rather than assuming
+        n_predict=0 means no sampling (current native servers still sample one token with that value).
+        `preparation["started"]` tells the caller that the slot no longer holds what it did. Returns the
+        number of tokens that were evaluated and not reused from the slot.
+        """
+        estimate = self.estimate_bytes(model, len(tokens)) if self.estimate_bytes else None
         estimate = estimate if type(estimate) is int and estimate > 0 else len(tokens) * 256 * 1024
         self._prune(required=max(target.stat().st_size if target.exists() else 0, estimate), protected=[target.name])
         self._check_preparation_cancelled(cancelled)
-        completion = dict(model=source_model, prompt=tokens, n_predict=1,
-            cache_prompt=True, id_slot=0, temperature=0)
-        if preparation is not None:
-            preparation["started"] = True
+        completion = dict(model=model, prompt=tokens, n_predict=1, cache_prompt=True, id_slot=0, temperature=0)
+        preparation["started"] = True
         response = (self.prepare_completion(completion, cancelled) if self.prepare_completion else
             self.router("completion", dict(completion, stream=False), timeout=PREPARATION_MAXIMUM_SECONDS))
         self._check_preparation_cancelled(cancelled)
@@ -988,216 +1092,214 @@ class NativeSessionCache:
         sampled = response.get("tokens_predicted")
         if (type(cached) is not int or cached < 0 or type(processed) is not int
                 or processed < 0 or cached + processed != len(tokens)):
-            raise RuntimeError("Canonical branch preparation returned inconsistent token accounting")
+            raise RuntimeError("Native preparation returned inconsistent token accounting")
         if type(sampled) is not int or sampled != 1:
             raise RuntimeError("Native preparation did not honor its single sampled token limit")
-        self._idle_slot(source_model)
+        self._idle_slot(model)
         self._check_preparation_cancelled(cancelled)
-        saved = self.router("slots/0?action=save", dict(model=source_model, filename=temporary.name), timeout=120)
+        saved = self.router("slots/0?action=save", dict(model=model, filename=temporary.name), timeout=120)
         if not temporary.is_file() or saved.get("n_saved") != len(tokens) or self._snapshot_tokens(temporary) != tokens:
-            raise RuntimeError("Prepared snapshot differs from the canonical prefix or contains generated tokens")
+            raise RuntimeError("Prepared snapshot differs from the shared prefix or contains generated tokens")
         if temporary.stat().st_size > self.maximum_bytes:
             raise OSError("Native session cache exceeds its disk allowance")
-        temporary.replace(target)
-        target.with_suffix(".json").write_text(json.dumps(dict(bytes=target.stat().st_size,
-            tokens=len(tokens))), encoding="utf-8")
-        return dict(sourceCachedTokens=cached, sourceEvaluatedTokens=processed,
-                    preparationMode="reused" if cached else "replayed", preparationSampledTokens=sampled,
-                    evaluatedGeneratedTokens=0, preparedPromptTokens=len(tokens), firstInferencePromptTokens=len(first_tokens))
+        self._publish(temporary, target, len(tokens))
+        return processed
 
-    def _cold_fork(self, source_model, model, key, identity, target, prefill, cancelled=None):
-        """Prepare a canonical child before its parent has evaluated any tokens.
+    def prepare_child(self, model, key, session_id=None, parent_session_id=None, prefix_key=None,
+                      prefix_request=None, cancelled=None):
+        """Prepare a delegated session of its own on this instance.
 
-        The complete caller-supplied history remains the canonical input. A
-        different resident owner is saved before reusing this physical slot;
-        no child state is ever written under the unevaluated parent's key.
+        A child without a snapshot first takes over the one it left on the other instance, else the
+        token prefix it shares with every child of the same kind. Both only save a cold prompt: any
+        failure is recorded and leaves the ordinary preparation. Only a cancelled caller raises.
         """
-        temporary = self.directory / (identity + "." + uuid.uuid4().hex + ".pending")
-        preparation = {"started": False}
-        previous = self.resident.get(model)
-        previous_path = None
+        details = {}
         try:
-            if not isinstance(prefill, dict) or not isinstance(prefill.get("messages"), list):
-                raise ValueError("Canonical cache preparation requires chat messages")
             self._check_preparation_cancelled(cancelled)
-            slot = self._idle_slot(model)
-            slot_tokens = slot.get("n_prompt_tokens", slot.get("n_past", slot.get("n_tokens", 0)))
-            if previous is not None and slot_tokens > 0:
-                previous_path = self.directory / (previous["identity"] + ".bin")
-                if not previous_path.is_file():
-                    previous["dirty"] = True
-                saved = self._save(model)
-                if saved["status"] not in ("saved", "unchanged") or not previous_path.is_file():
-                    raise RuntimeError(saved.get("detail", "Previous target session could not be saved"))
-                previous = dict(self.resident[model])
-            # Retain the clean previous owner during prefill so disk pruning
-            # also protects its rollback snapshot. It must not own later work.
-            metrics = self._prefill_fork(model, target, temporary, prefill, cancelled, preparation)
-            self._check_preparation_cancelled(cancelled)
-            self.resident[model] = dict(identity=identity, key=key, dirty=False)
-            self.save_progress[identity] = dict(time=time.monotonic(), new_tokens=0)
-            return self._record(model, "fork", dict(status="forked", sourceModel=source_model,
-                restoredTokens=metrics["preparedPromptTokens"], **dict(metrics,
-                    preparationCachedTokens=metrics["sourceCachedTokens"], sourceCachedTokens=0,
-                    preparationMode="coldCanonical")))
+            identity = self._identity(model, key)
+            if identity is not None and not self._has_own_state(model, identity):
+                self._remember(model, key, identity, session_id, parent_session_id)
+                if not self._adopt_alias_snapshot(model, key, identity):
+                    if self._adopt_sibling_snapshot(model, key, identity):
+                        # The child has moved. Its old state would win over newer progress if it ever came back.
+                        self._forget((self._sibling(model),), key)
+                    elif prefix_key:
+                        details = self._seed_shared_prefix(model, identity, prefix_key, prefix_request, cancelled)
+        except PreparationCancelledError:
+            raise
         except Exception as error:
-            detail = str(error)
-            if preparation["started"]:
-                # Cancellation closes its inference stream before this method
-                # drains it. Restore the actual previous owner, never an empty
-                # parent key or partially generated child prefix.
-                self.resident.pop(model, None)
-                try:
-                    self._idle_slot(model, timeout=INTERRUPTED_SAVE_IDLE_SECONDS)
-                    if previous_path is not None and previous_path.is_file():
-                        restored = self.router("slots/0?action=restore",
-                            dict(model=model, filename=previous_path.name), timeout=120)
-                        if restored.get("n_restored") != len(self._snapshot_tokens(previous_path)):
-                            raise RuntimeError("Previous target snapshot was not restored completely")
-                        self.resident[model] = previous
-                    else:
-                        self.router("slots/0?action=erase", dict(model=model))
-                except Exception as restore_error:
-                    self.resident.pop(model, None)
-                    detail += f"; previous target cache recovery required: {restore_error}"
-            for failed_path in (target, target.with_suffix(".json")):
-                try:
-                    failed_path.unlink(missing_ok=True)
-                except OSError as cleanup_error:
-                    detail += f"; failed branch cleanup: {cleanup_error}"
-            reason = ("subagent.preparation_timeout" if isinstance(error, PreparationTimeoutError) else
-                      "subagent.preparation_cancelled" if isinstance(error, PreparationCancelledError) else
-                      "subagent.preparation_failed")
-            return self._record(model, "fork", dict(status="unavailable", reason=reason, detail=detail[:500]))
-        finally:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass  # An interrupted native writer can briefly retain it.
+            details = self._record(model, "childPrefix", dict(prefixStatus="unavailable", prefixDetail=str(error)[:500]))
+        self._check_preparation_cancelled(cancelled)
+        return dict(self.prepare(model, key, session_id, parent_session_id), **details)
 
-    def fork(self, source_model, source_key, model, key, prefill=None, session_id=None, parent_session_id=None, cancelled=None):
-        """Copy a compatible prefix into an independent, atomic child snapshot.
+    def _has_own_state(self, model, identity):
+        if (self.directory / (identity + ".bin")).is_file():
+            return True
+        current = self.resident.get(model)
+        return (current is not None and current["identity"] == identity and not current.get("deleted")
+                and self._slot_tokens(self._idle_slot(model)) > 0)
 
-        CUDA placement is not serialized model/KV geometry. Every other
-        fingerprint component must match. Native restore and prompt comparison
-        remain authoritative; a failed fork falls back to the saved messages.
-        The caller owns the manager lock and both instance turn leases.
+    def _seed_shared_prefix(self, model, identity, prefix_key, request, cancelled=None):
+        """Give a new child a copy of the base snapshot of its shared prefix, evaluating that once.
+
+        Hybrid, recurrent and SWA caches cannot be cut back, so a base snapshot is only used when it is
+        an exact token prefix of this child's prompt. If it is not (the first child's rendering still held
+        something that differs between children), it is replaced by what both really have in common; the
+        base therefore converges to the prefix of all children.
         """
+        preparation = {"started": False}
         temporary = None
-        preparation = {"started": False}
-        new_target = None
         try:
-            self._check_preparation_cancelled(cancelled)
-            if not source_key or not key:
-                raise ValueError("Cache fork requires source and child session keys")
-            if source_model.removesuffix("@subagent") != model.removesuffix("@subagent"):
-                raise ValueError("Cache fork requires the exact same base model")
-            source_fingerprint = dict(self.fingerprint(source_model))
-            target_fingerprint = dict(self.fingerprint(model))
-            source_fingerprint.pop("placement", None)
-            target_fingerprint.pop("placement", None)
-            if source_fingerprint != target_fingerprint:
-                raise ValueError("Native session cache fingerprints are incompatible")
-            source_identity = self._identity(source_model, source_key)
-            target_identity = self._identity(model, key)
-            self._remember(source_model, source_key, source_identity, session_id=parent_session_id)
-            self._remember(model, key, target_identity, session_id, parent_session_id, parent_key=source_key)
-            if source_identity == target_identity:
-                raise ValueError("Cache fork requires an independent child snapshot")
-            source = self.directory / (source_identity + ".bin")
-            target = self.directory / (target_identity + ".bin")
-            # Restart/retry must restore the child's own progressed state.
-            if target.is_file():
-                return self.prepare(model, key)
-            new_target = target
-            source_owner = self.resident.get(source_model)
-            if prefill is not None and not source.is_file():
-                source_slot = (self._idle_slot(source_model)
-                               if source_owner is not None and source_owner["identity"] == source_identity else {})
-                source_has_tokens = source_slot.get("n_prompt_tokens", source_slot.get("n_past", source_slot.get("n_tokens", 0))) > 0
-                if not source_has_tokens:
-                    return self._cold_fork(source_model, model, key, target_identity, target, prefill,
-                                           cancelled)
-            if source_owner is None or source_owner["identity"] != source_identity:
-                if source_owner is not None:
-                    # prepare normally saves the previous owner, but cache
-                    # failures are best-effort there. A fork must not proceed
-                    # past a failed save and overwrite another session's slot.
-                    previous = self._save(source_model)
-                    if previous["status"] not in ("saved", "unchanged"):
-                        raise RuntimeError(previous.get("detail", "Previous source session could not be saved"))
-                prepared = self.prepare(source_model, source_key, session_id=parent_session_id)
-                source_owner = self.resident.get(source_model)
-                if (prepared["status"] not in ("restored", "resident") or source_owner is None
-                        or source_owner["identity"] != source_identity):
-                    if source_owner and source_owner["identity"] == source_identity:
-                        self.resident.pop(source_model, None)
-                    raise RuntimeError(prepared.get("detail", "Parent source session could not be prepared"))
-            saved = self.save(source_model, source_key)
-            if saved["status"] not in ("saved", "unchanged") or not source.is_file():
-                raise RuntimeError(saved.get("detail", "Parent KV snapshot is not available"))
-            self._prune(required=source.stat().st_size, protected=[source.name, target.name])
-            temporary = self.directory / (target_identity + "." + uuid.uuid4().hex + ".pending")
-            metrics = {}
-            if prefill is not None:
-                if not isinstance(prefill, dict) or not isinstance(prefill.get("messages"), list):
-                    raise ValueError("Canonical cache preparation requires chat messages")
-                # The source's durable snapshot stays unchanged. Keep its live
-                # checkpoints for the main agent's next turn; restoring the old
-                # file here would erase those checkpoints again.
-                metrics = self._prefill_fork(source_model, target, temporary, prefill, cancelled, preparation)
-            else:
-                shutil.copyfile(source, temporary)
-                temporary.replace(target)
-                source_metadata = source.with_suffix(".json")
-                if source_metadata.exists():
-                    metadata = json.loads(source_metadata.read_text(encoding="utf-8"))
-                    target.with_suffix(".json").write_text(json.dumps(dict(metadata,
-                        **self.owners[target_identity])), encoding="utf-8")
-            self._check_preparation_cancelled(cancelled)
-            result = self.prepare(model, key)
-            if result["status"] not in ("restored", "resident"):
-                raise RuntimeError(result.get("detail", "Canonical child cache could not be restored"))
-            if result["status"] == "restored":
-                result = dict(result, status="forked", sourceModel=source_model, **metrics)
-            return self._record(model, "fork", result)
+            prefix_identity = self._identity(model, prefix_key)
+            if prefix_identity == identity:
+                raise ValueError("The shared prefix needs a key of its own")
+            base = self.directory / (prefix_identity + ".bin")
+            with self._pin(base.name, identity + ".bin"):
+                variants = self._task_variants(request)
+                prompt = self._render_tokens(model, variants[0])
+                self._remember(model, prefix_key, prefix_identity)
+                if not base.is_file() and not self._adopt_alias_snapshot(model, prefix_key, prefix_identity):
+                    self._adopt_sibling_snapshot(model, prefix_key, prefix_identity)
+                known = None
+                if base.is_file():
+                    try:
+                        known = self._snapshot_tokens(base)
+                    except (OSError, ValueError, struct.error):
+                        pass  # A corrupt base snapshot is replaced.
+                status, prefix, evaluated = "reused", known, 0
+                if known is None or len(known) >= len(prompt) or prompt[:len(known)] != known:
+                    prefix = prompt
+                    for variant in variants[1:]:
+                        prefix = self._common_prefix(prefix, self._render_tokens(model, variant))
+                    shared = self._common_prefix(prefix, known or [])
+                    if len(shared) >= SHARED_PREFIX_MINIMUM_TOKENS:
+                        prefix = shared
+                    if len(prefix) < SHARED_PREFIX_MINIMUM_TOKENS:
+                        return self._record(model, "childPrefix", dict(prefixStatus="skipped", prefixTokens=len(prefix)))
+                    self._check_preparation_cancelled(cancelled)
+                    self._release_slot_owner(model)
+                    temporary = self.directory / (prefix_identity + "." + uuid.uuid4().hex + ".pending")
+                    evaluated = self._evaluate_snapshot(model, prefix, base, temporary, cancelled, preparation)
+                    status = "created"
+                self._copy_snapshot(base, identity)
+                base.touch()
+            return self._record(model, "childPrefix", dict(prefixStatus=status, prefixTokens=len(prefix),
+                                                           prefixEvaluatedTokens=evaluated))
         except Exception as error:
             detail = str(error)
             if preparation["started"]:
-                # The transport has closed its SSE stream before returning an
-                # error. Retain the manager/turn lease until cancellation drains,
-                # then recover the exact durable parent, never its branch state.
+                # The slot may hold a partial prefix that belongs to nobody. Leave it empty, and keep the
+                # instance until llama has finished its batch: the next session could not restore into a busy slot.
                 try:
-                    self._idle_slot(source_model, timeout=INTERRUPTED_SAVE_IDLE_SECONDS)
-                    restored = self.router("slots/0?action=restore",
-                        dict(model=source_model, filename=source.name), timeout=120)
-                    if restored.get("n_restored") != len(self._snapshot_tokens(source)):
-                        raise RuntimeError("Parent snapshot was not restored completely")
-                    self.resident[source_model] = dict(identity=source_identity, key=source_key, dirty=False)
-                except Exception as restore_error:
-                    # An unowned slot cannot be saved over the parent. Its next
-                    # prepare must wait for idle and restore the durable file.
-                    self.resident.pop(source_model, None)
-                    detail += f"; parent cache recovery required: {restore_error}"
-            if new_target is not None:
-                child_owner = self.resident.get(model)
-                if child_owner and child_owner["identity"] == target_identity:
-                    self.resident.pop(model, None)
-                for failed_path in (new_target, new_target.with_suffix(".json")):
-                    try:
-                        failed_path.unlink(missing_ok=True)
-                    except OSError as cleanup_error:
-                        detail += f"; failed branch cleanup: {cleanup_error}"
-            reason = ("subagent.preparation_timeout" if isinstance(error, PreparationTimeoutError) else
-                      "subagent.preparation_cancelled" if isinstance(error, PreparationCancelledError) else
-                      "subagent.preparation_failed")
-            return self._record(model, "fork", dict(status="unavailable", reason=reason, detail=detail[:500]))
+                    self._idle_slot(model, timeout=PREPARATION_DRAIN_SECONDS, cancelled=self.stopping)
+                    self.router("slots/0?action=erase", dict(model=model))
+                except Exception as cleanup_error:
+                    detail += f"; slot cleanup: {cleanup_error}"
+            result = self._record(model, "childPrefix", dict(prefixStatus="unavailable", prefixDetail=detail[:500]))
+            if isinstance(error, PreparationCancelledError):
+                raise
+            return result
         finally:
-            if temporary:
+            if temporary is not None:
                 try:
                     temporary.unlink(missing_ok=True)
                 except OSError:
-                    pass  # A timed-out native save may briefly retain its file.
+                    pass  # An interrupted native writer can briefly retain it.
+
+    def _release_slot_owner(self, model):
+        """Persist the session in the slot and give the slot up, as an ordinary session switch does."""
+        current = self.resident.get(model)
+        if current is None:
+            return
+        if self._slot_tokens(self._idle_slot(model)) > 0 and not current.get("restore_preserved_snapshot"):
+            saved = self._save(model)
+            if saved["status"] not in ("saved", "unchanged", "deleted"):
+                raise RuntimeError(saved.get("detail", "Previous session could not be saved"))
+        self.resident.pop(model, None)
+
+    @staticmethod
+    def _common_prefix(left, right):
+        length = next((index for index, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
+        return left[:length]
+
+    @staticmethod
+    def _task_variants(request):
+        """The child's own request and copies of it with another task text.
+
+        The task is the last user message before any answer. Media (never part of a text prefix) is left
+        out; when an earlier message holds some, the prefix has to end there.
+        """
+        messages = request.get("messages") if isinstance(request, dict) else None
+        if not isinstance(messages, list) or not all(isinstance(message, dict) for message in messages):
+            raise ValueError("The shared prefix requires chat messages")
+
+        def is_text(part):
+            return isinstance(part, dict) and part.get("type") == "text"
+
+        opening = next((index for index, message in enumerate(messages) if message.get("role") in ("assistant", "tool")),
+                       len(messages))
+        position = max((index for index in range(opening) if messages[index].get("role") == "user"), default=None)
+        if position is None:
+            raise ValueError("The shared prefix requires a task message")
+        media = [index for index, message in enumerate(messages)
+                 if isinstance(message.get("content"), list) and not all(map(is_text, message["content"]))]
+        position = min([position, *media])
+        text = [dict(message, content=[part for part in message["content"] if is_text(part)]) if index in media else message
+                for index, message in enumerate(messages)]
+        return [dict(request, add_generation_prompt=True, messages=changed) for changed in (
+            text, *([*text[:position], dict(text[position], content=probe), *text[position + 1:]]
+                    for probe in SHARED_PREFIX_PROBES))]
+
+    def discard(self, model, key):
+        """Drop a finished session without saving it: its slot ownership and snapshots on both instances.
+
+        Unlike delete() this leaves no tombstone, so the key stays usable. The caller holds only the lock
+        of `model`'s instance: the sibling's owner is dropped atomically, and a save of it that is already
+        running notices that before it publishes its file.
+        """
+        if not isinstance(key, str) or not 1 <= len(key) <= 2048:
+            raise ValueError("Invalid native session cache key")
+        removed, removed_bytes, failed = self._forget((model, self._sibling(model)), key)
+        return self._record(model, "discard", dict(status="discarded", removedSnapshots=removed,
+            removedBytes=removed_bytes, **(dict(detail="; ".join(failed)[:500]) if failed else {})))
+
+    def _forget(self, instances, key):
+        """Drop slot ownership, snapshots and ledger entries of a session on these instances."""
+        canonical = self._canonical_key(key)
+        identities, removed, removed_bytes, failed = set(), 0, 0, []
+        for instance in instances:
+            try:
+                identities.add(self._identity(instance, key))
+            except (OSError, ValueError):
+                pass  # The model left the catalog; the ownership ledger still names its files.
+        with self._state:
+            for instance in instances:
+                current = self.resident.get(instance)
+                # An owner waiting for its deletion keeps its place until the slot is really erased.
+                if current and not current.get("deleted") and self._canonical_key(current["key"]) == canonical:
+                    identities.add(current["identity"])
+                    del self.resident[instance]
+            owned = {identity for identity, entry in self.owners.items()
+                     if entry.get("model") in instances and self._canonical_key(entry.get("sessionKey")) == canonical}
+            for identity in identities | owned:
+                self.save_progress.pop(identity, None)
+                for suffix in (".bin", ".prefill.bin", ".json"):
+                    path = self.directory / (identity + suffix)
+                    try:
+                        size = path.stat().st_size
+                        path.unlink()
+                    except FileNotFoundError:
+                        continue
+                    except OSError as error:
+                        failed.append(str(error))
+                        continue
+                    if suffix != ".json":
+                        removed, removed_bytes = removed + 1, removed_bytes + size
+            if owned and not self.lifecycle_error:
+                for identity in owned:
+                    del self.owners[identity]
+                self._write_ownership()
+        return removed, removed_bytes, failed
 
     def reset_epoch(self, epoch, loaded_models=None):
         """Discard optimization files while retaining real session tombstones/history."""
@@ -1226,6 +1328,6 @@ class NativeSessionCache:
         temporary.replace(target)
         return self._record(None, "reset-epoch", dict(status="reset", epoch=epoch, removedFiles=removed))
 
-    def save_all(self):
-        for model in list(self.resident):
+    def save_all(self, models=None):
+        for model in list(self.resident) if models is None else models:
             self._save(model)

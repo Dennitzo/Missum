@@ -12,6 +12,27 @@ namespace Missum.Ai.Server.Tests;
 
 public sealed class ReasoningDiscoveryTests
 {
+    [Fact]
+    public void LevelsValidatedThroughACopyOfTheInputAreRead()
+    {
+        const string guard = "{%- if effort not in ['low', 'high', 'max'] -%}{%- endif -%}";
+        var profile = ModelRuntimeClient.ReadReasoningMetadata(JsonSerializer.SerializeToElement(new
+        {
+            chat_template = "{%- set effort = reasoning_effort | default('high', true) -%}" + guard,
+        }))!;
+        Assert.Equal("llama-native", profile.Family);
+        Assert.Equal(["low", "high", "max"], profile.SupportedEfforts);
+        Assert.Equal("max", profile.DefaultEffort);
+        foreach (var template in new[]
+        {
+            guard,
+            "{# {% set effort = reasoning_effort %} #}" + guard,
+            "{% set effort = message.reasoning_effort %}" + guard,
+            "{% set effort = reasoning_effort %}{% if part.effort in ['low', 'high'] %}{% endif %}",
+        })
+            Assert.Null(ModelRuntimeClient.ReadReasoningMetadata(JsonSerializer.SerializeToElement(new { chat_template = template })));
+    }
+
     [Theory]
     [InlineData("{% if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}{% endif %} enable_thinking", "llama-native", "xhigh")]
     [InlineData("{% if reasoning_strength in ['low', 'medium', 'high'] %}{% endif %}", "llama-native", "high")]

@@ -1251,6 +1251,39 @@ public sealed class SubagentChatStateTests
     }
 
     private static SubagentRunEvent Info(string task = "Analysiere die Datei") => new("parent-run", "child-run", "child-agent", task, "local-model", RunState.Running);
+
+    [Fact]
+    public async Task AccessAndModeSurviveUpdatesPersistenceAndReceipts()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var child = SubagentChatState.Create(Info() with { Access = SubagentAccess.ReadAndRun }, Guid.NewGuid(), Start);
+        Assert.Equal(("read+run", null), (child.Access, child.Mode));
+        child = child.ObserveLifecycle(Info() with { Mode = SubagentPlacement.Parallel, GpuIndex = 1 }, 1, Start, started: false);
+        Assert.Equal(("read+run", "parallel"), (child.Access, child.Mode));
+        child = child.ObserveLifecycle(Info() with { Mode = SubagentPlacement.Sequential, GpuIndex = 0 }, 2, Start, started: false);
+        Assert.Equal(("read+run", "sequential"), (child.Access, child.Mode));
+
+        // Inline in the parent's step, and as a descriptor of a transcript file.
+        foreach (var stored in new[] { child, child with { AssistantMessage = child.AssistantMessage with { Content = new string('x', LargeTranscriptCharacters) } } })
+        {
+            var receipt = await stored.PersistAsync(environment.Directory);
+            Assert.Equal(!ReferenceEquals(stored, child), receipt.Contains("subagentStorageKey", StringComparison.Ordinal));
+            var owner = child.AssistantMessage with { ToolSteps = [Receipt(child, child.ReceiptId, receipt)] };
+            var restored = (await SubagentChatState.ReadAsync(owner, child.AgentId, environment.Directory))!;
+            Assert.Equal(("read+run", "sequential"), (restored.Access, restored.Mode));
+            var summary = Assert.Single(SubagentChatState.ReadSummaries([owner]));
+            Assert.Equal(("read+run", "sequential"), (summary.Access, summary.Mode));
+        }
+
+        // A chat from before the access levels has neither and still opens.
+        var older = System.Text.Json.Nodes.JsonNode.Parse(await (child with { AgentId = "older" }).PersistAsync(environment.Directory))!.AsObject();
+        older.Remove("access"); older.Remove("mode");
+        var parent = child.AssistantMessage with { ToolSteps = [Receipt(child, "older-receipt", older.ToJsonString())] };
+        var old = (await SubagentChatState.ReadAsync(parent, "older", environment.Directory))!;
+        Assert.Null(old.Access);
+        Assert.Null(old.Mode);
+    }
+
     private static RunEvent Adoption(SubagentChatState child, string consumer) => new(10, consumer, "subagent.continuationState",
         Start.AddMinutes(1), JsonSerializer.SerializeToElement(new
         {

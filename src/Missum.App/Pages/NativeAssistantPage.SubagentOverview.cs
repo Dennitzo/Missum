@@ -105,10 +105,15 @@ public sealed partial class NativeAssistantPage
             labels.Children.Add(new TextBlock { Text = title, FontSize = 16, Foreground = ThemeBrush("MissumTextBrush", 230), TextWrapping = TextWrapping.Wrap });
             labels.Children.Add(new TextBlock { Text = status, FontSize = 14,
                 Foreground = ThemeBrush("MissumMutedTextBrush", 145), Opacity = .75 });
+            var badges = SubagentBadges(child);
+            var badgeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new(0, 4, 0, 0) };
+            foreach (var badge in badges) badgeRow.Children.Add(SubagentBadge(badge));
+            labels.Children.Add(badgeRow);
             Grid.SetColumn(labels, Grid.GetColumn(oldTitle)); row.Children.Remove(oldTitle); row.Children.Add(labels);
             AutomationProperties.SetName(button, title + " · " + status);
-            AutomationProperties.SetHelpText(button, child.IsDeepResearch ? "Deep-Research-Aufgabe und Werkzeugschritte öffnen" : "Subagent-Aufgabe und Werkzeugschritte öffnen");
-            ToolTipService.SetToolTip(button, title + "\n" + status);
+            AutomationProperties.SetHelpText(button, string.Join(" · ", badges) + ". "
+                + (child.IsDeepResearch ? "Deep-Research-Aufgabe und Werkzeugschritte öffnen" : "Subagent-Aufgabe und Werkzeugschritte öffnen"));
+            ToolTipService.SetToolTip(button, title + "\n" + status + "\n" + string.Join(" · ", badges));
             button.Click += async (_, _) => await ActivateSubagentTabAsync(child);
             body.Children.Add(button);
         }

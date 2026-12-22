@@ -1,5 +1,6 @@
 using Missum.Ai.Contracts;
 using Missum.Ai.Server.Core.Data;
+using Missum.Ai.Server.Core.Models;
 using Microsoft.Data.Sqlite;
 using System.Globalization;
 using System.Text.Json;
@@ -137,6 +138,35 @@ public sealed partial class RunRepository
         if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1) _notifier.Notify(data.ParentRunId);
     }
 
+    /// <summary>Saves where a child works now and tells the main run's stream. The stored request stays otherwise unchanged.</summary>
+    internal async Task SaveSubagentPlacementAsync(string runId, SubagentRunContext relation, SubagentRunEvent lifecycle,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        // The main run can already be gone from the history; its child then has no stream to tell.
+        command.CommandText = """
+            UPDATE runs SET request_json = json_set(request_json, '$.subagent.runtimeInstanceId', $instance,
+                '$.subagent.gpuIndex', $gpu, '$.subagent.placement', $placement), updated_at = $now
+            WHERE run_id = $run AND json_extract(request_json, '$.subagent') IS NOT NULL;
+            INSERT INTO run_events(run_id, event_type, data_json, created_at)
+            SELECT run_id, $type, $data, $now FROM runs WHERE run_id = $parent;
+            """;
+        command.Parameters.AddWithValue("$run", runId);
+        command.Parameters.AddWithValue("$parent", relation.ParentRunId);
+        command.Parameters.AddWithValue("$instance", (object?)relation.RuntimeInstanceId ?? DBNull.Value);
+        command.Parameters.AddWithValue("$gpu", (object?)relation.GpuIndex ?? DBNull.Value);
+        command.Parameters.AddWithValue("$placement", (object?)relation.Placement ?? DBNull.Value);
+        command.Parameters.AddWithValue("$type", RunEventTypes.SubagentUpdated);
+        command.Parameters.AddWithValue("$data", JsonSerializer.Serialize(lifecycle, _database.JsonOptions));
+        command.Parameters.AddWithValue("$now", MissumAiDatabase.FormatTimestamp(DateTimeOffset.UtcNow));
+        _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        _notifier.Notify(relation.ParentRunId);
+    }
+
     internal async Task<bool> HasConsumedSubagentResultAsync(string parentRunId, string childRunId,
         CancellationToken cancellationToken = default)
     {
@@ -186,13 +216,7 @@ public sealed partial class RunRepository
             agentId = reader.GetString(2);
         }
         var checkpoint = DeserializeSessionCheckpoint(checkpointJson);
-        var identity = "\"runId\":" + JsonSerializer.Serialize(childRunId, _database.JsonOptions);
-        if (checkpoint?.Messages.Any(message =>
-            (message.Role == "tool" || message.Role == "user" && message.Content?.StartsWith(SubagentToolNames.ResultContextMarker, StringComparison.Ordinal) == true)
-            && message.Content is { } content && content.Contains(identity, StringComparison.Ordinal)
-            && (content.Contains("\"status\":\"completed\"", StringComparison.Ordinal)
-                || content.Contains("\"status\":\"failed\"", StringComparison.Ordinal))) != true)
-            return false;
+        if (checkpoint?.Messages.Any(message => HoldsFinalSubagentReceipt(message, childRunId)) != true) return false;
         command.CommandText = """
             INSERT INTO run_events(run_id, event_type, data_json, created_at)
             SELECT $parent, $type, $data, $now WHERE NOT EXISTS (
@@ -206,5 +230,28 @@ public sealed partial class RunRepository
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         if (added) _notifier.Notify(parentRunId);
         return true;
+    }
+
+    /// <summary>
+    /// Whether this message is or lists the result of exactly this ended child. A list collected during a pause can
+    /// name a child that still works next to one that has ended.
+    /// </summary>
+    private static bool HoldsFinalSubagentReceipt(LmChatMessage message, string childRunId)
+    {
+        if (message.Content is not { } content || !content.Contains(childRunId, StringComparison.Ordinal)) return false;
+        var collected = message.Role == "user" && content.StartsWith(SubagentToolNames.ResultContextMarker, StringComparison.Ordinal);
+        if (!collected && message.Role != "tool") return false;
+        try
+        {
+            // The collected results follow their introduction as one line.
+            using var json = JsonDocument.Parse(collected ? content[(content.LastIndexOf('\n') + 1)..] : content);
+            return json.RootElement.ValueKind == JsonValueKind.Array ? json.RootElement.EnumerateArray().Any(IsFinal) : IsFinal(json.RootElement);
+        }
+        catch (JsonException) { return false; }
+
+        bool IsFinal(JsonElement receipt) => receipt.ValueKind == JsonValueKind.Object
+            && receipt.TryGetProperty("runId", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() == childRunId
+            && receipt.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String
+            && status.GetString() is "completed" or "failed";
     }
 }

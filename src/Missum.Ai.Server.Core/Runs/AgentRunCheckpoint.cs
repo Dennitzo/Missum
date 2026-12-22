@@ -53,7 +53,9 @@ public sealed record AgentRunCheckpoint(
     int ComputerObservationRetries = 0,
     IReadOnlyList<BackgroundProcessCheckpoint>? BackgroundProcesses = null,
     DateTimeOffset? PendingDetachAt = null,
-    bool WaitingForBackground = false)
+    bool WaitingForBackground = false,
+    // SubagentToolsetVersion of SessionToolCatalog; 0 on checkpoints from before the independent subagents.
+    int SubagentToolsetVersion = 0)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? RetiredReviewMainContent { get; init; }

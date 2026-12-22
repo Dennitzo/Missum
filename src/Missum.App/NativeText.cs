@@ -26,7 +26,7 @@ internal static partial class NativeText
     internal static string Format(string german, string english, params object?[] arguments) =>
         string.Format(FormatCulture, Select(german, english), arguments);
 
-    private static string GetEnglish(string text) =>
+    internal static string GetEnglish(string text) =>
         AdditionalEnglishStrings.TryGetValue(text, out var english) ? english
             : XamlEnglishStrings.Value.TryGetValue(text, out english) ? english : text;
 

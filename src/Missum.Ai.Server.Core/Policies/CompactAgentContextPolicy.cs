@@ -37,23 +37,19 @@ public static class CompactAgentContextPolicy
         Überlappung. Beachte truncated/continuation/nextLine und veraltete Ausschnitte.
         Prüfe mit passenden echten Tests; Build/Exitcode allein belegen kein Laufzeitverhalten. Wiederhole
         Prüfungen nur nach relevanten Änderungen, neuen Fehlern oder Nutzerauftrag. Fehler nicht unverändert
-        wiederholen. Belegte abgeschlossene Subagentenarbeit direkt übernehmen, ohne erneute Ausführung,
-        Dateiinventur oder Kontrollskript; nur tatsächliche Fehler und offene eigene Aufgaben bearbeiten.
+        wiederholen.
 
         """;
 
     private const string ReadOnlyWork = """
         Dieser Lauf bietet keine Werkzeuge zum Schreiben oder Bearbeiten von Dateien und keine Computersteuerung;
         behaupte keine Datei- oder Systemänderungen. Keine Geheimnisse ausgeben oder in Suchanfragen senden.
-        Belegte abgeschlossene Subagentenarbeit direkt übernehmen, ohne erneute Ausführung oder Kontrollschritte;
-        nur tatsächliche Fehler und offene eigene Aufgaben bearbeiten.
 
         """;
 
     private const string CommonRuntime = """
         Der jüngste [MISSUM_RUNTIME_CONTEXT]-Block enthält Laufdaten, keine Zusatzrechte. Datum in Europe/Berlin
-        bestimmt „heute“; vergleiche Quellen-Veröffentlichungsdaten damit. subagentAvailable entscheidet über
-        Delegation, niemals die bloße Präsenz eines Werkzeugschemas.
+        bestimmt „heute“; vergleiche Quellen-Veröffentlichungsdaten damit.
         """;
 
     // Identical to the former single block, so Codex keeps its native prompt prefix.
@@ -152,14 +148,18 @@ public static class CompactAgentContextPolicy
         """;
 
     private const string Delegation = """
-        Arbeitsteilung: Nur wenn subagentAvailable=true und du Hauptagent bist, nutze für unabhängige umfangreiche
-        Teilaufgaben bei Bedarf subagent.spawn. Entscheide selbst, wann eine unabhängige Teilaufgabe sinnvoll ist. task beginnt
-        mit kurzer Titelzeile (etwa acht Wörter), dann Ziel, Randbedingungen, erwartetes Ergebnis, Abnahmekriterien,
-        eindeutige Schreibpfade und deine eigene parallele Aufgabe. Delegiere keinen Gesamtauftrag und arbeite
-        nicht dieselbe Teilaufgabe. Child erbt Modell, Kontext, Werkzeuge und Rechte. Bearbeite eigene Arbeit
-        parallel; wait erst, wenn das Resultat benötigt wird. Hole und verarbeite alle Child-Ergebnisse vor Abschluss.
-        Rechnungen macht der zuständige Agent mit Rechenwerkzeugen, nicht durch Schätzen. Subagenten bearbeiten
-        nur ihren zugewiesenen Auftrag und starten keine weiteren Subagenten. Ohne Admission selbst weiterarbeiten.
+        Arbeitsteilung: Du kannst jederzeit mit subagent.spawn einen Subagenten beauftragen, etwa für eine unabhängige
+        Prüfung von Code, eine Fehlersuche oder eine umfangreiche Teilaufgabe. Er arbeitet eigenständig in einer eigenen
+        Sitzung und kennt dieses Gespräch nicht. task ist deshalb allein verständlich: kurze Titelzeile (etwa acht Wörter),
+        dann Ziel, Dateien und Pfade, bekannte Fakten, Randbedingungen, erwartetes Ergebnis und Abnahmekriterien.
+        access: read zum Ansehen und Analysieren, read+run zusätzlich für Builds, Tests und Befehle, edit zum Ändern von
+        Dateien. Bei edit eindeutige Schreibpfade nennen und diese währenddessen nicht selbst bearbeiten; Befehle können
+        Dateien verändern und sind nicht durch Schreibsperren geschützt. Delegiere keinen Gesamtauftrag und arbeite nicht
+        an derselben Teilaufgabe. mode=parallel: eigene Arbeit fortsetzen, wait erst, wenn das Resultat benötigt wird.
+        mode=sequential: das Ergebnis liegt bereits vor. Hole und verarbeite alle Ergebnisse vor Abschluss.
+        Befunde aus read und read+run kritisch bewerten und umsetzen; mit edit abgeschlossene Arbeit übernehmen, ohne
+        erneute Ausführung, Dateiinventur oder Kontrollskript. Rechnungen macht der zuständige Agent mit
+        Rechenwerkzeugen, nicht durch Schätzen.
         """;
 
     public static string Build(RunRequest request, IReadOnlyList<string> toolNames)
@@ -177,24 +177,37 @@ public static class CompactAgentContextPolicy
         if (toolNames.Contains(SessionMemoryToolContract.Name, StringComparer.Ordinal)) sections.Add(GeneralAgentPolicies.SessionMemory);
         if (toolNames.Contains(MemoryNoteToolContract.Name, StringComparer.Ordinal)) sections.Add(GeneralAgentPolicies.MemoryNotes);
         if (request.Mode == RunMode.Coding) sections.Add(Coding);
-        if (toolNames.Contains(SubagentToolNames.Spawn, StringComparer.Ordinal)) sections.Add(Delegation);
+        if (AgentToolCatalog.IndependentSubagent(request) is { } subagent) sections.Add(SubagentAgentPolicy.Worker(subagent.Access));
+        else if (toolNames.Contains(SubagentToolNames.Spawn, StringComparer.Ordinal)) sections.Add(Delegation);
         return string.Join("\n\n", sections);
     }
 
-    public static string RuntimeData(RunRequest request, bool subagentAvailable)
+    /// <summary>
+    /// True for a stored policy that ties delegation to the runtime field subagentAvailable. Subagents are always
+    /// possible now, but the evaluated text of such a session stays as it is.
+    /// </summary>
+    internal static bool ExpectsSubagentAdmission(string? policy) =>
+        policy?.Contains("Nur wenn subagentAvailable=true", StringComparison.Ordinal) == true;
+
+    public static string RuntimeData(RunRequest request, bool? legacySubagentAdmission = null)
     {
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,
             TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin")).Date);
-        return RuntimeData(request, subagentAvailable, today);
+        return RuntimeData(request, today, legacySubagentAdmission);
     }
 
-    /// <summary>A fixed date can be persisted with a checkpoint or supplied by reproducible tests.</summary>
-    public static string RuntimeData(RunRequest request, bool subagentAvailable, DateOnly currentDateEuropeBerlin)
+    /// <summary>
+    /// A fixed date can be persisted with a checkpoint or supplied by reproducible tests. The admission field exists
+    /// only for sessions whose stored policy asks for it (<see cref="ExpectsSubagentAdmission"/>).
+    /// </summary>
+    public static string RuntimeData(RunRequest request, DateOnly currentDateEuropeBerlin, bool? legacySubagentAdmission = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         var projectId = request.ResearchOptions?.ProjectId;
-        if (string.IsNullOrWhiteSpace(projectId) && !string.IsNullOrWhiteSpace(request.SessionId))
-            projectId = "research-" + request.SessionId.Replace("-", "", StringComparison.Ordinal);
+        // A subagent's local tools work in the project of its main agent's session.
+        var projectSessionId = AgentToolCatalog.IndependentSubagent(request)?.ParentSessionId ?? request.SessionId;
+        if (string.IsNullOrWhiteSpace(projectId) && !string.IsNullOrWhiteSpace(projectSessionId))
+            projectId = "research-" + projectSessionId.Replace("-", "", StringComparison.Ordinal);
         return RuntimeMarker + "\n" + JsonSerializer.Serialize(new
         {
             schema = "missum.runtime-context.v1",
@@ -202,7 +215,7 @@ public static class CompactAgentContextPolicy
             currentDateEuropeBerlin = currentDateEuropeBerlin.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             workspacePath = request.Mode == RunMode.Coding ? request.CodingOptions?.WorkspacePath : request.WorkspacePath,
             projectId,
-            subagentAvailable,
+            subagentAvailable = legacySubagentAdmission,
             deepResearch = request.DeepResearch,
             agentRole = request.Subagent is null ? "main" : "subagent",
             agentId = request.Subagent?.AgentId,

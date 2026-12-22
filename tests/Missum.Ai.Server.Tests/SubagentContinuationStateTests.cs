@@ -426,7 +426,7 @@ public sealed class SubagentContinuationStateTests
     public void SpawnResumeRunIdAcceptsDeclaredLengthBoundaries(int length)
     {
         var catalog = new AgentToolCatalog();
-        var spawn = catalog.Resolve(SubagentToolNames.Spawn, catalog.GetAvailableTools(ParentRequest(), subagentAvailable: true));
+        var spawn = catalog.Resolve(SubagentToolNames.Spawn, catalog.GetAvailableTools(ParentRequest()));
 
         catalog.Validate(spawn, JsonSerializer.SerializeToElement(new { task = "Original task", resumeRunId = new string('r', length) }));
         Assert.False(spawn.Schema.GetProperty("additionalProperties").GetBoolean());
@@ -441,7 +441,7 @@ public sealed class SubagentContinuationStateTests
     public void SpawnResumeRunIdIsOptionalAndUnknownOwnershipFieldsRemainForbidden()
     {
         var catalog = new AgentToolCatalog();
-        var spawn = catalog.Resolve(SubagentToolNames.Spawn, catalog.GetAvailableTools(ParentRequest(), subagentAvailable: true));
+        var spawn = catalog.Resolve(SubagentToolNames.Spawn, catalog.GetAvailableTools(ParentRequest()));
         catalog.Validate(spawn, JsonSerializer.SerializeToElement(new { task = "Fresh task" }));
 
         Assert.Throws<ArgumentException>(() => catalog.Validate(spawn,
@@ -455,7 +455,7 @@ public sealed class SubagentContinuationStateTests
     public void SpawnResumeRunIdRejectsInvalidTypeOrEmptyValue(string json)
     {
         var catalog = new AgentToolCatalog();
-        var spawn = catalog.Resolve(SubagentToolNames.Spawn, catalog.GetAvailableTools(ParentRequest(), subagentAvailable: true));
+        var spawn = catalog.Resolve(SubagentToolNames.Spawn, catalog.GetAvailableTools(ParentRequest()));
         using var document = JsonDocument.Parse(json);
 
         Assert.Throws<ArgumentException>(() => catalog.Validate(spawn, document.RootElement));
@@ -465,7 +465,7 @@ public sealed class SubagentContinuationStateTests
     public void SpawnResumeRunIdRejectsLengthAboveSchemaMaximum()
     {
         var catalog = new AgentToolCatalog();
-        var spawn = catalog.Resolve(SubagentToolNames.Spawn, catalog.GetAvailableTools(ParentRequest(), subagentAvailable: true));
+        var spawn = catalog.Resolve(SubagentToolNames.Spawn, catalog.GetAvailableTools(ParentRequest()));
 
         Assert.Throws<ArgumentException>(() => catalog.Validate(spawn,
             JsonSerializer.SerializeToElement(new { task = "Task", resumeRunId = new string('r', 129) })));

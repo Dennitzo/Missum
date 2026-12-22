@@ -146,12 +146,13 @@ fullest node.
 Subagents use a separate router preset `<exact-native-model-id>@subagent` and
 one native slot on physical GPU1. The main agent keeps its GPU0 model and slot.
 The replica uses the same GGUF files, template, cache types and actual loaded
-context as its parent. `/agents/status` deterministically checks the actual
-parent placement, other resident models, measured free memory and replica
+context as its parent. Before loading the replica the supervisor checks the actual
+parent placement, other resident models, measured free memory and the replica
 allocation estimate. GGUF attention intervals distinguish recurrent layers
-from full-attention KV allocations. Multi-GPU parents, insufficient GPU1 VRAM
-or a failed secondary allocation disable delegation for that model without a
-model-name blacklist. A secondary allocation never retries across both GPUs.
+from full-attention KV allocations. With a multi-GPU parent, insufficient GPU1 VRAM
+or a failed secondary allocation there is no replica, without a model-name
+blacklist. A secondary allocation never retries across both GPUs, and no other
+model is ever placed next to the main model on GPU1.
 Ordinary supervisor `/models/load` calls synchronously preload an eligible GPU1
 replica after the main model finishes loading, before returning success. Calling
 the same control endpoint for an already loaded main model also prepares a
@@ -165,14 +166,47 @@ secondary allocation failure is retained until an actual main-model unload/load;
 ordinary insufficient free VRAM is checked again on subsequent model reuse.
 An already resident replica with a different actual context is rejected without
 changing its placement, context or cache. Model refresh alone loads nothing.
-`/agents/prepare` accepts the child's exact messages,
-tool schemas and reasoning settings as `prefill`. It evaluates that canonical
-branch prefix on the parent's live rollback checkpoints before saving an
-independent child snapshot. This also handles recurrent models whose snapshot
-files do not contain earlier rollback checkpoints. The exact saved token vector
-must match the canonical prefix: the native preparation samples one terminal
-token but evaluates zero generated tokens into the saved KV state. The parent's
-durable snapshot remains unchanged. Parent and child then own independent leases.
+
+A subagent is a session of its own with its own KV cache, not a branch of the main
+conversation. `POST /agents/status` (`{"model": "<id>"}`) names the instance it would use:
+
+| `executionMode` | When | `instanceId`, `gpuIndex` |
+| --- | --- | --- |
+| `parallel` | the replica is resident on GPU1 and keeps its context and free reserve | `<id>@subagent`, 1 |
+| `sequential` | the main model is loaded without a usable replica; `reason` says why (for example `subagent.copy_not_resident`) | `<id>`, 0 |
+| `unavailable` | the main model is not loaded (`subagent.primary_not_loaded`) | null |
+
+`allowed` is true only for `parallel`. Neither this call nor `/agents/prepare` loads a model.
+In sequential mode the gateway runs the subagent's turns while the main agent waits; the
+main session is saved before the subagent takes the slot and restored afterwards.
+
+`POST /agents/prepare` takes `model`, `childSessionCacheKey`, `childSessionId`,
+`parentSessionId` and optionally `prefixKey` with `prefixRequest`, the body of the child's
+first inference. `instanceId` names the instance whose turn the caller holds, `contextLength` the
+context it asked `/agents/status` with; if the child belongs on the other instance by now, only the
+current status is returned and no slot is touched. It answers with the status fields plus `cacheStatus` and `cachedTokens`.
+A child with a snapshot continues from it. If that exists only on the other instance of the
+model (same fingerprint apart from the placement), it moves here. A new child starts from
+the prefix it shares with all children of its kind (system prompt, tools, project context):
+the supervisor renders the request with different task texts, evaluates the common tokens
+once, keeps them as a snapshot under `prefixKey` and copies that for every further child.
+Hybrid, recurrent and SWA caches cannot be cut back, so the base must be an exact token prefix
+of the child's prompt. If it is not, for example because a message before the task holds an
+agent ID, it is replaced by the tokens both really share. Prefixes below 1,024 tokens are
+skipped. `prefixStatus` (`created`, `reused`, `skipped`, `unavailable`) and `prefixTokens`
+report the outcome; any failure only means a cold first prompt. Prefix snapshots are evicted
+like all others.
+
+`POST /sessions/discard` (`{"model", "sessionKey"}`) ends a finished child: its slot
+ownership and its snapshots on both instances go without a save. It leaves no tombstone and
+can be repeated.
+
+Each instance has its own lock in the supervisor. Preparing, saving, prefilling, releasing or
+discarding a session holds only the lock of its instance, so a long prefill on GPU1 does not
+delay the main agent, and a `/models/load` for the model that is already loaded returns
+meanwhile. Loading, unloading, `/sessions/delete`, `/sessions/reset-epoch` and changed presets
+need both instances. They take both locks in one step and hold none while they wait. A stop
+saves the main session first and cancels a subagent preparation that is still running.
 
 Run the real replica gate only after selecting a model on GPU0 with no active
 gateway/native generation:
@@ -181,17 +215,16 @@ gateway/native generation:
 python workers/coding/verify_dual_gpu_subagents.py --model '<exact-native-model-id>' --report artifacts/dual-gpu-native.json
 ```
 
-It requires equal loaded context, physical GPU0/GPU1 placement, measured cached
-tokens in both requests, and both native slots observed processing concurrently.
+It requires equal loaded context, physical GPU0/GPU1 placement, a second child that
+reuses the first one's prefix, measured cached tokens in both requests, both native
+slots observed processing concurrently, and discarded child sessions afterwards.
 
-The gateway exposes asynchronous `subagent.spawn` and `subagent.wait` operations
-after native resource admission. A child inherits the parent's authorized tools,
-workspace, model, reasoning setting and evaluated conversation prefix. Both use
-the same ordered, direct tool schemas: changing an early tool header would discard
-the inherited KV prefix in templates which put tools before conversation text.
-Nested delegation is rejected at execution; the GPU1 slot belongs to one child
-at a time. The parent continues its own work and incorporates the child's result
-without repeating the delegated task.
+The gateway offers `subagent.spawn` and `subagent.wait` in every main session of a client
+that supports subagents. A child gets its task, workspace, model and reasoning setting, but not
+the parent's conversation, and a fixed tool list for its access (`read`, `read+run`, `edit`).
+Children cannot start subagents. The GPU1 slot belongs to one child at a time. In parallel mode
+the parent continues its own work; in sequential mode it waits. Either way it incorporates the
+child's result without repeating the delegated task.
 
 Child checkpoints and events survive gateway restarts. Original proposal IDs
 route local operations through the parent's ordinary client executor; reads may
@@ -423,21 +456,17 @@ authoritative when a snapshot is missing or incompatible.
 
 Snapshots use hashed model/session keys and model-file, native-binary, template,
 and GPU-configuration fingerprints.
-For a subagent fork, only the physical placement may differ; every model,
-binary, template and KV geometry component must match. The atomic child copy
-has its own filename and subsequent child snapshots cannot replace the parent.
+A snapshot may move between a model's two instances: only the physical placement
+may differ, while every model, binary, template and KV geometry component must match.
+The copy has its own filename, so later snapshots of one instance cannot replace the other's.
 
-Canonical subagent preparation streams native prompt progress. It may run for
-up to two hours while tokens advance; five minutes without token progress ends
-the attempt. Closing the caller connection also closes the native inference
-stream. Failed preparation drains the slot, restores the durable parent snapshot,
-and removes an incomplete child snapshot before another turn can use either
-cache. If recovery fails, the slot loses its save ownership until the next
-successful prepare. `sourceCachedTokens` and `sourceEvaluatedTokens` distinguish
-actual reuse from a correct but cold replay (`preparationMode: replayed`).
-The gateway returns preparation failures as tool results to the parent agent;
-user cancellation still cancels the run. Parent and child retain the same tool
-schema, including the shared Lean project identity.
+The evaluation of a shared subagent prefix streams native prompt progress. It may run for
+up to two hours while tokens advance; until the first batch has advanced it may stay silent
+for 30 minutes, afterwards several times the slowest batch and at least five minutes. The
+exact saved token vector must match the prefix: the native preparation samples one terminal
+token but evaluates zero generated tokens into the saved KV state. Closing the caller
+connection also closes the native inference stream. A failed preparation drains and empties
+the slot, whose previous session was saved before, and the child starts with a cold prompt.
 
 Stop and follow-up prompts: the DeepSeek chat template is rewritten so historical
 assistant turns replay by their stored `reasoning_content`, not by the current
@@ -496,7 +525,7 @@ python workers/coding/catalog.py --model-root C:\Users\AMD\.cache\huggingface\hu
 dotnet test tests/Missum.Ai.Server.Tests/Missum.Ai.Server.Tests.csproj --filter CodingModelRuntimeTests
 ```
 
-The current canonical-fork acceptance was measured with native `b11146`, commit
+The exact prefix snapshots were first accepted with native `b11146`, commit
 `7fe450e19`. An earlier inspected SM75/CUDA13 build was Unsloth
 `b10840-mix-d5c17a0`, commit `58670d128`. Model architecture, quantization and
 snapshot semantics must be checked against the chosen installed binary.

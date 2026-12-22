@@ -70,13 +70,13 @@ public sealed class CompactContextLifecycleTests
         var request = Request();
         var messages = RunProcessor.CreateInitialMessages(request, "general", [], ToolContextProfiles.Current);
         var system = messages[0];
-        RunProcessor.AppendRuntimeContext(messages, request, false, beforeLatestUser: true);
+        RunProcessor.AppendRuntimeContext(messages, request, beforeLatestUser: true);
         Assert.Same(system, messages[0]);
         Assert.Equal("Erkläre Trägheit.", messages[^1].Content);
         var count = messages.Count;
-        RunProcessor.AppendRuntimeContext(messages, request, false);
+        RunProcessor.AppendRuntimeContext(messages, request);
         Assert.Equal(count, messages.Count);
-        RunProcessor.AppendRuntimeContext(messages, request, true);
+        RunProcessor.AppendRuntimeContext(messages, request with { WorkspacePath = "C:/anderer-workspace" });
         Assert.Equal(count + 1, messages.Count);
         Assert.Same(system, messages[0]);
     }

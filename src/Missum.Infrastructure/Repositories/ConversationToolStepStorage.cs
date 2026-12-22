@@ -126,5 +126,6 @@ internal static class ConversationToolStepStorage
 
     private static readonly string[] ContinuationFields = ["sessionId", "messageId", "localRunId", "priorActiveMilliseconds"];
     private static readonly string[] SubagentFields = ["agentId", "runId", "parentRunId", "sessionId", "title", "status",
-        "resultDelivered", "projectionRevision", "transcriptRevision", "attemptStartedAt", "subagentStorageKey", "kind", "originToolStepId", "originMessageId", "gpuIndex"];
+        "resultDelivered", "projectionRevision", "transcriptRevision", "attemptStartedAt", "subagentStorageKey", "kind", "originToolStepId", "originMessageId", "gpuIndex",
+        "access", "mode"];
 }

@@ -103,6 +103,7 @@ public sealed partial class ModelRuntimeClient
             foreach (Match literal in Regex.Matches(match.Groups[1].Value, "['\"]([a-z][a-z0-9_-]{0,31})['\"]",
                 RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
                 if (!levelsFromTemplate.Contains(literal.Groups[1].Value)) levelsFromTemplate.Add(literal.Groups[1].Value);
+        if (levelsFromTemplate.Count == 0) levelsFromTemplate = ReadAliasedLevels(template);
         if (levelsFromTemplate.Count > 0)
         {
             var disabled = NormalizeDisabledLevel(levelsFromTemplate);
@@ -118,6 +119,28 @@ public sealed partial class ModelRuntimeClient
         // A template consuming an unconstrained effort string does not prove which
         // values the model was trained for. Retain catalog evidence or native defaults.
         return null;
+    }
+
+    /// <summary>
+    /// Some templates copy the input first and validate the copy (NemoChonk: "set effort = reasoning_effort
+    /// | default('high', true)", then "if effort not in ['low', 'high', 'max']"). Same rule as the supervisor catalog.
+    /// </summary>
+    private static List<string> ReadAliasedLevels(string template)
+    {
+        static MatchCollection Find(string text, string pattern) =>
+            Regex.Matches(text, pattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+        var code = Regex.Replace(template, @"\{#.*?#\}|\{%[-+]?\s*raw\s*[-+]?%\}.*?\{%[-+]?\s*endraw\s*[-+]?%\}", " ",
+            RegexOptions.CultureInvariant | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+        var aliases = Find(code, @"\{%[-+]?\s*set\s+([A-Za-z_]\w*)\s*=\s*\(?\s*reasoning_effort\b(?!\s*(?:[.\[(]|(?:not\s+)?in\b|[=!<>]))")
+            .Select(match => match.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
+        var levels = new List<string>();
+        if (aliases.Count == 0) return levels;
+        foreach (Match condition in Find(code, @"\{%[-+]?\s*(?:if|elif)\s((?:[^%]|%(?!\}))*)%\}"))
+            foreach (Match use in Find(condition.Groups[1].Value, @"(?<![\w.]|\.\s)([A-Za-z_]\w*)\s+(?:not\s+)?in\s*[\[(]([^\])]{1,512})[\])]"))
+                if (aliases.Contains(use.Groups[1].Value))
+                    foreach (Match literal in Find(use.Groups[2].Value, "['\"]([a-z][a-z0-9_-]{0,31})['\"]"))
+                        if (!levels.Contains(literal.Groups[1].Value)) levels.Add(literal.Groups[1].Value);
+        return levels;
     }
 
     private static readonly string[] DisabledReasoningWords = ["off", "disabled"];

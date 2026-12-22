@@ -127,6 +127,21 @@ public sealed class CodingAgentTests
         CodingLoopGuard.ThrowIfRepeatedFailure(history, first with { Arguments = JsonSerializer.SerializeToElement(new { path = "other.cs" }) });
     }
 
+    [Theory]
+    [InlineData("subagent.queue_full", true)]
+    [InlineData("subagent.write_leased", true)]
+    [InlineData("subagent.failed", false)]
+    public void ARefusalThatEndsWithTheWorkOfAnotherAgentIsNoRepeatedFailure(string code, bool temporary)
+    {
+        var call = new LmToolCall("call1", "subagent.spawn", JsonSerializer.SerializeToElement(new { task = "Prüfe A" }));
+        var refusal = JsonSerializer.Serialize(new { status = "failed", errorCode = code });
+        LmChatMessage[] history = [new("assistant", ToolCalls: [call]), new("tool", refusal, ToolCallId: "call1"),
+            new("assistant", ToolCalls: [call with { Id = "call2" }]), new("tool", refusal, ToolCallId: "call2")];
+        var repeated = Record.Exception(() => CodingLoopGuard.ThrowIfRepeatedFailure(history, call with { Id = "call3" }));
+        Assert.Equal(temporary, repeated is null);
+        Assert.Equal(temporary, CodingLoopGuard.IsTemporaryRefusal(JsonSerializer.Deserialize<JsonElement>(refusal)));
+    }
+
     [Fact]
     public void ToolResultBudgetRemainsValidJsonEvenForControlCharacters()
     {

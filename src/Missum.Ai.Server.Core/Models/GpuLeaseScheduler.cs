@@ -149,7 +149,13 @@ public sealed class GpuLeaseScheduler : IDisposable
                 mode,
                 startedAt));
         }
-        await MarkAsync(leaseId, "active", true, cancellationToken).ConfigureAwait(false);
+        try { await MarkAsync(leaseId, "active", true, cancellationToken).ConfigureAwait(false); }
+        catch
+        {
+            // The caller never receives this lease, so nobody else could free its lane.
+            await ReleaseAsync(leaseId, mode, requiredSlots).ConfigureAwait(false);
+            throw;
+        }
         _runtime.WriteLog("Information", "gpu.lease.acquired", $"GPU-Lane für {workload} belegt ({mode}, {leaseId}).");
         return new GpuLease(this, leaseId, mode, requiredSlots);
     }

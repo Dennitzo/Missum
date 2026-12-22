@@ -1,23 +1,54 @@
+using System.Security.Cryptography;
 using System.Text.Json;
+using Missum.Ai.Contracts;
 
 namespace Missum.Ai.Server.Core.Models;
 
+/// <summary>
+/// Where a subagent of a model can work now. <see cref="ExecutionMode"/> is parallel (the resident copy on GPU 1),
+/// sequential (the main model's only instance) or unavailable; <see cref="Reason"/> tells why it is not parallel.
+/// </summary>
 public sealed record SubagentRuntimeAvailability(
     bool Allowed, string? Reason, string ModelId, string? InstanceId, int? GpuIndex,
     int ContextLength = 0, long? RequiredBytes = null, long? FreeBytes = null,
     string? ExecutionMode = null, string? ParallelUnavailableReason = null)
 {
     // Older supervisors can report allowed=true for a branch on the primary.
-    // Admission is fail-closed: only a separately budgeted GPU1 replica counts.
-    public bool IsParallelAdmitted => Allowed && ExecutionMode == "parallel"
+    // Admission is fail-closed: only the main model's own copy on GPU1 counts, never another model.
+    public bool IsParallelAdmitted => Allowed && ExecutionMode == SubagentPlacement.Parallel
         && GpuIndex == 1 && InstanceId == ModelId + "@subagent"
         && RequiredBytes is > 0 && FreeBytes >= RequiredBytes;
+
+    /// <summary>The loaded main model itself; its main agent has to wait while the subagent works.</summary>
+    public bool IsSequentialAdmitted => ExecutionMode == SubagentPlacement.Sequential
+        && GpuIndex is null or 0 && InstanceId == ModelId;
+
+    /// <summary>One of <see cref="SubagentPlacement"/>, or null when no instance of the main model can take a subagent.</summary>
+    public string? Placement => IsParallelAdmitted ? SubagentPlacement.Parallel
+        : IsSequentialAdmitted ? SubagentPlacement.Sequential : null;
 }
 
+/// <summary>
+/// A subagent session to make ready before its first model turn. <paramref name="InstanceId"/> comes from the
+/// availability asked with the same <paramref name="ContextLength"/>; messages, tools, role and effort are those of the
+/// first inference.
+/// </summary>
+public sealed record SubagentPreparationRequest(
+    string ModelId, string InstanceId, string SessionCacheKey, string SessionId, string? ParentSessionId,
+    IReadOnlyList<LmChatMessage> Messages, IReadOnlyList<LmToolDefinition> Tools,
+    string ModelRole, string? ReasoningEffort, int ContextLength = 0);
+
 public sealed record SubagentRuntimePreparation(
-    string InstanceId, string ModelId, int GpuIndex, string CacheStatus, int CachedTokens,
-    int? SourceCachedTokens = null, int? PreparationSampledTokens = null, int? EvaluatedGeneratedTokens = null,
-    int? SourceEvaluatedTokens = null, string? PreparationMode = null);
+    string InstanceId, string ModelId, int GpuIndex, string Placement, string CacheStatus, int CachedTokens,
+    string? PrefixStatus = null, int? PrefixTokens = null);
+
+/// <summary>The instance a subagent was to be prepared on is gone or became unusable; decide its place again.</summary>
+public sealed class SubagentPlacementChangedException(SubagentRuntimeAvailability current)
+    : InvalidOperationException("subagent.placement_changed: Die vorgesehene Modellinstanz des Subagenten steht nicht mehr bereit"
+        + (current.Reason is { Length: > 0 } reason ? " (" + reason + ")." : "."))
+{
+    public SubagentRuntimeAvailability Current { get; } = current;
+}
 
 public sealed class SubagentPreparationTimeoutException(
     string modelId, string failureKind, string detail, Exception? innerException = null)
@@ -29,9 +60,8 @@ public sealed class SubagentPreparationTimeoutException(
 
 public sealed partial class ModelRuntimeClient
 {
-    // The native supervisor watches actual prefill progress (five minutes idle,
-    // two hours absolute). Allow its model loading, cache save and slot drain to
-    // finish before this transport safety deadline releases the model leases.
+    // The native supervisor watches actual prefill progress (five minutes idle, two hours absolute). Allow a cache
+    // save, the shared prefix and the slot drain to finish before this transport deadline releases the instance.
     private static readonly TimeSpan SubagentPreparationTimeout = TimeSpan.FromMinutes(130);
     internal TimeProvider SubagentPreparationTimeProvider { get; init; } = TimeProvider.System;
 
@@ -60,137 +90,149 @@ public sealed partial class ModelRuntimeClient
         }
     }
 
-    public Task<SubagentRuntimePreparation> PrepareSubagentAsync(
-        string modelId, string? parentSessionCacheKey, string childSessionCacheKey,
-        CancellationToken cancellationToken = default) =>
-        PrepareSubagentCoreAsync(modelId, parentSessionCacheKey, childSessionCacheKey, null, null, null, cancellationToken);
-
-    public Task<SubagentRuntimePreparation> PrepareSubagentAsync(
-        string modelId, string? parentSessionCacheKey, string childSessionCacheKey,
-        string? childSessionId, string? parentSessionId, CancellationToken cancellationToken = default) =>
-        PrepareSubagentCoreAsync(modelId, parentSessionCacheKey, childSessionCacheKey, null,
-            childSessionId, parentSessionId, cancellationToken);
-
-    public Task<SubagentRuntimePreparation> PrepareSubagentAsync(
-        string modelId, string? parentSessionCacheKey, string childSessionCacheKey,
-        IReadOnlyList<LmChatMessage> messages, IReadOnlyList<LmToolDefinition> tools,
-        string modelRole, string? reasoningEffort, CancellationToken cancellationToken = default) =>
-        PrepareSubagentAsync(modelId, parentSessionCacheKey, childSessionCacheKey, messages, tools,
-            modelRole, reasoningEffort, null, null, cancellationToken);
-
-    public Task<SubagentRuntimePreparation> PrepareSubagentAsync(
-        string modelId, string? parentSessionCacheKey, string childSessionCacheKey,
-        IReadOnlyList<LmChatMessage> messages, IReadOnlyList<LmToolDefinition> tools,
-        string modelRole, string? reasoningEffort, string? childSessionId, string? parentSessionId,
+    /// <summary>
+    /// Restores or creates the session of a subagent on its instance. This never loads a model and holds only the turn
+    /// gate of that instance, so preparing the copy on GPU 1 does not delay the main agent's turns; loading and
+    /// unloading take both gates and therefore wait for it. A missing cache is no error: the first turn evaluates the
+    /// prompt then.
+    /// </summary>
+    public async Task<SubagentRuntimePreparation> PrepareSubagentAsync(SubagentPreparationRequest request,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(messages);
-        ArgumentNullException.ThrowIfNull(tools);
-        // Use exactly the same wire messages, schemas and reasoning kwargs as
-        // the child's first inference. Only its generation prefill is omitted.
-        var prefill = new Dictionary<string, object?>(StringComparer.Ordinal)
-        {
-            ["messages"] = PrepareNativeRequestMessages(messages).Select(ToOpenAiMessage).ToArray(),
-            ["parallel_tool_calls"] = string.Equals(modelRole, "coding", StringComparison.Ordinal),
-            ["add_generation_prompt"] = false,
-        };
-        ApplyReasoningSettings(prefill, modelId, modelRole, reasoningEffort);
-        if (tools.Count > 0)
-        {
-            prefill["tools"] = PrepareTransportTools(modelId, tools);
-            prefill["tool_choice"] = "auto";
-        }
-        return PrepareSubagentCoreAsync(modelId, parentSessionCacheKey, childSessionCacheKey, prefill,
-            childSessionId, parentSessionId, cancellationToken);
-    }
-
-    private async Task<SubagentRuntimePreparation> PrepareSubagentCoreAsync(
-        string modelId, string? parentSessionCacheKey, string childSessionCacheKey,
-        IReadOnlyDictionary<string, object?>? prefill, string? childSessionId, string? parentSessionId,
-        CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(childSessionCacheKey);
-        // Fork an idle immutable prefix while retaining both turn leases.
-        // A delegated context is never prepared on the primary instance.
-        var turnLease = await AcquireTurnAsync(null, cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.SessionCacheKey);
+        var turnLease = await AcquireTurnAsync(request.InstanceId, cancellationToken).ConfigureAwait(false);
+        var unanswered = false;
         try
         {
-            await _modelGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            using var deadline = new CancellationTokenSource(SubagentPreparationTimeout, SubagentPreparationTimeProvider);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
             try
             {
-                using var deadline = new CancellationTokenSource(SubagentPreparationTimeout, SubagentPreparationTimeProvider);
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-                try
-                {
-                    var installed = ResolveInstalledModel(await GetRuntimeModelsAsync(timeout.Token).ConfigureAwait(false), modelId)
-                        ?? throw new FileNotFoundException($"Das lokale Modell '{modelId}' ist nicht installiert.");
-                    using var response = await SendJsonAsync(HttpMethod.Post, SubagentControlUri("prepare"),
-                        new { model = installed.Id, parentSessionCacheKey, childSessionCacheKey, prefill,
-                            childSessionId, parentSessionId }, timeout.Token,
-                        bufferContent: true).ConfigureAwait(false);
-                    using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false),
-                        cancellationToken: timeout.Token).ConfigureAwait(false);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var availability = ReadSubagentAvailability(json.RootElement, installed.Id);
-                    if (!availability.Allowed && availability.Reason == "subagent.preparation_timeout")
-                        throw new SubagentPreparationTimeoutException(installed.Id, "native_timeout",
-                            json.RootElement.TryGetProperty("detail", out var timeoutDetail) && timeoutDetail.ValueKind == JsonValueKind.String
-                                ? timeoutDetail.GetString() ?? "Die native Vorbereitung meldet keinen weiteren Fortschritt."
-                                : "Die native Vorbereitung meldet keinen weiteren Fortschritt.");
-                    if (!availability.IsParallelAdmitted || availability.ModelId != installed.Id
-                        || availability.InstanceId is null || availability.GpuIndex is not 1)
-                        throw new InvalidOperationException(availability.Reason ?? "subagent.runtime_unavailable");
-                    var cacheStatus = json.RootElement.TryGetProperty("cacheStatus", out var cache) ? cache.GetString() ?? "miss" : "miss";
-                    // A resumed child has its own canonical message history and no
-                    // source parent cache to fork. Missing/incompatible optional KV
-                    // snapshots permit a cold first inference of that saved history.
-                    // New delegations still require a verified parent-prefix transfer.
-                    var coldOwnContext = parentSessionCacheKey is null && (cacheStatus is "miss" or "unavailable");
-                    if (prefill is not null && !coldOwnContext && cacheStatus is not ("forked" or "restored" or "resident"))
-                        throw new InvalidOperationException(json.RootElement.TryGetProperty("detail", out var detail)
-                            ? detail.GetString() : "Der kanonische KV-Kontext konnte nicht übernommen werden.");
-                    await GetRuntimeModelsAsync(timeout.Token).ConfigureAwait(false);
-                    InvalidateStatus();
-                    return new(availability.InstanceId, availability.ModelId, availability.GpuIndex.Value,
-                        cacheStatus,
-                        ReadNullableCount("cachedTokens") ?? 0,
-                        ReadNullableCount("sourceCachedTokens"), ReadNullableCount("preparationSampledTokens"), ReadNullableCount("evaluatedGeneratedTokens"),
-                        ReadNullableCount("sourceEvaluatedTokens"),
-                        json.RootElement.TryGetProperty("preparationMode", out var preparationMode) && preparationMode.ValueKind == JsonValueKind.String
-                            ? preparationMode.GetString() : null);
+                var installed = ResolveInstalledModel(await GetRuntimeModelsAsync(timeout.Token).ConfigureAwait(false), request.ModelId)
+                    ?? throw new FileNotFoundException($"Das lokale Modell '{request.ModelId}' ist nicht installiert.");
+                if (installed.IsSubagent || request.InstanceId != installed.Id && request.InstanceId != installed.Id + "@subagent")
+                    throw new ArgumentException("Ein Subagent darf nur das Hauptmodell oder dessen Kopie verwenden.", nameof(request));
+                var prefix = CreateSubagentPrefix(installed.Id, request);
+                unanswered = true;
+                // The supervisor touches only the instance whose turn and lease are held here.
+                using var response = await SendJsonAsync(HttpMethod.Post, SubagentControlUri("prepare"),
+                    new { model = installed.Id, instanceId = request.InstanceId,
+                        contextLength = request.ContextLength > 0 ? (int?)request.ContextLength : null, childSessionCacheKey = request.SessionCacheKey, childSessionId = request.SessionId,
+                        parentSessionId = request.ParentSessionId, prefixKey = prefix?.Key, prefixRequest = prefix?.Body }, timeout.Token,
+                    bufferContent: true).ConfigureAwait(false);
+                unanswered = false;
+                using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false),
+                    cancellationToken: timeout.Token).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                var root = json.RootElement;
+                var availability = ReadSubagentAvailability(root, installed.Id);
+                if (availability.Reason == "subagent.preparation_timeout")
+                    throw new SubagentPreparationTimeoutException(installed.Id, "native_timeout",
+                        ReadText("detail") ?? "Die native Vorbereitung meldet keinen weiteren Fortschritt.");
+                if (availability.Placement is not { } placement || availability.ModelId != installed.Id
+                    || availability.InstanceId != request.InstanceId)
+                    throw new SubagentPlacementChangedException(availability);
+                InvalidateStatus();
+                return new(request.InstanceId, installed.Id, placement == SubagentPlacement.Parallel ? 1 : 0, placement,
+                    ReadText("cacheStatus") ?? "miss", ReadCount("cachedTokens") ?? 0, ReadText("prefixStatus"), ReadCount("prefixTokens"));
 
-                    int? ReadNullableCount(string name) => json.RootElement.TryGetProperty(name, out var value)
-                        && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count) ? count : null;
-                }
-                catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
-                {
-                    throw new SubagentPreparationTimeoutException(modelId,
-                        deadline.IsCancellationRequested ? "deadline_exceeded" : "transport_cancelled",
-                        deadline.IsCancellationRequested
-                            ? $"Die native Vorbereitung hat innerhalb von {SubagentPreparationTimeout.TotalMinutes:0} Minuten nicht geantwortet."
-                            : "Die Verbindung zur nativen Vorbereitung wurde ohne einen Benutzerabbruch unterbrochen.", exception);
-                }
+                string? ReadText(string name) => root.TryGetProperty(name, out var value)
+                    && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                int? ReadCount(string name) => root.TryGetProperty(name, out var value)
+                    && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count) ? count : null;
             }
-            finally { _modelGate.Release(); }
+            catch (HttpRequestException exception) when (exception.StatusCode is not null)
+            {
+                unanswered = false;
+                throw;
+            }
+            catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new SubagentPreparationTimeoutException(request.ModelId,
+                    deadline.IsCancellationRequested ? "deadline_exceeded" : "transport_cancelled",
+                    deadline.IsCancellationRequested
+                        ? $"Die native Vorbereitung hat innerhalb von {SubagentPreparationTimeout.TotalMinutes:0} Minuten nicht geantwortet."
+                        : "Die Verbindung zur nativen Vorbereitung wurde ohne einen Benutzerabbruch unterbrochen.", exception);
+            }
         }
-        finally { turnLease.Release(); }
+        finally
+        {
+            try
+            {
+                // Closing the request does not stop llama's current batch. The next turn of this instance would find a
+                // busy slot, skip its snapshot and evaluate its whole prompt again.
+                if (unanswered) await WaitForPrefillBarrierAsync(request.InstanceId).ConfigureAwait(false);
+            }
+            catch (NativePrefillBarrierException exception)
+            {
+                // The reason why the preparation ended matters to the caller, not this one.
+                LogSessionCache(_logger, "barrier", "unavailable", exception);
+            }
+            finally { turnLease.Release(); }
+        }
+    }
+
+    /// <summary>
+    /// The part of a child's first request that every child of the same kind shares: tools, reasoning settings and the
+    /// leading system text. One following message (it carries the first value that differs) shows the supervisor where
+    /// the shared tokens end. The key is derived from the wire content itself, so equal keys mean equal prefixes.
+    /// </summary>
+    internal (string Key, IReadOnlyDictionary<string, object?> Body)? CreateSubagentPrefix(string modelId, SubagentPreparationRequest request)
+    {
+        // Exactly the wire messages, schemas and reasoning kwargs of the first inference.
+        var messages = PrepareNativeRequestMessages(request.Messages);
+        var stable = messages.TakeWhile(static message => message.Role == "system").Count();
+        if (stable == 0 || stable == messages.Count) return null;
+        var body = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["messages"] = messages.Take(stable).Select(ToOpenAiMessage).ToArray(),
+            ["parallel_tool_calls"] = AllowsParallelToolCalls(request.ModelRole, request.Tools),
+        };
+        ApplyReasoningSettings(body, modelId, request.ModelRole, request.ReasoningEffort);
+        if (request.Tools.Count > 0)
+        {
+            body["tools"] = PrepareTransportTools(modelId, request.Tools);
+            body["tool_choice"] = "auto";
+        }
+        var key = "missum-child-prefix-v1-" + Convert.ToHexString(SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(new { model = modelId, body }, _json))).ToLowerInvariant();
+        body["messages"] = messages.Take(stable + 1).Select(ToOpenAiMessage).ToArray();
+        return (key, body);
+    }
+
+    private static bool AllowsParallelToolCalls(string modelRole, IReadOnlyList<LmToolDefinition> tools) =>
+        string.Equals(modelRole, "coding", StringComparison.Ordinal)
+        && !tools.Any(static tool => tool.Name is "computer.observe" or "computer.act");
+
+    /// <summary>
+    /// Drops the native session of a finished subagent and its snapshots on both instances; a session that may be
+    /// resumed must keep them. This only forgets files and ownership and needs no turn of the instance. False when the
+    /// supervisor could not be reached: the snapshots then leave with the ordinary cache limit.
+    /// </summary>
+    public async Task<bool> DiscardSubagentSessionAsync(string instanceId, string sessionCacheKey, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionCacheKey);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(5));
+        try
+        {
+            using var response = await SendJsonAsync(HttpMethod.Post, SessionControlUri("discard"),
+                new { model = instanceId, sessionKey = sessionCacheKey }, timeout.Token, bufferContent: true).ConfigureAwait(false);
+            LogSessionCache(_logger, "discard", "discarded", null);
+            return true;
+        }
+        catch (Exception exception) when (exception is HttpRequestException
+            || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            LogSessionCache(_logger, "discard", "unavailable", exception);
+            return false;
+        }
     }
 
     private string SubagentControlUri(string action) => new UriBuilder(_options.ModelRuntimeUri)
         { Port = _options.ModelRuntimeUri.Port + 1, Path = "/agents/" + action, Query = "" }.Uri.AbsoluteUri;
-
-    private async Task WaitForNativeModelLoadedAsync(string instanceId, CancellationToken cancellationToken)
-    {
-        while (true)
-        {
-            var current = (await GetRuntimeModelsAsync(cancellationToken).ConfigureAwait(false))
-                .FirstOrDefault(model => model.Id == instanceId);
-            if (current?.State is "loaded" or "sleeping") return;
-            if (current is null || current.State == "failed")
-                throw new InvalidOperationException($"Das native Modell '{instanceId}' konnte nicht geladen werden.");
-            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
-        }
-    }
 
     internal static SubagentRuntimeAvailability ReadSubagentAvailability(JsonElement root, string modelId)
     {

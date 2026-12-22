@@ -269,7 +269,7 @@ public sealed class BlenderIntegrationTests
         return manifest with { Tools = tools };
     }
 
-    private static ExtensionManifest ReadBlenderManifest()
+    internal static ExtensionManifest ReadBlenderManifest()
     {
         var path = Path.Combine(FindRepositoryRoot(), "extensions", "blender", "manifest", "extension.json");
         var manifest = JsonSerializer.Deserialize<ExtensionManifest>(File.ReadAllText(path), ManifestJson);

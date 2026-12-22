@@ -38,10 +38,25 @@ public sealed partial class RunRepository
         }
         if (suspended is null || state is not ("Queued" or "Running" or "WaitingForClient"))
             return new(runId, "inactive");
-        // Wakes the model call of this run: while it still waits for the model or reads its prompt it stops at once.
+        // Wakes the model calls of this run and its subagents: while one still waits for the model or reads its prompt
+        // it stops at once, so the other session gets the GPU and the slot of the copy.
         _steeringNotifier.Notify(runId);
+        foreach (var child in await GetActiveSubagentIdsAsync(runId, cancellationToken).ConfigureAwait(false))
+            _steeringNotifier.Notify(child);
         _notifier.Notify(runId);
         return new(runId, suspended == 1 ? "paused" : "pauseRequested");
+    }
+
+    private async Task<IReadOnlyList<string>> GetActiveSubagentIdsAsync(string parentRunId, CancellationToken cancellationToken)
+    {
+        await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT run_id FROM runs WHERE state IN {ActiveRunStates} AND json_extract(request_json, '$.subagent.parentRunId') = $parent;";
+        command.Parameters.AddWithValue("$parent", parentRunId);
+        List<string> children = [];
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) children.Add(reader.GetString(0));
+        return children;
     }
 
     /// <summary>Whether this run or the run that started it (subagents) is paused.</summary>

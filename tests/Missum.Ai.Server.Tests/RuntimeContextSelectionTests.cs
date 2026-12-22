@@ -154,5 +154,5 @@ public sealed class RuntimeContextSelectionTests
 
     private static LmChatMessage Runtime() => new("user", CompactAgentContextPolicy.RuntimeData(
         new(MissumAiProtocol.Version, RunMode.General, [new("user", [new("text", "Auftrag")])], WorkspacePath: "C:/workspace"),
-        false, new(2026, 10, 3)));
+        new DateOnly(2026, 10, 3)));
 }

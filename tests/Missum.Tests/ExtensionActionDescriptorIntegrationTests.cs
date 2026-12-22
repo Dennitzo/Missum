@@ -192,7 +192,9 @@ public sealed class ExtensionActionDescriptorIntegrationTests
         var together = (await PromptAsync(restarted))!;
         Assert.Equal(PromptTriggerAction.Coding, together.Trigger.Action);
         Assert.True(together.Selects(BuiltInActionIds.ComputerUse) && together.Selects(BuiltInActionIds.GenerateImage));
-        Assert.Contains("agent=computer-use", MissumAiAssistantService.AdditionalToolsHint(together, chatGpt: false), StringComparison.Ordinal);
+        Assert.Contains("subagent.spawn mit agent=computer-use", MissumAiAssistantService.AdditionalToolsHint(together, chatGpt: false), StringComparison.Ordinal);
+        Assert.Contains("agent.run mit agent=computer-use",
+            MissumAiAssistantService.AdditionalToolsHint(together, chatGpt: false, subagentsOffered: false), StringComparison.Ordinal);
         foreach (var id in new[] { tool, BuiltInActionIds.CreateDocument, BuiltInActionIds.ComputerUse, BuiltInActionIds.GenerateImage })
             await SwitchAsync(restarted, id, false);
         await SwitchAsync(restarted, BuiltInActionIds.PlanMode, true);

@@ -1,3 +1,4 @@
+using Missum.Ai.Contracts;
 using Missum.Ai.Server.Core.Configuration;
 using Missum.Ai.Server.Core.Models;
 using Missum.Ai.Server.Core.Runs;
@@ -241,7 +242,7 @@ public sealed class ModelRuntimeClientTests
     }
 
     [Fact]
-    public async Task SubagentPreparationKeepsLongPrefillAliveAndReportsColdReplayHonestly()
+    public async Task SubagentPreparationKeepsALongSharedPrefixPrefillAliveAndReportsItsCacheHonestly()
     {
         var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -256,41 +257,38 @@ public sealed class ModelRuntimeClientTests
                 {
                     allowed = true, modelId = NativeGeneralId, instanceId = NativeGeneralId + "@subagent", gpuIndex = 1,
                     executionMode = "parallel", requiredBytes = 1_000L, freeBytes = 2_000L,
-                    cacheStatus = "forked", cachedTokens = 138_000, sourceCachedTokens = 0,
-                    sourceEvaluatedTokens = 138_000, preparationSampledTokens = (int?)null,
-                    evaluatedGeneratedTokens = 0, preparationMode = "replayed",
+                    cacheStatus = "seeded", cachedTokens = 9_000, prefixStatus = "created", prefixTokens = 9_000,
                 });
             },
         };
         using var client = CreateClient(new HttpClient(handler), clock);
-        var preparation = client.PrepareSubagentAsync("gpt-oss-120b", "parent", "child",
-            [new("user", "Vollständiger Elternkontext")], [], "general", "medium");
+        var preparation = client.PrepareSubagentAsync(ChildPreparation());
         var token = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         clock.Advance(TimeSpan.FromMinutes(6));
         Assert.False(token.IsCancellationRequested);
         Assert.False(preparation.IsCompleted);
         release.SetResult();
         var result = await preparation.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(0, result.SourceCachedTokens);
-        Assert.Equal(138_000, result.SourceEvaluatedTokens);
-        Assert.Null(result.PreparationSampledTokens);
-        Assert.Equal("replayed", result.PreparationMode);
+        Assert.Equal((NativeGeneralId + "@subagent", 1, SubagentPlacement.Parallel, "seeded", 9_000, "created", 9_000),
+            (result.InstanceId, result.GpuIndex, result.Placement, result.CacheStatus, result.CachedTokens, result.PrefixStatus, result.PrefixTokens));
         Assert.Empty(handler.ModelOperations);
     }
 
     [Fact]
-    public async Task SubagentPreparationRejectsTheExactPrimaryInstanceWithoutAdditionalModelLoading()
+    public async Task ACopyThatDisappearedIsReportedWithTheCurrentAvailabilityWithoutAnyModelLoading()
     {
         var handler = new NativeRuntimeHandler
         {
             OnSubagentPrepare = _ => Task.FromResult(SubagentResponse(new
             {
-                allowed = true, modelId = NativeGeneralId, instanceId = NativeGeneralId, gpuIndex = 0,
-                cacheStatus = "forked", cachedTokens = 12_000, sourceCachedTokens = 11_000,
+                allowed = false, reason = "subagent.replica_not_loaded", modelId = NativeGeneralId, instanceId = NativeGeneralId, gpuIndex = 0,
+                executionMode = "sequential", cacheStatus = "miss", cachedTokens = 0,
             })),
         };
         using var client = CreateClient(new HttpClient(handler));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.PrepareSubagentAsync("gpt-oss-120b", "parent-key", "child-key"));
+        var changed = await Assert.ThrowsAsync<SubagentPlacementChangedException>(() => client.PrepareSubagentAsync(ChildPreparation()));
+        Assert.Equal(SubagentPlacement.Sequential, changed.Current.Placement);
+        Assert.Contains("subagent.replica_not_loaded", changed.Message, StringComparison.Ordinal);
         Assert.Empty(handler.ModelOperations);
     }
 
@@ -348,20 +346,157 @@ public sealed class ModelRuntimeClientTests
     [InlineData(0, NativeGeneralId + "@subagent")]
     [InlineData(1, NativeGeneralId)]
     [InlineData(2, NativeGeneralId)]
+    [InlineData(1, NativeQwenId + "@subagent")]
     public async Task SubagentPreparationRejectsAnInstanceThatDoesNotMatchItsAdmittedLane(int gpuIndex, string instanceId)
     {
         var handler = new NativeRuntimeHandler
         {
             OnSubagentPrepare = _ => Task.FromResult(SubagentResponse(new
             {
-                allowed = true, modelId = NativeGeneralId, instanceId, gpuIndex,
-                cacheStatus = "forked", cachedTokens = 100,
+                allowed = true, modelId = NativeGeneralId, instanceId, gpuIndex, executionMode = "parallel",
+                requiredBytes = 1_000L, freeBytes = 2_000L, cacheStatus = "seeded", cachedTokens = 100,
             })),
         };
         using var client = CreateClient(new HttpClient(handler));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.PrepareSubagentAsync("gpt-oss-120b", "parent", "child"));
+        await Assert.ThrowsAsync<SubagentPlacementChangedException>(() => client.PrepareSubagentAsync(ChildPreparation()));
         Assert.Empty(handler.ModelOperations);
     }
+
+    [Theory]
+    [InlineData("sequential", 0, NativeGeneralId, true)]
+    [InlineData("sequential", 1, NativeGeneralId, false)]
+    [InlineData("sequential", 0, NativeQwenId, false)]
+    [InlineData("sequential", 0, NativeGeneralId + "@subagent", false)]
+    [InlineData("unavailable", 0, NativeGeneralId, false)]
+    public void SequentialPlacementIsOnlyTheMainModelsOwnInstance(string mode, int gpuIndex, string instanceId, bool expected)
+    {
+        var availability = ModelRuntimeClient.ReadSubagentAvailability(JsonSerializer.SerializeToElement(new
+        {
+            allowed = false, reason = "subagent.replica_not_loaded", modelId = NativeGeneralId, instanceId, gpuIndex, executionMode = mode,
+        }), NativeGeneralId);
+        Assert.False(availability.IsParallelAdmitted);
+        Assert.Equal(expected, availability.IsSequentialAdmitted);
+        Assert.Equal(expected ? SubagentPlacement.Sequential : null, availability.Placement);
+    }
+
+    [Theory]
+    [InlineData(NativeQwenId)]
+    [InlineData(NativeQwenId + "@subagent")]
+    public async Task ASubagentCannotBePreparedOnAnotherModel(string instanceId)
+    {
+        var handler = new NativeRuntimeHandler { OnSubagentPrepare = _ => throw new InvalidOperationException("Must not reach the supervisor.") };
+        using var client = CreateClient(new HttpClient(handler));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.PrepareSubagentAsync(ChildPreparation() with { InstanceId = instanceId }));
+        Assert.Null(handler.SubagentPrepareBody);
+    }
+
+    [Fact]
+    public async Task ParallelPreparationDoesNotDelayTheMainAgentsTurnButExclusiveOperationsWaitForIt()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new NativeRuntimeHandler
+        {
+            OnSubagentPrepare = async token =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(token);
+                return ParallelPreparation();
+            },
+        };
+        using var client = CreateClient(new HttpClient(handler));
+        var preparation = client.PrepareSubagentAsync(ChildPreparation());
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await client.CompleteChatAsync("gpt-oss-120b", [new("user", "Hauptauftrag")], []).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, handler.ChatAttempts);
+        var unload = client.UnloadAllModelsAsync();
+        await Task.Delay(50);
+        Assert.False(unload.IsCompleted);
+        Assert.Empty(handler.ModelOperations);
+
+        release.SetResult();
+        await preparation.WaitAsync(TimeSpan.FromSeconds(5));
+        await unload.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotEmpty(handler.ModelOperations);
+    }
+
+    [Fact]
+    public async Task ChildrenOfTheSameKindShareOnePrefixKeyAndOnlyTheirSystemTextAndTools()
+    {
+        var handler = new NativeRuntimeHandler { OnSubagentPrepare = _ => Task.FromResult(ParallelPreparation()) };
+        using var client = CreateClient(new HttpClient(handler));
+        var tool = new LmToolDefinition("coding.read", "Read", JsonSerializer.SerializeToElement(new { type = "object" }));
+        var first = ChildPreparation() with { Tools = [tool], Messages = [new("system", "Gemeinsame Regeln"),
+            new("user", "[MISSUM_RUNTIME_CONTEXT]\n{\"agentId\":\"a\"}"), new("user", "Aufgabe A"), new("assistant", "Fortschritt A")] };
+        var firstBody = await PrepareAsync(first);
+        var secondBody = await PrepareAsync(first with { SessionCacheKey = "other", SessionId = "other", Messages = [new("system", "Gemeinsame Regeln"),
+            new("user", "[MISSUM_RUNTIME_CONTEXT]\n{\"agentId\":\"b\"}"), new("user", "Aufgabe B")] });
+
+        Assert.Equal(firstBody.GetProperty("prefixKey").GetString(), secondBody.GetProperty("prefixKey").GetString());
+        var prefix = firstBody.GetProperty("prefixRequest");
+        var messages = prefix.GetProperty("messages").EnumerateArray().ToArray();
+        // The first value that differs ends the shared part; task, history and later turns are no part of it.
+        Assert.Equal(2, messages.Length);
+        Assert.Equal("system", messages[0].GetProperty("role").GetString());
+        Assert.DoesNotContain("Aufgabe A", prefix.GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(ModelRuntimeClient.PrepareTransportTools(NativeGeneralId, [tool]).GetRawText(), prefix.GetProperty("tools").GetRawText());
+        Assert.Equal("auto", prefix.GetProperty("tool_choice").GetString());
+        Assert.Equal("child", firstBody.GetProperty("childSessionCacheKey").GetString());
+        Assert.False(firstBody.TryGetProperty("parentSessionCacheKey", out _));
+
+        foreach (var other in new[]
+        {
+            first with { Tools = [tool, tool with { Name = "coding.write" }] },
+            first with { Messages = [new("system", "Andere Regeln"), .. first.Messages.Skip(1)] },
+        })
+            Assert.NotEqual(firstBody.GetProperty("prefixKey").GetString(), (await PrepareAsync(other)).GetProperty("prefixKey").GetString());
+        // Without a message behind the rules nothing marks where the shared part ends.
+        Assert.False((await PrepareAsync(first with { Messages = [new("system", "Gemeinsame Regeln")] }))
+            .GetProperty("prefixKey").ValueKind == JsonValueKind.String);
+
+        async Task<JsonElement> PrepareAsync(SubagentPreparationRequest request)
+        {
+            _ = await client.PrepareSubagentAsync(request);
+            return handler.SubagentPrepareBody!.Value;
+        }
+    }
+
+    [Fact]
+    public async Task DiscardForgetsTheSessionWithoutWaitingForAModelTurnAndNeverFailsTheRun()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new NativeRuntimeHandler
+        {
+            OnSubagentPrepare = async token =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(token);
+                return ParallelPreparation();
+            },
+        };
+        using var client = CreateClient(new HttpClient(handler));
+        var preparation = client.PrepareSubagentAsync(ChildPreparation());
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(await client.DiscardSubagentSessionAsync(NativeGeneralId + "@subagent", "finished-child").WaitAsync(TimeSpan.FromSeconds(5)));
+        var body = handler.DiscardBody!.Value;
+        Assert.Equal((NativeGeneralId + "@subagent", "finished-child"), (body.GetProperty("model").GetString(), body.GetProperty("sessionKey").GetString()));
+        handler.FailDiscard = true;
+        Assert.False(await client.DiscardSubagentSessionAsync(NativeGeneralId + "@subagent", "finished-child").WaitAsync(TimeSpan.FromSeconds(5)));
+        release.SetResult();
+        await preparation.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static SubagentPreparationRequest ChildPreparation() => new("gpt-oss-120b", NativeGeneralId + "@subagent", "child", "child-session",
+        "parent-session", [new("system", "Regeln"), new("user", "Vollständiger Auftrag")], [], "general", "medium");
+
+    private static HttpResponseMessage ParallelPreparation() => SubagentResponse(new
+    {
+        allowed = true, modelId = NativeGeneralId, instanceId = NativeGeneralId + "@subagent", gpuIndex = 1,
+        executionMode = "parallel", requiredBytes = 1_000L, freeBytes = 2_000L, cacheStatus = "miss", cachedTokens = 0,
+    });
 
     [Fact]
     public async Task SharedPrimarySubagentUsesTheMainTurnGateAndItsOwnSessionKey()
@@ -412,7 +547,7 @@ public sealed class ModelRuntimeClientTests
         };
         using var client = CreateClient(new HttpClient(handler), clock);
         using var caller = new CancellationTokenSource();
-        var preparation = client.PrepareSubagentAsync("gpt-oss-120b", "parent", "child", caller.Token);
+        var preparation = client.PrepareSubagentAsync(ChildPreparation(), caller.Token);
         var token = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         clock.Advance(TimeSpan.FromMinutes(129));
         Assert.False(token.IsCancellationRequested);
@@ -442,13 +577,102 @@ public sealed class ModelRuntimeClientTests
         };
         using var client = CreateClient(new HttpClient(handler));
         using var caller = new CancellationTokenSource();
-        var preparation = client.PrepareSubagentAsync("gpt-oss-120b", "parent", "child", caller.Token);
+        var preparation = client.PrepareSubagentAsync(ChildPreparation(), caller.Token);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await caller.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparation.WaitAsync(TimeSpan.FromSeconds(5)));
         await client.CompleteChatAsync("gpt-oss-120b", [new("user", "Neuer Auftrag")], [])
             .WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(1, handler.ChatAttempts);
+    }
+
+    [Theory]
+    [InlineData("", "stop")]
+    [InlineData("@subagent", "stop")]
+    [InlineData("", "transport")]
+    [InlineData("", "answered")]
+    public async Task AnAbandonedPreparationKeepsItsInstanceUntilTheSlotIsConfirmedIdle(string suffix, string end)
+    {
+        var instance = NativeGeneralId + suffix;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var barrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new NativeRuntimeHandler
+        {
+            OnSubagentPrepare = async token =>
+            {
+                entered.SetResult();
+                if (end == "transport") throw new HttpRequestException("Connection lost");
+                if (end == "answered") throw new HttpRequestException("Rejected", null, HttpStatusCode.InternalServerError);
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                throw new InvalidOperationException("A cancelled preparation must not return a successful response.");
+            },
+            OnCacheRequest = async (path, token) =>
+            {
+                if (path != "/sessions/barrier") return;
+                barrier.TrySetResult();
+                await idle.Task.WaitAsync(token);
+            },
+        };
+        using var client = CreateClient(new HttpClient(handler));
+        using var caller = new CancellationTokenSource();
+        var preparation = client.PrepareSubagentAsync(ChildPreparation() with { InstanceId = instance, ContextLength = 16_384 }, caller.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal((instance, 16_384), (handler.SubagentPrepareBody!.Value.GetProperty("instanceId").GetString(),
+            handler.SubagentPrepareBody.Value.GetProperty("contextLength").GetInt32()));
+        if (end == "answered")
+        {
+            // The supervisor has ended by itself; nothing is left to wait for.
+            await Assert.ThrowsAsync<HttpRequestException>(() => preparation.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.DoesNotContain("/sessions/barrier", handler.RequestPaths);
+            return;
+        }
+        if (end == "stop") await caller.CancelAsync();
+        await barrier.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(instance, handler.CacheBodies[^1].GetProperty("model").GetString());
+        var following = client.FlushSessionCacheAsync(NativeGeneralId, "next", instance);
+        await Task.Delay(50);
+        Assert.False(preparation.IsCompleted);
+        Assert.False(following.IsCompleted);
+        idle.SetResult();
+        if (end == "stop") await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparation.WaitAsync(TimeSpan.FromSeconds(5)));
+        else await Assert.ThrowsAsync<HttpRequestException>(() => preparation.WaitAsync(TimeSpan.FromSeconds(5)));
+        await following.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task AnotherContextOfTheLoadedModelWaitsForTheTurnOnItsCopy()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new NativeRuntimeHandler
+        {
+            ManagedGpuRuntime = true,
+            OnSubagentPrepare = async token =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(token);
+                return ParallelPreparation();
+            },
+        };
+        using var client = CreateClient(new HttpClient(handler));
+        // Any work that owns the turn of the copy.
+        var child = client.PrepareSubagentAsync(ChildPreparation());
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The loaded window: the main agent goes on next to its child.
+        await client.EnsureModelLoadedAsync("gpt-oss-120b", 32_768).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(handler.LoadBodies);
+        // The supervisor would unload the copy as well.
+        var reload = client.EnsureModelLoadedAsync("gpt-oss-120b", 16_384);
+        await Task.Delay(100);
+        Assert.False(reload.IsCompleted);
+        Assert.Empty(handler.LoadBodies);
+
+        release.SetResult();
+        await child.WaitAsync(TimeSpan.FromSeconds(5));
+        await reload.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(16_384, Assert.Single(handler.LoadBodies).GetProperty("contextLength").GetInt32());
     }
 
     [Fact]
@@ -458,7 +682,7 @@ public sealed class ModelRuntimeClientTests
         var handler = new NativeRuntimeHandler { OnSubagentPrepare = _ => throw interruption };
         using var client = CreateClient(new HttpClient(handler));
         var exception = await Assert.ThrowsAsync<SubagentPreparationTimeoutException>(
-            () => client.PrepareSubagentAsync("gpt-oss-120b", "parent", "child"));
+            () => client.PrepareSubagentAsync(ChildPreparation()));
         Assert.Equal("transport_cancelled", exception.FailureKind);
         Assert.Same(interruption, exception.InnerException);
     }
@@ -478,7 +702,7 @@ public sealed class ModelRuntimeClientTests
         };
         using var client = CreateClient(new HttpClient(handler));
         var exception = await Assert.ThrowsAsync<SubagentPreparationTimeoutException>(
-            () => client.PrepareSubagentAsync("gpt-oss-120b", "parent", "child"));
+            () => client.PrepareSubagentAsync(ChildPreparation()));
         Assert.Equal("native_timeout", exception.FailureKind);
         Assert.Equal(NativeGeneralId, exception.ModelId);
         Assert.Contains(detail, exception.Message, StringComparison.Ordinal);
@@ -1577,6 +1801,9 @@ public sealed class ModelRuntimeClientTests
         public int TokenCountingAttempts { get; private set; }
         public Func<string, CancellationToken, Task>? OnCacheRequest { get; init; }
         public Func<CancellationToken, Task<HttpResponseMessage>>? OnSubagentPrepare { get; init; }
+        public JsonElement? SubagentPrepareBody { get; private set; }
+        public JsonElement? DiscardBody { get; private set; }
+        public bool FailDiscard { get; set; }
         public Action<string>? OnChatRequest { get; init; }
         public bool ManagedGpuRuntime { get; init; }
         public bool MuseRuntime { get; init; }
@@ -1592,12 +1819,17 @@ public sealed class ModelRuntimeClientTests
             RequestQueries.Add(path + (request.RequestUri?.Query ?? string.Empty));
             // These fixtures use short prompts. The optional prefill probe
             // does not prepare, save or change the resident session.
+            if (path == "/sessions/discard")
+            {
+                DiscardBody = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(cancellationToken));
+                return FailDiscard ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) : Json("{\"status\":\"discarded\"}");
+            }
             if (path == "/sessions/prefill") return Json("{\"status\":\"skipped\",\"reason\":\"shortPrefill\"}");
             if (path.StartsWith("/sessions/", StringComparison.Ordinal))
             {
                 CacheBodies.Add(JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(cancellationToken)));
                 if (OnCacheRequest is not null) await OnCacheRequest(path, cancellationToken);
-                return Json("{\"status\":\"resident\"}");
+                return Json(path == "/sessions/barrier" ? "{\"status\":\"idle\"}" : "{\"status\":\"resident\"}");
             }
             if (path == "/props") return Json(MuseRuntime && _loadedKey == NativeMuseId
                 ? "{\"default_generation_settings\":{\"n_ctx\":262144}}"
@@ -1633,7 +1865,10 @@ public sealed class ModelRuntimeClientTests
                 ? string.Empty
                 : await request.Content.ReadAsStringAsync(cancellationToken);
             if (request.Method == HttpMethod.Post && path == "/agents/prepare" && OnSubagentPrepare is not null)
+            {
+                SubagentPrepareBody = JsonSerializer.Deserialize<JsonElement>(body);
                 return await OnSubagentPrepare(cancellationToken);
+            }
             if (request.Method == HttpMethod.Post && path == "/models/unload")
             {
                 using var operation = JsonDocument.Parse(body);

@@ -83,7 +83,10 @@ public sealed record UserProfileSection(
     string? OperationNote = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Recall = null);
 
-/// <summary>Gateway-created branch of an existing run. Permissions and model selection are inherited.</summary>
+/// <summary>
+/// A run the gateway created for an agent of another run. It has its own session; model, workspace and permissions come
+/// from the main run, limited by <paramref name="Access"/>.
+/// </summary>
 public sealed record SubagentRunContext(
     string ParentRunId,
     string AgentId,
@@ -94,7 +97,11 @@ public sealed record SubagentRunContext(
     string? Specialization = null,
     string? OriginToolStepId = null,
     int? GpuIndex = null,
-    ResearchAutonomyLevel? ResearchAutonomy = null);
+    ResearchAutonomyLevel? ResearchAutonomy = null,
+    // One of SubagentAccess; null on children from before the access levels (full rights) and for inline agents.
+    string? Access = null,
+    // One of SubagentPlacement; null until the child has been placed.
+    string? Placement = null);
 
 public sealed record SubagentRunEvent(
     string ParentRunId,
@@ -107,7 +114,9 @@ public sealed record SubagentRunEvent(
     string? ErrorCode = null,
     string? Specialization = null,
     string? OriginToolStepId = null,
-    int? GpuIndex = null);
+    int? GpuIndex = null,
+    string? Access = null,
+    string? Mode = null);
 
 /// <summary>Durably relayed child event on the parent's event stream.</summary>
 public sealed record SubagentForwardedEvent(string AgentId, string ParentRunId, string RunId, RunEvent Event);

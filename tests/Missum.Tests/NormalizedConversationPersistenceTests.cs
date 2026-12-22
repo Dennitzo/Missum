@@ -210,6 +210,32 @@ public sealed class NormalizedConversationPersistenceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task AccessAndPlaceOfASubagentSurviveThinLegacyAndIndexedHeaders(bool legacy)
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var snapshots = environment.Get<IConversationSnapshotRepository>();
+        var session = await chats.CreateSessionAsync("Reading child");
+        var message = await chats.AddMessageAsync(session.Id, ChatRole.Assistant, "Answer", MessageStatus.Completed);
+        AssistantToolStep Receipt(string id, string? access, string? mode) => new("receipt-" + id, "subagent", "running",
+            OutputJson: JsonSerializer.Serialize(new
+            {
+                agentId = id, runId = "run-" + id, parentRunId = "run-main", sessionId = session.Id, title = "Analyse",
+                status = "running", access, mode,
+            }));
+        var steps = new[] { Receipt("reader", "read", "sequential"), Receipt("old", null, null) };
+        if (legacy) await SetLegacyAsync(environment, message.Id, steps);
+        else foreach (var step in steps) await chats.SaveToolStepDeltaAsync(message.Id, step);
+
+        var children = Missum.App.Services.SubagentChatState.ReadSummaries(await snapshots.GetAuxiliaryMessagesAsync(session.Id))
+            .ToDictionary(child => child.AgentId);
+        Assert.Equal(("read", "sequential"), (children["reader"].Access, children["reader"].Mode));
+        Assert.Equal((null, null), (children["old"].Access, children["old"].Mode));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task PagedArtifactsRetainTheirOriginalOffsetOutsideTheToolWindowWithoutChangingStoredMetadata(bool legacy)
     {
         await using var environment = await TestEnvironment.CreateAsync();

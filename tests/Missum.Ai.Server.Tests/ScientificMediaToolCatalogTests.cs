@@ -20,7 +20,7 @@ public sealed class ScientificMediaToolCatalogTests
         RunRequestValidator.Validate(request);
         if (child) request = request with { DeepResearch = false, Subagent = new("parent", "child", "Abbildung prüfen", request.SessionId) };
         var catalog = new AgentToolCatalog();
-        var available = catalog.GetAvailableTools(request, subagentAvailable: true);
+        var available = catalog.GetAvailableTools(request);
         var input = catalog.Resolve(WorkspaceTools.ImageInput, available);
         var media = catalog.Resolve("media.analyze", available);
 
@@ -56,7 +56,7 @@ public sealed class ScientificMediaToolCatalogTests
         {
             var available = catalog.GetAvailableTools(child
                 ? request with { DeepResearch = false, Subagent = new("parent", "child", "Aufgabe", request.SessionId) }
-                : request, subagentAvailable: true);
+                : request);
             Assert.Contains(available, static tool => tool.Name == WorkspaceTools.ImageInput);
             Assert.DoesNotContain(available, static tool => tool.Name == "media.analyze");
             Assert.Throws<InvalidOperationException>(() => catalog.Resolve("media.analyze", available));
@@ -73,11 +73,13 @@ public sealed class ScientificMediaToolCatalogTests
         Assert.DoesNotContain("Upload-IDs nur aus der neuesten Nutzernachricht", policy, StringComparison.Ordinal);
         Assert.Contains("historische Dateien mit image.input neu laden", policy, StringComparison.Ordinal);
         Assert.Contains("keine neue Sichtprüfung behaupten", policy, StringComparison.Ordinal);
-        Assert.Equal(policy, CompactAgentContextPolicy.Build(request with
+        // A subagent keeps the same evidence rules; only the delegation section gives way to its own.
+        var child = CompactAgentContextPolicy.Build(request with
         {
             DeepResearch = false,
             Subagent = new("parent", "child", "Abbildung prüfen", request.SessionId),
-        }, names));
+        }, names);
+        Assert.StartsWith(policy[..policy.IndexOf("Arbeitsteilung:", StringComparison.Ordinal)], child, StringComparison.Ordinal);
     }
 
     private static RunRequest Request() => new(MissumAiProtocol.Version, RunMode.General,

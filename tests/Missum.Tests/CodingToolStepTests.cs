@@ -248,6 +248,7 @@ public sealed class CodingToolStepTests
         Assert.Contains("keine Datei", prompt, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("assistant-plan", prompt, StringComparison.Ordinal);
         Assert.Contains("Plan implementieren", prompt, StringComparison.Ordinal);
+        Assert.Contains("subagent.spawn mit access=\"read\"", prompt, StringComparison.Ordinal);
     }
 
     [Fact]

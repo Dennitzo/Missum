@@ -16,7 +16,7 @@ public sealed class OpenProjectWorkflowTests
         var checkpoint = new AgentRunCheckpoint(
             [new("system", "Kanonische wissenschaftliche Arbeit (section-delta-v1): research.update"), data, user],
             4, 3, 100, 30, CanonicalStateReadRequired: true);
-        var tools = new AgentToolCatalog().GetAvailableTools(request, subagentAvailable: true);
+        var tools = new AgentToolCatalog().GetAvailableTools(request);
         var migrated = OpenProjectWorkflow.UpgradeLegacyCheckpoint(checkpoint, request, "coding", "fixture-model", tools);
         Assert.Same(data, migrated.Messages[1]);
         Assert.Same(user, migrated.Messages[2]);
@@ -47,7 +47,7 @@ public sealed class OpenProjectWorkflowTests
         Assert.Null(request.ResearchOptions);
         Assert.DoesNotContain(request.ClientCapabilities!, static capability => capability.StartsWith("research.", StringComparison.Ordinal));
         var catalog = new AgentToolCatalog();
-        var tools = catalog.GetAvailableTools(request, subagentAvailable: true);
+        var tools = catalog.GetAvailableTools(request);
         Assert.Contains(tools, static tool => tool.Name == ClientToolNames.CodingWrite);
         Assert.Contains(tools, static tool => tool.Name == ClientToolNames.CodingEdit);
         Assert.Contains(tools, static tool => tool.Name == ClientToolNames.CodingCommand);
@@ -62,8 +62,8 @@ public sealed class OpenProjectWorkflowTests
     {
         var request = Request();
         var catalog = new AgentToolCatalog();
-        var coding = catalog.GetAvailableTools(request, subagentAvailable: true);
-        var general = catalog.GetAvailableTools(request with { Mode = RunMode.General }, subagentAvailable: true);
+        var coding = catalog.GetAvailableTools(request);
+        var general = catalog.GetAvailableTools(request with { Mode = RunMode.General });
         Assert.Equal(coding.Select(static tool => tool.Name), general.Select(static tool => tool.Name));
         Assert.DoesNotContain(coding, static tool => tool.Name.StartsWith("research.", StringComparison.Ordinal));
     }
@@ -72,7 +72,7 @@ public sealed class OpenProjectWorkflowTests
     public void CompactPolicyDoesNotContainScienceStateOrMandatorySimulationInstructions()
     {
         var request = Request();
-        var tools = new AgentToolCatalog().GetAvailableTools(request, subagentAvailable: true);
+        var tools = new AgentToolCatalog().GetAvailableTools(request);
         var policy = CompactAgentContextPolicy.Build(request, tools.Select(static tool => tool.Name).ToArray());
         Assert.DoesNotContain("research.read", policy, StringComparison.Ordinal);
         Assert.DoesNotContain("research.update", policy, StringComparison.Ordinal);
@@ -80,7 +80,7 @@ public sealed class OpenProjectWorkflowTests
         Assert.DoesNotContain("quantitativeValidation", policy, StringComparison.Ordinal);
         Assert.DoesNotContain("genau einem frühen spawn", policy, StringComparison.Ordinal);
         Assert.DoesNotContain("Simulationen", policy, StringComparison.Ordinal);
-        Assert.Contains("bei Bedarf subagent.spawn", policy, StringComparison.Ordinal);
+        Assert.Contains("jederzeit mit subagent.spawn", policy, StringComparison.Ordinal);
     }
 
     [Theory]

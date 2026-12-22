@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 from test_catalog import gguf
-from session_cache import NativeSessionCache, PreparationCancelledError, PreparationTimeoutError
+from session_cache import PreparationCancelledError
 
 spec = importlib.util.spec_from_file_location("agent_catalog", Path(__file__).with_name("catalog.py"))
 catalog = importlib.util.module_from_spec(spec)
@@ -44,7 +44,7 @@ class SubagentRuntimeTests(unittest.TestCase):
             "--device", "CUDA0", "--split-mode", "none", "--fit", "off", "--n-gpu-layers", "999"]))
         self.active = [self.primary]
         self.loads = []
-        self.fail = False
+        self.fail_loads = False
         self.failed_models = set()
         self.failure_detail = "CUDA error: out of memory"
         self.contexts = {}
@@ -52,6 +52,14 @@ class SubagentRuntimeTests(unittest.TestCase):
         ram = patch.object(catalog, "available_host_memory", return_value=32 * 1024**3)
         ram.start()
         self.addCleanup(ram.stop)
+
+    def add_resident_copy(self, *extra):
+        self.active.append(dict(id=self.child, status=dict(value="loaded", args=[
+            "--device", "CUDA1", "--split-mode", "none", "--fit", "off", "--n-gpu-layers", "999", *extra])))
+
+    def admission(self):
+        """Whether the supervisor may load the copy; agent_status only offers one that is already resident."""
+        return self.manager._secondary_agent_status(self.base)
 
     def router(self, path, body=None, timeout=15):
         if path.startswith("v1/models"):
@@ -62,7 +70,7 @@ class SubagentRuntimeTests(unittest.TestCase):
             return dict(default_generation_settings=dict(n_ctx=self.contexts.get(model, 32768)))
         if path == "models/load":
             self.loads.append(body["model"])
-            failed = self.fail or body["model"] in self.failed_models
+            failed = self.fail_loads or body["model"] in self.failed_models
             if failed:
                 (self.root / "llama.stderr.log").write_text(self.failure_detail)
             self.active.append(dict(id=body["model"], status=dict(value="failed" if failed else "loaded", failed=failed)))
@@ -262,7 +270,7 @@ class SubagentRuntimeTests(unittest.TestCase):
 
     def test_future_model_creates_two_exact_file_instances_with_independent_single_gpu_slots(self):
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
-            self.assertTrue(self.manager.agent_status(self.base)["allowed"])
+            self.assertTrue(self.admission()["allowed"])
             self.manager.load(self.child)
         self.assertEqual([self.child], self.loads)
         self.assertEqual("CUDA1", self.manager.placements[self.child])
@@ -306,15 +314,15 @@ class SubagentRuntimeTests(unittest.TestCase):
             self.assertIn("batch-size = 256\nubatch-size = 256", block)
         self.assertEqual(self.manager.placements, {self.base: "CUDA0", self.child: "CUDA1"})
 
-    def test_actual_multi_gpu_placement_never_falls_back_to_existing_primary(self):
+    def test_multi_gpu_primary_runs_subagents_sequentially_on_itself(self):
         self.primary["status"]["args"] = ["--device", "CUDA0,CUDA1", "--split-mode", "layer"]
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
             result = self.manager.agent_status(self.base)
         self.assertFalse(result["allowed"])
-        self.assertEqual(self.child, result["instanceId"])
-        self.assertEqual(1, result["gpuIndex"])
-        self.assertEqual("unavailable", result["executionMode"])
+        self.assertEqual((self.base, 0, "sequential"),
+                         (result["instanceId"], result["gpuIndex"], result["executionMode"]))
         self.assertEqual("subagent.primary_uses_multiple_gpus", result["reason"])
+        self.assertEqual(32768, result["contextLength"])
         self.assertFalse(self.loads)
 
     def test_actual_free_vram_blocks_new_and_resident_replica_without_safety_headroom(self):
@@ -323,8 +331,7 @@ class SubagentRuntimeTests(unittest.TestCase):
             blocked = self.manager.agent_status(self.base)
             self.assertFalse(blocked["allowed"])
             self.assertEqual("subagent.vram_insufficient", blocked["reason"])
-            self.active.append(dict(id=self.child, status=dict(value="loaded", args=[
-                "--device", "CUDA1", "--split-mode", "none", "--fit", "off", "--n-gpu-layers", "999"])))
+            self.add_resident_copy()
             parallel = self.manager.agent_status(self.base)
             self.assertFalse(parallel["allowed"])
             self.assertEqual("subagent.vram_insufficient", parallel["reason"])
@@ -335,39 +342,19 @@ class SubagentRuntimeTests(unittest.TestCase):
             self.assertEqual("parallel", parallel["executionMode"])
 
     def test_failed_replica_never_retries_using_primary_gpu(self):
-        self.fail = True
+        self.fail_loads = True
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
             with self.assertRaisesRegex(RuntimeError, "subagent.vram_allocation_failed"):
                 self.manager.load(self.child)
-            available = self.manager.agent_status(self.base)
+            available = self.admission()
             self.assertFalse(available["allowed"])
             self.assertEqual(self.child, available["instanceId"])
             self.assertEqual("subagent.vram_allocation_failed", available["reason"])
+            # Subagents still work, one after another on the main instance.
+            status = self.manager.agent_status(self.base)
+            self.assertEqual(("sequential", "subagent.vram_allocation_failed"), (status["executionMode"], status["reason"]))
         self.assertEqual([self.child], self.loads)
         self.assertEqual("CUDA1", self.manager.placements[self.child])
-
-    def test_rejected_preparation_never_forks_or_reconfigures_primary(self):
-        self.devices[1]["free"] = 1024**3
-        with patch.object(catalog, "gpu_inventory", return_value=self.devices), patch.object(
-                self.manager.sessions, "fork", return_value=dict(status="forked", restoredTokens=230)) as fork:
-            result = self.manager.agent_prepare(self.base, "parent", "child", {}, "child-session", "parent-session")
-        self.assertFalse(result["allowed"])
-        self.assertEqual("subagent.vram_insufficient", result["reason"])
-        self.assertEqual([], self.loads)
-        self.assertEqual({}, self.manager.policies)
-        fork.assert_not_called()
-
-    def test_failed_secondary_allocation_never_prepares_shared_primary_branch(self):
-        self.failed_models.add(self.child)
-        with patch.object(catalog, "gpu_inventory", return_value=self.devices), patch.object(
-                self.manager.sessions, "fork", return_value=dict(status="forked", restoredTokens=230)) as fork:
-            result = self.manager.agent_prepare(self.base, "parent", "child", {})
-        self.assertFalse(result["allowed"])
-        self.assertEqual((self.child, 1), (result["instanceId"], result["gpuIndex"]))
-        self.assertEqual("subagent.vram_allocation_failed", result["reason"])
-        self.assertEqual([self.child], self.loads)
-        self.assertEqual("loaded", self.primary["status"]["value"])
-        fork.assert_not_called()
 
     def test_admission_rejects_another_models_resident_slot_and_unfinished_primary_load(self):
         for status in ("loading", "failed"):
@@ -395,9 +382,10 @@ class SubagentRuntimeTests(unittest.TestCase):
         self.manager.placements[self.base] = "CUDA0"
         self.manager.policies[self.base] = catalog.model_runtime_policy(self.model, "CUDA0")
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
-            result = self.manager.agent_status(self.base)
+            result = self.admission()
+            self.add_resident_copy()
+            self.assertEqual("parallel", self.manager.agent_status(self.base)["executionMode"])
         self.assertTrue(result["allowed"])
-        self.assertEqual("parallel", result["executionMode"])
         self.assertGreater(result["requiredBytes"], 0)
         self.assertGreaterEqual(result["freeBytes"], result["requiredBytes"])
 
@@ -412,7 +400,7 @@ class SubagentRuntimeTests(unittest.TestCase):
                 result = self.manager.agent_status(self.base)
                 self.assertFalse(result["allowed"])
                 self.assertEqual(expected, result["reason"])
-                self.assertEqual("unavailable", result["executionMode"])
+                self.assertEqual("sequential", result["executionMode"])
         self.assertEqual([], self.loads)
 
     def test_unknown_cache_dimensions_are_not_treated_as_zero_byte_context(self):
@@ -437,9 +425,9 @@ class SubagentRuntimeTests(unittest.TestCase):
 
     def test_full_context_budget_can_reject_an_otherwise_small_model(self):
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
-            accepted = self.manager.agent_status(self.base)
+            accepted = self.admission()
             self.contexts[self.base] = 1048576
-            rejected = self.manager.agent_status(self.base)
+            rejected = self.admission()
         self.assertTrue(accepted["allowed"])
         self.assertFalse(rejected["allowed"])
         self.assertEqual("subagent.vram_insufficient", rejected["reason"])
@@ -451,15 +439,15 @@ class SubagentRuntimeTests(unittest.TestCase):
         self.contexts[self.base] = 1048576
         reserve = max(2048, int(self.manager.fit_target)) * 1024**2
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
-            self.assertFalse(self.manager.agent_status(self.base)["allowed"])
+            self.assertFalse(self.admission()["allowed"])
             self.manager.allocations[self.base] = 30 * 1024**3
-            fitted = self.manager.agent_status(self.base)
+            fitted = self.admission()
             self.assertTrue(fitted["allowed"])
             self.assertEqual("measured", fitted["requiredBasis"])
             self.assertEqual(30 * 1024**3 + reserve, fitted["requiredBytes"])
             # Still nothing beyond what GPU1 really has free.
             self.manager.allocations[self.base] = 39 * 1024**3
-            rejected = self.manager.agent_status(self.base)
+            rejected = self.admission()
         self.assertEqual("subagent.vram_insufficient", rejected["reason"])
         self.assertEqual("measured", rejected["requiredBasis"])
 
@@ -468,7 +456,7 @@ class SubagentRuntimeTests(unittest.TestCase):
         self.manager.allocations[self.base] = 1024**3
         with patch.object(catalog, "gpu_inventory", return_value=self.devices), patch.object(
                 catalog, "model_file_bytes", return_value=30 * 1024**3):
-            result = self.manager.agent_status(self.base)
+            result = self.admission()
         self.assertEqual("estimated", result["requiredBasis"])
         self.assertGreater(result["requiredBytes"], 30 * 1024**3)
 
@@ -484,479 +472,98 @@ class SubagentRuntimeTests(unittest.TestCase):
             with patch.object(catalog, "available_host_memory", return_value=None):
                 self.assertEqual("subagent.ram_unavailable", self.manager.agent_status(self.base)["reason"])
 
-    def test_prepare_rechecks_capacity_after_load_and_never_forks_on_lost_reserve(self):
-        def competing_allocation(_):
-            self.active.append(dict(id=self.child, status=dict(value="loaded", args=[
-                "--device", "CUDA1", "--split-mode", "none", "--fit", "off", "--n-gpu-layers", "999"])))
+    def test_prepare_uses_the_instance_that_is_usable_once_its_lock_is_free(self):
+        # The copy loses its VRAM reserve while the preparation waits: the child runs on the main instance.
+        self.add_resident_copy()
+        original, answers = self.manager.agent_status, []
+
+        def status(model_id, context_length=None):
+            answers.append(original(model_id, context_length))
             self.devices[1]["free"] = 1024**3
+            return answers[-1]
+
         with patch.object(catalog, "gpu_inventory", return_value=self.devices), patch.object(
-                self.manager, "load", side_effect=competing_allocation), patch.object(self.manager.sessions, "fork") as fork:
-            result = self.manager.agent_prepare(self.base, "parent", "child", {})
-        self.assertFalse(result["allowed"])
+                self.manager, "agent_status", side_effect=status), patch.object(
+                self.manager.sessions, "prepare_child", return_value=dict(status="miss")) as prepare:
+            result = self.manager.agent_prepare(self.base, key="child")
+        self.assertEqual(["parallel", "sequential", "sequential", "sequential"], [item["executionMode"] for item in answers])
+        self.assertEqual(self.base, prepare.call_args.args[0])
+        prepare.assert_called_once()
+        self.assertEqual(("sequential", self.base, 0, "miss", 0), tuple(result[name] for name in (
+            "executionMode", "instanceId", "gpuIndex", "cacheStatus", "cachedTokens")))
         self.assertEqual("subagent.vram_insufficient", result["reason"])
-        fork.assert_not_called()
 
-    def test_prepare_rejects_stale_shared_admission_without_touching_primary(self):
-        with patch.object(self.manager, "agent_status", return_value=dict(
-                allowed=True, modelId=self.base, instanceId=self.base)), patch.object(
-                self.manager, "load") as load, patch.object(self.manager.sessions, "fork") as fork:
-            result = self.manager.agent_prepare(self.base, "parent", "child", {})
-        self.assertFalse(result["allowed"])
-        self.assertEqual("subagent.shared_primary_disabled", result["reason"])
-        load.assert_not_called()
-        fork.assert_not_called()
+    def test_prepare_never_changes_from_the_instance_its_caller_holds(self):
+        # The place changes between the caller's status and its preparation, or while that waits for the lock.
+        self.add_resident_copy()
+        original = self.manager.agent_status
+        for requested, current, flips in ((self.child, self.base, 0), (self.child, self.base, 1), (self.base, self.child, 0)):
+            calls = []
 
-    def test_shared_canonical_fork_preserves_parent_and_child_snapshots_across_owner_switches(self):
-        cache, state, _, canonical, source, prefill = self.canonical_cache()
-        result = cache.fork(self.base, "parent", self.base, "child", prefill,
-                            session_id="child-session", parent_session_id="parent-session")
-        self.assertEqual("forked", result["status"])
-        self.assertEqual(canonical, state[self.base])
-        self.assertEqual("child", cache.resident[self.base]["key"])
-        parent_file = self.root / (cache._identity(self.base, "parent") + ".bin")
-        child_file = self.root / (cache._identity(self.base, "child") + ".bin")
-        self.assertEqual(source, cache._snapshot_tokens(parent_file))
-        self.assertEqual(canonical, cache._snapshot_tokens(child_file))
-        child_progress = [*canonical, 5000, 5001]
-        state[self.base] = child_progress
-        self.assertEqual("restored", cache.prepare(self.base, "parent")["status"])
-        self.assertEqual(source, state[self.base])
-        self.assertEqual(child_progress, cache._snapshot_tokens(child_file))
-        self.assertEqual("restored", cache.prepare(self.base, "child")["status"])
-        self.assertEqual(child_progress, state[self.base])
+            def status(model_id, context_length=None):
+                calls.append(context_length)
+                self.devices[1]["free"] = 40 * 1024**3 if (len(calls) <= flips) != (current == self.child) else 1024**3
+                return original(model_id, context_length)
+
+            with self.subTest(requested=requested, flips=flips), patch.object(
+                    catalog, "gpu_inventory", return_value=self.devices), patch.object(
+                    self.manager, "agent_status", side_effect=status), patch.object(
+                    self.manager.sessions, "prepare_child") as prepare:
+                result = self.manager.agent_prepare(self.base, key="child", instance_id=requested, context_length=4096)
+                self.assertEqual(current, result["instanceId"])
+                self.assertNotIn("cacheStatus", result)
+                self.assertEqual({4096}, set(calls))
+                prepare.assert_not_called()
+
+    def test_prepare_uses_the_resident_copy_and_passes_the_shared_prefix_on(self):
+        self.add_resident_copy()
+        request = dict(messages=[dict(role="user", content="task")])
+        with patch.object(catalog, "gpu_inventory", return_value=self.devices), patch.object(
+                self.manager.sessions, "prepare_child", return_value=dict(
+                    status="restored", restoredTokens=2048, prefixStatus="created", prefixTokens=2048)) as prepare:
+            result = self.manager.agent_prepare(self.base, key="child", session_id="child-session",
+                parent_session_id="parent-session", prefix_key="prefix", prefix_request=request)
+        self.assertEqual((self.child, "child", "child-session", "parent-session", "prefix", request),
+                         prepare.call_args.args[:6])
+        self.assertTrue(result["allowed"])
+        self.assertEqual(("parallel", self.child, 1, "restored", 2048, "created"), tuple(result[name] for name in (
+            "executionMode", "instanceId", "gpuIndex", "cacheStatus", "cachedTokens", "prefixStatus")))
+        self.assertEqual([], self.loads)
+
+    def test_prepare_without_a_loaded_primary_is_unavailable_and_loads_nothing(self):
+        self.active.clear()
+        with patch.object(self.manager.sessions, "prepare_child") as prepare:
+            result = self.manager.agent_prepare(self.base, key="child")
+        self.assertEqual(("unavailable", "subagent.primary_not_loaded", None, None), tuple(result[name] for name in (
+            "executionMode", "reason", "instanceId", "gpuIndex")))
+        self.assertEqual([], self.loads)
+        prepare.assert_not_called()
+
+    def test_eligible_but_missing_copy_is_sequential_until_it_is_resident(self):
+        with patch.object(catalog, "gpu_inventory", return_value=self.devices):
+            missing = self.manager.agent_status(self.base)
+            self.assertEqual((False, "sequential", "subagent.copy_not_resident", self.base, 0), tuple(missing[name] for name in (
+                "allowed", "executionMode", "reason", "instanceId", "gpuIndex")))
+            self.assertNotIn("resident", missing)
+            self.manager.load(self.base)
+            ready = self.manager.agent_status(self.base)
+        self.assertEqual((True, "parallel", None, self.child, 1), tuple(ready[name] for name in (
+            "allowed", "executionMode", "reason", "instanceId", "gpuIndex")))
+        self.assertGreaterEqual(ready["freeBytes"], ready["requiredBytes"])
+
+    def test_foreign_resident_model_keeps_subagents_off_gpu1(self):
+        self.add_resident_copy()
+        self.active.append(dict(id="coding/other", status=dict(value="loaded")))
+        with patch.object(catalog, "gpu_inventory", return_value=self.devices):
+            result = self.manager.agent_status(self.base)
+        self.assertEqual(("sequential", "subagent.other_model_resident"), (result["executionMode"], result["reason"]))
 
     def test_physical_primary_must_be_gpu_zero_even_when_cuda_device_order_differs(self):
         self.devices[0]["device"], self.devices[1]["device"] = "CUDA1", "CUDA0"
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
             self.assertEqual("subagent.primary_not_gpu0", self.manager.agent_status(self.base)["reason"])
             self.primary["status"]["args"] = ["--device", "CUDA1", "--split-mode", "none", "--fit", "off", "--n-gpu-layers", "999"]
-            self.assertTrue(self.manager.agent_status(self.base)["allowed"])
-
-    def test_fork_cache_copies_exact_prefix_into_independent_snapshot_and_preserves_child_progress(self):
-        tokens = {self.base: 250, self.child: 0}
-        def router(path, body=None, timeout=15):
-            if path.startswith("slots?"):
-                import urllib.parse
-                model = urllib.parse.parse_qs(path.split("?", 1)[1])["model"][0]
-                return [dict(id=0, is_processing=False, n_prompt_tokens=tokens[model])]
-            if "action=save" in path:
-                (self.root / body["filename"]).write_bytes((str(tokens[body["model"]]) + "-KV").encode())
-                return dict(n_saved=tokens[body["model"]])
-            if "action=restore" in path:
-                tokens[body["model"]] = int((self.root / body["filename"]).read_text().split("-", 1)[0])
-                return dict(n_restored=tokens[body["model"]])
-            raise AssertionError(path)
-        cache = NativeSessionCache(self.root, router, lambda model: dict(files="same", context=32768,
-            placement="CUDA1" if model == self.child else "CUDA0"), free_reserve=0, estimate_bytes=lambda *_: 1024)
-        cache.prepare(self.base, "parent")
-        result = cache.fork(self.base, "parent", self.child, "child")
-        self.assertEqual(("forked", 250), (result["status"], result["restoredTokens"]))
-        self.assertEqual(250, tokens[self.child])
-        parent_file = self.root / (cache._identity(self.base, "parent") + ".bin")
-        child_file = self.root / (cache._identity(self.child, "child") + ".bin")
-        self.assertNotEqual(parent_file, child_file)
-        self.assertEqual(parent_file.read_bytes(), child_file.read_bytes())
-        tokens[self.child] = 400
-        cache.save(self.child, "child")
-        self.assertEqual(b"250-KV", parent_file.read_bytes())
-        self.assertEqual(b"400-KV", child_file.read_bytes())
-        self.assertEqual("resident", cache.fork(self.base, "parent", self.child, "child")["status"])
-
-    def test_cache_fork_rejects_different_geometry_without_snapshot_write(self):
-        cache = NativeSessionCache(self.root, self.router, lambda model: dict(context=32768 if model == self.base else 16384))
-        result = cache.fork(self.base, "parent", self.child, "child")
-        self.assertEqual("unavailable", result["status"])
-        self.assertIn("incompatible", result["detail"])
-        self.assertFalse(list(self.root.glob("*.bin")))
-
-    def canonical_cache(self, *, cold=False, sampled=1, extra_token=False, corrupt_token=False, rewrite_prefix=False):
-        source_tokens = list(range(1, 251))
-        canonical = [*range(1, 201), *range(900, 921)]
-        state = {self.base: source_tokens.copy(), self.child: []}
-        calls = []
-
-        def router(path, body=None, timeout=15):
-            calls.append((path, body))
-            if path.startswith("slots?"):
-                import urllib.parse
-                model = urllib.parse.parse_qs(path.split("?", 1)[1])["model"][0]
-                return [dict(id=0, is_processing=False, n_prompt_tokens=len(state[model]))]
-            if path == "apply-template":
-                self.assertIn(body["model"], (self.base, self.child))
-                self.assertEqual("none", body["reasoning_effort"])
-                if body["add_generation_prompt"]:
-                    return dict(prompt="first-native-inference")
-                return dict(prompt="canonical-history-with-closed-parent-tools-and-child-task")
-            if path == "tokenize":
-                self.assertTrue(body["add_special"])
-                self.assertTrue(body["parse_special"])
-                if body["content"] == "first-native-inference":
-                    return dict(tokens=[*([5000] if rewrite_prefix else []), *canonical, 4000, 4001])
-                return dict(tokens=canonical.copy())
-            if path == "completion":
-                self.assertIn(body["model"], (self.base, self.child))
-                self.assertEqual(1, body["n_predict"])
-                self.assertEqual(canonical, body["prompt"])
-                state[body["model"]] = canonical.copy()
-                if extra_token:
-                    state[body["model"]].append(3000)
-                if corrupt_token:
-                    state[body["model"]][-1] = 3000
-                reused = 0 if cold else 200
-                return dict(tokens_predicted=sampled, tokens_cached=len(state[body["model"]]),
-                    timings=dict(cache_n=reused, prompt_n=len(canonical) - reused))
-            if "action=erase" in path:
-                state[body["model"]] = []
-                return dict(success=True)
-            if "action=save" in path:
-                vector = state[body["model"]]
-                encoded = struct.pack("<IIIiII", 0x67677371, 3, len(vector) + 4, -1, 1, len(vector))
-                encoded += struct.pack("<" + "i" * len(vector), *vector) + struct.pack("<I", 0) + b"mock-KV"
-                (self.root / body["filename"]).write_bytes(encoded)
-                return dict(n_saved=len(vector), n_written=len(encoded))
-            if "action=restore" in path:
-                state[body["model"]] = NativeSessionCache._snapshot_tokens(self.root / body["filename"])
-                return dict(n_restored=len(state[body["model"]]))
-            raise AssertionError(path)
-
-        cache = NativeSessionCache(self.root, router, lambda model: dict(files="same", context=32768,
-            placement="CUDA1" if model == self.child else "CUDA0"), free_reserve=0, estimate_bytes=lambda *_: 1024)
-        cache.prepare(self.base, "parent")
-        calls.clear()
-        prefill = dict(messages=[dict(role="user", content="delegated task")], tools=[], reasoning_effort="none")
-        return cache, state, calls, canonical, source_tokens, prefill
-
-    def test_first_child_before_any_parent_inference_prefills_canonical_history_directly_on_secondary(self):
-        cache, state, calls, canonical, _, prefill = self.canonical_cache(cold=True)
-        state[self.base] = []
-        cache.resident.clear()
-        result = cache.fork(self.base, "parent", self.child, "child", prefill)
-        self.assertEqual("forked", result["status"])
-        self.assertEqual("coldCanonical", result["preparationMode"])
-        self.assertEqual((0, len(canonical)), (result["sourceCachedTokens"], result["sourceEvaluatedTokens"]))
-        self.assertEqual([], state[self.base])
-        self.assertEqual(canonical, state[self.child])
-        self.assertEqual("child", cache.resident[self.child]["key"])
-        self.assertNotIn(self.base, cache.resident)
-        self.assertFalse((self.root / (cache._identity(self.base, "parent") + ".bin")).exists())
-        self.assertEqual([self.child], [body["model"] for path, body in calls if path == "completion"])
-        self.assertFalse(any("action=restore" in path for path, _ in calls))
-        count = len(calls)
-        self.assertEqual("resident", cache.fork(self.base, "parent", self.child, "child", prefill)["status"])
-        self.assertFalse(any(path == "completion" for path, _ in calls[count:]))
-
-    def test_first_shared_child_preserves_another_owner_without_creating_a_fake_parent_snapshot(self):
-        cache, state, calls, canonical, _, prefill = self.canonical_cache(cold=True)
-        cache.resident.clear()
-        state[self.base] = [700, 701, 702]
-        cache.prepare(self.base, "foreign")
-        calls.clear()
-        result = cache.fork(self.base, "parent", self.base, "child", prefill)
-        self.assertEqual("forked", result["status"])
-        self.assertEqual("coldCanonical", result["preparationMode"])
-        self.assertEqual(0, result["sourceCachedTokens"])
-        self.assertEqual(canonical, state[self.base])
-        self.assertEqual("child", cache.resident[self.base]["key"])
-        foreign_file = self.root / (cache._identity(self.base, "foreign") + ".bin")
-        self.assertEqual([700, 701, 702], cache._snapshot_tokens(foreign_file))
-        self.assertFalse((self.root / (cache._identity(self.base, "parent") + ".bin")).exists())
-        self.assertEqual("restored", cache.prepare(self.base, "foreign")["status"])
-        self.assertEqual([700, 701, 702], state[self.base])
-        self.assertEqual("restored", cache.prepare(self.base, "child")["status"])
-        self.assertEqual(canonical, state[self.base])
-
-    def test_first_secondary_child_preserves_the_secondary_slots_previous_owner_and_leaves_primary_alone(self):
-        cache, state, _, canonical, source, prefill = self.canonical_cache(cold=True)
-        cache.resident.clear()
-        state[self.child] = [600, 601]
-        cache.prepare(self.child, "other-child")
-        result = cache.fork(self.base, "parent", self.child, "child", prefill)
-        self.assertEqual("forked", result["status"])
-        self.assertEqual(source, state[self.base])
-        self.assertEqual(canonical, state[self.child])
-        self.assertEqual([600, 601], cache._snapshot_tokens(
-            self.root / (cache._identity(self.child, "other-child") + ".bin")))
-        self.assertFalse((self.root / (cache._identity(self.base, "parent") + ".bin")).exists())
-
-    def test_cancelled_first_shared_child_restores_actual_previous_owner_and_never_creates_parent(self):
-        cache, state, calls, canonical, _, prefill = self.canonical_cache(cold=True)
-        cache.resident.clear()
-        previous = [700, 701, 702]
-        state[self.base] = previous.copy()
-        cache.prepare(self.base, "foreign")
-
-        def interrupted(body, cancelled):
-            state[body["model"]] = canonical[:50]
-            raise PreparationCancelledError("caller stopped")
-
-        cache.prepare_completion = interrupted
-        result = cache.fork(self.base, "parent", self.base, "child", prefill)
-        self.assertEqual("subagent.preparation_cancelled", result["reason"])
-        self.assertEqual(previous, state[self.base])
-        self.assertEqual("foreign", cache.resident[self.base]["key"])
-        self.assertTrue(any("action=restore" in path for path, _ in calls))
-        cache.save_all()
-        self.assertEqual(previous, cache._snapshot_tokens(self.root / (cache._identity(self.base, "foreign") + ".bin")))
-        self.assertFalse((self.root / (cache._identity(self.base, "parent") + ".bin")).exists())
-        self.assertFalse((self.root / (cache._identity(self.base, "child") + ".bin")).exists())
-
-    def test_cancelled_first_child_with_no_previous_owner_drains_and_erases_partial_unowned_state(self):
-        cache, state, calls, canonical, _, prefill = self.canonical_cache(cold=True)
-        cache.resident.clear()
-        state[self.base] = []
-
-        def interrupted(body, cancelled):
-            state[body["model"]] = canonical[:50]
-            raise PreparationTimeoutError("no progress")
-
-        cache.prepare_completion = interrupted
-        result = cache.fork(self.base, "parent", self.base, "child", prefill)
-        self.assertEqual("subagent.preparation_timeout", result["reason"])
-        self.assertEqual([], state[self.base])
-        self.assertNotIn(self.base, cache.resident)
-        self.assertTrue(any("action=erase" in path for path, _ in calls))
-        cache.save_all()
-        self.assertFalse(list(self.root.glob("*.bin")))
-
-    def test_first_child_cannot_overwrite_a_foreign_owner_when_its_safety_save_fails(self):
-        cache, state, calls, _, _, prefill = self.canonical_cache(cold=True)
-        cache.resident.clear()
-        foreign = [700, 701, 702]
-        state[self.base] = foreign.copy()
-        cache.prepare(self.base, "foreign")
-        original = cache.router
-
-        def router(path, body=None, timeout=15):
-            if "action=save" in path:
-                raise OSError("foreign owner cannot be saved")
-            return original(path, body, timeout)
-
-        cache.router = router
-        calls.clear()
-        result = cache.fork(self.base, "parent", self.base, "child", prefill)
-        self.assertEqual("unavailable", result["status"])
-        self.assertIn("foreign owner cannot be saved", result["detail"])
-        self.assertEqual(foreign, state[self.base])
-        self.assertEqual("foreign", cache.resident[self.base]["key"])
-        self.assertFalse(any(path == "completion" for path, _ in calls))
-
-    def test_canonical_fork_reuses_source_checkpoints_saves_no_generated_tokens_and_retains_parent_file(self):
-        cache, state, calls, canonical, source, prefill = self.canonical_cache()
-        result = cache.fork(self.base, "parent", self.child, "child", prefill)
-        self.assertEqual("forked", result["status"])
-        self.assertEqual(len(canonical), result["restoredTokens"])
-        self.assertEqual(200, result["sourceCachedTokens"])
-        self.assertEqual(1, result["preparationSampledTokens"])
-        self.assertEqual(0, result["evaluatedGeneratedTokens"])
-        parent_file = self.root / (cache._identity(self.base, "parent") + ".bin")
-        child_file = self.root / (cache._identity(self.child, "child") + ".bin")
-        self.assertEqual(source, cache._snapshot_tokens(parent_file))
-        self.assertEqual(canonical, cache._snapshot_tokens(child_file))
-        self.assertEqual(canonical, state[self.child])
-        self.assertEqual([self.child], [body["model"] for path, body in calls if "action=restore" in path])
-        self.assertEqual([self.base], [body["model"] for path, body in calls if path == "completion"])
-        self.assertFalse(cache.resident[self.base]["dirty"])
-        cache.save_all()
-        self.assertEqual(source, cache._snapshot_tokens(parent_file))
-        # The child's actual first generation appends its native assistant header
-        # after the complete saved vector. It needs no historical rollback.
-        first_child_prompt = [*canonical, 4000, 4001]
-        shared = next((index for index, (old, new) in enumerate(zip(state[self.child], first_child_prompt))
-                       if old != new), len(state[self.child]))
-        self.assertEqual(len(canonical), shared)
-        count = len([path for path, _ in calls if path == "completion"])
-        self.assertEqual("resident", cache.fork(self.base, "parent", self.child, "child", prefill)["status"])
-        self.assertEqual(count, len([path for path, _ in calls if path == "completion"]))
-
-    def test_canonical_fork_accepts_exact_cold_replay_and_reports_no_cache_reuse(self):
-        cache, state, calls, canonical, source, prefill = self.canonical_cache(cold=True)
-        result = cache.fork(self.base, "parent", self.child, "child", prefill)
-        self.assertEqual("forked", result["status"])
-        self.assertEqual(0, result["sourceCachedTokens"])
-        self.assertEqual(len(canonical), result["sourceEvaluatedTokens"])
-        self.assertEqual("replayed", result["preparationMode"])
-        self.assertEqual(canonical, state[self.child])
-        self.assertEqual([self.child], [body["model"] for path, body in calls if "action=restore" in path])
-        self.assertEqual(source, cache._snapshot_tokens(self.root / (cache._identity(self.base, "parent") + ".bin")))
-
-    def test_canonical_fork_rejects_template_that_rewrites_prefix_before_any_preparation_inference(self):
-        cache, _, calls, _, source, prefill = self.canonical_cache(rewrite_prefix=True)
-        result = cache.fork(self.base, "parent", self.child, "child", prefill)
-        self.assertEqual("unavailable", result["status"])
-        self.assertIn("does not append", result["detail"])
-        self.assertFalse(any(path == "completion" for path, _ in calls))
-        self.assertEqual(source, cache._snapshot_tokens(self.root / (cache._identity(self.base, "parent") + ".bin")))
-
-    def test_canonical_fork_rejects_evaluated_generated_token_and_same_length_corruption(self):
-        for options in [dict(extra_token=True), dict(corrupt_token=True), dict(sampled=2)]:
-            with self.subTest(options=options):
-                cache, _, calls, _, source, prefill = self.canonical_cache(**options)
-                result = cache.fork(self.base, "parent", self.child, "child", prefill)
-                self.assertEqual("unavailable", result["status"])
-                self.assertEqual([self.base], [body["model"] for path, body in calls if "action=restore" in path])
-                self.assertEqual(source, cache._snapshot_tokens(self.root / (cache._identity(self.base, "parent") + ".bin")))
-                self.assertFalse((self.root / (cache._identity(self.child, "child") + ".bin")).exists())
-                self.assertFalse(list(self.root.glob("*.pending")))
-
-    def test_failed_or_cancelled_prefill_drains_then_restores_exact_parent_and_never_saves_branch(self):
-        for failure in (PreparationCancelledError("caller stopped"), PreparationTimeoutError("no progress"),
-                        RuntimeError("native stream lost")):
-            with self.subTest(failure=type(failure).__name__):
-                cache, state, calls, canonical, source, prefill = self.canonical_cache()
-
-                def interrupted(body, cancelled):
-                    state[self.base] = canonical[:50]
-                    raise failure
-
-                cache.prepare_completion = interrupted
-                result = cache.fork(self.base, "parent", self.child, "child", prefill)
-                self.assertEqual("unavailable", result["status"])
-                self.assertEqual(source, state[self.base])
-                restore_index = next(index for index, (path, _) in enumerate(calls) if "action=restore" in path)
-                self.assertTrue(calls[restore_index - 1][0].startswith("slots?"))
-                self.assertEqual([self.base], [body["model"] for path, body in calls if "action=restore" in path])
-                cache.save_all()
-                self.assertEqual(source, cache._snapshot_tokens(self.root / (cache._identity(self.base, "parent") + ".bin")))
-                self.assertFalse((self.root / (cache._identity(self.child, "child") + ".bin")).exists())
-                self.assertFalse(list(self.root.glob("*.pending")))
-
-    def test_failed_parent_recovery_removes_resident_owner_to_prevent_branch_save(self):
-        cache, state, calls, canonical, source, prefill = self.canonical_cache()
-        original_router = cache.router
-
-        def router(path, body=None, timeout=15):
-            if "action=restore" in path:
-                raise RuntimeError("restore unavailable")
-            return original_router(path, body, timeout)
-
-        def interrupted(body, cancelled):
-            state[self.base] = canonical[:50]
-            raise PreparationCancelledError("caller stopped")
-
-        cache.router, cache.prepare_completion = router, interrupted
-        result = cache.fork(self.base, "parent", self.child, "child", prefill)
-        self.assertIn("parent cache recovery required", result["detail"])
-        self.assertNotIn(self.base, cache.resident)
-        cache.save_all()
-        self.assertEqual(source, cache._snapshot_tokens(self.root / (cache._identity(self.base, "parent") + ".bin")))
-
-    def canonical_cache_with_foreign_owner(self):
-        cache, state, calls, canonical, source, prefill = self.canonical_cache()
-        cache.save(self.base, "parent")
-        cache.prepare(self.base, "foreign-session")
-        foreign = [700, 701, 702, 703]
-        state[self.base] = foreign.copy()
-        calls.clear()
-        return cache, state, calls, canonical, source, prefill, foreign
-
-    def test_fork_saves_foreign_owner_prepares_parent_and_recovers_correct_source_identity(self):
-        cache, state, calls, canonical, source, prefill, foreign = self.canonical_cache_with_foreign_owner()
-
-        def interrupted(body, cancelled):
-            self.assertEqual(source, state[self.base])
-            state[self.base] = canonical[:50]
-            raise PreparationCancelledError("caller stopped")
-
-        cache.prepare_completion = interrupted
-        result = cache.fork(self.base, "parent", self.child, "child", prefill)
-        self.assertEqual("unavailable", result["status"])
-        self.assertEqual(source, state[self.base])
-        self.assertEqual(cache._identity(self.base, "parent"), cache.resident[self.base]["identity"])
-        self.assertEqual("parent", cache.resident[self.base]["key"])
-        self.assertFalse(cache.resident[self.base]["dirty"])
-        cache.save_all()
-        self.assertEqual(foreign, cache._snapshot_tokens(self.root / (cache._identity(self.base, "foreign-session") + ".bin")))
-        self.assertEqual(source, cache._snapshot_tokens(self.root / (cache._identity(self.base, "parent") + ".bin")))
-        first_restore = next(index for index, (path, _) in enumerate(calls) if "action=restore" in path)
-        self.assertTrue(any("action=save" in path for path, _ in calls[:first_restore]))
-
-    def test_foreign_owner_save_failure_prevents_parent_restore_and_inference(self):
-        cache, state, calls, _, source, prefill, foreign = self.canonical_cache_with_foreign_owner()
-        original_router = cache.router
-
-        def router(path, body=None, timeout=15):
-            if "action=save" in path:
-                raise OSError("foreign session cannot be saved")
-            return original_router(path, body, timeout)
-
-        cache.router = router
-        result = cache.fork(self.base, "parent", self.child, "child", prefill)
-        self.assertEqual("unavailable", result["status"])
-        self.assertIn("foreign session cannot be saved", result["detail"])
-        self.assertEqual(foreign, state[self.base])
-        self.assertEqual("foreign-session", cache.resident[self.base]["key"])
-        self.assertFalse(any("action=restore" in path or path in ("apply-template", "completion") for path, _ in calls))
-        self.assertEqual(source, cache._snapshot_tokens(self.root / (cache._identity(self.base, "parent") + ".bin")))
-
-    def test_parent_prepare_failure_keeps_foreign_snapshot_and_does_not_start_inference(self):
-        cache, state, calls, _, source, prefill, foreign = self.canonical_cache_with_foreign_owner()
-        original_router = cache.router
-
-        def router(path, body=None, timeout=15):
-            if "action=restore" in path:
-                state[self.base] = [999]
-                raise RuntimeError("parent restore failed")
-            return original_router(path, body, timeout)
-
-        cache.router = router
-        result = cache.fork(self.base, "parent", self.child, "child", prefill)
-        self.assertEqual("unavailable", result["status"])
-        self.assertIn("parent restore failed", result["detail"])
-        self.assertNotIn(self.base, cache.resident)
-        self.assertFalse(any(path in ("apply-template", "completion") for path, _ in calls))
-        cache.save_all()
-        self.assertEqual(foreign, cache._snapshot_tokens(self.root / (cache._identity(self.base, "foreign-session") + ".bin")))
-        self.assertEqual(source, cache._snapshot_tokens(self.root / (cache._identity(self.base, "parent") + ".bin")))
-
-    def test_failed_child_restore_recovers_parent_and_removes_partial_child_owner_and_files(self):
-        cache, state, _, _, source, prefill = self.canonical_cache()
-        original_router = cache.router
-
-        def router(path, body=None, timeout=15):
-            if "action=restore" in path and body["model"] == self.child:
-                state[self.child] = [999]
-                raise RuntimeError("child restore failed halfway")
-            return original_router(path, body, timeout)
-
-        cache.router = router
-        result = cache.fork(self.base, "parent", self.child, "child", prefill)
-        self.assertEqual("unavailable", result["status"])
-        self.assertIn("child restore failed", result["detail"])
-        self.assertEqual(source, state[self.base])
-        self.assertNotIn(self.child, cache.resident)
-        cache.save_all()
-        child = self.root / (cache._identity(self.child, "child") + ".bin")
-        self.assertFalse(child.exists())
-        self.assertFalse(child.with_suffix(".json").exists())
-        self.assertEqual(source, cache._snapshot_tokens(self.root / (cache._identity(self.base, "parent") + ".bin")))
-
-    def test_cancel_before_prefill_does_not_mutate_or_restore_a_slot(self):
-        cache, _, calls, _, _, prefill = self.canonical_cache()
-        result = cache.fork(self.base, "parent", self.child, "child", prefill, cancelled=lambda: True)
-        self.assertEqual("subagent.preparation_cancelled", result["reason"])
-        self.assertEqual([], calls)
-
-    def test_inconsistent_token_accounting_restores_parent_instead_of_accepting_branch(self):
-        cache, state, _, canonical, source, prefill = self.canonical_cache()
-
-        def inconsistent(body, cancelled):
-            state[self.base] = canonical.copy()
-            return dict(tokens_predicted=1, timings=dict(cache_n=0, prompt_n=len(canonical) - 1))
-
-        cache.prepare_completion = inconsistent
-        result = cache.fork(self.base, "parent", self.child, "child", prefill)
-        self.assertEqual("unavailable", result["status"])
-        self.assertIn("inconsistent token accounting", result["detail"])
-        self.assertEqual(source, state[self.base])
-        self.assertFalse((self.root / (cache._identity(self.child, "child") + ".bin")).exists())
-
-    def test_control_prepare_reports_timeout_without_claiming_child_availability(self):
-        with patch.object(self.manager, "agent_status", return_value=dict(allowed=True, modelId=self.base, instanceId=self.child)), \
-             patch.object(self.manager, "load"), patch.object(self.manager.sessions, "fork", return_value=dict(
-                 status="unavailable", reason="subagent.preparation_timeout", detail="No token progress")):
-            result = self.manager.agent_prepare(self.base, "parent", "child", {})
-        self.assertFalse(result["allowed"])
-        self.assertEqual("subagent.preparation_timeout", result["reason"])
+            self.assertTrue(self.admission()["allowed"])
 
     def native_preparation_transport(self, events, cancelled=None):
         payload = b"".join(b"data: " + json.dumps(event).encode() + b"\n\n" for event in events)

@@ -7,7 +7,7 @@ namespace Missum.App.Services;
 
 public sealed class WorkspaceToolService(MissumAiConnectionService connection)
 {
-    /// <param name="keepProjectUnchanged">Plan mode: the project stays read-only, so image.input saves nothing in it.</param>
+    /// <param name="keepProjectUnchanged">Plan mode and subagents without edit access: the project stays read-only, so image.input saves nothing in it.</param>
     public async Task<object> ExecuteAsync(ToolProposal proposal, string? workspace,
         Func<CodingCommandProgress, Task>? progress, Uri? gatewayOverride = null,
         bool keepProjectUnchanged = false, CancellationToken token = default)

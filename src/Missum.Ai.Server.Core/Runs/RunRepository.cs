@@ -644,24 +644,29 @@ public sealed partial class RunRepository
             await ownedTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    internal async Task<bool> CancelAsync(string runId, CancellationToken cancellationToken = default)
+    internal Task<bool> CancelAsync(string runId, CancellationToken cancellationToken = default) =>
+        CancelAsync(runId, "run.cancelled", "client", cancellationToken);
+
+    internal async Task<bool> CancelAsync(string runId, string errorCode, string reason, CancellationToken cancellationToken = default)
     {
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            UPDATE runs SET state = 'Cancelled', error_code = 'run.cancelled', updated_at = $now
+            UPDATE runs SET state = 'Cancelled', error_code = $error, updated_at = $now
             WHERE run_id = $run AND state IN ('Queued', 'Running', 'WaitingForClient');
             """;
+        command.Parameters.AddWithValue("$error", errorCode);
         command.Parameters.AddWithValue("$run", runId);
         command.Parameters.AddWithValue("$now", MissumAiDatabase.FormatTimestamp(DateTimeOffset.UtcNow));
         if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0) return false;
         command.CommandText = """
-            INSERT INTO run_events(run_id, event_type, data_json, created_at) VALUES($run, $event, '{"reason":"client"}', $now);
+            INSERT INTO run_events(run_id, event_type, data_json, created_at) VALUES($run, $event, json_object('reason', $reason), $now);
             DELETE FROM run_provider_retries WHERE run_id = $run;
             """;
         command.Parameters.AddWithValue("$event", RunEventTypes.RunCancelled);
+        command.Parameters.AddWithValue("$reason", reason);
         _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         command.CommandText = "UPDATE client_tool_proposals SET expires_at = $now WHERE run_id = $run;";
         _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

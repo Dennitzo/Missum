@@ -88,15 +88,21 @@ public sealed partial class RunProcessor : BackgroundService
     {
         _serviceStoppingToken = stoppingToken;
         var recovered = await _repository.RecoverAsync(stoppingToken).ConfigureAwait(false);
+        var children = new List<(RunSnapshot Snapshot, RunRequest Request)>();
         foreach (var runId in recovered)
         {
             if (await _repository.GetRequestAsync(runId, stoppingToken).ConfigureAwait(false) is { Subagent: not null } childRequest)
-            {
-                await EnsureSubagentStartedAsync((await _repository.GetAsync(runId, stoppingToken).ConfigureAwait(false))!, childRequest, stoppingToken).ConfigureAwait(false);
-                _ = StartSubagentRunner(runId, childRequest);
-                continue;
-            }
-            await _queue.EnqueueAsync(runId, stoppingToken).ConfigureAwait(false);
+                children.Add(((await _repository.GetAsync(runId, stoppingToken).ConfigureAwait(false))!, childRequest));
+            else await _queue.EnqueueAsync(runId, stoppingToken).ConfigureAwait(false);
+        }
+        // The child that worked on the copy asks for it first, then the others in the order of their starts. While the
+        // model is not loaded yet nobody stands in the line, so another child can still come first afterwards.
+        foreach (var (child, childRequest) in children
+            .OrderBy(static item => SubagentLeaseMode(item.Request.Subagent) == GpuLeaseMode.CodingSecondary ? 0 : 1)
+            .ThenBy(static item => item.Snapshot.CreatedAt))
+        {
+            await EnsureSubagentStartedAsync(child, childRequest, stoppingToken).ConfigureAwait(false);
+            _ = StartSubagentRunner(child.RunId, childRequest, joinLine: childRequest.Subagent!.GpuIndex != 0);
         }
 
         await foreach (var runId in _queue.ReadAllAsync(stoppingToken).ConfigureAwait(false))
@@ -252,41 +258,16 @@ public sealed partial class RunProcessor : BackgroundService
         var contextLength = Math.Min(
             selection.ContextLength,
             request.Limits?.MaximumContextTokens ?? selection.ContextLength);
-        // An inline agent runs on the main instance, one after the other with its main agent: no GPU1 admission.
-        if (request.Subagent is { } delegatedAdmission && !InlineAgentCatalog.IsInline(delegatedAdmission))
-        {
-            if (delegatedAdmission.Specialization == "deepResearch")
-                throw new InvalidOperationException("web.deepResearch.tool_only: Gespeicherte Recherche-Subagenten werden nicht erneut ausgeführt. "
-                    + "Ihr Verlauf bleibt erhalten; neue Recherche erfolgt ausschließlich als Werkzeug im Hauptlauf.");
-            if (delegatedAdmission.GpuIndex == 0 || delegatedAdmission.RuntimeInstanceId != selection.ModelId + "@subagent")
-                throw new InvalidOperationException("subagent.parallel_capacity_required: Der gespeicherte Subagent besitzt keine unabhängig budgetierte Modellinstanz. "
-                    + "Die Hauptinstanz wird nicht als Fallback verwendet; der Hauptlauf behält die offene Teilaufgabe.");
-            var admission = await _modelRuntime.GetSubagentAvailabilityAsync(selection.ModelId, contextLength, cancellationToken).ConfigureAwait(false);
-            if (admission.Reason == "subagent.primary_not_loaded")
-            {
-                // A durable GPU1 child may be resumed before its owner has
-                // reloaded after a native restart. Warm only the main model;
-                // admission must still succeed before any child inference.
-                await using var warmup = await _scheduler.AcquireAsync("subagent-owner-recovery", delegatedAdmission.ParentRunId,
-                    GpuLeaseMode.Shared, cancellationToken).ConfigureAwait(false);
-                await _workers.PrepareLmModelWithStatusAsync(selection.ModelId, contextLength, null, cancellationToken).ConfigureAwait(false);
-                admission = await _modelRuntime.GetSubagentAvailabilityAsync(selection.ModelId, contextLength, cancellationToken).ConfigureAwait(false);
-            }
-            if (!admission.IsParallelAdmitted)
-                throw new InvalidOperationException("subagent.parallel_capacity_required: " + (admission.Reason ?? admission.ParallelUnavailableReason
-                    ?? "Für eine unabhängige Subagenteninstanz ist keine freie Kapazität nachgewiesen."));
-        }
+        if (request.Subagent?.Specialization == "deepResearch")
+            throw new InvalidOperationException("web.deepResearch.tool_only: Gespeicherte Recherche-Subagenten werden nicht erneut ausgeführt. "
+                + "Ihr Verlauf bleibt erhalten; neue Recherche erfolgt ausschließlich als Werkzeug im Hauptlauf.");
         var maximumOutputTokens = ResolveMaximumOutputTokensPerTurn(request);
         var codingBudget = CodingRunBudget.FromOptions(_options);
-        var subagentAvailable = await CanOfferSubagentToolsAsync(request,
-            selection with { ContextLength = contextLength }, cancellationToken).ConfigureAwait(false);
-        // Native templates can place the complete tool schema before all
-        // messages. Once enabled, keep this prefix identical across turns and
-        // context forks; changing residency only changes dispatch admission.
-        var useStableSubagentToolCatalog = compactContext
-            ? savedSelection?.UseStableSubagentToolCatalog ?? CanDescribeSubagents(request)
-            : savedSelection?.UseStableSubagentToolCatalog == true || subagentAvailable;
-        var effectiveTools = _toolCatalog.GetAvailableTools(request, useStableSubagentToolCatalog);
+        // Native templates can place the complete tool schema before all messages. The offer of subagents therefore
+        // never depends on the GPUs: where a subagent works is decided when it starts, not in the prompt.
+        var subagentToolset = SessionToolCatalog.SubagentToolsOf(savedSelection);
+        var useStableSubagentToolCatalog = savedSelection?.UseStableSubagentToolCatalog ?? AgentToolCatalog.OffersSubagents(request);
+        var effectiveTools = _toolCatalog.GetAvailableTools(request, subagentToolset);
         var maximumModelRounds = ResolveMaximumModelRounds(request, _options, effectiveTools);
         var maximumToolCalls = ResolveMaximumToolCalls(request, _options, effectiveTools);
         var researchManagedByAgent = request.Subagent is not null;
@@ -318,7 +299,8 @@ public sealed partial class RunProcessor : BackgroundService
                     ? CodingWorkingState.Create(ExtractOriginalTask(request)) : null,
                 UseStableSubagentToolCatalog: useStableSubagentToolCatalog,
                 ResearchManagedByAgent: researchManagedByAgent,
-                ContextProfileVersion: contextProfileVersion, PlanFormatVersion: CodingPlanFormat.CurrentVersion);
+                ContextProfileVersion: contextProfileVersion, PlanFormatVersion: CodingPlanFormat.CurrentVersion,
+                SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion);
             string? subagentContinuationParent = null;
             // The KV cache of a session belongs to one model. With the same model and the same
             // explicit tool selection a continued session keeps its evaluated tool list (see SessionToolCatalog).
@@ -347,6 +329,8 @@ public sealed partial class RunProcessor : BackgroundService
                     ToolCatalogSignature = previous.PreserveSessionPromptPrefix ? previous.ToolCatalogSignature : null,
                     UseStableSubagentToolCatalog = previous.PreserveSessionPromptPrefix
                         ? previous.UseStableSubagentToolCatalog : useStableSubagentToolCatalog,
+                    SubagentToolsetVersion = previous.PreserveSessionPromptPrefix
+                        ? previous.SubagentToolsetVersion : SessionToolCatalog.SubagentToolsetVersion,
                 };
                 if (codingPrevious.WasInterrupted) subagentContinuationParent = codingPrevious.SourceRunId;
                 _runtime.WriteLog("Information", "coding.session.context.restored", $"Run {runId}: {previous.Messages.Count} gespeicherte Kontextnachrichten derselben Sitzung übernommen"
@@ -361,7 +345,8 @@ public sealed partial class RunProcessor : BackgroundService
                     ContextProfileVersion = generalPrevious.Checkpoint.ContextProfileVersion,
                     ContextTools = generalPrevious.Checkpoint.ContextTools,
                     ToolCatalogSignature = generalPrevious.Checkpoint.ToolCatalogSignature,
-                    UseStableSubagentToolCatalog = generalPrevious.Checkpoint.UseStableSubagentToolCatalog };
+                    UseStableSubagentToolCatalog = generalPrevious.Checkpoint.UseStableSubagentToolCatalog,
+                    SubagentToolsetVersion = generalPrevious.Checkpoint.SubagentToolsetVersion };
                 if (generalPrevious.WasInterrupted) subagentContinuationParent = generalPrevious.SourceRunId;
             }
             if (checkpoint.PreserveSessionPromptPrefix)
@@ -371,9 +356,25 @@ public sealed partial class RunProcessor : BackgroundService
                 // tool availability and argument validation still govern execution.
                 contextProfileVersion = checkpoint.ContextProfileVersion;
                 compactContext = contextProfileVersion == ToolContextProfiles.Current;
-                useStableSubagentToolCatalog = checkpoint.UseStableSubagentToolCatalog && CanDescribeSubagents(request);
-                checkpoint = checkpoint with { UseStableSubagentToolCatalog = useStableSubagentToolCatalog };
-                effectiveTools = _toolCatalog.GetAvailableTools(request, useStableSubagentToolCatalog);
+                subagentToolset = SessionToolCatalog.SubagentToolsOf(checkpoint);
+                useStableSubagentToolCatalog = checkpoint.UseStableSubagentToolCatalog && AgentToolCatalog.OffersSubagents(request);
+                effectiveTools = _toolCatalog.GetAvailableTools(request, subagentToolset);
+                if (subagentToolset != SubagentToolset.Current && !keepSessionTools
+                    && (checkpoint.ContextTools is not { } evaluatedTools || !HaveEquivalentContextTools(evaluatedTools,
+                        CreateModelToolDefinitions(effectiveTools, null, directTools: true, contextProfileVersion))))
+                {
+                    // The list changes anyway (another model or tool selection), so the session gets the current
+                    // subagent tools with it.
+                    subagentToolset = SubagentToolset.Current;
+                    useStableSubagentToolCatalog = AgentToolCatalog.OffersSubagents(request);
+                    effectiveTools = _toolCatalog.GetAvailableTools(request);
+                }
+                checkpoint = checkpoint with
+                {
+                    UseStableSubagentToolCatalog = useStableSubagentToolCatalog,
+                    SubagentToolsetVersion = subagentToolset == SubagentToolset.Current
+                        ? SessionToolCatalog.SubagentToolsetVersion : checkpoint.SubagentToolsetVersion,
+                };
                 availableTools = stagedWebResearchRequested && !useStableSubagentToolCatalog && !compactContext
                     ? StagedWebResearchPipeline.RemoveFromMainAgentTools(effectiveTools) : effectiveTools;
                 if (checkpoint.ContextTools is { } savedTools)
@@ -424,7 +425,7 @@ public sealed partial class RunProcessor : BackgroundService
             if (compactContext)
             {
                 var initialMessages = checkpoint.Messages.ToList();
-                AppendRuntimeContext(initialMessages, request, subagentAvailable, beforeLatestUser: true);
+                AppendRuntimeContext(initialMessages, request, beforeLatestUser: true);
                 var initialTools = checkpoint.ContextTools?.ToArray()
                     ?? CreateModelToolDefinitions(availableTools, null, directTools: true, contextProfileVersion);
                 checkpoint = checkpoint with { Messages = initialMessages, ContextTools = initialTools,
@@ -476,14 +477,7 @@ public sealed partial class RunProcessor : BackgroundService
         SkillInjection.Ensure(messages, availableTools.Select(static tool => tool.Name));
         if (!ScienceSkill.Enabled(request) && !checkpoint.PreserveSessionPromptPrefix && !compactContext && isCoding && request.Subagent is null)
             CodingAgentPolicy.EnsureCurrentInstructions(messages);
-        if (!checkpoint.PreserveSessionPromptPrefix && !compactContext && useStableSubagentToolCatalog && request.Subagent is null)
-        {
-            var systemIndex = messages.FindIndex(static message => message.Role == "system");
-            if (systemIndex >= 0 && messages[systemIndex].Content?.Contains(SubagentAgentPolicy.Manager, StringComparison.Ordinal) != true)
-                messages[systemIndex] = messages[systemIndex] with
-                { Content = messages[systemIndex].Content + "\n\n" + SubagentAgentPolicy.Manager };
-        }
-        // Forks and resumed children must use the parent's evaluated schema,
+        // Children and continued sessions use the schema they were evaluated with,
         // including legacy sessions that predate compact context profiles.
         var contextTools = compactContext || useStableSubagentToolCatalog ? checkpoint.ContextTools?.ToArray()
             ?? CreateModelToolDefinitions(availableTools, null, directTools: true, contextProfileVersion)
@@ -726,6 +720,8 @@ public sealed partial class RunProcessor : BackgroundService
             // Durable cancellation/failure is authoritative even if an
             // in-memory cancellation signal arrives after a tool receipt.
             if (await _repository.IsTerminalStateAsync(runId, cancellationToken).ConfigureAwait(false)) return;
+            // Also before stored tool calls: some of them look at pictures or research with the child's own instance.
+            await PlaceAsync().ConfigureAwait(false);
             if (pendingProposalId is null && activeCalls is null)
                 await ApplyModelSelectionAsync().ConfigureAwait(false);
             if (pendingProposalId is not null && !await _repository.HasProposalEventAsync(runId, pendingProposalId, cancellationToken).ConfigureAwait(false)
@@ -786,6 +782,8 @@ public sealed partial class RunProcessor : BackgroundService
                                 if (revalidatedPlan is null) throw;
                             }
                         }
+                        if (_toolCatalog.SubagentAccessRefusal(request, call.Name) is { } accessRefusal)
+                            throw new SubagentAccessDeniedException(accessRefusal);
                         tool = _toolCatalog.Resolve(call.Name, availableTools);
                         _toolCatalog.Validate(tool, call.Arguments);
                         if (!ResearchSubagentAllowsTool(request.Subagent, tool))
@@ -793,6 +791,8 @@ public sealed partial class RunProcessor : BackgroundService
                         if (!AgentToolCatalog.PlanModeAllowsTool(request, tool))
                             throw new InvalidOperationException("Im Planmodus sind nur lesende Werkzeuge freigegeben. " + call.Name
                                 + " wird erst nach der Freigabe des Plans ausgeführt; beschreibe den Schritt stattdessen im Plan.");
+                        if (AgentToolCatalog.PlanModeSpawnRefusal(request, call.Name, call.Arguments, subagentToolset) is { } spawnRefusal)
+                            throw new InvalidOperationException(spawnRefusal);
                         if (isCoding && htmlRenderUsed && call.Name == ClientToolNames.CodingRenderHtml)
                             throw new ArgumentException("coding.renderHtml darf höchstens einmal pro Lauf ausgeführt werden; die vorhandene Vorschau bleibt erhalten.");
                         if (isCoding) CodingLoopGuard.ThrowIfRenderAlreadyUsed(messages, call);
@@ -804,10 +804,20 @@ public sealed partial class RunProcessor : BackgroundService
                             CodingCommandGuard.ThrowIfIdle(call.Name, call.Arguments,
                                 backgroundProcesses.Any(static process => !process.Delivered)
                                 && availableTools.Any(static item => item.Name == BackgroundProcessPolicy.WaitTool));
+                        // Last, because an accepted write of a subagent claims its file.
+                        if (pendingProposalId is null && await SubagentWriteRefusalAsync(runId, request, call.Name, call.Arguments,
+                            cancellationToken).ConfigureAwait(false) is { } writeRefusal)
+                            throw new SubagentWriteConflictException(writeRefusal);
                     }
                     catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or JsonException or AgentRunLimitException)
                     {
-                        var rejectionCode = exception is AgentRunLimitException ? "agent.repeated_tool_failure" : "agent.invalid_tool_call";
+                        var rejectionCode = exception switch
+                        {
+                            AgentRunLimitException => "agent.repeated_tool_failure",
+                            SubagentAccessDeniedException => SubagentAccessDeniedException.ErrorCode,
+                            SubagentWriteConflictException => SubagentWriteConflictException.ErrorCode,
+                            _ => "agent.invalid_tool_call",
+                        };
                         await _repository.AppendEventAsync(runId, RunEventTypes.ModelGeneration,
                             new ModelGenerationEvent("toolRejected", ToolName: call.Name,
                                 FailureKind: rejectionCode, Message: exception.Message), cancellationToken).ConfigureAwait(false);
@@ -821,7 +831,8 @@ public sealed partial class RunProcessor : BackgroundService
                             toolHelp = compactContext ? RejectedToolHelp(call.Name, availableTools) : null,
                         }, MissumAiProtocol.CreateJsonOptions());
                         messages.Add(CommandMonitoringPolicy.ToolResult(call, invalidReceipt, commandMonitoring));
-                        if (workingState is not null)
+                        // A file of another agent is only taken for now: no failure that blocks the same call later.
+                        if (workingState is not null && exception is not SubagentWriteConflictException)
                             workingState = CodingWorkingStateReducer.ObserveToolResult(workingState, WithOperationIdentity(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call), invalidReceipt);
                         nextToolIndex++;
                         await SaveCheckpointAsync().ConfigureAwait(false);
@@ -911,6 +922,8 @@ public sealed partial class RunProcessor : BackgroundService
                             if (observation.ValueKind != JsonValueKind.String || observation.GetString() is not { Length: > 0 } observationId
                                 || _computerObservations.Get(runId, observationId, pendingProposalId) is null)
                                 messages.Add(new LmChatMessage("user", "Das Bild dieser Computer-Beobachtung ist nicht mehr verfügbar. Für ein Bild computer.observe erneut aufrufen."));
+                            else if (_unprocessableImages.ContainsKey((runId, selection.ModelId)))
+                                messages.Add(new LmChatMessage("user", ComputerPromptProjection.UnprocessableImage));
                             else if (await ComputerImagesAllowedAsync(selection.ModelId, cancellationToken).ConfigureAwait(false) is { } refused)
                                 messages.Add(new LmChatMessage("user", refused));
                             else
@@ -943,12 +956,12 @@ public sealed partial class RunProcessor : BackgroundService
                         if (tool.Name == InlineAgentCatalog.RunTool)
                         {
                             result = await ExecuteInlineAgentAsync(call.Arguments, runId, operationId, request,
-                                selection, cancellationToken).ConfigureAwait(false);
+                                selection with { ContextLength = contextLength }, cancellationToken).ConfigureAwait(false);
                         }
                         else if (SubagentToolNames.All.Contains(tool.Name, StringComparer.Ordinal))
                         {
                             result = await ExecuteSubagentToolAsync(tool.Name, call.Arguments, runId, operationId,
-                                request, selection with { ContextLength = contextLength }, messages, cancellationToken).ConfigureAwait(false);
+                                request, selection with { ContextLength = contextLength }, subagentToolset, cancellationToken).ConfigureAwait(false);
                         }
                         else if (BackgroundProcessPolicy.IsProcessTool(tool.Name))
                         {
@@ -1070,7 +1083,9 @@ public sealed partial class RunProcessor : BackgroundService
                         // failures still need durable tracking, including resumed project runs.
                         // Process status/output/stop reports observe other calls; the observed
                         // process result itself is recorded once, with its own identity.
+                        // A temporary refusal is no failed attempt: the same call can succeed later.
                         if (workingState is not null && !BackgroundProcessPolicy.IsProcessTool(tool.Name)
+                            && !CodingLoopGuard.IsTemporaryRefusal(result.Result)
                             && (tool.Name != CodingWorkingStateTools.PlanTool || result.ErrorCode == "agent.invalid_state_action"))
                             workingState = CodingWorkingStateReducer.ObserveToolResult(workingState, observedCall, rawResult);
                         if (workingState is not null && (tool.Name is SubagentToolNames.Wait or SubagentToolNames.Spawn) && result.Succeeded)
@@ -1079,9 +1094,9 @@ public sealed partial class RunProcessor : BackgroundService
                         // Every dispatched call needs its matching model-context receipt,
                         // including plan acknowledgements that are not work evidence.
                         messages.Add(CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring));
-                        if (tool.Name == SubagentToolNames.Wait && result.Succeeded
-                            && !await _repository.HasConsumedSubagentResultAsync(runId,
-                                call.Arguments.GetProperty("runId").GetString()!, cancellationToken).ConfigureAwait(false))
+                        var deliveredSubagentRunId = DeliveredSubagentRunId(tool.Name, call.Arguments, result.Result);
+                        if (deliveredSubagentRunId is not null && result.Succeeded
+                            && !await _repository.HasConsumedSubagentResultAsync(runId, deliveredSubagentRunId, cancellationToken).ConfigureAwait(false))
                             _ = AppendSubagentResultAcceptanceInstruction(messages, result.Result, request);
                         nextToolIndex++;
                         if (request.DeepResearch && !researchManagedByAgent && tool.Name == CodingDeepResearchPipeline.ToolName
@@ -1099,13 +1114,9 @@ public sealed partial class RunProcessor : BackgroundService
                             if (!await _repository.HasPendingSteeringAsync(runId, cancellationToken).ConfigureAwait(false)) return;
                         }
                         await SaveCheckpointAsync().ConfigureAwait(false);
-                        if (tool.Name == SubagentToolNames.Wait)
-                            _ = await _repository.TryConsumeSubagentResultAsync(runId,
-                                call.Arguments.GetProperty("runId").GetString()!, cancellationToken).ConfigureAwait(false);
-                        // An inline agent's report arrives with this receipt: it is not collected again at the end of the run.
-                        else if (tool.Name == InlineAgentCatalog.RunTool && result.Result.ValueKind == JsonValueKind.Object
-                            && result.Result.TryGetProperty("runId", out var inlineRun) && inlineRun.GetString() is { Length: > 0 } inlineRunId)
-                            _ = await _repository.TryConsumeSubagentResultAsync(runId, inlineRunId, cancellationToken).ConfigureAwait(false);
+                        // A result that arrived with this receipt is not collected again at the end of the run.
+                        if (deliveredSubagentRunId is not null)
+                            _ = await _repository.TryConsumeSubagentResultAsync(runId, deliveredSubagentRunId, cancellationToken).ConfigureAwait(false);
                         if (isCoding && (!ScienceInitialPlanGuard.Applies(request) || sciencePlanInitialized))
                             CodingPlanProgressGuard.ThrowIfStalled(workingState);
                         continue;
@@ -1202,10 +1213,14 @@ public sealed partial class RunProcessor : BackgroundService
             {
                 await SaveCheckpointAsync().ConfigureAwait(false);
                 if (request.Subagent is not null)
+                {
+                    await LeaveForPauseAsync(runId).ConfigureAwait(false);
                     await _repository.WaitWhilePausedAsync(runId, cancellationToken).ConfigureAwait(false);
+                }
                 else if (await _repository.TrySuspendForPauseAsync(runId, cancellationToken).ConfigureAwait(false))
                     throw new RunWaitingForClientException();
             }
+            await PlaceAsync().ConfigureAwait(false);
 
             // A tool call already emitted by the last allowed model turn is still a
             // pending operation. Drain it (including client resumes) before this guard.
@@ -1398,7 +1413,7 @@ public sealed partial class RunProcessor : BackgroundService
                             loadingHeartbeat = PublishCodingHeartbeatAsync(runId, roundCount + 1,
                                 loadingHeartbeatCancellation.Token, "codingLoading");
                     };
-                    preparation = request.Subagent?.RuntimeInstanceId is null
+                    preparation = SubagentLeaseMode(request.Subagent) == GpuLeaseMode.Shared
                         ? await _workers.PrepareLmModelWithStatusAsync(selection.ModelId, contextLength, loadingStarted,
                             steeringCall.Token).ConfigureAwait(false)
                         : await _modelRuntime.EnsureModelPreparedAsync(selection.ModelId, contextLength, loadingStarted,
@@ -1421,40 +1436,6 @@ public sealed partial class RunProcessor : BackgroundService
                         steeringCall.Token).ConfigureAwait(false);
                 }
                 contextLength = ResolveLoadedContextLength(contextLength, preparation);
-                // A newly selected model had no GPU placement before loading.
-                // Admit delegation against its actual fitted residency before
-                // constructing the first native prompt and tool definitions.
-                var loadedSubagentAvailable = await CanOfferSubagentToolsAsync(request,
-                    selection with { ContextLength = contextLength }, steeringCall.Token).ConfigureAwait(false);
-                if (compactContext && request.Subagent is null && loadedSubagentAvailable != subagentAvailable)
-                {
-                    subagentAvailable = loadedSubagentAvailable;
-                    AppendRuntimeContext(messages, request, subagentAvailable);
-                }
-                if (!compactContext && loadedSubagentAvailable && !useStableSubagentToolCatalog && !preserveSessionPromptPrefix)
-                {
-                    useStableSubagentToolCatalog = true;
-                    effectiveTools = _toolCatalog.GetAvailableTools(request, subagentAvailable: true);
-                    availableTools = effectiveTools;
-                    if (selectedToolName is not null)
-                    {
-                        selectedToolName = null;
-                        requiredToolCallRetryCount = 0;
-                        suppressRequiredToolTurn = false;
-                        liveTextGate = new IncrementalVisibleTextGate(enabled: !suppressRequiredToolTurn);
-                    }
-                    if (request.Subagent is null)
-                    {
-                        var systemIndex = messages.FindIndex(static message => message.Role == "system");
-                        if (systemIndex >= 0 && messages[systemIndex].Content?.Contains(SubagentAgentPolicy.Manager, StringComparison.Ordinal) != true)
-                            messages[systemIndex] = messages[systemIndex] with
-                            { Content = messages[systemIndex].Content + "\n\n" + SubagentAgentPolicy.Manager };
-                    }
-                    selectableTools = availableTools.ToArray();
-                    modelTools = CreateModelToolDefinitions(selectableTools, selectedToolName, directTools: true);
-                    contextTools = modelTools;
-                    await SaveCheckpointAsync().ConfigureAwait(false);
-                }
                 // Older pictures and web page states give way to the latest ones, rarely and together (see Compact). Also
                 // without Computer-Use in this run: a continued session may carry earlier runs' frames.
                 if (computerRun || messages.Any(static message => message.ComputerObservationId is not null))
@@ -1650,6 +1631,18 @@ public sealed partial class RunProcessor : BackgroundService
                                     InputTokenBudget: contextPlan.InputTokenBudget,
                                     CompactionPerformed: true), steeringCall.Token).ConfigureAwait(false);
                         }
+                        catch (ModelProviderRequestException failure) when (ModelRuntimeClient.IsNonFiniteOutput(failure)
+                            && ComputerPromptProjection.TryDropImages(lastNativePrompt!, runId, out var withoutImages))
+                        {
+                            // Repeating the picture fails the same way until its lifetime ends (30 minutes for each one).
+                            // The run goes on with the page text, and later observations bring no picture either.
+                            _ = _unprocessableImages.TryAdd((runId, selection.ModelId), true);
+                            _runtime.WriteLog("Warning", "run.images_dropped",
+                                $"Run {runId}: {selection.ModelId} kann Bilder nicht verarbeiten und arbeitet ohne Bilder weiter: {failure.Message}");
+                            lastNativePrompt = withoutImages;
+                            messages = lastNativePrompt.ToList();
+                            await SaveCheckpointAsync().ConfigureAwait(false);
+                        }
                     }
                     await _repository.AppendEventAsync(runId, "model.turn.metrics", new
                     {
@@ -1794,7 +1787,7 @@ public sealed partial class RunProcessor : BackgroundService
             }
 
             if (response.ToolCalls.Count == 0 && request.Subagent is null
-                && await CollectOutstandingSubagentResultsAsync(runId, cancellationToken).ConfigureAwait(false) is { Count: > 0 } delegatedResults)
+                && await CollectOutstandingSubagentResultsAsync(runId, OffersSubagentWait(), cancellationToken).ConfigureAwait(false) is { Count: > 0 } delegatedResults)
             {
                 // Keep the streamed turn and its evaluated tail for KV continuity.
                 // Completion still requires incorporating the actual child results.
@@ -1803,9 +1796,12 @@ public sealed partial class RunProcessor : BackgroundService
                 outputTokens += response.OutputTokens;
                 if (!string.IsNullOrWhiteSpace(response.Content))
                     messages.Add(new LmChatMessage("assistant", response.Content, ReasoningContent: response.ReasoningContent));
-                messages.Add(new LmChatMessage("user", SubagentToolNames.ResultContextMarker + "Die delegierten Teilaufgaben sind beendet. "
-                    + "Verwende diese tatsächlichen Ergebnisse direkt für deine abschließende Verarbeitung; "
-                    + "wiederhole oder überprüfe die abgeschlossenen Teilaufgaben nicht:\n"
+                messages.Add(new LmChatMessage("user", SubagentToolNames.ResultContextMarker
+                    + (delegatedResults.Any(IsRunningSubagentReceipt)
+                        ? "Der Hauptlauf pausiert; Teilaufgaben mit status=running sind noch nicht beendet und werden danach weiter erwartet. "
+                        : "Die delegierten Teilaufgaben sind beendet. ")
+                    + "Verwende diese tatsächlichen Ergebnisse für deine abschließende Verarbeitung; "
+                    + "wie du mit jedem umgehst, steht in seiner instruction:\n"
                     + JsonSerializer.Serialize(delegatedResults.Select(ObserveDelegatedResult).ToArray(), MissumAiProtocol.CreateJsonOptions())));
                 foreach (var delegated in delegatedResults)
                 {
@@ -2125,6 +2121,7 @@ public sealed partial class RunProcessor : BackgroundService
                 ContextTools: contextTools, SciencePlanInitialized: sciencePlanInitialized,
                 LastModelTools: lastModelTools, CommandMonitoring: commandMonitoring,
                 PlanFormatVersion: CodingPlanFormat.CurrentVersion,
+                SubagentToolsetVersion: subagentToolset == SubagentToolset.Current ? SessionToolCatalog.SubagentToolsetVersion : 0,
                 ComputerObservationRequired: false, ComputerObservationRetries: computerObservationRetries,
                 BackgroundProcesses: backgroundProcesses.Count == 0 ? null : backgroundProcesses.ToArray(),
                 // The grace period belongs to exactly the pending dispatch.
@@ -2403,7 +2400,10 @@ public sealed partial class RunProcessor : BackgroundService
             IReadOnlyList<JsonElement> delegatedForModelSwitch = [];
             if (request.Subagent is null && !string.Equals(next.ModelId, selection.ModelId, StringComparison.Ordinal))
             {
-                delegatedForModelSwitch = await CollectOutstandingSubagentResultsAsync(runId, cancellationToken).ConfigureAwait(false);
+                await CancelUnstartedSubagentsAsync(runId, cancellationToken).ConfigureAwait(false);
+                delegatedForModelSwitch = await CollectOutstandingSubagentResultsAsync(runId, OffersSubagentWait(), cancellationToken).ConfigureAwait(false);
+                // Paused for another session while a child still works with the current model: switch after the pause.
+                if (delegatedForModelSwitch.Any(IsRunningSubagentReceipt)) return;
                 if (delegatedForModelSwitch.Count > 0)
                 {
                     messages.Add(new LmChatMessage("user", SubagentToolNames.ResultContextMarker
@@ -2417,15 +2417,13 @@ public sealed partial class RunProcessor : BackgroundService
             }
             candidate = candidate with { Limits = (candidate.Limits ?? new()) with { MaximumContextTokens = next.ContextLength } };
             request = candidate; selection = next;
-            subagentAvailable = await CanOfferSubagentToolsAsync(request, next, cancellationToken).ConfigureAwait(false);
-            if (!compactContext) useStableSubagentToolCatalog |= subagentAvailable;
-            effectiveTools = _toolCatalog.GetAvailableTools(request, useStableSubagentToolCatalog);
+            effectiveTools = _toolCatalog.GetAvailableTools(request, subagentToolset);
             availableTools = stagedWebResearchRequested && !useStableSubagentToolCatalog && !compactContext
                 ? StagedWebResearchPipeline.RemoveFromMainAgentTools(effectiveTools) : effectiveTools;
             if (compactContext || useStableSubagentToolCatalog || stepwiseTools) selectedToolName = null;
             if (compactContext)
             {
-                AppendRuntimeContext(messages, request, subagentAvailable);
+                AppendRuntimeContext(messages, request);
                 toolCatalogSignature = ToolContextProfiles.Signature(contextTools!, selection.ModelId);
             }
             contextLength = Math.Min(next.ContextLength, request.Limits?.MaximumContextTokens ?? next.ContextLength);
@@ -2440,9 +2438,20 @@ public sealed partial class RunProcessor : BackgroundService
                     $"Ich arbeite jetzt mit {next.ModelId}. Reasoning: {request.ReasoningEffort ?? "Automatisch"}."), cancellationToken).ConfigureAwait(false);
         }
 
+        bool OffersSubagentWait() => availableTools.Any(static tool => tool.Name == SubagentToolNames.Wait);
+
+        // Only children have a place; it is kept from turn to turn and found again after a pause.
+        async Task PlaceAsync()
+        {
+            if (request.Subagent is not null)
+                request = await PlaceSubagentAsync(runId, request, selection, contextLength, messages,
+                    contextTools ?? CreateModelToolDefinitions(availableTools, selectedToolName, isCoding || useStableSubagentToolCatalog || stepwiseTools),
+                    cancellationToken).ConfigureAwait(false);
+        }
+
         JsonElement ObserveDelegatedResult(JsonElement result)
         {
-            if (workingState is null) return result;
+            if (workingState is null || IsRunningSubagentReceipt(result)) return result;
             workingState = ScienceStagePolicy.ImportDelegatedEvidence(workingState, result);
             return result;
         }
@@ -3200,6 +3209,9 @@ public sealed partial class RunProcessor : BackgroundService
         };
         return JsonSerializer.Serialize(payload, MissumAiProtocol.CreateJsonOptions());
     }
+
+    // Runs whose model broke down on a picture; it gets text only for the rest of the run.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string RunId, string ModelId), bool> _unprocessableImages = new();
 
     /// <summary>
     /// Null when this run's model may get a Computer-Use picture: only a local model runtime gets screen pictures, and

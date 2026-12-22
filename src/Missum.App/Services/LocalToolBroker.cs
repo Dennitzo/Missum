@@ -44,8 +44,12 @@ public sealed partial class LocalToolBroker(
         PromptTriggerAction? runAction = null,
         Uri? gatewayOverride = null,
         CancellationToken cancellationToken = default) => ExecuteForAgentAsync(proposal, sessionId, assistantMessageId,
-            codingWorkspacePath, commandProgress, evidenceStore, runAction, null, gatewayOverride, false, false, cancellationToken);
+            codingWorkspacePath, commandProgress, evidenceStore, runAction, null, gatewayOverride, cancellationToken: cancellationToken);
 
+    /// <param name="keepProjectUnchanged">
+    /// The agent only looks at things (a subagent without edit access): tools that count as reading but would save a
+    /// file in the project or open a program leave that out.
+    /// </param>
     internal async Task<ClientToolResult> ExecuteForAgentAsync(
         ToolProposal proposal,
         Guid sessionId,
@@ -58,6 +62,7 @@ public sealed partial class LocalToolBroker(
         Uri? gatewayOverride = null,
         bool computerUseEnabled = false,
         bool computerToolsAllowed = false,
+        bool keepProjectUnchanged = false,
         CancellationToken cancellationToken = default)
     {
         try
@@ -75,7 +80,7 @@ public sealed partial class LocalToolBroker(
                 proposal = proposal with { Name = selfImprovementName };
                 ValidateProposal(proposal, extensionTool: BuiltInExtensionCatalog.Tools.Single(tool => tool.ModelToolName == proposal.Name));
                 var workspace = await ResolveWorkspaceRootAsync(sessionId, codingWorkspacePath, cancellationToken).ConfigureAwait(false);
-                if (researchActorAgentId is not null || runAction == PromptTriggerAction.PlanMode || !SelfImprovementTool.Allows(workspace))
+                if (runAction == PromptTriggerAction.PlanMode || !SelfImprovementTool.Allows(workspace))
                     throw new UnauthorizedAccessException("Selbstverbesserung ist nur im zugeordneten Missum-Projekt verfügbar.");
                 return await SelfImprovementTool.ExecuteAsync(proposal, workspace!, sessionId, cancellationToken,
                     new SelfImprovementApply.ApplyContext(proposal.RunId, assistantMessageId,
@@ -107,12 +112,16 @@ public sealed partial class LocalToolBroker(
                     throw new InvalidOperationException("Der ExtensionHost ist für das vorgeschlagene Modellwerkzeug nicht verfügbar.");
                 var workspaceRoot = await ResolveWorkspaceRootAsync(
                     sessionId, codingWorkspacePath, cancellationToken).ConfigureAwait(false);
+                var observeBlender = keepProjectUnchanged && extensionTool.ModelToolName == "blender.status";
                 var extensionResult = await extensionRuntime.InvokeAsync(
                     extensionTool.ActionId,
-                    proposal.Arguments,
+                    observeBlender ? WithProperty(proposal.Arguments, "connect", false) : proposal.Arguments,
                     workspaceRoot,
                     extensionTool.ModelToolName,
                     cancellationToken).ConfigureAwait(false);
+                if (observeBlender && extensionResult.ValueKind == JsonValueKind.Object)
+                    extensionResult = WithProperty(extensionResult, "accessNote", "Dieser Subagent sieht vorhandene Blender-Fenster nur an "
+                        + "(connect=false). Ein Arbeitsfenster öffnet nur der Hauptagent oder ein Subagent mit access=edit.");
                 extensionResult = await AttachSightUploadsAsync(extensionResult, workspaceRoot, gatewayOverride,
                     cancellationToken).ConfigureAwait(false);
                 return Result(proposal, "completed", Bounded(extensionResult));
@@ -125,7 +134,7 @@ public sealed partial class LocalToolBroker(
                     codingWorkspacePath,
                     commandProgress,
                     gatewayOverride,
-                    keepProjectUnchanged: runAction == PromptTriggerAction.PlanMode,
+                    keepProjectUnchanged: keepProjectUnchanged || runAction == PromptTriggerAction.PlanMode,
                     token: cancellationToken).ConfigureAwait(false);
                 var workspaceJson = JsonSerializer.SerializeToElement(workspaceResult, JsonOptions);
                 var failed = workspaceJson.TryGetProperty("success", out var ok) && ok.ValueKind == JsonValueKind.False;
@@ -924,6 +933,13 @@ public sealed partial class LocalToolBroker(
             throw new InvalidOperationException("Das lokale Toolergebnis überschreitet das Größenlimit.");
         }
         return value;
+    }
+
+    private static JsonElement WithProperty(JsonElement source, string name, JsonNode value)
+    {
+        var changed = JsonNode.Parse(source.GetRawText())!.AsObject();
+        changed[name] = value;
+        return JsonSerializer.SerializeToElement(changed, JsonOptions);
     }
 
     private static ClientToolResult Result(

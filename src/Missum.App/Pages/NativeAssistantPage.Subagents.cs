@@ -265,14 +265,20 @@ public sealed partial class NativeAssistantPage
 
     private static bool IsAcceptedSubagentManagementStep(JsonElement step, IReadOnlyList<JsonElement> receipts)
     {
-        // agent.run (Computer-Use): its agent's lifecycle row and tab stand for the call, from its start
-        // on and in every projection (compact headers carry no input or receipt yet). Only a refused or failed call,
-        // which never got an agent, stays visible.
-        if (S(step, "tool") == Missum.Ai.Contracts.InlineAgents.RunTool)
-            return S(step, "status") is not ("failed" or "denied" or "cancelled" or "interrupted")
-                || S(step, "id") is { Length: > 0 } callId
-                    && receipts.Any(receipt => S(ToolStepView.ReadMetadata(S(receipt, "outputJson")), "originToolStepId") == callId);
-        if (S(step, "tool") is not ("subagent.spawn" or "subagent.wait" or "subagent.resume" or Missum.Ai.Contracts.InlineAgents.RunTool)
+        // A call that started an agent: the agent's lifecycle row and tab stand for it, also while the call still
+        // runs because the main agent waits for the result. The row does not tell a failure, so the failed call of an
+        // ordinary subagent stays visible with its result, like a failed subagent.wait.
+        if (S(step, "tool") is Missum.Ai.Contracts.InlineAgents.SpawnTool or Missum.Ai.Contracts.InlineAgents.RunTool
+            && !(S(step, "tool") == Missum.Ai.Contracts.InlineAgents.SpawnTool && S(step, "status") == "failed"
+                && !Missum.Ai.Contracts.InlineAgents.IsInline(StartedAgent(step)))
+            && S(step, "id") is { Length: > 0 } callId
+            && receipts.Any(receipt => S(ToolStepView.ReadMetadata(S(receipt, "outputJson")), "originToolStepId") == callId)) return true;
+        // Computer-Use is hidden from the start of its call on and in every projection (compact headers carry no
+        // receipt yet). Only a refused or failed call, which never got an agent, stays visible.
+        if (S(step, "tool") == Missum.Ai.Contracts.InlineAgents.RunTool
+            || S(step, "tool") == Missum.Ai.Contracts.InlineAgents.SpawnTool && Missum.Ai.Contracts.InlineAgents.IsInline(StartedAgent(step)))
+            return S(step, "status") is not ("failed" or "denied" or "cancelled" or "interrupted");
+        if (S(step, "tool") is not ("subagent.spawn" or "subagent.wait" or "subagent.resume")
             || S(step, "status") is "failed" or "denied" or "cancelled" or "interrupted") return false;
         var output = ToolStepView.ReadMetadata(S(step, "outputJson"));
         var input = ToolStepView.ReadMetadata(S(step, "inputJson"));
@@ -291,6 +297,10 @@ public sealed partial class NativeAssistantPage
         }
         return false;
     }
+
+    private static string StartedAgent(JsonElement step) =>
+        S(ToolStepView.ReadMetadata(S(step, "inputJson")), "agent",
+            step.TryGetProperty("displayHeader", out var header) ? S(header, "agent") : "");
 
     private void RefreshSubagentLifecycleRows(NativeSubagentState child)
     {
@@ -393,7 +403,7 @@ public sealed partial class NativeAssistantPage
             var label = TaskLabel.Text + " " + StateLabel.Text;
             AutomationProperties.SetName(this, label);
             AutomationProperties.SetHelpText(this, "Subagent-Aufgabe und Werkzeugschritte öffnen");
-            ToolTipService.SetToolTip(this, label + (_task.Length > 0 ? "\n\n" + _task : "") + "\n\nSubagent öffnen");
+            ToolTipService.SetToolTip(this, label + (_task.Length > 0 ? "\n\n" + _task : "") + "\n\n" + NativeText.Get("Subagent öffnen"));
         }
     }
 
@@ -404,8 +414,8 @@ public sealed partial class NativeAssistantPage
             if (child.SessionId != _session || !child.TabOpen)
             { SessionTabsPanel.Children.Remove(child.Container); continue; }
             var active = _activeSubagentId == child.AgentId && BodyGrid.Visibility == Visibility.Visible;
-            var kindLabel = child.IsDeepResearch ? "Deep Research" : "Subagent";
-            SetTabText(child.Label, child.IsDeepResearch ? "Deep Research" : kindLabel + " · " + child.Title);
+            var kindLabel = SubagentPresentation.KindLabel(child.Kind);
+            SetTabText(child.Label, child.IsDeepResearch || child.Title == kindLabel ? kindLabel : kindLabel + " · " + child.Title);
             ApplyTabAppearance(child.Container, child.Select, active);
             SetTabCloseForeground(child.Close);
             SetTabEnabled(child.Select, !_sessionTabNavigationBusy);
@@ -413,7 +423,7 @@ public sealed partial class NativeAssistantPage
             SetTabName(child.Select, kindLabel + "-Tab: " + child.Title);
             SetTabHelp(child.Select, active ? "Aktiver " + kindLabel + "-Tab" : "Aufgabe und Werkzeugschritte öffnen");
             SetTabName(child.Close, kindLabel + "-Tab schließen: " + child.Title);
-            SetTabToolTip(child.Select, child.Title + "\n" + SubagentStatusLabel(child));
+            SetTabToolTip(child.Select, SubagentTabToolTip(child));
             SetTabToolTip(child.Close, kindLabel + "-Tab schließen");
             PositionTab(child.Container, index);
             index++;
@@ -424,6 +434,7 @@ public sealed partial class NativeAssistantPage
     private void RenderSubagentOverlay()
     {
         RefreshResearchNavigation();
+        RefreshSubagentPlacement();
         var children = SessionSubagents();
         var signature = SubagentListSignature(children);
         if (_subagentOverlaySignature == signature) return;
@@ -510,7 +521,8 @@ public sealed partial class NativeAssistantPage
         .ThenByDescending(child => child.ObservationOrder).ToArray();
 
     private string SubagentListSignature(IEnumerable<NativeSubagentState> children) => _session + string.Join("|",
-        children.Select(child => child.AgentId + child.Title + child.Status + child.IsRunning + child.CreatedAt + child.ObservationOrder));
+        children.Select(child => child.AgentId + child.Title + child.Status + child.IsRunning + child.CreatedAt + child.ObservationOrder
+            + string.Concat(SubagentBadges(child))));
 
     private static DateTimeOffset? SubagentCreatedAt(JsonElement snapshot)
     {
@@ -521,8 +533,9 @@ public sealed partial class NativeAssistantPage
 
     private static string SubagentStatusLabel(NativeSubagentState child) => child.Status.ToLowerInvariant() switch
     {
-        "completed" => "fertig", "failed" or "denied" => "Fehlgeschlagen", "cancelled" => "Abgebrochen",
-        "interrupted" => "Unterbrochen", "disabled" or "unavailable" => "Nicht verfügbar", _ => "arbeitet",
+        "completed" => NativeText.Get("fertig"), "failed" or "denied" => NativeText.Get("Fehlgeschlagen"),
+        "cancelled" => NativeText.Get("Abgebrochen"), "interrupted" => NativeText.Get("Unterbrochen"),
+        "disabled" or "unavailable" => NativeText.Get("Nicht verfügbar"), _ => NativeText.Get("arbeitet"),
     };
 
     private void SaveConversationOffset() => _conversationOffsets[ConversationViewKey] = ConversationScroll.VerticalOffset;
@@ -630,7 +643,8 @@ public sealed partial class NativeAssistantPage
         internal double ContextUsed { get; set; }
         internal double ContextLimit { get; set; }
         internal JsonElement Snapshot { get; set; }
-        internal bool IsDeepResearch => S(Snapshot, "kind") == "deepResearch";
+        internal string Kind => S(Snapshot, "kind");
+        internal bool IsDeepResearch => Kind == SubagentChatState.DeepResearchKind;
         internal bool IsLegacyDeepResearch => IsDeepResearch && IsLegacyResearchIdentity(AgentId, S(Snapshot, "runId"));
         internal Dictionary<string, JsonElement> Messages { get; } = new(StringComparer.Ordinal);
         internal Border Container { get; } = container;

@@ -532,6 +532,24 @@ class CatalogTests(unittest.TestCase):
                 profile = catalog.reasoning_profile({"tokenizer.chat_template": template})
                 self.assertEqual([], profile["levels"])
 
+    def test_levels_validated_through_a_copy_of_the_input_are_read(self):
+        guard = "{%- if effort not in ['low', 'high', 'max'] -%}{{ raise_exception('x') }}{%- endif -%}"
+        profile = catalog.reasoning_profile({"tokenizer.chat_template":
+            "{%- set effort = reasoning_effort | default('high', true) -%}" + guard})
+        self.assertEqual({"enabled": True, "effort": "max", "budget": -1,
+                          "levels": ["low", "high", "max"], "mode": "llama-native"}, profile)
+        for template in (
+            guard,
+            "{# {% set effort = reasoning_effort %} #}" + guard,
+            "{% raw %}{% set effort = reasoning_effort %}{% endraw %}" + guard,
+            "{% set effort = message.reasoning_effort %}" + guard,
+            "{% set effort = reasoning_effort in allowed %}" + guard,
+            "{% set effort = reasoning_effort %}{% if part.effort in ['low', 'high'] %}{% endif %}",
+            "{% set effort = reasoning_effort %}{{ \"effort in ['low', 'high']\" }}",
+        ):
+            with self.subTest(template=template):
+                self.assertEqual([], catalog.reasoning_profile({"tokenizer.chat_template": template})["levels"])
+
     def test_boolean_template_exposes_only_toggle_and_unknown_retains_auto(self):
         self.assertEqual(catalog.reasoning_profile({"tokenizer.chat_template": "{% if enable_thinking %}"})["levels"], ["none", "on"])
         self.assertEqual(catalog.reasoning_profile({"tokenizer.chat_template": "{{ messages }}"})["levels"], [])

@@ -9,6 +9,9 @@ Ein Gesamtplan beschreibt die Richtung, nicht die vollständige Lösung aller sp
 Neue Etappentitel fortlaufend ab eins als „Phase 1: Inhalt“, „Phase 2: Inhalt“ und so weiter benennen.
 Bereits gespeicherte IDs und Originaltitel bei Fortsetzung und Aktualisierung unverändert übernehmen.
 Unabhängige Subagentenaufträge klar begrenzen: Ziel, erwartetes Ergebnis, Prüfbedarf und getrennte Schreibpfade.
+Ein Subagent arbeitet in einer eigenen Sitzung und kennt weder Verlauf noch Arbeitsplan: Aussagen, Voraussetzungen,
+Notation und Dateipfade vollständig in den Auftrag schreiben. access=read für unabhängiges Gegenlesen, read+run für
+Nachrechnen mit Werkzeugen, edit nur für Aufträge mit eigenen Schreibpfaden.
 Ihre tatsächlichen Belege übernehmen und fachlich integrieren; fremde Zusammenfassungen allein sind kein Beweis.
 
 Bei neuen Widersprüchen frühere Etappen erneut öffnen. Nur abhängige Ergebnisse nachprüfen.

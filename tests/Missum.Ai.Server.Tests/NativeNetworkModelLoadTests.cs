@@ -29,19 +29,19 @@ public sealed class NativeNetworkModelLoadTests
     }
 
     [Theory]
-    [InlineData(false, false, "unloaded", 5)]
-    [InlineData(false, true, "unloaded", -1)]
-    [InlineData(false, true, "loaded", 5)]
-    [InlineData(true, true, "unloaded", -1)]
-    [InlineData(true, true, "loaded", -1)]
-    public void ChildRecoveryIncludesItsOwningModelsStorageAndRetainsLocalPairBudget(
-        bool ownerNetworkStorage, bool ownerManagedPlacement, string ownerState, int expectedMinutes)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASubagentNeverLoadsItsInstanceOrItsMainModelFromNetworkStorage(bool managedPlacement)
     {
-        var child = ReadModel(false, false, child: true);
-        var owner = ReadModel(ownerNetworkStorage, ownerManagedPlacement, state: ownerState);
+        using var handler = new LoadingHandler(managedPlacement, includeReplica: true);
+        using var http = new HttpClient(handler);
+        using var runtime = CreateRuntime(http);
 
-        Assert.Equal(expectedMinutes < 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromMinutes(expectedMinutes),
-            ModelRuntimeClient.ResolveModelLoadTimeout(child, owner));
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => runtime.EnsureModelPreparedAsync(ModelId, 32768, null, ModelId + "@subagent"));
+
+        Assert.StartsWith("subagent.instance_not_loaded", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(0, handler.LoadCalls);
     }
 
     [Theory]
@@ -78,24 +78,30 @@ public sealed class NativeNetworkModelLoadTests
         Assert.Equal(1, handler.LoadCalls);
     }
 
-    private static ModelRuntimeClient.RuntimeModel ReadModel(bool networkStorage, bool managedPlacement,
-        bool child = false, string state = "unloaded") => Assert.Single(ModelRuntimeClient.ReadRuntimeModels(
-            JsonSerializer.SerializeToElement(Catalog(networkStorage, managedPlacement, child, state))));
+    private static ModelRuntimeClient.RuntimeModel ReadModel(bool networkStorage, bool managedPlacement) =>
+        Assert.Single(ModelRuntimeClient.ReadRuntimeModels(
+            JsonSerializer.SerializeToElement(Catalog(networkStorage, managedPlacement))));
 
-    private static object Catalog(bool networkStorage, bool managedPlacement, bool child = false, string state = "unloaded")
+    private static object Catalog(bool networkStorage, bool managedPlacement, bool includeReplica = false)
     {
         var tags = new List<string> { "missum-context-train:32768" };
         if (networkStorage) tags.Add("missum-model-storage:network");
         if (managedPlacement) tags.Add("missum-gpu-policy:single-preferred-v1");
-        if (child) { tags.Add("missum-agent-instance:subagent"); tags.Add("missum-base-model:" + ModelId); }
-        return new { data = new[] { new { id = child ? ModelId + "@subagent" : ModelId, tags, status = new { value = state } } } };
+        var models = new[] { new { id = ModelId, tags, status = new { value = "unloaded" } } };
+        return new
+        {
+            data = includeReplica
+                ? [.. models, new { id = ModelId + "@subagent", tags = (List<string>)[.. tags, "missum-agent-instance:subagent", "missum-base-model:" + ModelId],
+                    status = new { value = "unloaded" } }]
+                : models,
+        };
     }
 
     private static ModelRuntimeClient CreateRuntime(HttpClient http) => new(http,
         Options.Create(new MissumAiServerOptions { ModelRuntimeUri = new Uri("http://native.test:8081") }),
         NullLogger<ModelRuntimeClient>.Instance);
 
-    private sealed class LoadingHandler(bool managedPlacement, bool transportCancelled = false) : HttpMessageHandler
+    private sealed class LoadingHandler(bool managedPlacement, bool transportCancelled = false, bool includeReplica = false) : HttpMessageHandler
     {
         public TaskCompletionSource LoadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Cancelled { get; private set; }
@@ -105,7 +111,7 @@ public sealed class NativeNetworkModelLoadTests
         {
             switch (request.RequestUri!.AbsolutePath)
             {
-                case "/v1/models": return Json(Catalog(true, managedPlacement));
+                case "/v1/models": return Json(Catalog(true, managedPlacement, includeReplica));
                 case "/models/load":
                     LoadCalls++;
                     LoadEntered.TrySetResult();

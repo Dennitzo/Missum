@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from contextlib import contextmanager
 import ctypes
 import csv
 import hashlib
@@ -28,8 +29,9 @@ import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from kv_measurements import KvMeasurements
+from projector_precision import prepare_copies, usable_projector
 from session_cache import NativeSessionCache, PreparationCancelledError, PreparationProgress, PreparationTimeoutError, \
-    PREPARATION_DRAIN_SECONDS, PREPARATION_FIRST_PROGRESS_SECONDS
+    PREPARATION_DRAIN_SECONDS, PREPARATION_FIRST_PROGRESS_SECONDS, SUBAGENT_SUFFIX
 
 SHARD = re.compile(r"^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$", re.IGNORECASE)
 # One named accelerator ("CUDA0", "Vulkan1"): the model's KV cache does not depend on which one.
@@ -122,8 +124,9 @@ def model_metadata(path, allow_metadata_only=False, inspect_mtp=False):
     if stat.st_size < (24 if allow_metadata_only else 1024 * 1024):
         return None
     cache_key = (str(path), stat.st_size, stat.st_mtime_ns, allow_metadata_only, inspect_mtp)
-    if cache_key in _METADATA_CACHE:
-        return _METADATA_CACHE[cache_key]
+    # One lookup: requests for both instances run at the same time and may clear a full cache.
+    if (cached := _METADATA_CACHE.get(cache_key)) is not None:
+        return cached
     with path.open("rb", buffering=64 * 1024) as stream:
         magic, version, tensors, count = struct.unpack("<4sIQQ", read_exact(stream, 24))
         if magic != b"GGUF" or version not in (2, 3) or (tensors == 0 and not allow_metadata_only) or count > 100_000:
@@ -332,6 +335,22 @@ def _mapped_reasoning_levels(statements):
     return list(mapping)
 
 
+def _aliased_reasoning_levels(statements):
+    # Some templates copy the input first and validate the copy (NemoChonk:
+    # "set effort = reasoning_effort | default('high', true)", then "if effort
+    # not in ['low', 'high', 'max']"). Only a variable set from the input counts.
+    aliases = {match.group(1) for code in statements
+               if (match := re.match(r"set\s+([A-Za-z_]\w*)\s*=\s*\(?\s*reasoning_effort\b(?!\s*(?:[.\[(]|(?:not\s+)?in\b|[=!<>]))", code))}
+    levels = []
+    for code in statements:
+        if not re.match(r"(?:if|elif)\s", code):
+            continue
+        for use in re.finditer(r"(?<![\w.])([A-Za-z_]\w*)\s+(?:not\s+)?in\s*[\[(]([^\])]{1,512})[\])]", code):
+            if use.group(1) in aliases and not code[:use.start()].rstrip().endswith("."):
+                levels.extend(re.findall(r"['\"]([a-z][a-z0-9_-]{0,31})['\"]", use.group(2)))
+    return levels
+
+
 DISABLED_REASONING_WORDS = ("off", "disabled")
 
 
@@ -346,6 +365,8 @@ def reasoning_profile(metadata):
     if not levels:
         for match in re.finditer(r"(?:resolved_)?reasoning_(?:effort|strength)\s+(?:not\s+)?in\s*[\[(]([^\])]{1,512})[\])]", template):
             levels.extend(re.findall(r"['\"]([a-z][a-z0-9_-]{0,31})['\"]", match.group(1)))
+    if not levels:
+        levels = _aliased_reasoning_levels(statements)
     levels = list(dict.fromkeys(levels))
     if not levels and (architecture == "gpt-oss" or "gpt-oss" in metadata.get("general.name", "").lower()) and "reasoning_effort" in template:
         levels = ["low", "medium", "high"]
@@ -955,13 +976,15 @@ def mtp_load_options(model, shards=None, binary=None):
     return options
 
 
-def write_presets(root, target, placements=None, managed_gpu=False, fit_target="2048", gpu_layers="auto",
-                  resolved_policies=None, agent_instances=False, binary=None):
+def render_presets(root, target, placements=None, managed_gpu=False, fit_target="2048", gpu_layers="auto",
+                   resolved_policies=None, agent_instances=False, binary=None):
+    """(models, preset text) of the current catalog; the preset file itself is not touched."""
     models = discover_models(root)
     if agent_instances:
         models += [dict(model, id=model["id"] + "@subagent", baseModel=model["id"], instance="subagent")
                    for model in list(models) if model["role"] != "embedding"]
     session_directory = Path(target).resolve().parent / "session-cache"
+    projector_directory = Path(target).resolve().parent / "projectors"
     session_directory.mkdir(parents=True, exist_ok=True)
     # Session persistence addresses slot 0. Omitting this internal limit lets
     # llama default to four slots and send chat turns to an unsaved LRU slot.
@@ -1039,7 +1062,7 @@ def write_presets(root, target, placements=None, managed_gpu=False, fit_target="
             if model["reasoning"]["effort"]:
                 lines += [f"reasoning-effort = {model['reasoning']['effort']}"]
             if model.get("projector"):
-                lines += [f"mmproj = {model['projector'].as_posix()}"]
+                lines += [f"mmproj = {usable_projector(model['projector'], projector_directory).as_posix()}"]
             if model.get("engram"):
                 # Skip the extra decode at startup for disk-backed Engram tables.
                 lines += [f"shard = {model['engram'].as_posix()}", "warmup = false"]
@@ -1059,9 +1082,18 @@ def write_presets(root, target, placements=None, managed_gpu=False, fit_target="
                     elif policy.get("draftCpuMoe") and policy.get("fit") == "on":
                         lines += ["spec-draft-cpu-moe = true"]
         lines.append("")
-    text = "\n".join(lines)
+    return models, "\n".join(lines)
+
+
+def presets_current(target, text):
     target = Path(target)
-    if not target.exists() or target.read_text(encoding="utf-8") != text:
+    return target.exists() and target.read_text(encoding="utf-8") == text
+
+
+def write_presets(root, target, *args, **options):
+    models, text = render_presets(root, target, *args, **options)
+    target = Path(target)
+    if not presets_current(target, text):
         temporary = target.with_suffix(".new")
         temporary.write_text(text, encoding="utf-8")
         temporary.replace(target)
@@ -1598,6 +1630,58 @@ def estimate_q8_session_bytes(metadata, tokens):
     return int((tokens * (per_token + 24) + recurrent) * 1.1) + 16 * 1024**2
 
 
+class InstanceLocks:
+    """One lock per native instance: the main instance on GPU0 and its copy on GPU1.
+
+    Work on an instance's slot (prepare, save, prefill, ...) holds only the lock of that instance, so a long
+    prefill on GPU1 never delays the main agent on GPU0 and the other way round. Whatever changes the instances
+    themselves (load, unload, delete, reset, presets) holds both.
+
+    No deadlock is possible: exclusive() takes both locks in one step and holds none while it waits, and a thread
+    that already has the copy's lock may not ask for the main lock (the order is always main, then copy).
+    Both kinds are reentrant.
+    """
+    MAIN, COPY = "main", "copy"
+
+    def __init__(self):
+        self._changed = threading.Condition()
+        self._holders = {}  # lock name -> [thread, depth]
+
+    @classmethod
+    def name(cls, model_id):
+        return cls.COPY if model_id.endswith(SUBAGENT_SUFFIX) else cls.MAIN
+
+    def instance(self, model_id, check=None):
+        return self._hold((self.name(model_id),), check)
+
+    def exclusive(self, check=None):
+        return self._hold((self.MAIN, self.COPY), check)
+
+    @contextmanager
+    def _hold(self, names, check):
+        """`check` runs repeatedly while waiting and ends the wait by raising (the caller went away)."""
+        thread = threading.get_ident()
+        with self._changed:
+            owned = {name for name, holder in self._holders.items() if holder[0] == thread}
+            if self.COPY in owned and self.MAIN in names and self.MAIN not in owned:
+                raise RuntimeError("The main instance's lock must be taken before its copy's lock")
+            while any(name in self._holders and name not in owned for name in names):
+                if check is not None:
+                    check()
+                self._changed.wait(None if check is None else 0.25)
+            for name in names:
+                self._holders.setdefault(name, [thread, 0])[1] += 1
+        try:
+            yield
+        finally:
+            with self._changed:
+                for name in names:
+                    self._holders[name][1] -= 1
+                    if not self._holders[name][1]:
+                        del self._holders[name]
+                self._changed.notify_all()
+
+
 class GpuLoadManager:
     """Only changes presets while their model is unloaded; never on live refresh."""
     def __init__(self, root, preset, state, port, fit_target="2048", gpu_layers="auto", binary=None):
@@ -1617,7 +1701,8 @@ class GpuLoadManager:
         self.baseline_devices = None
         self.router_allreduce = os.environ.get("GGML_CUDA_ALLREDUCE", "").strip().lower() or None
         self.router_cuda_graphs_disabled = "GGML_CUDA_DISABLE_GRAPHS" in os.environ
-        self.lock = threading.RLock()
+        self.locks = InstanceLocks()
+        self.stopping = threading.Event()
         self.binary = Path(binary) if binary else None
         # KV bytes per token this build really stores, per architecture, from the session snapshots it writes.
         self.kv_measurements = KvMeasurements(state, self.binary, runtime_file_identity(self.binary))
@@ -1625,7 +1710,8 @@ class GpuLoadManager:
                                            estimate_bytes=self.session_size_estimate,
                                            prepare_completion=self.prepare_completion,
                                            measured=self._observe_kv,
-                                           fingerprint_aliases=self.session_fingerprint_aliases)
+                                           fingerprint_aliases=self.session_fingerprint_aliases,
+                                           stopping=self.stopping.is_set)
 
     def session_model(self, model_id):
         # This lookup is read-only: fingerprint checks do not rewrite/reload
@@ -1745,33 +1831,51 @@ class GpuLoadManager:
         return fingerprint
 
     def session_prepare(self, model, key, session_id=None, parent_session_id=None):
-        with self.lock:
+        with self.locks.instance(model):
             return self.sessions.prepare(model, key, session_id, parent_session_id)
 
     def session_delete(self, session_ids, session_keys):
-        with self.lock:
-            models = [instance for item in discover_models(self.root)
-                      for instance in (item["id"], item["id"] + "@subagent")]
+        models = [instance for item in discover_models(self.root)
+                  for instance in (item["id"], item["id"] + "@subagent")]
+        with self.locks.exclusive():
             return self.sessions.delete(session_ids, session_keys, models)
 
     def session_save(self, model, key, prompt_tokens=None, force=True, new_tokens=None):
-        with self.lock:
+        with self.locks.instance(model):
             return self.sessions.save(model, key, prompt_tokens, force, new_tokens)
 
     def session_prefill(self, model, key, request_body, cancelled=None, report=None, prompt_tokens=None):
-        with self.lock:
+        with self.locks.instance(model):
             return self.sessions.prefill(model, key, request_body, cancelled, report, prompt_tokens)
 
     def session_external(self, model):
         # A local client that talks to the OpenAI endpoint directly replaces the
         # single slot. Save and release its owner first.
-        with self.lock:
+        with self.locks.instance(model):
             return self.sessions.release_external(model)
+
+    def session_discard(self, model, key):
+        # A finished delegated session. Its files on the other instance go too; nobody works there with this key.
+        with self.locks.instance(model):
+            return self.sessions.discard(model, key)
+
+    def save_sessions(self, then):
+        """Save every resident session for the end of the runtime, then run `then` before anything can change again.
+
+        The main session comes first, so preparation still running on GPU1 cannot delay its snapshot.
+        """
+        self.stopping.set()
+        with self.locks.instance(self.locks.MAIN):
+            self.sessions.save_all([model for model in list(self.sessions.resident)
+                                    if self.locks.name(model) == self.locks.MAIN])
+            with self.locks.exclusive():
+                self.sessions.save_all()
+                then()
 
     def session_barrier(self, model):
         # A disconnected control client does not mean the native slot has
-        # drained. Acquire the same manager lock before checking that state.
-        with self.lock:
+        # drained. Acquire the lock of the same instance before checking that state.
+        with self.locks.instance(model):
             try:
                 # A cancelled prefill ends only after llama's current batch, which can take minutes on a cold,
                 # CPU-offloaded model; report "idle" only once the slot really drained.
@@ -1781,7 +1885,7 @@ class GpuLoadManager:
                 return dict(status="unavailable", detail=str(error)[:500])
 
     def session_reset_epoch(self, epoch):
-        with self.lock:
+        with self.locks.exclusive():
             # Resident unowned/stateless native requests also make a reset busy.
             current = self.router("v1/models").get("data", [])
             loaded = []
@@ -1795,15 +1899,22 @@ class GpuLoadManager:
                         return dict(status="busy", epoch=epoch)
             return self.sessions.reset_epoch(epoch, loaded_models=loaded)
 
-    def session_fork(self, source_model, source_key, model, key):
-        with self.lock:
-            return self.sessions.fork(source_model, source_key, model, key)
+    def prepare_projectors(self):
+        """BF16 copies for vision files that overflow in F16; the next refresh puts them into the presets."""
+        return prepare_copies([model["projector"] for model in discover_models(self.root) if model.get("projector")],
+                              self.preset.resolve().parent / "projectors", self.binary)
 
     def refresh(self):
-        with self.lock:
-            return write_presets(self.root, self.preset, self.placements, managed_gpu=True,
-                                 fit_target=self.fit_target, gpu_layers=self.gpu_layers,
-                                 resolved_policies=self.policies, agent_instances=True, binary=self.binary)
+        options = dict(placements=self.placements, managed_gpu=True, fit_target=self.fit_target,
+                       gpu_layers=self.gpu_layers, resolved_policies=self.policies, agent_instances=True, binary=self.binary)
+        # Almost every refresh finds the presets unchanged and must not wait for work on GPU1. The main lock
+        # only keeps this reader out of a running load, whose placement and policy change together.
+        with self.locks.instance(self.locks.MAIN):
+            models, text = render_presets(self.root, self.preset, **options)
+            if presets_current(self.preset, text):
+                return models
+        with self.locks.exclusive():
+            return write_presets(self.root, self.preset, **options)
 
     def _unload_and_wait(self, model_ids, message):
         for item in model_ids:
@@ -1973,10 +2084,24 @@ class GpuLoadManager:
             return None
 
     def agent_status(self, model_id, context_length=None):
-        """Only admit an independently budgeted GPU1 slot; never share the primary."""
-        with self.lock:
-            secondary = self._secondary_agent_status(model_id, context_length)
-            return dict(secondary, executionMode="parallel" if secondary["allowed"] else "unavailable")
+        """Where a subagent of this model works right now; nothing is loaded for it.
+
+        "parallel" on the resident GPU1 copy, else "sequential" on the main instance while the main agent
+        waits; `reason` then tells why the copy is not used. Takes no lock: it only reads, and an
+        operation that relies on the answer asks again under the lock of the instance it uses.
+        """
+        status = self._secondary_agent_status(model_id, context_length)
+        if status.pop("resident") and status["allowed"]:
+            return dict(status, executionMode="parallel")
+        status = dict(status, allowed=False, reason=status["reason"] or "subagent.copy_not_resident")
+        if status["reason"] in ("subagent.primary_not_loaded", "subagent.model_not_language"):
+            return dict(status, executionMode="unavailable", instanceId=None, gpuIndex=None)
+        if "contextLength" not in status:
+            props = self.router("props?model=" + urllib.parse.quote(status["modelId"], safe=""))
+            context = props.get("default_generation_settings", {}).get("n_ctx")
+            if type(context) is int:
+                status["contextLength"] = context
+        return dict(status, executionMode="sequential", instanceId=status["modelId"], gpuIndex=0)
 
     def _full_gpu_residency(self, item, model, instance):
         """Require a fixed full-offload load, not an auto-fit or CPU-backed instance."""
@@ -2000,141 +2125,151 @@ class GpuLoadManager:
         return None
 
     def _secondary_agent_status(self, model_id, context_length=None):
-        with self.lock:
-            model = self.session_model(model_id)
-            base = model["id"]
-            replica = base + "@subagent"
-            result = dict(allowed=False, reason=None, modelId=base, instanceId=replica, gpuIndex=1)
-            if model["role"] == "embedding":
-                return dict(result, reason="subagent.model_not_language")
-            current = self.router("v1/models")["data"]
-            active = [item for item in current if item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")]
-            parent = next((item for item in active if item["id"] == base
-                           and item.get("status", {}).get("value") in ("loaded", "sleeping")), None)
-            if parent is None:
-                return dict(result, reason="subagent.primary_not_loaded")
-            devices = gpu_inventory()
-            primary_gpu = next((item for item in devices if item["index"] == 0), None)
-            secondary_gpu = next((item for item in devices if item["index"] == 1), None)
-            if not primary_gpu or not secondary_gpu:
-                return dict(result, reason="subagent.second_gpu_unavailable")
-            parent_device = self._argument(parent, "--device") or self.placements.get(base)
-            parent_split = self._argument(parent, "--split-mode") or self.policies.get(base, {}).get("split")
-            if parent_split != "none" or parent_device != primary_gpu["device"]:
-                return dict(result, reason="subagent.primary_uses_multiple_gpus" if parent_split != "none"
-                            or parent_device and "," in parent_device else "subagent.primary_not_gpu0")
-            residency_error = self._full_gpu_residency(parent, model, base)
-            if residency_error:
-                return dict(result, reason=residency_error)
-            if any(item["id"] not in (base, replica) for item in active):
-                return dict(result, reason="subagent.other_model_resident")
-            if base in self.agent_failures:
-                return dict(result, reason=self.agent_failures[base])
-            existing = next((item for item in active if item["id"] == replica), None)
-            props = self.router("props?model=" + urllib.parse.quote(base, safe=""))
-            context = props.get("default_generation_settings", {}).get("n_ctx")
-            if type(context) is not int or context < 2048:
+        """Whether GPU1 can hold, or already holds, the exact copy of this main model.
+
+        `resident` tells the two apart: a load is admitted without a copy, a subagent only works on one.
+        """
+        model = self.session_model(model_id)
+        base = model["id"]
+        replica = base + "@subagent"
+        result = dict(allowed=False, reason=None, modelId=base, instanceId=replica, gpuIndex=1, resident=False)
+        if model["role"] == "embedding":
+            return dict(result, reason="subagent.model_not_language")
+        current = self.router("v1/models")["data"]
+        active = [item for item in current if item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")]
+        parent = next((item for item in active if item["id"] == base
+                       and item.get("status", {}).get("value") in ("loaded", "sleeping")), None)
+        if parent is None:
+            return dict(result, reason="subagent.primary_not_loaded")
+        devices = gpu_inventory()
+        primary_gpu = next((item for item in devices if item["index"] == 0), None)
+        secondary_gpu = next((item for item in devices if item["index"] == 1), None)
+        if not primary_gpu or not secondary_gpu:
+            return dict(result, reason="subagent.second_gpu_unavailable")
+        parent_device = self._argument(parent, "--device") or self.placements.get(base)
+        parent_split = self._argument(parent, "--split-mode") or self.policies.get(base, {}).get("split")
+        if parent_split != "none" or parent_device != primary_gpu["device"]:
+            return dict(result, reason="subagent.primary_uses_multiple_gpus" if parent_split != "none"
+                        or parent_device and "," in parent_device else "subagent.primary_not_gpu0")
+        residency_error = self._full_gpu_residency(parent, model, base)
+        if residency_error:
+            return dict(result, reason=residency_error)
+        if any(item["id"] not in (base, replica) for item in active):
+            return dict(result, reason="subagent.other_model_resident")
+        if base in self.agent_failures:
+            return dict(result, reason=self.agent_failures[base])
+        existing = next((item for item in active if item["id"] == replica), None)
+        props = self.router("props?model=" + urllib.parse.quote(base, safe=""))
+        context = props.get("default_generation_settings", {}).get("n_ctx")
+        if type(context) is not int or context < 2048:
+            return dict(result, reason="subagent.context_unavailable")
+        if context_length is not None and context_length > context:
+            return dict(result, reason="subagent.context_too_large")
+        reserve = max(2048, int(self.fit_target)) * 1024**2
+        if primary_gpu["free"] < reserve:
+            return dict(result, reason="subagent.primary_vram_insufficient", contextLength=context)
+        host_free = available_host_memory()
+        # Full GPU offload still needs host token/batch buffers. Preserve
+        # physical headroom; swap capacity is not evidence of free RAM.
+        host_required = reserve + 512 * 1024**2 + context * 64
+        result.update(contextLength=context, requiredHostBytes=host_required, freeHostBytes=host_free)
+        if host_free is None:
+            return dict(result, reason="subagent.ram_unavailable")
+        if host_free < host_required:
+            return dict(result, reason="subagent.ram_insufficient")
+        if existing and existing.get("status", {}).get("value") in ("loaded", "sleeping"):
+            # Its model/KV/work buffers are already committed. Admission
+            # still requires *additional* free safety headroom, not enough
+            # free memory to allocate the same replica a second time.
+            result.update(requiredBytes=reserve, freeBytes=secondary_gpu["free"], resident=True)
+            child_device = self._argument(existing, "--device") or self.placements.get(replica)
+            child_split = self._argument(existing, "--split-mode") or self.policies.get(replica, {}).get("split")
+            if child_device != secondary_gpu["device"] or child_split != "none":
+                return dict(result, reason="subagent.secondary_not_gpu1")
+            child_props = self.router("props?model=" + urllib.parse.quote(replica, safe=""))
+            child_context = child_props.get("default_generation_settings", {}).get("n_ctx")
+            if type(child_context) is not int or child_context < 2048:
                 return dict(result, reason="subagent.context_unavailable")
-            if context_length is not None and context_length > context:
-                return dict(result, reason="subagent.context_too_large")
-            reserve = max(2048, int(self.fit_target)) * 1024**2
-            if primary_gpu["free"] < reserve:
-                return dict(result, reason="subagent.primary_vram_insufficient", contextLength=context)
-            host_free = available_host_memory()
-            # Full GPU offload still needs host token/batch buffers. Preserve
-            # physical headroom; swap capacity is not evidence of free RAM.
-            host_required = reserve + 512 * 1024**2 + context * 64
-            result.update(contextLength=context, requiredHostBytes=host_required, freeHostBytes=host_free)
-            if host_free is None:
-                return dict(result, reason="subagent.ram_unavailable")
-            if host_free < host_required:
-                return dict(result, reason="subagent.ram_insufficient")
-            if existing and existing.get("status", {}).get("value") in ("loaded", "sleeping"):
-                # Its model/KV/work buffers are already committed. Admission
-                # still requires *additional* free safety headroom, not enough
-                # free memory to allocate the same replica a second time.
-                result.update(requiredBytes=reserve, freeBytes=secondary_gpu["free"])
-                child_device = self._argument(existing, "--device") or self.placements.get(replica)
-                child_split = self._argument(existing, "--split-mode") or self.policies.get(replica, {}).get("split")
-                if child_device != secondary_gpu["device"] or child_split != "none":
-                    return dict(result, reason="subagent.secondary_not_gpu1")
-                child_props = self.router("props?model=" + urllib.parse.quote(replica, safe=""))
-                child_context = child_props.get("default_generation_settings", {}).get("n_ctx")
-                if type(child_context) is not int or child_context < 2048:
-                    return dict(result, reason="subagent.context_unavailable")
-                if child_context != context:
-                    return dict(result, reason="subagent.context_mismatch", contextLength=context,
-                                replicaContextLength=child_context)
-                if self._full_gpu_residency(existing, model, replica):
-                    return dict(result, reason="subagent.secondary_offload_unknown")
-                if secondary_gpu["free"] < reserve:
-                    return dict(result, reason="subagent.vram_insufficient", requiredBytes=reserve,
-                                freeBytes=secondary_gpu["free"])
-                return dict(result, allowed=True, contextLength=context)
-            # The replica is an exact copy of the primary (same weights, context, cache types,
-            # batches and draft), so what the finished primary load really took on GPU0 is what
-            # the replica takes on GPU1. The header estimate only decides before that is measured:
-            # it overstates long contexts by many GiB (Muse-Glimmer at 402k: 48.2 GiB estimated,
-            # 33.4 GiB measured), which kept fitting replicas off a nearly empty GPU1.
-            measured = self.allocations.get(base, 0)
-            weights = model_file_bytes(model) - model_lazy_bytes(model)
-            if measured >= weights:
-                required, basis = measured + reserve, "measured"
-            else:
-                # No measurement, or one too small to hold the weights (memory freed elsewhere
-                # during the load): fall back to the conservative estimate.
-                estimate = estimate_replica_bytes(model, context, kv_bytes=self.measured_kv_bytes(model, context))
-                if estimate is None:
-                    return dict(result, reason="subagent.resource_estimate_unavailable")
-                required, basis = max(measured, estimate) + reserve, "estimated"
-            result.update(contextLength=context, requiredBytes=required, freeBytes=secondary_gpu["free"],
-                          requiredBasis=basis)
-            if secondary_gpu["free"] < required:
-                return dict(result, reason="subagent.vram_insufficient")
-            return dict(result, allowed=True)
+            if child_context != context:
+                return dict(result, reason="subagent.context_mismatch", contextLength=context,
+                            replicaContextLength=child_context)
+            if self._full_gpu_residency(existing, model, replica):
+                return dict(result, reason="subagent.secondary_offload_unknown")
+            if secondary_gpu["free"] < reserve:
+                return dict(result, reason="subagent.vram_insufficient", requiredBytes=reserve,
+                            freeBytes=secondary_gpu["free"])
+            return dict(result, allowed=True, contextLength=context)
+        # The replica is an exact copy of the primary (same weights, context, cache types,
+        # batches and draft), so what the finished primary load really took on GPU0 is what
+        # the replica takes on GPU1. The header estimate only decides before that is measured:
+        # it overstates long contexts by many GiB (Muse-Glimmer at 402k: 48.2 GiB estimated,
+        # 33.4 GiB measured), which kept fitting replicas off a nearly empty GPU1.
+        measured = self.allocations.get(base, 0)
+        weights = model_file_bytes(model) - model_lazy_bytes(model)
+        if measured >= weights:
+            required, basis = measured + reserve, "measured"
+        else:
+            # No measurement, or one too small to hold the weights (memory freed elsewhere
+            # during the load): fall back to the conservative estimate.
+            estimate = estimate_replica_bytes(model, context, kv_bytes=self.measured_kv_bytes(model, context))
+            if estimate is None:
+                return dict(result, reason="subagent.resource_estimate_unavailable")
+            required, basis = max(measured, estimate) + reserve, "estimated"
+        result.update(contextLength=context, requiredBytes=required, freeBytes=secondary_gpu["free"],
+                      requiredBasis=basis)
+        if secondary_gpu["free"] < required:
+            return dict(result, reason="subagent.vram_insufficient")
+        return dict(result, allowed=True)
 
-    def agent_prepare(self, model_id, source_key=None, key=None, prefill=None, session_id=None, parent_session_id=None, cancelled=None):
-        with self.lock:
-            self.sessions._check_preparation_cancelled(cancelled)
-            availability = self.agent_status(model_id)
-            if not availability["allowed"]:
-                return availability
-            base, replica = availability["modelId"], availability["instanceId"]
-            if replica != base + "@subagent":
-                return dict(availability, allowed=False, reason="subagent.shared_primary_disabled", executionMode="unavailable")
-            try:
-                self.load(replica)
-            except (OSError, RuntimeError, ValueError) as error:
-                # A competing allocation can invalidate an earlier budget.
-                # Keep the primary and its KV unchanged; never fork onto it.
-                reason = self.agent_failures.get(base) or (
-                    str(error) if re.fullmatch(r"subagent\.[a-z_]+", str(error)) else "subagent.runtime_load_failed")
-                return dict(availability, allowed=False, reason=reason, executionMode="unavailable", detail=str(error)[-4000:])
-            availability = self.agent_status(base)
-            if not availability["allowed"]:
-                return availability
-            self.sessions._check_preparation_cancelled(cancelled)
-            cache = (self.sessions.fork(base, source_key, replica, key, prefill, session_id, parent_session_id, cancelled)
-                     if source_key and key else self.sessions.prepare(replica, key, session_id, parent_session_id))
-            result = dict(availability, cacheStatus=cache["status"], cachedTokens=cache.get("restoredTokens", 0),
-                **{name: cache[name] for name in ("sourceCachedTokens", "preparationSampledTokens",
-                    "sourceEvaluatedTokens", "preparationMode", "evaluatedGeneratedTokens", "preparedPromptTokens", "detail") if name in cache})
-            if cache.get("reason") in ("subagent.preparation_timeout", "subagent.preparation_cancelled"):
-                result.update(allowed=False, reason=cache["reason"])
-            return result
+    def agent_prepare(self, model_id, key, session_id=None, parent_session_id=None, prefix_key=None,
+                      prefix_request=None, cancelled=None, instance_id=None, context_length=None):
+        """Prepare a subagent's own session on the instance agent_status names. Never loads a model.
 
-    def _preload_subagent(self, model_id):
+        The caller may own the turn of one instance only and names it with `instance_id`. If the subagent
+        belongs elsewhere by now, the answer is just the current status and no slot is touched.
+        """
+        def gone():
+            return self.stopping.is_set() or cancelled is not None and cancelled()
+
+        def check():
+            self.sessions._check_preparation_cancelled(gone)
+
+        while True:
+            check()
+            availability = self.agent_status(model_id, context_length)
+            instance = availability["instanceId"]
+            if instance is None or instance_id not in (None, instance):
+                return availability
+            with self.locks.instance(instance, check):
+                # The copy may have been unloaded or become unusable while this waited for its lock.
+                availability = self.agent_status(model_id, context_length)
+                if availability["instanceId"] != instance:
+                    continue
+                cache = self.sessions.prepare_child(instance, key, session_id, parent_session_id,
+                                                    prefix_key, prefix_request, gone)
+            return dict(availability, cacheStatus=cache["status"],
+                cachedTokens=cache.get("restoredTokens", cache.get("residentTokens", 0)),
+                **{name: cache[name] for name in ("prefixStatus", "prefixTokens", "prefixEvaluatedTokens",
+                                                  "prefixDetail", "detail") if name in cache})
+
+    def _preload_subagent(self, model_id, load=True):
         """Keep the eligible GPU1 replica resident next to its GPU0 main model.
 
         Admission failures do not invalidate a usable primary. A native replica
         allocation failure is sticky until the primary is actually reloaded;
         ordinary free-memory rejection is rechecked on the next primary reuse.
+        None when a load would be needed and `load` is off.
         """
         replica = model_id + "@subagent"
         try:
             availability = self._secondary_agent_status(model_id)
+            resident = availability.pop("resident")
             if not availability["allowed"]:
                 return dict(availability, loaded=False, reused=False)
+            if resident:
+                return dict(availability, loaded=True, reused=True)
+            if not load:
+                return None
             result = self.load(replica)
             return dict(availability, loaded=True, reused=result.get("reused", False))
         except (OSError, RuntimeError, ValueError) as error:
@@ -2295,7 +2430,14 @@ class GpuLoadManager:
         stops and the half-loaded instance is unloaded instead of finishing it or
         retrying it with other settings, which only blocks the next model.
         """
-        with self.lock:
+        def check():
+            self._check_model_load_stopped()
+            self._check_requester_gone(cancelled)
+
+        reused = self._reuse_loaded(model_id, context_length, check)
+        if reused is not None:
+            return reused
+        with self.locks.exclusive(check):
             self._check_model_load_stopped()
             models = self.refresh()
             model = next((item for item in models if item["id"] == model_id), None)
@@ -2312,12 +2454,7 @@ class GpuLoadManager:
                 raise ValueError("Unload the previous model before selecting GPU placement")
             existing = next((item for item in active if item["id"] == model_id), None)
             if existing and context_length is not None and not replica and existing.get("status", {}).get("value") in ("loaded", "sleeping"):
-                props = self.router("props?model=" + urllib.parse.quote(model_id, safe=""))
-                actual_context = props.get("default_generation_settings", {}).get("n_ctx", 0)
-                requested_context = self.policies.get(model_id, {}).get("context")
-                # llama may pad n_ctx to an attention block (258000 -> 258048).
-                # Repeated turns must retain the same allocation and KV prefix.
-                if requested_context != context_length or actual_context < context_length:
+                if not self._has_context(model_id, context_length):
                     if any(slot.get("is_processing") for slot in self.sessions._slots(model_id)):
                         raise ValueError("Cannot change context while the model is processing")
                     self.sessions.save(model_id, None)
@@ -2383,7 +2520,7 @@ class GpuLoadManager:
                     mtp_options, candidates = {}, []
                     model, device = lean, fitting
             if replica:
-                # Cache forks require an identical effective draft configuration.
+                # A session can move between both instances only with an identical effective draft configuration.
                 parent = self.policies.get(base, {})
                 mtp_options = {key: parent[key] for key in mtp_options if key in parent}
                 candidates = candidates[:1] if mtp_options else []
@@ -2511,6 +2648,45 @@ class GpuLoadManager:
                 forced_policy = None
             raise RuntimeError("GPU load attempts exhausted")
 
+    def _has_context(self, model_id, context_length):
+        """Whether the loaded instance was started with this context limit."""
+        props = self.router("props?model=" + urllib.parse.quote(model_id, safe=""))
+        actual_context = props.get("default_generation_settings", {}).get("n_ctx", 0)
+        # llama may pad n_ctx to an attention block (258000 -> 258048).
+        # Repeated turns must retain the same allocation and KV prefix.
+        return self.policies.get(model_id, {}).get("context") == context_length and actual_context >= context_length
+
+    def _reuse_loaded(self, model_id, context_length, check):
+        """The answer for an instance that is already loaded as requested, or None when something has to change.
+
+        Every model turn asks for its load. This path changes nothing and therefore holds only the lock
+        of its own instance: the main agent does not wait for a subagent's prefill on GPU1.
+        """
+        base = model_id.removesuffix(SUBAGENT_SUFFIX)
+        replica = base != model_id
+        with self.locks.instance(model_id, check):
+            self._check_model_load_stopped()
+            active = [item for item in self.router("v1/models")["data"]
+                      if item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")]
+            status = next((item["status"] for item in active if item["id"] == model_id), {})
+            if (status.get("value") not in ("loaded", "sleeping") or status.get("failed")
+                    or any(item["id"] not in (base, base + SUBAGENT_SUFFIX) for item in active)):
+                return None
+            model = next((item for item in discover_models(self.root) if item["id"] == base), None)
+            if model is None:
+                return None
+            if context_length is not None and (type(context_length) is not int
+                    or not 2048 <= context_length <= model["context"]
+                    or not replica and not self._has_context(model_id, context_length)):
+                return None
+            result = {"success": True, "reused": True}
+            if not replica:
+                subagent = self._preload_subagent(base, load=False)
+                if subagent is None:
+                    return None
+                result["subagent"] = subagent
+            return result
+
     @staticmethod
     def _check_requester_gone(cancelled):
         if cancelled is not None and cancelled():
@@ -2576,10 +2752,10 @@ def start_gpu_control(manager, host, port):
         def do_POST(self):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if self.path not in ("/models/load", "/sessions/prepare", "/sessions/save", "/sessions/fork", "/sessions/delete", "/sessions/prefill", "/sessions/barrier",
-                                     "/sessions/reset-epoch", "/sessions/external", "/placement/plan",
+                if self.path not in ("/models/load", "/sessions/prepare", "/sessions/save", "/sessions/delete", "/sessions/prefill", "/sessions/barrier",
+                                     "/sessions/reset-epoch", "/sessions/external", "/sessions/discard", "/placement/plan",
                                      "/agents/status", "/agents/prepare") or not 0 < length <= (
-                                         32 * 1024**2 if self.path == "/sessions/prefill" else 16 * 1024**2 if self.path == "/agents/prepare" else 1024**2 if self.path == "/sessions/delete" else 8192):
+                                         32 * 1024**2 if self.path in ("/sessions/prefill", "/agents/prepare") else 1024**2 if self.path == "/sessions/delete" else 8192):
                     raise ValueError("Invalid GPU control request")
                 body = json.loads(self.rfile.read(length))
                 if self.path == "/sessions/prefill" and body.get("streamProgress") is True:
@@ -2600,20 +2776,21 @@ def start_gpu_control(manager, host, port):
                         result = manager.session_barrier(body["model"])
                     elif self.path == "/sessions/external":
                         result = manager.session_external(body["model"])
+                    elif self.path == "/sessions/discard":
+                        result = manager.session_discard(body["model"], body.get("sessionKey"))
                     elif self.path == "/sessions/reset-epoch":
                         result = manager.session_reset_epoch(body["epoch"])
-                    elif self.path == "/sessions/delete":
-                        result = manager.session_delete(body.get("sessionIds", []), body.get("sessionKeys", []))
                     else:
-                        result = manager.session_fork(body["sourceModel"], body["sourceSessionKey"], body["model"], body["sessionKey"])
+                        result = manager.session_delete(body.get("sessionIds", []), body.get("sessionKeys", []))
                 elif self.path == "/agents/status":
                     result = manager.agent_status(body["model"], body.get("contextLength"))
                 elif self.path == "/placement/plan":
                     result = manager.placement_plan(body["model"], body.get("contextLength"))
                 elif self.path == "/agents/prepare":
-                    result = manager.agent_prepare(body["model"], body.get("parentSessionCacheKey"),
-                        body.get("childSessionCacheKey"), body.get("prefill"),
-                        body.get("childSessionId"), body.get("parentSessionId"), self.client_disconnected)
+                    result = manager.agent_prepare(body["model"], body.get("childSessionCacheKey"),
+                        body.get("childSessionId"), body.get("parentSessionId"),
+                        body.get("prefixKey"), body.get("prefixRequest"), self.client_disconnected,
+                        body.get("instanceId"), body.get("contextLength"))
                 else:
                     result = manager.load(body["model"], body.get("contextLength"), self.client_disconnected)
                 status = 200
@@ -2685,6 +2862,7 @@ def main():
     def refresh():
         while not stopped.wait(10):
             try:
+                gpu_manager.prepare_projectors()
                 refresh_catalog(gpu_manager, preset)
             except OSError as error:
                 print(f"Native catalog refresh failed: {error}", file=sys.stderr, flush=True)
@@ -2712,9 +2890,7 @@ def main():
     def stop(*_):
         stopped.set()
         if process.poll() is None:
-            with gpu_manager.lock:
-                gpu_manager.sessions.save_all()
-            process.terminate()
+            gpu_manager.save_sessions(process.terminate)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
