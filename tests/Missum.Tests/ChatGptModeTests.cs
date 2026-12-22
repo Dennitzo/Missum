@@ -27,7 +27,7 @@ public sealed class ChatGptModeTests
 
     private static readonly string[] ChatGptActions =
     [
-        BuiltInActionIds.AttachFilesAndFolders, BuiltInActionIds.ExportChatPdf, BuiltInActionIds.WebSearch,
+        BuiltInActionIds.AttachFilesAndFolders, BuiltInActionIds.WebSearch,
         BuiltInActionIds.DeepResearch, BuiltInActionIds.ImageAnalysis,
         BuiltInActionIds.VideoAnalysis, BuiltInActionIds.AudioAnalysis, BuiltInActionIds.ComputerUse,
     ];

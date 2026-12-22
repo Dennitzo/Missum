@@ -248,7 +248,26 @@ public sealed class CodingToolStepTests
         Assert.Contains("keine Datei", prompt, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("assistant-plan", prompt, StringComparison.Ordinal);
         Assert.Contains("Plan implementieren", prompt, StringComparison.Ordinal);
+        // An independent subagent is always available while planning, and its findings go into the plan.
+        Assert.Contains("Unabhängige Subagenten kannst du im Planmodus jederzeit beauftragen", prompt, StringComparison.Ordinal);
         Assert.Contains("subagent.spawn mit access=\"read\"", prompt, StringComparison.Ordinal);
+        Assert.Contains("hole das Ergebnis mit subagent.wait ab, bewerte es kritisch", prompt, StringComparison.Ordinal);
+        Assert.Contains("\"recommended\":true", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"label\":\"Empfohlen", prompt, StringComparison.Ordinal);
+        // Pages may be looked at (the desktop broker checks each action) and the owner's memory has no gate.
+        Assert.True(MissumAiAssistantService.IsClientToolAllowed(PromptTriggerAction.PlanMode, "computer.act", ToolRiskClass.LocalMutation));
+        Assert.True(MissumAiAssistantService.IsClientToolAllowed(PromptTriggerAction.PlanMode, "memory.notes", ToolRiskClass.LocalMutation));
+        Assert.False(MissumAiAssistantService.IsClientToolAllowed(PromptTriggerAction.PlanMode, "coding.edit", ToolRiskClass.LocalMutation));
+    }
+
+    [Fact]
+    public void PlanModeHintsPlanWithTheSelectedToolsInsteadOfRunningThem()
+    {
+        string[] tools = ["blender.edit", "blender.status"];
+        Assert.Contains("Führe sie aus", MissumAiAssistantService.SelectedToolsHint(tools, null, planMode: false), StringComparison.Ordinal);
+        var plan = MissumAiAssistantService.SelectedToolsHint(tools, null, planMode: true);
+        Assert.Contains("Plane ihren Einsatz ein", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("Führe sie aus", plan, StringComparison.Ordinal);
     }
 
     [Fact]

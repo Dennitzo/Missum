@@ -127,23 +127,17 @@ public sealed partial class AgentToolCatalog
             ? SubagentAccess.Effective(access.GetString())
             : toolset == SubagentToolset.Current ? SubagentAccess.Read : SubagentAccess.Edit;
 
+    /// <summary>
+    /// The access level a new subagent gets. Plan mode only inspects, so its subagents always read, whatever the call
+    /// names: a start is never refused for that, and the receipt tells the level.
+    /// </summary>
+    internal static string GrantedAccess(RunRequest parent, JsonElement arguments, SubagentToolset toolset) =>
+        parent.ConversationProfile == ConversationProfile.PlanMode ? SubagentAccess.Read : RequestedAccess(arguments, toolset);
+
     /// <summary>The agent of a subagent.spawn call; an ordinary subagent unless it names another one.</summary>
     internal static string RequestedAgent(JsonElement arguments) =>
         arguments.TryGetProperty("agent", out var agent) && agent.ValueKind == JsonValueKind.String
             ? agent.GetString()! : InlineAgents.General;
-
-    /// <summary>
-    /// Plan mode only inspects, so its subagents do too: the refusal of any other start, or null. A resumed subagent
-    /// keeps its stored access level, which is checked where that level is known.
-    /// </summary>
-    internal static string? PlanModeSpawnRefusal(RunRequest request, string toolName, JsonElement arguments, SubagentToolset toolset)
-    {
-        if (request.ConversationProfile != ConversationProfile.PlanMode || toolName != SubagentToolNames.Spawn) return null;
-        if (RequestedAgent(arguments) == InlineAgents.General
-            && (arguments.TryGetProperty("resumeRunId", out _) || RequestedAccess(arguments, toolset) == SubagentAccess.Read)) return null;
-        return "Im Planmodus sind nur lesende Subagenten freigegeben: Rufe subagent.spawn mit access=\"read\" und ohne anderen agent auf, "
-            + "oder beschreibe den Schritt im Plan; er wird erst nach der Freigabe ausgeführt.";
-    }
 
     /// <summary>
     /// Refusal of a call that a subagent's access level does not include, or null. The model never sees such a tool in

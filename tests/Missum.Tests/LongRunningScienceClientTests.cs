@@ -98,7 +98,8 @@ public sealed class LongRunningScienceClientTests
         {
             Assert.Equal(RunMode.Coding, request.Mode);
             Assert.Equal(ConversationProfile.PlanMode, request.ConversationProfile);
-            Assert.Null(request.WorkflowProfile);
+            // Planning a Science session uses the profile of its implementation (same tools and policy).
+            Assert.Equal(mode == ChatMode.ClaudeScience ? "claude-science-v1" : null, request.WorkflowProfile);
             Assert.Null(request.ResearchOptions);
             // Plan and implementation share one continuous context whenever there is history.
             Assert.Equal(continuing, request.CodingOptions!.ContinueSessionContext);
@@ -110,7 +111,7 @@ public sealed class LongRunningScienceClientTests
             // The tool list stays identical between plan and implementation (prompt cache), so the plan
             // prompt names the writing tools once - only to forbid them. No other part may ask for a
             // command, e.g. running the PDF build while planning.
-            const string visibleButRejected = "Schreibende Werkzeuge, coding.command, coding.updatePlan und Subagenten sind sichtbar";
+            const string visibleButRejected = "Schreibende Werkzeuge, coding.command und coding.updatePlan sind sichtbar";
             Assert.Contains(visibleButRejected, planPrompt, StringComparison.Ordinal);
             Assert.Contains("im Planmodus werden sie abgelehnt. Rufe sie nicht auf", planPrompt, StringComparison.Ordinal);
             Assert.DoesNotContain("coding.command", planPrompt!.Replace(visibleButRejected, "", StringComparison.Ordinal), StringComparison.Ordinal);

@@ -178,7 +178,6 @@ public static class BuiltInActionIds
     public const string VideoAnalysis = BuiltInExtensionIds.Media + "/video-analysis";
     public const string CreateDocument = BuiltInExtensionIds.Documents + "/create";
     public const string GenerateImage = BuiltInExtensionIds.Image + "/generate";
-    public const string ExportChatPdf = BuiltInExtensionIds.Documents + "/export-chat-pdf";
     public const string PlanMode = BuiltInExtensionIds.Coding + "/plan-mode";
     public const string Lean = BuiltInExtensionIds.Math + "/lean";
     public const string ComputerUse = BuiltInExtensionIds.Computer + "/use";

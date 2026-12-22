@@ -168,7 +168,8 @@ internal static partial class NativeToolResultFormatter
             facts.Add("Zeitlimit: " + seconds.ToString(culture) + " s");
         if (Property(output, "timedOut").ValueKind == JsonValueKind.True || runs.Any(run => Property(run, "timedOut").ValueKind == JsonValueKind.True))
             facts.Add("Zeitlimit erreicht");
-        if (Property(output, "supervisionStopped").ValueKind == JsonValueKind.True) facts.Add("von der Prozessüberwachung gestoppt");
+        if (Property(output, "supervisionStopped").ValueKind == JsonValueKind.True) facts.Add(
+            Property(output, "stoppedByUser").ValueKind == JsonValueKind.True ? "von dir gestoppt" : "von der Prozessüberwachung gestoppt");
         if (tool == ClientToolNames.MathFormalProof && !running) facts.Add(accepted ? "vom Lean-Kernel bestätigt" : "nicht vom Lean-Kernel bestätigt");
         if (!running)
         {

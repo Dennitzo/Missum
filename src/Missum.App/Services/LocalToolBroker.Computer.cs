@@ -154,11 +154,12 @@ public sealed partial class LocalToolBroker
         if (proposal.Name == "computer.observe")
         {
             var scope = arguments.TryGetProperty("scope", out var requestedScope) ? requestedScope.GetString()! : "window";
-            if (scope != "desktop" && await WorksOnWebAsync(broker, sessionId, proposal.RunId, desktopAllowed, token).ConfigureAwait(false))
+            if (scope != "desktop" && await WorksOnWebAsync(broker, sessionId, proposal.RunId, desktopAllowed && !planMode, token).ConfigureAwait(false))
                 return await ObserveWebAsync(broker, proposal, sessionId, gatewayOverride, image == true, token).ConfigureAwait(false);
             if (!desktopAllowed) throw new UnauthorizedAccessException(DesktopNotAllowedMessage);
             var seen = await ObserveDesktopAsync(broker, proposal, sessionId, scope, gatewayOverride, image != false, token).ConfigureAwait(false);
-            broker.SetSurface(sessionId, proposal.RunId, "desktop");
+            // Plan mode may look at the screen, but its steps stay on web pages.
+            if (!planMode) broker.SetSurface(sessionId, proposal.RunId, "desktop");
             return seen;
         }
         return await ActAsync(broker, proposal, sessionId, gatewayOverride, desktopAllowed, planMode, image == true, token).ConfigureAwait(false);

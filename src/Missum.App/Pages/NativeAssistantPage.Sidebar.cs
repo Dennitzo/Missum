@@ -33,6 +33,7 @@ public sealed partial class NativeAssistantPage
     {
         // Model Hub lists Hugging Face models instead of sessions.
         if (IsModelHubMode) { RenderModelHubSidebar(); return; }
+        HideHubSearchBox();
         ProjectsHeader.Visibility = Visibility.Visible;
         ProjectsPanel.Children.Clear();
         _sidebarActivityRings.Clear();

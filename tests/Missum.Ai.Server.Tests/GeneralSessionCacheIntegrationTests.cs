@@ -141,6 +141,37 @@ public sealed class GeneralSessionCacheIntegrationTests
     }
 
     [Fact]
+    public async Task AFormerSessionWithoutSubagentsGetsThemWithPlanMode()
+    {
+        using var context = new TestServerContext();
+        context.Options.ModelRuntimeUri = new("http://native.test:19090");
+        context.Options.CodingModelId = NativeHandler.ModelA;
+        using var native = new NativeHandler();
+        using var services = new Services(context, native);
+        var request = Request("former-plan-session", [Message("user", "Prüfe das Projekt.")], NativeHandler.ModelA) with
+        {
+            Mode = RunMode.Coding, PreferredCodingModelId = NativeHandler.ModelA, ClientCapabilities = ["coding", "subagents"],
+            CodingOptions = new(WorkspacePath: "C:/cache-test", ContinueSessionContext: true),
+        };
+        var saved = RunProcessor.CreateModelToolDefinitions(new AgentToolCatalog().GetAvailableTools(request, SubagentToolset.LegacyWithoutSubagents),
+            null, directTools: true).ToArray();
+        var previousRun = (await services.Repository.CreateAsync(request, null)).Snapshot.RunId;
+        await services.Repository.SaveCheckpointAsync(previousRun, new AgentRunCheckpoint(
+            [.. ModelRuntimeClient.PrepareLanguageBoundMessages([new("system", "Frühere Regeln."), new("user", "Prüfe das Projekt.")]),
+                new("assistant", "Gespeicherte Prüfung.")], 1, 0, 100, 10,
+            PreserveSessionPromptPrefix: true, SelectedModelId: NativeHandler.ModelA,
+            ContextTools: saved, ToolCatalogSignature: ToolContextProfiles.Signature(saved, NativeHandler.ModelA)));
+        Assert.True(await services.Repository.FinalizeConversationAsync(previousRun, new(null, NativeHandler.ModelA, 100, 10)));
+
+        await services.CompleteAsync(request with { ConversationProfile = ConversationProfile.PlanMode, Messages = [.. request.Messages,
+            Message("assistant", "Gespeicherte Prüfung."), Message("user", "Plane die Änderung.")] });
+
+        var tools = Assert.Single(native.Requests).Body.GetProperty("tools").GetRawText();
+        Assert.Contains(ModelRuntimeClient.ToTransportToolName(SubagentToolNames.Spawn), tools, StringComparison.Ordinal);
+        Assert.Contains(ModelRuntimeClient.ToTransportToolName(SubagentToolNames.Wait), tools, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AFormerSessionGetsTheCurrentSubagentToolsWithTheNextModel()
     {
         using var context = new TestServerContext();

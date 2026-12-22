@@ -341,11 +341,16 @@ public sealed partial class MissumAiAssistantService
         catch (MissumAiApiException exception) when (exception.StatusCode == HttpStatusCode.NotFound) { return null; }
     }
 
-    private static PromptTriggerMatch? ContinuationTrigger(ChatSession session, ChatMessage assistant, MissumAiRunRecord? run)
+    internal static PromptTriggerMatch? ContinuationTrigger(ChatSession session, ChatMessage assistant, MissumAiRunRecord? run)
     {
         // Earlier plan attempts may have persisted only the action enum.
         if (run?.Action == PromptTriggerAction.PlanMode)
-            return AssistantCoordinator.CreateExtensionMatch(BuiltInActionIds.PlanMode, "Fortsetzen");
+        {
+            // The tools selected next to plan mode stay with the run, or its tool list would change.
+            var planTools = ToolSelectionIds.Parse(run.AdditionalActionIds).Where(static id => id != BuiltInActionIds.PlanMode).ToArray();
+            return AssistantCoordinator.CreateExtensionMatch(BuiltInActionIds.PlanMode, "Fortsetzen") with
+                { AdditionalActionIds = planTools.Length == 0 ? null : planTools };
+        }
         // The run's own tools come back with it; a run without a record continues with the session's tools.
         var (extension, additional) = run is not null
             ? (run.ExtensionActionId, ToolSelectionIds.Parse(run.AdditionalActionIds))

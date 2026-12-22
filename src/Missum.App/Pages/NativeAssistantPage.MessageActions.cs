@@ -48,8 +48,10 @@ public sealed partial class NativeAssistantPage
         if (!_messageActionViews.TryGetValue(messageId, out var view))
             _messageActionViews[messageId] = view = CreateMessageActionView(messageId);
         view.SessionId = Guid.TryParse(S(message, "sessionId"), out var sessionId) ? sessionId : _session;
-        view.Text = MessageContent(message);
         view.IsAssistant = string.Equals(S(message, "role"), "assistant", StringComparison.OrdinalIgnoreCase);
+        var content = MessageContent(message);
+        view.Text = view.IsAssistant ? PlanReadableText(content) : content;
+        view.IsPlanText = !ReferenceEquals(view.Text, content);
         var status = S(message, "status").ToLowerInvariant();
         view.IsStreaming = view.IsAssistant && status is "streaming" or "pending";
         view.CanRead = (view.IsAssistant || S(message, "role") == "user") && !string.IsNullOrWhiteSpace(view.Text)
@@ -191,7 +193,7 @@ public sealed partial class NativeAssistantPage
         { await smoke("start", view.MessageId); return; }
         // A virtual footer can leave the viewport while preceding audio stops.
         // The clicked source survives recycling and navigation independently.
-        var source = new MessageSpeechSource(view.OwnerMessageId, view.SteeringStepId, view.Text, view.IsStreaming,
+        var source = new MessageSpeechSource(view.OwnerMessageId, view.SteeringStepId, view.Text, view.IsStreaming, view.IsPlanText,
             start is null && view.SteeringStepId is null ? VisibleReasoning(view.MessageId) : null);
         _messageSpeechActionBusy = true;
         _messageSpeechStopRequested = false;
@@ -302,7 +304,8 @@ public sealed partial class NativeAssistantPage
         if (start is not null)
             return service.SpeakVisibleMessageAsync(sessionId, messageId, start.Text[start.Offset..], start.Offset, start.StepId,
                 update, progress, cancellationToken);
-        if (childMessage)
+        // The stored text of a plan answer is JSON; the readable text is spoken instead.
+        if (childMessage || source.IsPlanText)
             return service.SpeakVisibleMessageAsync(sessionId, messageId, source.Text, 0, null, update, progress, cancellationToken);
         return service.SpeakAsync(sessionId, source.IsStreaming ? source.Text : null, messageId, update, progress,
             cancellationToken: cancellationToken);
@@ -526,7 +529,7 @@ public sealed partial class NativeAssistantPage
     private readonly record struct MessageActionRenderState(bool HasText, bool IsStreaming, bool CanRead,
         bool Active, bool Busy, bool CanPause, bool IsPaused, bool Automatic, string Status);
 
-    private sealed record MessageSpeechSource(string OwnerMessageId, string? SteeringStepId, string Text, bool IsStreaming,
+    private sealed record MessageSpeechSource(string OwnerMessageId, string? SteeringStepId, string Text, bool IsStreaming, bool IsPlanText,
         IReadOnlyList<(string StepId, string Text)>? Reasoning = null);
     private sealed record MessageSpeechStart(string Text, int Offset, string? StepId);
 
@@ -539,6 +542,7 @@ public sealed partial class NativeAssistantPage
         public Guid SessionId { get; set; }
         public string Text { get; set; } = "";
         public bool IsAssistant { get; set; }
+        public bool IsPlanText { get; set; }
         public bool IsStreaming { get; set; }
         public bool CanRead { get; set; }
         public long CopyVersion { get; set; }

@@ -252,10 +252,9 @@ public static class BuiltInExtensionCatalog
 
     public static IReadOnlyList<ExtensionActionDescriptor> Actions { get; } =
     [
-        Immediate(BuiltInActionIds.AttachFilesAndFolders, "Dateien und Ordner", "Dateien oder Ordner zum aktuellen Chat hinzufügen", "attachment", GroupFiles, 10, 10),
+        Immediate(BuiltInActionIds.AttachFilesAndFolders, "Dateien und Ordner", "Dateien anhängen oder Projektordner wählen", "attachment", GroupFiles, 10, 10),
         Selectable(BuiltInActionIds.CreateDocument, "Dokumente erstellen", "Word, PDF, Tabellen und Präsentationen erstellen", "document", GroupFiles, 10, 20,
             [.. ModesWithoutChatGpt]),
-        Immediate(BuiltInActionIds.ExportChatPdf, "Chat als PDF exportieren", "Den vollständigen Chat über den Speicherdialog als PDF exportieren", "pdf", GroupFiles, 10, 30),
         Selectable(BuiltInActionIds.PlanMode, "Planmodus", "Projekt schreibgeschützt analysieren und vor Änderungen einen umsetzbaren Plan abstimmen", "plan", GroupPlanning, 20, 10,
             [ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience]),
         Selectable(BuiltInActionIds.ComputerUse, "Computer-Use", "Windows und beliebige Programme sehen und mit Maus und Tastatur bedienen; Webseiten steuert es ohne Auswahl im Missum-Browser", "computer", GroupIntegrations, 60, 30),

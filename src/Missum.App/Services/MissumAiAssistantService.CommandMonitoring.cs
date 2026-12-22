@@ -7,6 +7,17 @@ namespace Missum.App.Services;
 
 public sealed partial class MissumAiAssistantService
 {
+    // Running monitored tools by proposal id, which is also the id of their tool step.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, BackgroundProcessMonitor> _processMonitors = new(StringComparer.Ordinal);
+
+    /// <summary>Ends one background process for the user; its run goes on. False when it no longer runs here.</summary>
+    internal async Task<bool> StopBackgroundProcessAsync(string stepId)
+    {
+        if (!_processMonitors.TryGetValue(stepId, out var monitor)) return false;
+        await monitor.StopByUserAsync().ConfigureAwait(false);
+        return true;
+    }
+
     /// <summary>
     /// Executes a detachable client tool (see <see cref="BackgroundProcessTools"/>) under process supervision:
     /// a bounded progress heartbeat reaches the gateway at least every five seconds, and the gateway's stop
@@ -22,6 +33,7 @@ public sealed partial class MissumAiAssistantService
             (progress, token) => client.SubmitClientToolProgressAsync(item.RunId, progress, token),
             exception => RunDiagnostic(logger, item.RunId, "background tool progress upload deferred", exception));
         using var toolCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, monitor.StopToken);
+        _processMonitors[proposal.ProposalId] = monitor;
         monitor.Start(cancellationToken);
         async Task ObserveAsync(CodingCommandProgress progress)
         {
@@ -45,5 +57,6 @@ public sealed partial class MissumAiAssistantService
             // propagating this tool-only cancellation.
             return monitor.StoppedResult();
         }
+        finally { _processMonitors.TryRemove(new(proposal.ProposalId, monitor)); }
     }
 }

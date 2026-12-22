@@ -27,10 +27,11 @@ public sealed partial class RunProcessor
                 $"Dieser frühere Subagent ist kein {requestedAgent.DisplayName}-Agent. Setze ihn ohne agent fort; für {requestedAgent.DisplayName} ist ein eigener spawn ohne resumeRunId nötig.");
         // Plan mode only inspects; a resumed subagent keeps the access level it was started with.
         if (parentRequest.ConversationProfile == ConversationProfile.PlanMode
+            && sourceRelation.Specialization != InlineAgents.ComputerUse
             && SubagentAccess.Effective(sourceRelation.Access) != SubagentAccess.Read)
             return SubagentFailure("subagent.plan_mode_read_only",
                 "Im Planmodus werden nur lesende Subagenten fortgesetzt. Dieser arbeitete mit access=\"" + SubagentAccess.Effective(sourceRelation.Access)
-                + "\"; setze ihn nach der Freigabe des Plans fort. Sein Stand bleibt gespeichert.");
+                + "\"; setze ihn nach der Freigabe des Plans fort. Sein Stand bleibt gespeichert. Für eine Analyse beauftrage jetzt einen neuen Subagenten ohne resumeRunId.");
         if (!arguments.TryGetProperty("task", out var requestedTask) || requestedTask.ValueKind != JsonValueKind.String
             || !string.Equals(requestedTask.GetString()?.Trim(), sourceRelation.AssignedTask.Trim(), StringComparison.Ordinal))
             return SubagentFailure("subagent.continuation_task_changed",

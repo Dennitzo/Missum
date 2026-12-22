@@ -133,6 +133,35 @@ public sealed partial class NativeAssistantPage
             throw new InvalidOperationException("Model Hub check failed: " + JsonSerializer.Serialize(checks));
     }
 
+    /// <summary>MISSUM_SMOKE_UI_MODELHUB=search: the live search only, without any download.</summary>
+    private async Task VerifyModelHubSearchSmokeAsync()
+    {
+        var checks = new Dictionary<string, object?>();
+        await NavigateAsync("mode.switch", new { chatMode = ModelHubMode });
+        await WaitForLongAsync(() => IsModelHubMode && _hubModels.Count >= 10, 60, "Modellliste kam nicht von Hugging Face");
+        // Slow typing: every pause runs a search and rebuilds the list; the field keeps the keyboard focus.
+        _hubSearchBox!.Focus(FocusState.Programmatic);
+        await Task.Delay(200);
+        var focusLost = 0;
+        _hubSearchBox.LostFocus += (_, _) => focusLost++;
+        foreach (var typed in new[] { "Smol", "SmolLM2", "SmolLM2-135M" })
+        {
+            _hubSearchBox.Text = typed;
+            await WaitForLongAsync(() => _hubSearch == typed && !_hubListLoading && _hubModels.Count > 0, 40, "Suche lieferte nichts");
+        }
+        checks["searchKeepsFocus"] = focusLost == 0 && ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot), _hubSearchBox);
+        await CaptureWindowAsync("modelhub-2b-search.png");
+        checks["searchMatches"] = _hubModels.All(m => m.Id.Contains("SmolLM2-135M", StringComparison.OrdinalIgnoreCase));
+        checks["oneSearchField"] = SearchBox.Visibility == Visibility.Collapsed && _hubSearchBox.Visibility == Visibility.Visible;
+        await NavigateAsync("mode.switch", new { chatMode = "coding" });
+        await WaitForLongAsync(() => !IsModelHubMode, 20, "Codex kam nicht zurück");
+        await Task.Delay(500);
+        checks["hiddenOutsideTheHub"] = _hubSearchBox.Visibility == Visibility.Collapsed && ProjectsHeader.Visibility == Visibility.Visible;
+        await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-modelhub-search-validation.json"), JsonSerializer.Serialize(checks, LiveReportJson));
+        if (checks.Any(pair => pair.Value is false))
+            throw new InvalidOperationException("Model Hub search check failed: " + JsonSerializer.Serialize(checks));
+    }
+
     private static async Task WaitForLongAsync(Func<bool> condition, int seconds, string failure)
     {
         var deadline = DateTime.UtcNow.AddSeconds(seconds);

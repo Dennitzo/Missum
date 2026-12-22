@@ -348,15 +348,31 @@ public sealed class SubagentOrchestrationTests
     {
         var plan = FullRequest(RunMode.Coding) with { ConversationProfile = ConversationProfile.PlanMode };
         Assert.Contains(new AgentToolCatalog().GetAvailableTools(plan), static tool => tool.Name == SubagentToolNames.Spawn);
-        Assert.Null(Refusal(new { task = "Aufgabe" }));
-        Assert.Null(Refusal(new { task = "Aufgabe", access = "read" }));
-        Assert.NotNull(Refusal(new { task = "Aufgabe", access = "read+run" }));
-        Assert.NotNull(Refusal(new { task = "Aufgabe", access = "edit" }));
-        Assert.NotNull(Refusal(new { task = "Aufgabe", agent = InlineAgents.ComputerUse }));
-        Assert.NotNull(Refusal(new { task = "Aufgabe" }, SubagentToolset.Legacy));
+        // Every start is possible, and whatever the call names, the subagent only reads.
+        foreach (var toolset in new[] { SubagentToolset.Current, SubagentToolset.Legacy })
+            foreach (var arguments in new object[] { new { task = "Aufgabe" }, new { task = "Aufgabe", access = "read" },
+                new { task = "Aufgabe", access = "read+run" }, new { task = "Aufgabe", access = "edit" } })
+                Assert.Equal(SubagentAccess.Read, Granted(plan, arguments, toolset));
+        var coding = FullRequest(RunMode.Coding);
+        Assert.Equal(SubagentAccess.Edit, Granted(coding, new { task = "Aufgabe", access = "edit" }, SubagentToolset.Current));
+        Assert.Equal(SubagentAccess.Edit, Granted(coding, new { task = "Aufgabe" }, SubagentToolset.Legacy));
 
-        string? Refusal(object arguments, SubagentToolset toolset = SubagentToolset.Current) =>
-            AgentToolCatalog.PlanModeSpawnRefusal(plan, SubagentToolNames.Spawn, JsonSerializer.SerializeToElement(arguments), toolset);
+        static string Granted(RunRequest request, object arguments, SubagentToolset toolset) =>
+            AgentToolCatalog.GrantedAccess(request, JsonSerializer.SerializeToElement(arguments), toolset);
+    }
+
+    [Fact]
+    public void FindingsOfAPlanModeSubagentGoIntoThePlan()
+    {
+        foreach (var science in new[] { false, true })
+        {
+            var text = SubagentAgentPolicy.Acceptance(SubagentAccess.Read, science, compactProfile: true, planMode: true);
+            Assert.Contains("Bewerte seine Befunde kritisch", text, StringComparison.Ordinal);
+            Assert.Contains("in deinen Plan", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Setze zutreffende Befunde jetzt um", text, StringComparison.Ordinal);
+        }
+        Assert.Contains("Setze zutreffende Befunde jetzt um",
+            SubagentAgentPolicy.Acceptance(SubagentAccess.Read, science: false, compactProfile: true), StringComparison.Ordinal);
     }
 
     [Theory]

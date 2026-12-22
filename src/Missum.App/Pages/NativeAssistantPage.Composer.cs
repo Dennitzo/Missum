@@ -274,14 +274,9 @@ public sealed partial class NativeAssistantPage
         var attachGroup = S(descriptors.FirstOrDefault(a => S(a, "actionId") == BuiltInActionIds.AttachFilesAndFolders), "groupId", "files");
         var planningGroup = S(plan, "groupId", "planning");
 
-        // ChatGPT only reads attachments; a project folder would offer file tools it never gets.
-        const string ChatGptAttachLabel = "Dateien hinzufügen";
-        if (IsChatGptMode)
-            AddEntry(attachGroup, 10, "Dateien und Dokumente", 10,
-                "\uE723", ChatGptAttachLabel, "", () => OnAttach(this, new RoutedEventArgs()), "attachment");
-        else
-            AddEntry(attachGroup, 10, "Dateien und Dokumente", 10,
-                "\uE723", "Dateien und Ordner", "", () => ShowFileChoices(), "attachment");
+        // One entry for every mode. In ChatGPT a folder only groups the chats, as in the sidebar.
+        AddEntry(attachGroup, 10, "Dateien und Dokumente", 10,
+            "\uE723", "Dateien und Ordner", "Dateien anhängen oder Projektordner wählen", () => ShowFileChoices(), "attachment");
         if (document.ValueKind == JsonValueKind.Object)
             AddCatalogEntry(document, id => () => SelectComposerTool(id, "Dokumente erstellen"), 20);
         AddEntry(planningGroup, 20, "Planung und Kontext", 20,
@@ -296,9 +291,7 @@ public sealed partial class NativeAssistantPage
             AddCatalogEntry(action, id => () => SelectComposerTool(id, S(action, "displayName")));
         foreach (var action in descriptors.Where(a =>
                      S(a, "actionKind") == "immediate"
-                     && S(a, "actionId") != BuiltInActionIds.AttachFilesAndFolders
-                     && (!S(a, "actionId").StartsWith("builtin.", StringComparison.Ordinal)
-                         || S(a, "actionId") is BuiltInActionIds.ExportChatPdf)))
+                     && !S(a, "actionId").StartsWith("builtin.", StringComparison.Ordinal)))
             AddCatalogEntry(action, id => () => _ = InvokeImmediateActionAsync(id));
 
         // A group heading appears only when the current chat mode actually offers an entry for it.
@@ -345,10 +338,7 @@ public sealed partial class NativeAssistantPage
         finally { _manualCompactionBusy = false; }
     }
 
-    /// <summary>ChatGPT answers, researches and remembers; it never offers project-folder file tools.</summary>
-    private bool IsChatGptMode => _mode == "general";
-
-    private void ShowFileChoices()
+    private MenuFlyout ShowFileChoices()
     {
         var menu = new MenuFlyout();
         var menuForeground = ThemeBrush("MissumTextBrush", 220);
@@ -357,8 +347,9 @@ public sealed partial class NativeAssistantPage
         var folder = new MenuFlyoutItem { Text = NativeText.Get("Projektordner auswählen"), Foreground = menuForeground, Icon = new FontIcon { Glyph = "\uE8B7", Foreground = menuForeground } };
         folder.Click += OnAddProject;
         menu.Items.Add(files);
-        if (!IsChatGptMode) menu.Items.Add(folder);
+        menu.Items.Add(folder);
         menu.ShowAt(ComposerSurface);
+        return menu;
     }
 
     private async void AttachWorkspaceContext()

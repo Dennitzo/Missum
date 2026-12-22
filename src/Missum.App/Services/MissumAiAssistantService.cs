@@ -1395,14 +1395,12 @@ public sealed partial class MissumAiAssistantService(
                 // The tools a session was given stay with it: a later prompt that names no program keeps them, so
                 // the tool list at the start of the model's context (and with it the saved KV cache) does not change
                 // from prompt to prompt.
-                var named = MatchIntegrationAction(originalPrompt, extensionActions, ownerSession?.CodingWorkspacePath);
-                if ((named ?? RetainedIntegrationAction(historyBeforePrompt, extensionActions)) is { } integrationActionId)
+                if (RecommendIntegration(originalPrompt, historyBeforePrompt, extensionActions, ownerSession?.CodingWorkspacePath)
+                    is ({ } integrationActionId, var retained))
                 {
-                    var integration = AssistantCoordinator.CreateExtensionMatch(integrationActionId, originalPrompt);
-                    trigger = integration with { Trigger = integration.Trigger with { Action = PromptTriggerAction.Coding,
-                        Description = named is null ? RetainedToolsDescription : RecommendedToolsDescription },
-                        AdditionalActionIds = trigger?.AdditionalActionIds };
-                    if (named is not null)
+                    trigger = WithIntegration(trigger!, integrationActionId, originalPrompt,
+                        retained ? RetainedToolsDescription : RecommendedToolsDescription);
+                    if (!retained)
                         await update(new(MissumAiAssistantUpdateKind.Status, assistant,
                             Status: "Werkzeug wird empfohlen", Model: CurrentSettings.SelectedModel)).ConfigureAwait(false);
                 }
@@ -1673,10 +1671,41 @@ public sealed partial class MissumAiAssistantService(
     internal static string? RetainedIntegrationAction(IReadOnlyList<ChatMessage>? history, IExtensionActionCatalog? catalog)
     {
         if (history is null || catalog is null) return null;
-        for (var index = history.Count - 1; index >= 0; index--)
-            if (history[index].Role == ChatRole.User && MatchIntegrationAction(history[index].Content, catalog) is { } actionId)
-                return actionId;
-        return null;
+        // An approved plan names many programs in passing; the owner's own prompts decide first.
+        return Newest(static content => !IsPlanApproval(content)) ?? Newest(IsPlanApproval);
+
+        string? Newest(Func<string, bool> considered)
+        {
+            for (var index = history.Count - 1; index >= 0; index--)
+                if (history[index].Role == ChatRole.User && considered(history[index].Content)
+                    && MatchIntegrationAction(history[index].Content, catalog) is { } actionId)
+                    return actionId;
+            return null;
+        }
+    }
+
+    /// <summary>Opens the message that approves a plan; the complete plan follows.</summary>
+    internal const string PlanApprovalPrefix = "Implementiere den von mir freigegebenen Plan.";
+
+    private static bool IsPlanApproval(string content) => content.StartsWith(PlanApprovalPrefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The integration recommended for a prompt and whether it only stays from earlier. An approved plan gets the
+    /// integration its planning had, not the program its text happens to name first: same tools, same KV cache.
+    /// </summary>
+    internal static (string? ActionId, bool Retained) RecommendIntegration(string prompt, IReadOnlyList<ChatMessage>? history,
+        IExtensionActionCatalog? catalog, string? workspace)
+    {
+        if (IsPlanApproval(prompt) && history is not null)
+            for (var index = history.Count - 1; index >= 0; index--)
+            {
+                if (history[index].Role != ChatRole.User) continue;
+                if (RecommendIntegration(history[index].Content, [.. history.Take(index)], catalog, workspace).ActionId is { } planned)
+                    return (planned, true);
+                break;
+            }
+        return MatchIntegrationAction(prompt, catalog, workspace) is { } named ? (named, false)
+            : (RetainedIntegrationAction(history, catalog), true);
     }
 
     /// <summary>Marks extension tools kept from an earlier prompt of the session: still offered, without a new hint.</summary>
@@ -1716,10 +1745,25 @@ public sealed partial class MissumAiAssistantService(
     /// Only the owner's ordinary Codex prompt gets automatic recommendations (desktop control, a program integration).
     /// </summary>
     internal static bool ShouldAutoRouteComputer(PromptTriggerAction? action, PromptTriggerMatch? trigger, ChatMode? mode) =>
-        mode is ChatMode.Coding && action == PromptTriggerAction.Coding
-        && trigger is { DeepResearch: false, Trigger.Id: var id }
-        && id == Guid.Empty
-        && string.Equals(trigger.Trigger.ExtensionActionId, PromptActionExtensionIds.CodingRun, StringComparison.Ordinal);
+        mode is ChatMode.Coding && trigger is { DeepResearch: false, Trigger.Id: var id } && id == Guid.Empty
+        && (action == PromptTriggerAction.Coding
+                && string.Equals(trigger.Trigger.ExtensionActionId, PromptActionExtensionIds.CodingRun, StringComparison.Ordinal)
+            // Planning gets the tools its implementation will get, so both share one tool list (KV cache). A selection
+            // that decides the implementation run by itself is not extended there either.
+            || action == PromptTriggerAction.PlanMode && (trigger.AdditionalActionIds ?? []).All(static additional =>
+                additional.StartsWith("builtin.", StringComparison.Ordinal) && additional is not (BuiltInActionIds.ComputerUse
+                    or BuiltInActionIds.SelfImprovement or BuiltInActionIds.DeepResearch)));
+
+    /// <summary>Adds a recognized program integration to a run: a Codex run becomes its run, plan mode stays plan mode.</summary>
+    internal static PromptTriggerMatch WithIntegration(PromptTriggerMatch trigger, string integrationActionId, string prompt, string description)
+    {
+        if (trigger.Trigger.Action == PromptTriggerAction.PlanMode)
+            return trigger with { Trigger = trigger.Trigger with { Description = description },
+                AdditionalActionIds = [.. trigger.AdditionalActionIds ?? [], integrationActionId] };
+        var integration = AssistantCoordinator.CreateExtensionMatch(integrationActionId, prompt);
+        return integration with { Trigger = integration.Trigger with { Action = PromptTriggerAction.Coding, Description = description },
+            AdditionalActionIds = trigger.AdditionalActionIds };
+    }
 
     private async Task<ChatMessage> StreamRunWithReconnectAsync(
         MissumAiRunRecord localRun,
@@ -3287,14 +3331,15 @@ public sealed partial class MissumAiAssistantService(
         };
         if (duration is not null) facts.Add($"Dauer: {duration} ms");
         if (timedOut) facts.Add("Zeitlimit erreicht");
-        if (stopped) facts.Add("von der Prozessüberwachung gestoppt");
+        if (stopped) facts.Add(result.TryGetProperty("stoppedByUser", out var byUser) && byUser.ValueKind == JsonValueKind.True
+            ? "von dir gestoppt" : "von der Prozessüberwachung gestoppt");
         if (truncated) facts.Add("Ausgabe vom Werkzeug gekürzt");
         var detail = string.Join(" · ", facts) + "\n\n" + FormatCommandStreams(
             stdout.ValueKind == JsonValueKind.String ? stdout.GetString() ?? "" : stdout.ValueKind == JsonValueKind.Undefined ? "" : stdout.ToString(),
             stderr.ValueKind == JsonValueKind.String ? stderr.GetString() ?? "" : stderr.ValueKind == JsonValueKind.Undefined ? "" : stderr.ToString(),
             language);
         var metadata = ReadableFacts(result.EnumerateObject().Where(property => property.Name is not ("exitCode" or "stdout" or "stderr"
-            or "standardOutput" or "standardError" or "timedOut" or "truncated" or "elapsedMilliseconds" or "supervisionStopped")));
+            or "standardOutput" or "standardError" or "timedOut" or "truncated" or "elapsedMilliseconds" or "supervisionStopped" or "stoppedByUser")));
         return metadata.Length > 0 ? detail + "\n\nProzessdaten:\n" + metadata : detail;
     }
 
@@ -3408,14 +3453,14 @@ public sealed partial class MissumAiAssistantService(
                     "computer.action_not_selected", "Computer-Use ist für diesen Lauf nicht aktiviert.");
             }
             else if (proposal.Name.StartsWith("blender.", StringComparison.Ordinal)
-                && (localRun.Action != PromptTriggerAction.Coding || !localRun.Selects("com.missum.blender/edit")))
+                && (!UsesCodingAgent(localRun.Action) || !localRun.Selects("com.missum.blender/edit")))
             {
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
                     JsonSerializer.SerializeToElement(new { failed = true }, JsonOptions),
                     "blender.action_not_selected", "Wähle Blender für diesen Codex-Lauf aus.");
             }
             else if (proposal.Name.StartsWith("unreal.", StringComparison.Ordinal)
-                && (localRun.Action != PromptTriggerAction.Coding || !localRun.Selects("com.missum.unreal/edit")))
+                && (!UsesCodingAgent(localRun.Action) || !localRun.Selects("com.missum.unreal/edit")))
             {
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
                     JsonSerializer.SerializeToElement(new { failed = true }, JsonOptions),
@@ -3440,7 +3485,7 @@ public sealed partial class MissumAiAssistantService(
                 result = new ClientToolResult(proposal.ProposalId, "rejected",
                     JsonSerializer.SerializeToElement(new { failed = true, planMode = true }, JsonOptions),
                     "plan.read_only",
-                    "Der Planmodus erlaubt ausschließlich schreibgeschützte Analysewerkzeuge. Wähle zuerst „Plan implementieren“.");
+                    "Der Planmodus erlaubt ausschließlich schreibgeschützte Analysewerkzeuge. Beschreibe den Schritt im Plan; er wird nach „Plan implementieren“ ausgeführt.");
             }
             else if (!IsClientToolAllowed(localRun.Action, proposal.Name, proposal.RiskClass,
                 (await GetExecutionSessionAsync(localRun.SessionId, cancellationToken).ConfigureAwait(false))?.ChatMode))
@@ -3940,26 +3985,16 @@ public sealed partial class MissumAiAssistantService(
             // Computer-Use acts through its agent: the main agent only sees the tool that starts it.
             var namedTools = selectedClientTools.Select(tool => InlineAgents.MainAgentToolName(tool.Name, subagentsOffered))
                 .Distinct(StringComparer.Ordinal).ToArray();
-            var toolNames = string.Join(", ", namedTools.Select(static name => $"'{name}'"));
-            // Added by automatic recognition: a recommendation next to all Codex tools, not the owner's explicit choice.
-            if (trigger?.Trigger.Description == RetainedToolsDescription) { }
-            else if (trigger?.Trigger.Description == RecommendedToolsDescription)
-                originalPrompt = $"Empfehlung der Werkzeugerkennung: Zusätzlich zu allen übrigen Werkzeugen stehen dir {toolNames} zur Verfügung. "
-                    + "Nutze sie, wenn sie zum Auftrag passen.\n\n" + originalPrompt;
-            else originalPrompt = namedTools.Length == 1
-                ? $"Nutze für diesen Auftrag das ausdrücklich ausgewählte Erweiterungswerkzeug {toolNames}."
-                    + " Führe es aus, statt seine Wirkung nur zu beschreiben.\n\n" + originalPrompt
-                : $"Nutze für diesen Auftrag die ausdrücklich ausgewählten Erweiterungswerkzeuge {toolNames}."
-                    + " Führe sie aus, statt ihre Wirkung nur zu beschreiben.\n\n" + originalPrompt;
+            originalPrompt = SelectedToolsHint(namedTools, trigger?.Trigger.Description, action == PromptTriggerAction.PlanMode) + originalPrompt;
         }
         // How Blender, Unreal, Computer-Use and documents are used comes from their skills (skills/):
         // the server lists them with the offered tools and adds the full text with the first call of one of them.
         if (action == PromptTriggerAction.DocumentCreate) originalPrompt = "Dokumentauftrag (Werkzeug „Dokumente erstellen“): " + originalPrompt;
-        if (AdditionalToolsHint(trigger, isChatGpt, subagentsOffered) is { } additionalTools) originalPrompt = additionalTools + "\n\n" + originalPrompt;
+        if (AdditionalToolsHint(trigger, isChatGpt, subagentsOffered, action == PromptTriggerAction.PlanMode) is { } additionalTools) originalPrompt = additionalTools + "\n\n" + originalPrompt;
         var isScienceSession = codingSession.ChatMode == ChatMode.ClaudeScience;
         var isPlanMode = action == PromptTriggerAction.PlanMode;
         var deepResearch = trigger?.DeepResearch == true;
-        if (!isChatGpt && !isPlanMode && !deepResearch && (extensionClientTools?.Count ?? 0) <= 13
+        if (!isChatGpt && !deepResearch && (extensionClientTools?.Count ?? 0) <= 13
             && trigger?.Selects(BuiltInActionIds.SelfImprovement) == true
             && SelfImprovementTool.Allows(codingSession.CodingWorkspacePath)
             && extensionActions?.TryGetTools(BuiltInActionIds.SelfImprovement, out var selfImprovementTools) == true
@@ -4019,7 +4054,7 @@ public sealed partial class MissumAiAssistantService(
                 cancellationToken).ConfigureAwait(false);
             // Knowledge of earlier runs in this project, at the end of the context; memory.note adds to it.
             var projectRecall = await BuildProjectRecallAsync(codingSession, originalPrompt, cancellationToken).ConfigureAwait(false);
-            var codingClientTools = WithMemoryNote(extensionClientTools, await OffersMemoryNoteAsync(codingSession, action, cancellationToken).ConfigureAwait(false));
+            var codingClientTools = WithMemoryNote(extensionClientTools, await OffersMemoryNoteAsync(codingSession, cancellationToken).ConfigureAwait(false));
             return new RunRequest(
                 MissumAiProtocol.Version,
                 RunMode.Coding,
@@ -4042,7 +4077,8 @@ public sealed partial class MissumAiAssistantService(
                 ConversationProfile: isPlanMode ? ConversationProfile.PlanMode : null,
                 ReasoningEffort: await ResolveRequestedReasoningAsync(client, codingModel, "coding", cancellationToken).ConfigureAwait(false),
                 DeepResearch: deepResearch,
-                WorkflowProfile: isPlanMode ? null : isScienceSession ? "claude-science-v1" : null,
+                // Plan and implementation use the same profile: it decides instructions, tool list and stored stages.
+                WorkflowProfile: isScienceSession ? "claude-science-v1" : null,
                 ClientTools: codingClientTools,
                 ResearchOptions: researchOptions,
                 ContextProfileVersion: compactContext ? "compact-v1" : null,
@@ -4134,7 +4170,7 @@ public sealed partial class MissumAiAssistantService(
             ? [.. extensionClientTools ?? [], ToClientToolDescriptor(SessionMemorySearchTool.Descriptor)]
             : extensionClientTools;
         // ChatGPT notes into its own room and recalls from there.
-        generalClientTools = WithMemoryNote(generalClientTools, await OffersMemoryNoteAsync(codingSession, action, cancellationToken).ConfigureAwait(false));
+        generalClientTools = WithMemoryNote(generalClientTools, await OffersMemoryNoteAsync(codingSession, cancellationToken).ConfigureAwait(false));
         var generalRecall = await BuildProjectRecallAsync(codingSession, originalPrompt, cancellationToken).ConfigureAwait(false);
 
         var mode = action is PromptTriggerAction.WebSearch ? RunMode.General : RunMode.Auto;
@@ -4301,11 +4337,30 @@ public sealed partial class MissumAiAssistantService(
         return result.Count == 0 ? null : result;
     }
 
+    /// <summary>The sentence before the order that names the run's selected or recommended program tools; empty for retained ones.</summary>
+    internal static string SelectedToolsHint(IReadOnlyList<string> tools, string? description, bool planMode)
+    {
+        // Added by automatic recognition: a recommendation next to all Codex tools, not the owner's explicit choice.
+        if (description == RetainedToolsDescription) return "";
+        var recommended = description == RecommendedToolsDescription;
+        var names = string.Join(", ", tools.Select(static name => $"'{name}'"));
+        if (planMode)
+            return (recommended ? "Empfehlung der Werkzeugerkennung: " : "Vom Nutzer für diesen Auftrag ausgewählt: ")
+                + $"Für die Umsetzung stehen dir {names} zur Verfügung. Plane ihren Einsatz ein"
+                + (recommended ? ", wenn sie zum Auftrag passen" : "") + "; im Planmodus rufst du nur die lesenden davon auf.\n\n";
+        if (recommended)
+            return $"Empfehlung der Werkzeugerkennung: Zusätzlich zu allen übrigen Werkzeugen stehen dir {names} zur Verfügung. "
+                + "Nutze sie, wenn sie zum Auftrag passen.\n\n";
+        return tools.Count == 1
+            ? $"Nutze für diesen Auftrag das ausdrücklich ausgewählte Erweiterungswerkzeug {names}. Führe es aus, statt seine Wirkung nur zu beschreiben.\n\n"
+            : $"Nutze für diesen Auftrag die ausdrücklich ausgewählten Erweiterungswerkzeuge {names}. Führe sie aus, statt ihre Wirkung nur zu beschreiben.\n\n";
+    }
+
     /// <summary>
     /// Built-in tools selected next to the one that decided the run: the run already offers their server tools, the
     /// hint tells the model the owner wants them used for this order.
     /// </summary>
-    internal static string? AdditionalToolsHint(PromptTriggerMatch? trigger, bool chatGpt, bool subagentsOffered = true)
+    internal static string? AdditionalToolsHint(PromptTriggerMatch? trigger, bool chatGpt, bool subagentsOffered = true, bool planMode = false)
     {
         var hints = new List<string>();
         foreach (var actionId in trigger?.AdditionalActionIds ?? [])
@@ -4326,7 +4381,9 @@ public sealed partial class MissumAiAssistantService(
             if (hint is not null) hints.Add("- " + hint);
         }
         return hints.Count == 0 ? null
-            : "Vom Nutzer zusätzlich ausgewählte Werkzeuge für diesen Auftrag (nutze sie, wo sie zum Auftrag beitragen):\n" + string.Join("\n", hints);
+            : (planMode
+                ? "Vom Nutzer zusätzlich ausgewählte Werkzeuge (nutze lesende und recherchierende schon für die Planung und plane die übrigen für die Umsetzung ein):\n"
+                : "Vom Nutzer zusätzlich ausgewählte Werkzeuge für diesen Auftrag (nutze sie, wo sie zum Auftrag beitragen):\n") + string.Join("\n", hints);
     }
 
     private static ToolDescriptor ToClientToolDescriptor(ExtensionToolDescriptor descriptor) => new(
@@ -4823,9 +4880,12 @@ public sealed partial class MissumAiAssistantService(
     internal static bool IsClientToolAllowed(PromptTriggerAction? action, ToolRiskClass riskClass) =>
         action != PromptTriggerAction.PlanMode || riskClass == ToolRiskClass.ReadOnly;
 
-    /// <summary>Plan mode only reads; computer.act decides per step (web pages may be opened and scrolled, nothing more).</summary>
+    /// <summary>
+    /// Plan mode only reads; computer.act decides per step (web pages may be opened and scrolled, nothing more) and
+    /// memory.notes keeps what planning teaches, outside of the project.
+    /// </summary>
     internal static bool IsClientToolAllowed(PromptTriggerAction? action, string name, ToolRiskClass riskClass) =>
-        IsClientToolAllowed(action, riskClass) || name == "computer.act";
+        IsClientToolAllowed(action, riskClass) || name is "computer.act" or MemoryNoteToolContract.Name;
 
     /// <summary>Plan-mode rule plus the ChatGPT backstop: no file, process or desktop tool in a ChatGPT session.</summary>
     internal static bool IsClientToolAllowed(PromptTriggerAction? action, string name, ToolRiskClass riskClass, ChatMode? chatMode) =>
@@ -4861,10 +4921,15 @@ public sealed partial class MissumAiAssistantService(
         + "Führe keine Befehle aus, schreibe oder ändere keine Datei und starte keine Anwendung. Behaupte keine Umsetzung.\n"
         + "Schreibende Werkzeuge, coding.command und coding.updatePlan sind sichtbar, weil die Umsetzung denselben Kontext fortsetzt; "
         + "im Planmodus werden sie abgelehnt. Rufe sie nicht auf, halte Schritte und Arbeitsstand stattdessen im Plan fest. "
-        + "Subagenten darfst du im Planmodus nur zum Lesen starten (subagent.spawn mit access=\"read\"); jeder andere Start wird abgelehnt.\n"
+        + "Das gilt auch, wenn allgemeine Regeln oder ein Etappenplan verlangen, einen Lauf mit coding.updatePlan zu beginnen.\n"
+        + "Unabhängige Subagenten kannst du im Planmodus jederzeit beauftragen (subagent.spawn mit access=\"read\"; sie sehen hier immer nur an und analysieren). "
+        + "Nutze sie besonders, um umfangreiche Bereiche untersuchen oder deinen Planentwurf unbefangen prüfen zu lassen. Beschreibe die Teilaufgabe vollständig, "
+        + "hole das Ergebnis mit subagent.wait ab, bewerte es kritisch und arbeite zutreffende Befunde in den Plan ein, bevor du ihn ausgibst. "
+        + "Webseiten darf ein Computer-Use-Agent ansehen (agent=\"" + InlineAgents.ComputerUse + "\"): öffnen, scrollen und lesen, keine Klicks oder Eingaben.\n"
         + "Entscheide vor der Antwort: Sind Entscheidungen zum Umfang, Ergebnis oder zu benötigten Nutzerdateien offen, gib zuerst ausschließlich einen questions-Block mit diesen Pflichtfragen aus, optional mit einer kurzen Einleitung. "
         + "Vergib eindeutige IDs, biete bei klaren Alternativen konkrete Auswahloptionen an und erlaube Freitext, wenn eigene Antworten sinnvoll sind. Formuliere noch keinen fertigen Plan. Ausgabeformat:\n"
-        + "```assistant-plan\n{\"kind\":\"questions\",\"questions\":[{\"id\":\"q1\",\"text\":\"Frage\",\"options\":[{\"id\":\"a\",\"label\":\"Empfohlen\",\"description\":\"Auswirkung\"}],\"allowFreeText\":true}]}\n```\n"
+        + "```assistant-plan\n{\"kind\":\"questions\",\"questions\":[{\"id\":\"q1\",\"text\":\"Frage\",\"options\":[{\"id\":\"a\",\"label\":\"Kurzer Name der Option\",\"description\":\"Auswirkung\",\"recommended\":true},{\"id\":\"b\",\"label\":\"Andere Option\",\"description\":\"Auswirkung\"}],\"allowFreeText\":true}]}\n```\n"
+        + "Kennzeichne deine Empfehlung nur mit recommended=true, nicht im label. "
         + "Stelle höchstens drei notwendige Fragen gleichzeitig und beende den aktuellen Antwortturn danach. Warte auf die Antworten, bevor du weiterplanst.\n"
         + "Erst wenn alle für die Umsetzung erforderlichen Nutzerentscheidungen geklärt sind, liefere einen plan-Block. Hänge keine offenen Entscheidungen als Abschnitt „Offene Fragen“ oder als Fragen außerhalb des Blocks an. "
         + "Der vollständige Plan im Feld markdown enthält den belegten Ist-Zustand mit Dateipfaden, priorisierte Änderungen, Abhängigkeiten und konkrete Prüfkriterien. Trenne bestätigte Befunde von Annahmen. Führe die vorgeschlagenen Tests im Planmodus nicht aus. Die Antwort endet mit genau einem solchen Block:\n"

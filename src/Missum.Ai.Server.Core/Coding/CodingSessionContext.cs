@@ -9,7 +9,7 @@ internal static class CodingSessionContext
     internal const string StateMarker = "MISSUM_CODING_PREVIOUS_WORKING_STATE\n";
 
     internal static IReadOnlyList<LmChatMessage> Continue(AgentRunCheckpoint previous, IReadOnlyList<LmChatMessage> initial, bool science = false,
-        bool resumePlan = false)
+        bool resumePlan = false, bool planMode = false, bool planModeEnded = false)
     {
         // An evaluated conversation owns its exact system prefix as well. Rebuilding
         // equivalent policy sections in another order invalidates all native KV tokens.
@@ -38,7 +38,9 @@ internal static class CodingSessionContext
                 + "Nutze bestätigte Befunde weiter, prüfe betroffene Dateien vor Änderungen erneut. "
                 + "Nicht abgeschlossene Aufrufe haben einen unbekannten Ausgang und dürfen nicht blind wiederholt werden. "
                 + "Der folgende neue Nutzerauftrag ist maßgeblich.\n" + CodingEvidenceContext.Build(state).Content));
-        if (resumePlan && RestoreWorkingState(previous) is { } resumed)
+        if (planModeEnded) result.Add(new LmChatMessage("user", PlanModeEnded));
+        if (planMode) result.Add(new LmChatMessage("user", PlanModeScope));
+        else if (resumePlan && RestoreWorkingState(previous) is { } resumed)
             result.Add(new LmChatMessage("user", ResumedPlanScope(resumed)));
         else result.Add(new LmChatMessage("user", "MISSUM_CODING_RUN_PLAN_SCOPE\n"
             + (science && RestoreWorkingState(previous) is { } prior && PreserveSciencePlan(prior) ? "Science-Fortsetzung: Der gespeicherte Etappenplan derselben Sitzung bleibt gültig. Verwende dessen IDs; prüfe offene Fragen und den aktuellen Ergebnisstand. "
@@ -88,6 +90,19 @@ internal static class CodingSessionContext
         }
         return state;
     }
+
+    /// <summary>Plan mode refuses coding.updatePlan, so its runs must not be told to begin with it.</summary>
+    internal const string PlanModeScope = "MISSUM_CODING_PLAN_MODE\n"
+        + "Aktueller Lauf: Planmodus. Lege keinen Arbeitsplan an und rufe coding.updatePlan nicht auf; es wird im Planmodus abgelehnt, "
+        + "auch wenn allgemeine Regeln es zu Beginn eines Laufs verlangen. Halte Schritte, Prüfkriterien und Arbeitsstand in deiner Antwort fest. "
+        + "Ein gespeicherter Science-Etappenplan bleibt unverändert erhalten; historische Befunde und Belege bleiben verfügbar. "
+        + "Dies beschreibt den Speicherzustand und ändert den folgenden Nutzerauftrag nicht.";
+
+    /// <summary>The history still contains the binding rules of the plan run; without this line models keep refusing to write.</summary>
+    internal const string PlanModeEnded = "MISSUM_CODING_PLAN_MODE_ENDED\n"
+        + "Der Planmodus ist beendet. Seine Regeln weiter oben gelten für diesen Lauf nicht mehr: Schreibende Werkzeuge, coding.command, "
+        + "coding.updatePlan und Subagenten mit Schreibzugriff sind wieder freigegeben, und die Antwort braucht keinen assistant-plan-Block. "
+        + "Dies ändert den folgenden Nutzerauftrag nicht.";
 
     internal const string ResumedPlanMarker = "MISSUM_CODING_RESUMED_PLAN\n";
 

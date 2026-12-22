@@ -152,7 +152,7 @@ public sealed partial class RunProcessor
             else
             {
                 var (agentId, childSessionId) = SubagentSession.Identify(operationId);
-                var childRequest = SubagentSession.CreateRequest(parentRequest, task, AgentToolCatalog.RequestedAccess(arguments, toolset),
+                var childRequest = SubagentSession.CreateRequest(parentRequest, task, AgentToolCatalog.GrantedAccess(parentRequest, arguments, toolset),
                     parentRunId, agentId, childSessionId, selection.ModelId, operationId);
                 start = new(await _repository.CreateSubagentAsync(childRequest, SubagentSession.CreateCheckpoint(childRequest, selection, _toolCatalog),
                     operationId, cancellationToken).ConfigureAwait(false), childRequest);
@@ -617,7 +617,8 @@ public sealed partial class RunProcessor
             && messages[0].Content?.StartsWith(CompactAgentContextPolicy.Marker, StringComparison.Ordinal) == true;
         messages.Add(new LmChatMessage("system", marker + SubagentAgentPolicy.Acceptance(
             result.TryGetProperty("access", out var access) && access.ValueKind == JsonValueKind.String ? access.GetString() : null,
-            science: request is not null && ScienceSkill.Enabled(request), compactProfile: compact)));
+            science: request is not null && ScienceSkill.Enabled(request), compactProfile: compact,
+            planMode: request?.ConversationProfile == ConversationProfile.PlanMode)));
         return true;
     }
 }

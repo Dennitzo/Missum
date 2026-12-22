@@ -25,6 +25,40 @@ public sealed class ComputerRoutingSelectionTests
     }
 
     [Fact]
+    public void PlanModeGetsTheProgramToolsItsImplementationWillGet()
+    {
+        var plan = AssistantCoordinator.CreateExtensionMatch(BuiltInActionIds.PlanMode, "Plane eine Blender-Szene");
+        Assert.True(Routes(plan));
+        Assert.True(Routes(plan with { AdditionalActionIds = [BuiltInActionIds.WebSearch] }));
+        foreach (var deciding in new[] { "com.missum.blender/edit", BuiltInActionIds.ComputerUse, BuiltInActionIds.SelfImprovement })
+            Assert.False(Routes(plan with { AdditionalActionIds = [deciding] }));
+
+        var added = MissumAiAssistantService.WithIntegration(plan with { AdditionalActionIds = [BuiltInActionIds.WebSearch] },
+            "com.missum.blender/edit", "Plane eine Blender-Szene", "Empfehlung");
+        Assert.Equal(PromptTriggerAction.PlanMode, added.Trigger.Action);
+        Assert.Equal([BuiltInActionIds.WebSearch, "com.missum.blender/edit"], added.AdditionalActionIds);
+        var coding = MissumAiAssistantService.WithIntegration(AssistantCoordinator.CreateToolMatch("coding", "Baue eine Szene"),
+            "com.missum.blender/edit", "Baue eine Szene", "Empfehlung");
+        Assert.Equal(PromptTriggerAction.Coding, coding.Trigger.Action);
+        Assert.Equal("com.missum.blender/edit", coding.Trigger.ExtensionActionId);
+
+        static bool Routes(PromptTriggerMatch match) =>
+            MissumAiAssistantService.ShouldAutoRouteComputer(PromptTriggerAction.PlanMode, match, ChatMode.Coding);
+    }
+
+    [Fact]
+    public void AContinuedPlanRunKeepsTheToolsSelectedNextToIt()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var run = new MissumAiRunRecord(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), PromptTriggerAction.PlanMode, "key", null, 0,
+            "interrupted", null, null, now, now, ExtensionActionId: BuiltInActionIds.PlanMode,
+            AdditionalActionIds: ToolSelectionIds.Format([BuiltInActionIds.WebSearch, "com.missum.blender/edit"]));
+        var match = MissumAiAssistantService.ContinuationTrigger(null!, null!, run)!;
+        Assert.Equal(PromptTriggerAction.PlanMode, match.Trigger.Action);
+        Assert.Equal([BuiltInActionIds.WebSearch, "com.missum.blender/edit"], match.AdditionalActionIds);
+    }
+
+    [Fact]
     public void EveryModelThatCanSeeGetsTheDesktopTools()
     {
         var vision = new ModelRuntimeStatus("coding/GLM-5.3-Flash~test", "coding", true, true, "loaded", 263_680,
@@ -73,6 +107,26 @@ public sealed class ComputerRoutingSelectionTests
             [.. history, Message(ChatRole.User, "Modelliere die Kugel in Blender.")], catalog));
         Assert.Null(MissumAiAssistantService.RetainedIntegrationAction([Message(ChatRole.User, "Baue den Web-Slice.")], catalog));
         Assert.Null(MissumAiAssistantService.RetainedIntegrationAction(history, InstalledIntegrations()));
+    }
+
+    [Fact]
+    public void AnApprovedPlanKeepsTheIntegrationOfItsPlanning()
+    {
+        var catalog = InstalledIntegrations("unreal", "blender");
+        var session = Guid.NewGuid();
+        ChatMessage User(string text) =>
+            new(Guid.NewGuid(), session, ChatRole.User, text, MessageStatus.Completed, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        ChatMessage[] planning = [User("Plane eine Szene in Blender.")];
+        var approval = MissumAiAssistantService.PlanApprovalPrefix + "\n\n# Plan\nSpäter nach Unreal exportieren, zuerst in Blender modellieren.";
+
+        Assert.Equal(("com.missum.blender/edit", false), MissumAiAssistantService.RecommendIntegration(planning[0].Content, [], catalog, null));
+        Assert.Equal(("com.missum.blender/edit", true), MissumAiAssistantService.RecommendIntegration(approval, planning, catalog, null));
+        // Later prompts keep it as well; only an owner's prompt naming another program changes it.
+        ChatMessage[] implemented = [.. planning, User(approval)];
+        Assert.Equal(("com.missum.blender/edit", true), MissumAiAssistantService.RecommendIntegration("Weiter.", implemented, catalog, null));
+        Assert.Equal(("com.missum.unreal/edit", false), MissumAiAssistantService.RecommendIntegration("Jetzt nach Unreal.", implemented, catalog, null));
+        // Planning without a named program: the plan itself may still recommend one.
+        Assert.Equal(("com.missum.unreal/edit", false), MissumAiAssistantService.RecommendIntegration(approval, [User("Plane eine Szene.")], catalog, null));
     }
 
     [Fact]

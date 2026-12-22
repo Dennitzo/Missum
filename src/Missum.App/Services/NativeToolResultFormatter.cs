@@ -118,7 +118,7 @@ internal static partial class NativeToolResultFormatter
         "processId" => "Prozess-ID", "cpuMilliseconds" => "CPU-Zeit in Millisekunden", "workingSetBytes" => "Arbeitsspeicher in Bytes",
         "outputCharacters" => "Ausgabezeichen", "errorCode" => "Fehlercode", "reason" => "Grund", "cancelled" => "Abgebrochen",
         "processExitVerified" => "Prozessende bestätigt", "partialOutput" => "Teilausgabe", "outputComplete" => "Ausgabe vollständig",
-        "supervisionStopped" => "Von der Prozessüberwachung gestoppt", "command" => "Befehl", "tool" => "Werkzeug",
+        "supervisionStopped" => "Von der Prozessüberwachung gestoppt", "stoppedByUser" => "Von dir gestoppt", "command" => "Befehl", "tool" => "Werkzeug",
         "timeoutSeconds" => "Zeitlimit in Sekunden", "toolchain" => "Werkzeugkette", "generatedSource" => "Erzeugte Quelle",
         "verificationStatus" => "Prüfstatus", "formalVerification" => "Formale Prüfung", "repetitions" => "Wiederholungen",
         _ => Regex.Replace(key, "([a-zäöüß])([A-ZÄÖÜ])", "$1 $2", RegexOptions.CultureInvariant).Replace('_', ' '),

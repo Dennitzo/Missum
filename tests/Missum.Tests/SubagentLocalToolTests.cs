@@ -35,6 +35,36 @@ public sealed class SubagentLocalToolTests : IDisposable
     }
 
     [Theory]
+    [InlineData("selfimprovement.status", ToolRiskClass.ReadOnly, false)]
+    [InlineData("selfimprovement.build", ToolRiskClass.Process, true)]
+    public async Task PlanModeLooksAtSelfImprovementButDoesNotBuild(string name, ToolRiskClass risk, bool refused)
+    {
+        var broker = new LocalToolBroker(null!, null!, null!, EmptyChatRepository.Create());
+        var arguments = refused ? JsonSerializer.SerializeToElement(new { }) : JsonSerializer.SerializeToElement(new { candidateId = Guid.NewGuid().ToString("N") });
+        var result = await broker.ExecuteForAgentAsync(new("p", "r", name, arguments, risk, "Test", DateTimeOffset.UtcNow.AddMinutes(1)),
+            Guid.NewGuid(), null, Project, runAction: PromptTriggerAction.PlanMode);
+        Assert.NotEqual("completed", result.Status);
+        // Status is judged by the project alone; building is part of the implementation.
+        Assert.Equal(refused, result.Message!.Contains("Planmodus", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PlanModeOnlyLooksAtBlenderWindows()
+    {
+        var catalog = new ExtensionActionCatalog();
+        catalog.Register(BlenderIntegrationTests.ReadBlenderManifest());
+        var runtime = new RecordingRuntime();
+        var broker = new LocalToolBroker(null!, null!, null!, EmptyChatRepository.Create(), catalog, runtime);
+
+        var result = await broker.ExecuteForAgentAsync(Proposal("blender.status", JsonSerializer.SerializeToElement(new { connect = true })),
+            Guid.NewGuid(), null, Project, runAction: PromptTriggerAction.PlanMode);
+
+        Assert.Equal("completed", result.Status);
+        Assert.Equal("{\"connect\":false}", runtime.Arguments.GetRawText());
+        Assert.Contains("Planmodus", result.Result.GetProperty("accessNote").GetString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ReadingSubagentCopiesNoImageIntoTheProject(bool keepProjectUnchanged)

@@ -17,6 +17,7 @@ public sealed partial class NativeAssistantPage
     private readonly BackgroundProcessList _backgroundProcesses = new();
     private readonly HashSet<Guid> _processTabs = [];
     private readonly Dictionary<string, (BackgroundProcessEntry Entry, TextBlock Status, Button Row)> _processRows = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _stoppingProcesses = new(StringComparer.Ordinal);
     private Button? _processesTabButton;
     private Border? _processesTabContainer;
     private Guid? _activeProcessesSession;
@@ -143,12 +144,45 @@ public sealed partial class NativeAssistantPage
         {
             var rows = new StackPanel { Spacing = 4 };
             var now = DateTimeOffset.UtcNow;
-            foreach (var entry in processes) rows.Children.Add(ProcessButton(entry, now));
+            foreach (var entry in processes) rows.Children.Add(ProcessRow(entry, now));
             body.Children.Add(rows);
         }
         var scroll = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         if (offset > 0) scroll.Loaded += (_, _) => scroll.ChangeView(null, offset, null, disableAnimation: true);
         _processesHost.Content = scroll;
+    }
+
+    /// <summary>The process itself opens its live tab; the button beside it ends only this process.</summary>
+    private Grid ProcessRow(BackgroundProcessEntry entry, DateTimeOffset now)
+    {
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.Children.Add(ProcessButton(entry, now));
+        // The same round button as the prompt window's stop; the bindings keep its colours equal in every theme.
+        var icon = new FontIcon { Glyph = "\uE71A", FontSize = 17 };
+        icon.SetBinding(IconElement.ForegroundProperty, new Microsoft.UI.Xaml.Data.Binding { Source = SendIcon, Path = new PropertyPath("Foreground") });
+        var stop = new Button { Style = (Style)Resources["ComposerRoundIconButtonStyle"], Content = icon, VerticalAlignment = VerticalAlignment.Center };
+        stop.SetBinding(BackgroundProperty, new Microsoft.UI.Xaml.Data.Binding { Source = SendButton, Path = new PropertyPath("Background") });
+        void ShowState()
+        {
+            var stopping = _stoppingProcesses.Contains(entry.StepId);
+            stop.IsEnabled = !stopping;
+            AutomationProperties.SetName(stop, NativeText.Get(stopping ? "Wird gestoppt …" : "Stoppen") + ": " + ProcessTitle(entry));
+            ToolTipService.SetToolTip(stop, NativeText.Get(stopping ? "Wird gestoppt …" : "Beendet nur diesen Prozess. Der AI-Lauf arbeitet ohne ihn weiter."));
+        }
+        ShowState();
+        stop.Click += async (_, _) =>
+        {
+            if (!_stoppingProcesses.Add(entry.StepId)) return;
+            ShowState();
+            // The row leaves the list with the step's own end; only a refused stop gives the button back.
+            if (await CommandAsync("process.stop", new { sessionId = entry.SessionId, stepId = entry.StepId })) return;
+            _stoppingProcesses.Remove(entry.StepId);
+            ShowState();
+        };
+        Grid.SetColumn(stop, 1); row.Children.Add(stop);
+        return row;
     }
 
     /// <summary>A row like a source link, without an icon: process title and its running time.</summary>

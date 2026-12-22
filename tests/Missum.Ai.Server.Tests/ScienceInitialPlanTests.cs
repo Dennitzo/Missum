@@ -33,6 +33,21 @@ public sealed class ScienceInitialPlanTests
         Assert.True(ScienceInitialPlanGuard.IsPlanOnly([Plan]));
     }
 
+    [Fact]
+    public async Task ASciencePlanModeAnswerCompletesWithoutAStagePlan()
+    {
+        using var harness = new Harness("compact-v1");
+        harness.Handler.FirstText = "```assistant-plan\n{\"kind\":\"plan\",\"title\":\"Plan\",\"markdown\":\"Schritte\"}\n```";
+        harness.Handler.Responses.Enqueue([]);
+        var run = (await harness.Repository.CreateAsync(harness.Request with { ConversationProfile = ConversationProfile.PlanMode }, null)).Snapshot.RunId;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+        await harness.Processor.ProcessAsync(run, deadline.Token);
+
+        Assert.Single(harness.Handler.Bodies);
+        Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
+    }
+
     [Theory]
     [InlineData(null, true)]
     [InlineData("compact-v1", true)]

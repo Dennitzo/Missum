@@ -411,13 +411,15 @@ public sealed partial class NativeAssistantPage
 
     // ── Left sidebar: search and newest models ───────────────────────────
 
-    private void RenderModelHubSidebar()
+    /// <summary>
+    /// The search field has its own fixed row above the list, like the session search. The list is rebuilt while
+    /// the user types; a field inside it would leave the window for a moment and lose the keyboard focus.
+    /// </summary>
+    private void ShowHubSearchBox()
     {
-        ProjectsHeader.Visibility = Visibility.Collapsed;
-        ProjectsPanel.Children.Clear();
         if (_hubSearchBox is null)
         {
-            _hubSearchBox = new TextBox { PlaceholderText = NativeText.Get("Unsloth-Modelle suchen"), CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 8, 0, 4) };
+            _hubSearchBox = new TextBox { PlaceholderText = NativeText.Get("Unsloth-Modelle suchen"), CornerRadius = new CornerRadius(10), Margin = SearchBox.Margin };
             AutomationProperties.SetName(_hubSearchBox, NativeText.Get("Unsloth-Modelle suchen"));
             _hubSearchBox.TextChanged += (_, _) =>
             {
@@ -430,15 +432,34 @@ public sealed partial class NativeAssistantPage
                 });
                 _hubSearchDebounce.Restart();
             };
+            Grid.SetRow(_hubSearchBox, Grid.GetRow(SearchBox));
+            ((Panel)SearchBox.Parent).Children.Add(_hubSearchBox);
         }
-        ProjectsPanel.Children.Add(_hubSearchBox);
+        SearchBox.Visibility = Visibility.Collapsed;
+        _hubSearchBox.Visibility = Visibility.Visible;
+    }
+
+    private void HideHubSearchBox()
+    {
+        if (_hubSearchBox is not { Visibility: Visibility.Visible }) return;
+        _hubSearchBox.Visibility = Visibility.Collapsed;
+        // A session filter that still applies must stay visible.
+        if (SearchBox.Text.Length > 0) SearchBox.Visibility = Visibility.Visible;
+    }
+
+    private void RenderModelHubSidebar()
+    {
+        if (!IsModelHubMode) return;
+        ShowHubSearchBox();
+        ProjectsHeader.Visibility = Visibility.Collapsed;
+        ProjectsPanel.Children.Clear();
 
         var header = new Grid { Margin = new Thickness(0, 6, 0, 2) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
         header.Children.Add(new TextBlock
         {
-            Text = _hubSearch.Length > 0 ? "Suchergebnisse" : "Neueste Unsloth-Modelle",
+            Text = _hubListLoading && _hubModels.Count > 0 ? "Suche läuft …" : _hubSearch.Length > 0 ? "Suchergebnisse" : "Neueste Unsloth-Modelle",
             FontSize = 13, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
             Foreground = ThemeBrush("MissumMutedTextBrush", 160),
         });
@@ -551,12 +572,14 @@ public sealed partial class NativeAssistantPage
         var cts = _hubListCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _hubListLoading = true;
         _hubListError = null;
-        if (reset) { _hubModels.Clear(); _hubCursor = null; }
+        // The previous results stay until the new ones are here, so the list does not flash while typing.
+        if (reset) _hubCursor = null;
         if (IsModelHubMode) RenderModelHubSidebar();
         try
         {
             var page = await _hub.ListAsync(_hubSearch, reset ? null : _hubCursor, cts.Token);
             if (cts.IsCancellationRequested) return;
+            if (reset) _hubModels.Clear();
             foreach (var model in page.Models)
                 if (!_hubModels.Any(m => m.Id == model.Id)) _hubModels.Add(model);
             _hubCursor = page.NextCursor;
@@ -565,6 +588,7 @@ public sealed partial class NativeAssistantPage
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
         catch (Exception exception) when (exception is HttpRequestException or System.Text.Json.JsonException or TaskCanceledException)
         {
+            if (reset) _hubModels.Clear();
             _hubListError = "Hugging Face ist nicht erreichbar: " + exception.Message;
         }
         finally

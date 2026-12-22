@@ -80,7 +80,9 @@ public sealed partial class LocalToolBroker(
                 proposal = proposal with { Name = selfImprovementName };
                 ValidateProposal(proposal, extensionTool: BuiltInExtensionCatalog.Tools.Single(tool => tool.ModelToolName == proposal.Name));
                 var workspace = await ResolveWorkspaceRootAsync(sessionId, codingWorkspacePath, cancellationToken).ConfigureAwait(false);
-                if (runAction == PromptTriggerAction.PlanMode || !SelfImprovementTool.Allows(workspace))
+                if (runAction == PromptTriggerAction.PlanMode && proposal.Name != "selfimprovement.status")
+                    throw new InvalidOperationException("Im Planmodus ist nur selfImprovement.status möglich. Bauen und Einspielen gehören zur Umsetzung nach der Freigabe.");
+                if (!SelfImprovementTool.Allows(workspace))
                     throw new UnauthorizedAccessException("Selbstverbesserung ist nur im zugeordneten Missum-Projekt verfügbar.");
                 return await SelfImprovementTool.ExecuteAsync(proposal, workspace!, sessionId, cancellationToken,
                     new SelfImprovementApply.ApplyContext(proposal.RunId, assistantMessageId,
@@ -113,7 +115,9 @@ public sealed partial class LocalToolBroker(
                     throw new InvalidOperationException("Der ExtensionHost ist für das vorgeschlagene Modellwerkzeug nicht verfügbar.");
                 var workspaceRoot = await ResolveWorkspaceRootAsync(
                     sessionId, codingWorkspacePath, cancellationToken).ConfigureAwait(false);
-                var observeBlender = keepProjectUnchanged && extensionTool.ModelToolName == "blender.status";
+                // Plan mode and reading subagents only look: without this blender.status starts Blender and creates a scene file.
+                var planMode = runAction == PromptTriggerAction.PlanMode;
+                var observeBlender = (keepProjectUnchanged || planMode) && extensionTool.ModelToolName == "blender.status";
                 var extensionResult = await extensionRuntime.InvokeAsync(
                     extensionTool.ActionId,
                     observeBlender ? WithProperty(proposal.Arguments, "connect", false) : proposal.Arguments,
@@ -121,7 +125,9 @@ public sealed partial class LocalToolBroker(
                     extensionTool.ModelToolName,
                     cancellationToken).ConfigureAwait(false);
                 if (observeBlender && extensionResult.ValueKind == JsonValueKind.Object)
-                    extensionResult = WithProperty(extensionResult, "accessNote", "Dieser Subagent sieht vorhandene Blender-Fenster nur an "
+                    extensionResult = WithProperty(extensionResult, "accessNote", planMode
+                        ? "Im Planmodus werden vorhandene Blender-Fenster nur angesehen (connect=false). Ein Arbeitsfenster öffnet erst die Umsetzung."
+                        : "Dieser Subagent sieht vorhandene Blender-Fenster nur an "
                         + "(connect=false). Ein Arbeitsfenster öffnet nur der Hauptagent oder ein Subagent mit access=edit.");
                 extensionResult = await AttachSightUploadsAsync(extensionResult, workspaceRoot, gatewayOverride,
                     cancellationToken).ConfigureAwait(false);

@@ -46,6 +46,33 @@ public sealed partial class SubagentLifecycleTests
         Assert.Single(await gateway.Repository.GetEventsAfterAsync(parent, 0), static item => item.Type == SubagentToolNames.ResultConsumedEvent);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PlanModeCommissionsAnIndependentReadingSubagentAndWorksWithItsResult(bool copy)
+    {
+        using var gateway = new Gateway(copy);
+        gateway.Runtime.Respond = turn => turn.Child ? Text("BEFUND " + turn.Name) : turn.Number switch
+        {
+            // Even a call that names more access starts; the subagent then only reads.
+            1 => Spawn("AUFTRAG-1", "edit"),
+            2 when copy => WaitFor(turn, "AUFTRAG-1"),
+            _ => Text("Plan."),
+        };
+        await gateway.StartAsync();
+        var parent = await gateway.RunAsync("SITZUNG-A", Request("SITZUNG-A") with { ConversationProfile = ConversationProfile.PlanMode });
+
+        await gateway.UntilAsync(parent, RunState.Completed);
+
+        var (child, request) = Assert.Single(await gateway.Repository.GetSubagentRunsAsync(parent));
+        Assert.Equal(RunState.Completed, child.State);
+        Assert.Equal(SubagentAccess.Read, request.Subagent!.Access);
+        Assert.Equal(ConversationProfile.PlanMode, request.ConversationProfile);
+        var last = gateway.Runtime.Turns.Last(static turn => !turn.Child);
+        Assert.Contains("BEFUND AUFTRAG-1", last.Body);
+        Assert.Contains("Arbeite zutreffende Befunde in deinen Plan", last.Body);
+    }
+
     [Fact]
     public async Task ToolsAndSystemPromptOfTheMainAgentDoNotDependOnTheCopy()
     {
@@ -779,9 +806,9 @@ public sealed partial class SubagentLifecycleTests
         /// <summary>A main run without a turn of its own; the test calls its tools.</summary>
         internal async Task<string> ParentAsync(string session) => (await Repository.CreateAsync(Request(session), null)).Snapshot.RunId;
 
-        internal async Task<string> RunAsync(string session)
+        internal async Task<string> RunAsync(string session, RunRequest? request = null)
         {
-            var runId = await ParentAsync(session);
+            var runId = request is null ? await ParentAsync(session) : (await Repository.CreateAsync(request, null)).Snapshot.RunId;
             await _services.GetRequiredService<RunWorkChannel>().EnqueueAsync(runId, Token);
             return runId;
         }
@@ -886,6 +913,7 @@ public sealed partial class SubagentLifecycleTests
     {
         private readonly ConcurrentDictionary<string, int> _numbers = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, TaskCompletionSource> _held = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, bool> _writing = new(StringComparer.Ordinal);
         private readonly object _gate = new();
         private int _onMain, _onCopy;
         private volatile string _loaded = Main;
@@ -908,9 +936,13 @@ public sealed partial class SubagentLifecycleTests
         internal TaskCompletionSource Hold(string name, int number = 1) =>
             _held.GetOrAdd(name + "#" + number, static _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
 
+        /// <summary>
+        /// Waits until the gateway has read this turn's first token. The arrival of the request is not enough:
+        /// a pause before the first token rightly ends the call, and the round runs again later.
+        /// </summary>
         internal async Task StartedAsync(string name, int number = 1)
         {
-            while (!Turns.Any(turn => turn.Name == name && turn.Number == number))
+            while (!_writing.ContainsKey(name + "#" + number))
             {
                 Assert.False(Token.IsCancellationRequested, $"turn {number} of {name}");
                 await Task.Delay(20);
@@ -992,8 +1024,9 @@ public sealed partial class SubagentLifecycleTests
             }
             Turns.Enqueue(turn);
             var reply = Respond(turn);
-            var gate = _held.GetValueOrDefault(name + "#" + turn.Number);
-            return new(HttpStatusCode.OK) { Content = new StreamContent(new ReplyStream(reply, gate?.Task, () =>
+            var key = name + "#" + turn.Number;
+            var gate = _held.GetValueOrDefault(key);
+            return new(HttpStatusCode.OK) { Content = new StreamContent(new ReplyStream(reply, gate?.Task, () => _writing[key] = true, () =>
             {
                 lock (_gate) _ = copy ? --_onCopy : --_onMain;
             })) { Headers = { ContentType = new("text/event-stream") } } };
@@ -1026,7 +1059,7 @@ public sealed partial class SubagentLifecycleTests
     }
 
     /// <summary>Sends a first token at once and the rest after the gate, so a held turn is a turn that writes.</summary>
-    private sealed class ReplyStream(Reply reply, Task? gate, Action ended) : Stream
+    private sealed class ReplyStream(Reply reply, Task? gate, Action writing, Action ended) : Stream
     {
         private readonly Queue<byte[]> _parts = new([Encode(new { index = 0, delta = (object)new { reasoning_content = "Ich denke." } }),
             [.. Encode(new { index = 0, delta = reply.Delta, finish_reason = reply.Finish }), .. Encoding.UTF8.GetBytes("data: [DONE]\n\n")]]);
@@ -1039,6 +1072,8 @@ public sealed partial class SubagentLifecycleTests
             if (_offset == _current.Length)
             {
                 if (_parts.Count == 0) { End(); return 0; }
+                // The reader comes back for more only after it has handled the first token.
+                if (_parts.Count == 1) writing();
                 if (_parts.Count == 1 && gate is not null) await gate.WaitAsync(cancellationToken);
                 _current = _parts.Dequeue();
                 _offset = 0;

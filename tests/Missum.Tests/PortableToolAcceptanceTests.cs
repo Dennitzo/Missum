@@ -58,7 +58,6 @@ internal static class PortableToolAcceptance
             [BuiltInActionIds.VideoAnalysis] = "gateway-server-media-speech",
             [BuiltInActionIds.CreateDocument] = "documents-and-audiobook",
             [BuiltInActionIds.GenerateImage] = "gateway-server-media-speech",
-            [BuiltInActionIds.ExportChatPdf] = "native-tool-contracts",
             [BuiltInActionIds.ComputerUse] = "native-computer-use-contracts",
             [BuiltInActionIds.SelfImprovement] = "self-improvement-tool-contract",
         };

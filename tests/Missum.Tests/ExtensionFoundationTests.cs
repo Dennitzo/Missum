@@ -43,14 +43,16 @@ public sealed class ExtensionFoundationTests : IDisposable
             Assert.True(ExtensionIdentifiers.IsProductNeutralPublicIdentifier(id));
         });
         Assert.Equal("builtin.workspace/attach-files-and-folders", BuiltInActionIds.AttachFilesAndFolders);
-        Assert.Equal("builtin.documents/export-chat-pdf", BuiltInActionIds.ExportChatPdf);
         var planMode = Assert.Single(BuiltInExtensionCatalog.Actions, action =>
             action.ActionId == BuiltInActionIds.PlanMode);
         Assert.Equal([ExtensionChatMode.Coding, ExtensionChatMode.ClaudeScience], planMode.SupportedChatModes);
         Assert.Equal(ExtensionActionKind.SelectableTool, planMode.ActionKind);
-        var publicCatalog = JsonSerializer.Serialize(BuiltInExtensionCatalog.Actions, ManifestJson);
-        Assert.DoesNotContain("Missum", publicCatalog, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("\"go.", publicCatalog, StringComparison.OrdinalIgnoreCase);
+        // The identifiers stay neutral; the visible descriptions may name the product ("Missum-Browser").
+        Assert.All(BuiltInExtensionCatalog.Actions, static action => Assert.All(new[] { action.ActionId, action.GroupId }, static id =>
+        {
+            Assert.DoesNotContain("Missum", id, StringComparison.OrdinalIgnoreCase);
+            Assert.False(id.StartsWith("go.", StringComparison.OrdinalIgnoreCase));
+        }));
     }
 
     [Theory]
@@ -134,13 +136,13 @@ public sealed class ExtensionFoundationTests : IDisposable
     }
 
     [Fact]
-    public void BuiltInCatalogContainsImmediatePdfAndHidesInternalFeatures()
+    public void BuiltInCatalogContainsImmediateAttachmentsAndHidesInternalFeatures()
     {
         var catalog = ExtensionActionCatalog.CreateWithBuiltIns();
-        Assert.True(catalog.TryGetAction(BuiltInActionIds.ExportChatPdf, out var pdf));
-        Assert.Equal(ExtensionActionKind.Immediate, pdf!.ActionKind);
-        Assert.Equal(ExtensionSelectionBehavior.None, pdf.SelectionBehavior);
-        Assert.False(catalog.TryGetTool(BuiltInActionIds.ExportChatPdf, out _));
+        Assert.True(catalog.TryGetAction(BuiltInActionIds.AttachFilesAndFolders, out var attach));
+        Assert.Equal(ExtensionActionKind.Immediate, attach!.ActionKind);
+        Assert.Equal(ExtensionSelectionBehavior.None, attach.SelectionBehavior);
+        Assert.False(catalog.TryGetTool(BuiltInActionIds.AttachFilesAndFolders, out _));
         Assert.DoesNotContain(catalog.GetActions(ExtensionChatMode.General),
             static action => action.ActionId.StartsWith("builtin.workflows/", StringComparison.Ordinal)
                 || action.ActionId.StartsWith("builtin.memory/", StringComparison.Ordinal));

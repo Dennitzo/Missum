@@ -219,6 +219,25 @@ public sealed class BackgroundProcessTests : IDisposable
     }
 
     [Fact]
+    public async Task TheUserStopsOneProcessAndTheReceiptNamesTheUser()
+    {
+        await using var monitor = new BackgroundProcessMonitor("server-1", ClientToolNames.CodingCommand,
+            (_, _) => Task.FromResult(new ClientToolProgressResponse(true, "Grund des Gateways")), interval: TimeSpan.FromMinutes(1));
+        monitor.Observe(new CodingCommandProgress("Server läuft", "", false, 1_000));
+        await monitor.StopByUserAsync();
+        await monitor.UploadIfDueAsync(CancellationToken.None);
+
+        Assert.True(monitor.StopToken.IsCancellationRequested);
+        var stopped = monitor.StoppedResult();
+        Assert.Equal(BackgroundProcessMonitor.UserStoppedReason, stopped.Message);
+        Assert.True(stopped.Result.GetProperty("stoppedByUser").GetBoolean());
+        Assert.Equal("Server läuft", stopped.Result.GetProperty("stdout").GetString());
+
+        await monitor.DisposeAsync();
+        await monitor.StopByUserAsync();
+    }
+
+    [Fact]
     public async Task SeveralProcessesOfOneToolKeepAStableIdentityAndMonitoringOutagesAreDeferred()
     {
         var deferred = new List<Exception>();

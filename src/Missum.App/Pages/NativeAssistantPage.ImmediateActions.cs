@@ -7,8 +7,6 @@ using Missum.Core.Extensions;
 using Missum.Core.Models;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Windows.Storage.Pickers;
-using WinRT.Interop;
 
 namespace Missum.App.Pages;
 
@@ -35,9 +33,6 @@ public sealed partial class NativeAssistantPage
             {
                 case BuiltInActionIds.AttachFilesAndFolders:
                     ShowFileChoices();
-                    break;
-                case BuiltInActionIds.ExportChatPdf:
-                    await ExportNativeChatPdfAsync(sessionId);
                     break;
                 default:
                     if (actionId.StartsWith("builtin.", StringComparison.Ordinal))
@@ -102,23 +97,6 @@ public sealed partial class NativeAssistantPage
         var button = new Button { Content = text };
         button.Click += (_, _) => action();
         return button;
-    }
-
-    private async Task ExportNativeChatPdfAsync(Guid sessionId)
-    {
-        var picker = new FileSavePicker
-        {
-            SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
-            SuggestedFileName = $"Missum-Chat-{DateTime.Now:yyyy-MM-dd-HHmm}",
-            DefaultFileExtension = ".pdf",
-        };
-        picker.FileTypeChoices.Add("PDF-Dokument", new List<string> { ".pdf" });
-        var window = App.Current.MainWindow ?? throw new InvalidOperationException("Das Anwendungsfenster ist nicht verfügbar.");
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
-        var file = await picker.PickSaveFileAsync();
-        if (file is null) return;
-        var exporter = App.Current.GetService<NativeChatPdfExportService>();
-        _ = await exporter.ExportAsync(sessionId, file.Path, _lifetime.Token);
     }
 
     private async Task AppendNativeExtensionResultAsync(Guid sessionId, string title, JsonElement result)

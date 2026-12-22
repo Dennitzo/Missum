@@ -11,8 +11,6 @@ param(
 
     [switch]$ScientificPublication,
 
-    [switch]$ChatTranscript,
-
     [string]$DiagnosticsPath,
 
     [switch]$ValidateOnly,
@@ -24,9 +22,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-if ($ScientificPublication -and $ChatTranscript) {
-    throw 'Publikationsprüfung und Chatarchiv sind unterschiedliche PDF-Exportarten.'
-}
 if ($PublicationSectionOnly -and (-not $ScientificPublication -or $ValidateOnly)) {
     throw 'Die Kapitelvorschau ist nur für eine wissenschaftliche Publikation ohne reine Prüfung möglich.'
 }
@@ -230,16 +225,6 @@ $stagedPdf = Convert-ToExtendedFilePath (Join-Path $outputDirectory ('.' + [IO.P
 $backupPdf = Convert-ToExtendedFilePath (Join-Path $outputDirectory ('.' + [IO.Path]::GetFileNameWithoutExtension($output) + '.' + [Guid]::NewGuid().ToString('N') + '.bak.pdf'))
 
 $bodyClass = 'pdf-exporting'
-if ($ChatTranscript) { $bodyClass += ' chat-transcript' }
-$chatPrintStyles = ''
-if ($ChatTranscript) {
-    # Measure with the production print rules already applied. Screen list/table
-    # widths differ from A4 and can otherwise shrink perfectly valid formulas.
-    $styleSource = [IO.File]::ReadAllText((Join-Path $webAssets 'styles.css'), [Text.Encoding]::UTF8)
-    $printBlocks = [regex]::Matches($styleSource, '(?ms)^@media print[ \t]*\{(?<rules>.*?)^\}')
-    if ($printBlocks.Count -eq 0) { throw 'Die lokalen PDF-Druckstile fehlen.' }
-    $chatPrintStyles = ($printBlocks | ForEach-Object { $_.Groups['rules'].Value }) -join "`n"
-}
 $publicationStyles = ''
 if ($ScientificPublication) {
     $bodyClass += ' scientific-publication'
@@ -393,32 +378,6 @@ $html = @"
     @page { size: A4 portrait; margin: 20mm 20mm 24mm 24mm; }
     html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; color: #171717 !important; }
     .pdf-book { position: static !important; display: block !important; width: 100% !important; visibility: visible !important; }
-    $chatPrintStyles
-    /* Measure chat formulas at the same A4 width and font used when printing. */
-    .chat-transcript .pdf-book { width: 166mm !important; }
-    /* Validation needs the rendered DOM, not a second layout of megabytes of logs. */
-    .chat-transcript.pdf-validation .pdf-book { display: none !important; }
-    .chat-transcript .math-render { font-size: 10pt; }
-    .chat-transcript .pdf-book .message-content p,
-    .chat-transcript .pdf-book .message-content li { overflow-wrap: anywhere !important; }
-    .chat-transcript .pdf-book .message-content p { text-align: left !important; }
-    .chat-transcript .pdf-book .math-selectable:not(.display):not(.invalid) {
-      width: auto !important; margin: 0 !important; padding: 0 !important;
-    }
-    .chat-transcript .math-selectable.invalid {
-      display: block !important; max-width: 100% !important;
-      break-inside: auto !important; white-space: normal !important;
-    }
-    .chat-transcript .pdf-book .math-selectable.invalid .math-source-text.fallback {
-      display: inline !important; position: static !important; color: #171717 !important;
-      white-space: pre-wrap !important; overflow-wrap: anywhere !important; word-break: normal !important;
-      font: 9pt/1.4 Consolas, "Courier New", monospace !important;
-    }
-    .chat-transcript .math-export-note {
-      display: block; color: #555 !important; font: 8pt/1.4 "Segoe UI", Arial, sans-serif;
-      white-space: normal; margin-top: 1mm;
-    }
-    .chat-transcript .pdf-book .code-block.print-code-part { margin: 0 !important; border-radius: 0; }
     $publicationStyles
   </style>
   <script src="$katexScriptUri"></script>
@@ -461,44 +420,6 @@ $html = @"
       while (start.nextSibling && start.nextSibling !== end) start.nextSibling.remove();
       start.after(chapter);
     } else documentContent.append(globalThis.missumMarkdown.render(decodeUtf8('$sourceBase64')));
-    if (document.body.classList.contains('chat-transcript')) {
-      // Large raw tool results can be several hundred kilobytes in one line.
-      // Chromium pagination of one giant pre consumes gigabytes and stalls.
-      // Bound its layout units while preserving every original character.
-      for (const pre of documentContent.querySelectorAll('.code-block pre')) {
-        const original = pre.querySelector('code')?.textContent;
-        if (!original || original.length <= 6000) continue;
-        const chunks = document.createDocumentFragment();
-        for (let offset = 0; offset < original.length;) {
-          let end = Math.min(offset + 6000, original.length);
-          if (end < original.length) {
-            const newline = original.slice(offset + 3000, end).lastIndexOf('\n');
-            if (newline >= 0) end = offset + 3000 + newline + 1;
-            const unit = original.charCodeAt(end - 1);
-            if (unit >= 0xd800 && unit <= 0xdbff) end -= 1;
-          }
-          const block = document.createElement('div');
-          block.className = 'code-block print-code-part';
-          if (offset === 0) {
-            const header = pre.parentElement.querySelector('.code-header');
-            if (header) block.append(header);
-          }
-          const part = document.createElement('pre');
-          const code = document.createElement('code');
-          code.textContent = original.slice(offset, end);
-          part.append(code); block.append(part); chunks.append(block);
-          offset = end;
-        }
-        pre.parentElement.replaceWith(chunks);
-      }
-      for (const formula of documentContent.querySelectorAll('.math-selectable.invalid')) {
-        // Keep the exact escaped source as text; never guess mathematical meaning.
-        const note = document.createElement('span');
-        note.className = 'math-export-note';
-        note.textContent = 'LaTeX nicht darstellbar; Ausdruck unverändert übernommen.';
-        formula.append(note);
-      }
-    }
     if (document.body.classList.contains('scientific-publication')) {
       // The renderer owns navigation. Ignore legacy authored TOC lists before
       // numbering, bookmarks and the single generated TOC are derived. Genuine
@@ -700,23 +621,6 @@ $html = @"
     // between measurements forced a complete relayout of the manuscript per formula (minutes for thousands
     // of formulas); the measured values and results are the same.
     const finishDocument = () => {
-      if (document.body.classList.contains('chat-transcript')) {
-        const pageWidth = 166 * 96 / 25.4;
-        const measured = [];
-        for (const formula of documentContent.querySelectorAll('.math-selectable:not(.invalid)')) {
-          const math = formula.querySelector('.math-render');
-          if (!math) continue;
-          const available = Math.min(pageWidth, formula.parentElement.clientWidth || pageWidth) - 2;
-          const bounds = math.getBoundingClientRect();
-          const width = Math.max(math.scrollWidth, ...Array.from(math.querySelectorAll('.base')).map(item => item.getBoundingClientRect().right - bounds.left));
-          if (available > 0 && width > available)
-            measured.push({ formula, math, available, width, fontSize: parseFloat(getComputedStyle(math).fontSize) });
-        }
-        for (const item of measured) {
-          item.formula.classList.add('display');
-          item.math.style.fontSize = ((item.available / item.width) * item.fontSize * .99) + 'px';
-        }
-      }
       if (document.body.classList.contains('scientific-publication')) {
         const measured = [];
         for (const formula of documentContent.querySelectorAll('.math-selectable.display')) {
@@ -821,7 +725,7 @@ try {
         throw 'Der Missum-Markdown-/KaTeX-Renderer wurde vor der PDF-Erzeugung nicht vollständig initialisiert.'
     }
     Save-DocumentDiagnostics $renderedDom
-    if (-not $ChatTranscript -and $renderedDom -match 'data-missum-katex-invalid="([1-9][0-9]*)"') {
+    if ($renderedDom -match 'data-missum-katex-invalid="([1-9][0-9]*)"') {
         $invalidCount = $Matches[1]
         $formulaDetails = ''
         if ($renderedDom -match 'data-missum-katex-errors="([^"]*)"') {

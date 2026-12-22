@@ -61,12 +61,11 @@ $coverage = @(
     [ordered]@{ actionId = 'builtin.documents/create'; action = 'Dokument'; kind = 'live-client-tool'; toolPath = 'document.create + deterministic renderer'; suites = @('documents-and-audiobook') },
     [ordered]@{ actionId = 'builtin.image/generate'; action = 'Bild'; kind = 'live-worker'; toolPath = 'image.generate + artifact download/hash/decode'; suites = @('gateway-server-media-speech') },
     [ordered]@{ actionId = 'builtin.audiobook/create'; action = 'Hörbuch'; kind = 'live-client-tool'; toolPath = 'audiobook.create + paragraph speech lifecycle'; suites = @('documents-and-audiobook') },
-    [ordered]@{ actionId = 'builtin.documents/export-chat-pdf'; action = 'Chat als PDF exportieren'; kind = 'native-immediate'; toolPath = 'native chat PDF exporter + save-dialog contract'; suites = @('native-tool-contracts', 'portable publish smoke') },
     [ordered]@{ actionId = 'builtin.speech/translate'; action = 'Übersetzen'; kind = 'live-model'; toolPath = 'translation prompt mode'; suites = @('translation-and-plan-mode') },
     [ordered]@{ actionId = 'builtin.speech/read-aloud'; action = 'Vorlesen'; kind = 'live-worker'; toolPath = 'speech.synthesize + verified audio artifact'; suites = @('documents-and-audiobook', 'gateway-server-media-speech') },
     [ordered]@{ actionId = 'builtin.speech/live-captions'; action = 'Live-Untertitel'; kind = 'live-worker'; toolPath = 'session-scoped caption tab + Whisper translation/persistence'; suites = @('native-session-ui', 'gateway-server-media-speech') }
 )
-if (@($coverage.actionId | Select-Object -Unique).Count -ne 14 -or $coverage.Count -ne 14) {
+if (@($coverage.actionId | Select-Object -Unique).Count -ne 13 -or $coverage.Count -ne 13) {
     throw 'Portable tool coverage contains duplicate or missing built-in action ids.'
 }
 $nativeUiCoverage = @(
@@ -189,7 +188,7 @@ $savedEnvironment = @{}
 $suites = @(
     [pscustomobject]@{ Name = 'portable-preflight'; Filter = 'FullyQualifiedName~PortableToolAcceptanceTests'; ReasoningPath = 'real window screenshot and clip analysis return DeepSeek reasoning=none' },
     [pscustomobject]@{ Name = 'native-session-ui'; Filter = 'FullyQualifiedName~NativeNavigationStateTests|FullyQualifiedName~NativePromptTimelineStateTests|FullyQualifiedName~NativeAccentColorTests|FullyQualifiedName~MediaCaptureLifecycleTests|FullyQualifiedName~AssistantIntegrationTests.ComposerKeepsLiveDraftAndPersistentSessionToolsAcrossHostUpdates'; ReasoningPath = 'not applicable: native session isolation, timeline, accent contrast, and media capture lifecycle' },
-    [pscustomobject]@{ Name = 'native-tool-contracts'; Filter = 'FullyQualifiedName~ExtensionFoundationTests|FullyQualifiedName~AssistantIntegrationTests|FullyQualifiedName~DocumentOfficeToolTests|FullyQualifiedName~WorkspaceToolTests|FullyQualifiedName~ScienceToolExecutionTests|FullyQualifiedName~NativeChatPdfExportTests|FullyQualifiedName~DatabaseTests|FullyQualifiedName~ProjectMemoryTests'; ReasoningPath = 'not applicable: no model request' },
+    [pscustomobject]@{ Name = 'native-tool-contracts'; Filter = 'FullyQualifiedName~ExtensionFoundationTests|FullyQualifiedName~AssistantIntegrationTests|FullyQualifiedName~DocumentOfficeToolTests|FullyQualifiedName~WorkspaceToolTests|FullyQualifiedName~ScienceToolExecutionTests|FullyQualifiedName~DocumentPdfExportTests|FullyQualifiedName~DatabaseTests|FullyQualifiedName~ProjectMemoryTests'; ReasoningPath = 'not applicable: no model request' },
     [pscustomobject]@{ Name = 'gateway-server-media-speech'; Filter = 'FullyQualifiedName~GatewayToolsLiveTests'; ReasoningPath = 'RunRequest and MediaJobRequest results assert reasoning=none' },
     [pscustomobject]@{ Name = 'documents-and-audiobook'; Filter = 'FullyQualifiedName~AdditionalToolsLiveTests'; ReasoningPath = 'AppSettings.ReasoningEffortsByModel=none' },
     [pscustomobject]@{ Name = 'translation-and-plan-mode'; Filter = 'FullyQualifiedName~BuiltinModesLiveTests'; ReasoningPath = 'AppSettings general/coding reasoning=none' },

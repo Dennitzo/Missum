@@ -79,7 +79,15 @@ public sealed partial class NativeAssistantPage
         var rows = _processRows.Values.Select(row => row.Row).ToArray();
         checks["tabRows"] = rows.Length == 2 && _processesHost.Visibility == Visibility.Visible;
         checks["rowsWithoutIcons"] = rows.All(row => !Descendants(row).OfType<FontIcon>().Any());
+        var stops = rows.Select(row => ((Grid)row.Parent).Children.OfType<Button>().Last()).ToArray();
+        checks["stopPerRow"] = stops.Length == 2 && stops.All(stop => stop.IsEnabled && stop.Content is FontIcon { Glyph: "\uE71A" }
+            && stop.ActualWidth == SendButton.ActualWidth);
         report["tab"] = await CaptureWindowAsync("processes-2-tab.png");
+        // Nothing really runs here: the stop is refused with a notice and the button comes back.
+        ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(stops[0])
+            .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+        await Task.Delay(700);
+        checks["refusedStopComesBack"] = stops[0].IsEnabled && _stoppingProcesses.Count == 0;
 
         OpenBackgroundProcess(_processRows.Values.First(row => row.Entry.StepId == build.Id).Entry);
         await WaitForAsync(() => _activeToolTab is { StepId: "smoke-build" }, "Der Prozess-Tab wurde nicht geöffnet");

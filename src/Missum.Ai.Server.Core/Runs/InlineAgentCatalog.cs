@@ -141,12 +141,14 @@ public static class InlineAgentCatalog
     }
 
     /// <summary>
-    /// The one fact of this run that the static instructions cannot carry: Computer-Use without the desktop stage. It
+    /// The one fact of this run that the static instructions cannot carry: plan mode or Computer-Use without the desktop stage. It
     /// follows the task (after the cached instructions and tools), so it never changes the agent's prompt prefix.
     /// </summary>
     internal static string StageNote(InlineAgentDefinition agent, RunRequest? request) =>
-        agent.Id == InlineAgents.ComputerUse && request is not null
-            && request.ClientCapabilities?.Contains(InlineAgents.DesktopCapability, StringComparer.OrdinalIgnoreCase) != true
+        agent.Id != InlineAgents.ComputerUse || request is null ? ""
+        : request.ConversationProfile == Missum.Ai.Contracts.ConversationProfile.PlanMode
+            ? "\n\n(Planmodus: nur ansehen. Freigegeben sind computer.observe und in computer.act navigate, back, forward, scroll und wait auf Webseiten im Missum-Browser; Klicks und Eingaben werden abgelehnt.)"
+        : request.ClientCapabilities?.Contains(InlineAgents.DesktopCapability, StringComparer.OrdinalIgnoreCase) != true
             ? "\n\n(In diesem Lauf nur Webseiten im Missum-Browser: Programme auf dem Desktop sind nicht freigegeben.)"
             : "";
 

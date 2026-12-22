@@ -21,8 +21,27 @@ public sealed partial class NativeAssistantPage
             window.AppWindow.Resize(SmokeWindowSize(1440, 960));
         var report = new Dictionary<string, object?>();
         var checks = new Dictionary<string, object?>();
-        await NavigateAsync("mode.switch", new { chatMode = "coding" });
-        await Task.Delay(800);
+        // "Dateien und Ordner" is one entry with the same choices in ChatGPT and Codex.
+        var fileEntries = new List<string>();
+        foreach (var mode in new[] { "general", "coding" })
+        {
+            await NavigateAsync("mode.switch", new { chatMode = mode });
+            await WaitForAsync(() => _mode == mode, "Moduswechsel fehlgeschlagen: " + mode);
+            await Task.Delay(800);
+            var tools = ShowComposerTools();
+            await Task.Delay(500);
+            var entry = ((StackPanel)((ScrollViewer)tools.Content).Content).Children.OfType<Button>().First();
+            var text = AutomationProperties.GetName(entry) + " – " + AutomationProperties.GetHelpText(entry);
+            if (mode == "general") report["chatGptMenu"] = await CaptureWindowAsync("toolmenu-0-chatgpt.png");
+            tools.Hide();
+            await Task.Delay(300);
+            var choices = ShowFileChoices();
+            fileEntries.Add(text + ": " + string.Join(", ", choices.Items.OfType<MenuFlyoutItem>().Select(static item => item.Text)));
+            choices.Hide();
+            await Task.Delay(300);
+        }
+        report["fileEntries"] = fileEntries;
+        checks["sameFileEntryInBothModes"] = fileEntries[0] == fileEntries[1] && fileEntries[0].StartsWith("Dateien und Ordner", StringComparison.Ordinal);
 
         var menu = ShowComposerTools();
         await Task.Delay(700);

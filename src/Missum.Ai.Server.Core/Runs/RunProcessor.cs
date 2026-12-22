@@ -308,9 +308,10 @@ public sealed partial class RunProcessor : BackgroundService
             if (isCoding && await _repository.GetCodingSessionContextWithSourceAsync(runId, request, cancellationToken).ConfigureAwait(false) is { } codingPrevious)
             {
                 var previous = codingPrevious.Checkpoint;
+                var previousRequest = await _repository.GetRequestAsync(codingPrevious.SourceRunId, cancellationToken).ConfigureAwait(false);
+                var planMode = request.ConversationProfile == ConversationProfile.PlanMode;
                 keepSessionTools = SessionToolCatalog.SameModel(previous, selection.ModelId)
-                    && SessionToolCatalog.SameExplicitSelection(
-                        await _repository.GetRequestAsync(codingPrevious.SourceRunId, cancellationToken).ConfigureAwait(false), request);
+                    && SessionToolCatalog.SameExplicitSelection(previousRequest, request);
                 if ((previous.WorkingState?.Science is not null) != ScienceSkill.Enabled(request))
                     previous = previous with { PreserveSessionPromptPrefix = false, ContextTools = null, ToolCatalogSignature = null };
                 // "Fortsetzen" of a stopped or failed run keeps its stored plan instead of planning again.
@@ -318,7 +319,8 @@ public sealed partial class RunProcessor : BackgroundService
                     && CodingSessionContext.CanResumePlan(previous);
                 checkpoint = checkpoint with
                 {
-                    Messages = CodingSessionContext.Continue(previous, checkpoint.Messages, ScienceSkill.Enabled(request), resumePlan),
+                    Messages = CodingSessionContext.Continue(previous, checkpoint.Messages, ScienceSkill.Enabled(request), resumePlan,
+                        planMode, planModeEnded: !planMode && previousRequest?.ConversationProfile == ConversationProfile.PlanMode),
                     WorkingState = CodingSessionContext.ContinueWorkingState(previous, ExtractOriginalTask(request), ScienceSkill.Enabled(request), resumePlan)
                         ?? checkpoint.WorkingState,
                     SciencePlanInitialized = resumePlan,
@@ -359,8 +361,12 @@ public sealed partial class RunProcessor : BackgroundService
                 subagentToolset = SessionToolCatalog.SubagentToolsOf(checkpoint);
                 useStableSubagentToolCatalog = checkpoint.UseStableSubagentToolCatalog && AgentToolCatalog.OffersSubagents(request);
                 effectiveTools = _toolCatalog.GetAvailableTools(request, subagentToolset);
+                // Plan mode can always commission a subagent: a former session without that tool gets the current list once.
+                var addSubagents = subagentToolset == SubagentToolset.LegacyWithoutSubagents
+                    && request.ConversationProfile == ConversationProfile.PlanMode && AgentToolCatalog.OffersSubagents(request);
+                if (addSubagents) keepSessionTools = false;
                 if (subagentToolset != SubagentToolset.Current && !keepSessionTools
-                    && (checkpoint.ContextTools is not { } evaluatedTools || !HaveEquivalentContextTools(evaluatedTools,
+                    && (addSubagents || checkpoint.ContextTools is not { } evaluatedTools || !HaveEquivalentContextTools(evaluatedTools,
                         CreateModelToolDefinitions(effectiveTools, null, directTools: true, contextProfileVersion))))
                 {
                     // The list changes anyway (another model or tool selection), so the session gets the current
@@ -792,8 +798,6 @@ public sealed partial class RunProcessor : BackgroundService
                         if (!AgentToolCatalog.PlanModeAllowsTool(request, tool))
                             throw new InvalidOperationException("Im Planmodus sind nur lesende Werkzeuge freigegeben. " + call.Name
                                 + " wird erst nach der Freigabe des Plans ausgeführt; beschreibe den Schritt stattdessen im Plan.");
-                        if (AgentToolCatalog.PlanModeSpawnRefusal(request, call.Name, call.Arguments, subagentToolset) is { } spawnRefusal)
-                            throw new InvalidOperationException(spawnRefusal);
                         if (isCoding && htmlRenderUsed && call.Name == ClientToolNames.CodingRenderHtml)
                             throw new ArgumentException("coding.renderHtml darf höchstens einmal pro Lauf ausgeführt werden; die vorhandene Vorschau bleibt erhalten.");
                         if (isCoding) CodingLoopGuard.ThrowIfRenderAlreadyUsed(messages, call);
@@ -1922,7 +1926,9 @@ public sealed partial class RunProcessor : BackgroundService
             {
                 if (commandMonitoring.ProposalId is not null && CommandMonitoringPolicy.IsDecision(response.Content))
                     completionRepair = CommandMonitoringPolicy.ResumePrompt;
-                if (completionRepair is null && workingState?.Science is not null)
+                // A plan-mode answer ends its run: the stored stages belong to the implementation.
+                if (completionRepair is null && workingState?.Science is not null
+                    && request.ConversationProfile != ConversationProfile.PlanMode)
                 {
                     completionRepair = ScienceCompletionGuard.RepairPrompt(workingState);
                     unfinishedSciencePlan = completionRepair is not null;

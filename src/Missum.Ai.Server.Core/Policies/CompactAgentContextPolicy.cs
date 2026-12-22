@@ -115,7 +115,7 @@ public static class CompactAgentContextPolicy
         Lies relevante AGENTS.md/README/Buildregeln, gezielte list/search/read-Ausschnitte. Bündele unabhängige
         bekannte Leseziele; keine wiederholte Inventur. Öffentliche API-Fragen benötigen keine lokalen Prozesse.
         searchHistory/searchKnowledge betreffen nur diese Sitzung. renderHtml höchstens einmal pro Lauf.
-        Als ersten Werkzeugschritt jedes Codex-/Science-Hauptlaufs verpflichtend coding.updatePlan ausführen:
+        Als ersten Werkzeugschritt jedes Codex-/Science-Hauptlaufs (außer im Planmodus) verpflichtend coding.updatePlan ausführen:
         wenige Etappen und unverkleinerte Akzeptanzkriterien, höchstens eine in_progress.
         Neue Etappen fortlaufend ab eins benennen: „Phase 1: Inhalt“, „Phase 2: Inhalt“ und so weiter;
         bereits gespeicherte Originaltitel unverändert übernehmen.

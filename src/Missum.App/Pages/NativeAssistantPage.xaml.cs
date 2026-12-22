@@ -762,7 +762,13 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         finally { if (externalNavigation) { _navigationState.CompleteNavigation(generation); UpdateComposerNavigationState(); } }
     }
     private async void OnModeClick(object sender, RoutedEventArgs e) { await NavigateAsync("mode.switch", new { chatMode = ((MenuFlyoutItem)sender).Tag.ToString() }); }
-    private void OnSearchClick(object sender, RoutedEventArgs e) { SearchBox.Visibility = SearchBox.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; SearchBox.Focus(FocusState.Programmatic); }
+    private void OnSearchClick(object sender, RoutedEventArgs e)
+    {
+        // The Model Hub always shows its own search field.
+        if (IsModelHubMode) { _hubSearchBox?.Focus(FocusState.Programmatic); return; }
+        SearchBox.Visibility = SearchBox.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        SearchBox.Focus(FocusState.Programmatic);
+    }
     private void OnSearchChanged(object sender, TextChangedEventArgs e) { if (_initialised) RenderSidebar(); }
     private void OnDraftChanged(object sender, TextChangedEventArgs e) { if (_initialised) SetRunning(); if (!_rendering && _initialised) { _draftTimer.Stop(); _draftTimer.Start(); } }
     private void OnComposerGotFocus(object sender, RoutedEventArgs e)
@@ -973,9 +979,10 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         RefreshContinuationSteps();
     }
     private async void OnSendClick(object sender, RoutedEventArgs e) => await SendAsync();
-    private async Task SendAsync(string? planPrompt = null)
+    /// <summary>True once the gateway side accepted the prompt; plan mode undoes its own steps otherwise.</summary>
+    private async Task<bool> SendAsync(string? planPrompt = null)
     {
-        if (!_navigationState.CanEditComposer || ActiveSubagent is not null || _disposed || _sendPending) return;
+        if (!_navigationState.CanEditComposer || ActiveSubagent is not null || _disposed || _sendPending) return false;
         if (_dictationCapture is not null)
         {
             var dictationOwner = _session;
@@ -983,27 +990,29 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             try { await StopNativeDictationAsync(); }
             finally { _sendPending = false; }
             _dictationSession = null;
-            if (_disposed || !_navigationState.CanEditComposer || _session != dictationOwner) return;
+            if (_disposed || !_navigationState.CanEditComposer || _session != dictationOwner) return false;
         }
         if (IsContinuationPreparing)
         {
             await CommandAsync("chat.cancel", new { sessionId = _session });
-            return;
+            return false;
         }
         var prompt = planPrompt ?? Composer.Text.Trim();
         if (_running)
         {
-            if (prompt.Length == 0) { await CommandAsync("chat.cancel", new { sessionId = _session }); return; }
+            if (prompt.Length == 0) { await CommandAsync("chat.cancel", new { sessionId = _session }); return false; }
             var steeringSession = _session;
             var steeringDraft = Composer.Text;
             var inputId = Guid.NewGuid().ToString("N");
             _sendPending = true;
             _draftTimer.Stop(); Composer.Text = "";
             var attachmentIds = ClearComposerAttachmentsAfterSubmit();
+            var steered = false;
             OnScrollToBottom(this, new RoutedEventArgs());
             try
             {
-                if (!await CommandAsync("chat.steer", new { sessionId = steeringSession, prompt, inputId, attachmentIds }))
+                steered = await CommandAsync("chat.steer", new { sessionId = steeringSession, prompt, inputId, attachmentIds });
+                if (!steered)
                 {
                     if (_session == steeringSession)
                     {
@@ -1016,10 +1025,10 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                     await RefreshForExternalActivationAsync();
             }
             finally { _sendPending = false; SetRunning(); }
-            return;
+            return steered;
         }
-        if (_speaking && prompt.Length == 0) { await StopMessageSpeechAsync(); return; }
-        if (prompt.Length == 0) return;
+        if (_speaking && prompt.Length == 0) { await StopMessageSpeechAsync(); return false; }
+        if (prompt.Length == 0) return false;
         var draft = Composer.Text;
         var session = _session;
         var selectedActions = _selectedActions.ToArray();
@@ -1030,20 +1039,20 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             // The model flyout can still be closing when the user immediately
             // submits. Freeze the prompt only after its context change is saved.
             _reasoningFlyout?.Hide();
-            if (!await CommitContextLimitBeforeSendAsync()) return;
-            if (_disposed || _session != session || !string.Equals(Composer.Text, draft, StringComparison.Ordinal)) return;
-            if (!await EnsureRequiredMediaCaptureAsync(session, prompt, selectedActions)) return;
+            if (!await CommitContextLimitBeforeSendAsync()) return false;
+            if (_disposed || _session != session || !string.Equals(Composer.Text, draft, StringComparison.Ordinal)) return false;
+            if (!await EnsureRequiredMediaCaptureAsync(session, prompt, selectedActions)) return false;
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return false; }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             ShowError(exception.Message);
-            return;
+            return false;
         }
         finally { _sendPending = false; }
         // A native picker is modal, but the active session can still change through
         // an external activation. Never clear or send a draft owned by the new session.
-        if (_disposed || _session != session || !string.Equals(Composer.Text, draft, StringComparison.Ordinal)) return;
+        if (_disposed || _session != session || !string.Equals(Composer.Text, draft, StringComparison.Ordinal)) return false;
 
         if (!string.IsNullOrEmpty(_composerInstruction)) prompt = _composerInstruction + "\n\n" + prompt;
         prompt = WithImageSettings(prompt, selectedAction);
@@ -1065,7 +1074,9 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
                 if (Composer.Text.Length == 0) { Composer.Text = draft; await FlushDraftAsync(); }
                 _ = RefreshForExternalActivationAsync();
             }
+            return false;
         }
+        return true;
     }
     private void UpdateComposerNavigationState()
     {

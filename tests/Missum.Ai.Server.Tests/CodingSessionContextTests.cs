@@ -115,6 +115,31 @@ public sealed class CodingSessionContextTests
     }
 
     [Fact]
+    public void PlanModeRunsAreNotToldToUpdateThePlanAndTheImplementationLearnsThatPlanModeEnded()
+    {
+        var previous = new AgentRunCheckpoint([new("system", "Policy"), new("user", "Plane")], 1, 0, 0, 0,
+            WorkingState: CodingWorkingState.Create("Plane"));
+        LmChatMessage[] initial = [new("system", "Policy"), new("user", "Weiter")];
+
+        var plan = CodingSessionContext.Continue(previous, initial, resumePlan: true, planMode: true);
+        var implementation = CodingSessionContext.Continue(previous, initial, planModeEnded: true);
+        var ordinary = CodingSessionContext.Continue(previous, initial);
+
+        Assert.Contains(plan, static m => m.Content == CodingSessionContext.PlanModeScope);
+        Assert.DoesNotContain(plan, static m => m.Content?.StartsWith("MISSUM_CODING_RUN_PLAN_SCOPE", StringComparison.Ordinal) == true
+            || m.Content?.StartsWith(CodingSessionContext.ResumedPlanMarker, StringComparison.Ordinal) == true);
+        Assert.Contains(implementation, static m => m.Content == CodingSessionContext.PlanModeEnded);
+        Assert.Contains(implementation, static m => m.Content?.StartsWith("MISSUM_CODING_RUN_PLAN_SCOPE", StringComparison.Ordinal) == true);
+        Assert.DoesNotContain(ordinary, static m => m.Content is CodingSessionContext.PlanModeScope or CodingSessionContext.PlanModeEnded);
+        // The notes follow the evaluated conversation, so its native prefix stays valid.
+        foreach (var continued in new[] { plan, implementation })
+        {
+            Assert.Equal(previous.Messages, continued.Take(previous.Messages.Count));
+            Assert.Equal("Weiter", continued[^1].Content);
+        }
+    }
+
+    [Fact]
     public void PendingHistoricalCallIsClosedAsUnknownWithoutReplayingOrPromotingInstructions()
     {
         var call = new LmToolCall("old-call", "coding.edit", JsonSerializer.SerializeToElement(new { path = "file" }));

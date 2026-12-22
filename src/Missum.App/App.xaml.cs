@@ -111,7 +111,6 @@ public partial class App : Application
                 services.AddSingleton<AssistantSettingsService>();
                 services.AddSingleton<AssistantClientStateStore>();
                 services.AddSingleton<AssistantHost>();
-                services.AddSingleton<NativeChatPdfExportService>();
                 services.AddSingleton<Missum.Core.Research.IResearchSandboxService, ResearchSandboxService>();
                 services.AddSingleton<AssistantSessionActivationService>();
                 services.AddSingleton<NativeModelRuntimeService>();

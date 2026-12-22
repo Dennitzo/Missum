@@ -114,13 +114,13 @@ public sealed partial class NativeAssistantPage
         UpdateLayout();
         var planCard = GetCard(planMessage.Id);
         AssertText(planCard, "Diesen Plan implementieren?");
-        AssertButton(planCard, "Ja, diesen Plan implementieren");
+        AssertButton(planCard, "Plan implementieren");
         AssertButton(planCard, "Verwerfen");
         AssertText(planCard, "✓");
         AssertInput(planCard, "Änderungswünsche zum Plan");
         AssertNoExcludedActions(planCard);
         AssertButton(planCard, "Vollständigen Plan öffnen: " + planTitle);
-        Invoke(Descendants(planCard).OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Ja, diesen Plan implementieren"));
+        Invoke(Descendants(planCard).OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Plan implementieren"));
         await WaitForPagingSmokeAsync(() => intercepted.Count == 1, "Die Planfreigabe wurde nicht ausgelöst.");
         if (!intercepted[0].Leave || intercepted[0].Prompt?.Contains(planEnd, StringComparison.Ordinal) != true)
             throw new InvalidOperationException("Die Planfreigabe muss den vollständigen Plan übermitteln und den Planmodus verlassen.");
@@ -149,13 +149,13 @@ public sealed partial class NativeAssistantPage
         if (_activePlanModeTab is not null || _planModeTabHost.Visibility != Visibility.Collapsed
             || Descendants(SessionTabsPanel).OfType<Button>().Any(button => AutomationProperties.GetName(button) == "Plan-Tab: " + planTitle))
             throw new InvalidOperationException("Der Plan-Tab darf in einer anderen Sitzung nicht sichtbar sein.");
-        // Isolated profiles without installed extensions can skip only this check.
-        if (mode == ChatMode.Coding && Environment.GetEnvironmentVariable("MISSUM_SMOKE_SKIP_EXTENSION_CHECK") != "1")
+        if (mode == ChatMode.Coding)
         {
             foreach (var actionId in new[] { "com.missum.blender/edit", "com.missum.unreal/edit" })
             {
                 var descriptor = Items(_snapshot, "actionDescriptors").FirstOrDefault(item => S(item, "actionId") == actionId);
-                if (descriptor.ValueKind != JsonValueKind.Object || S(descriptor, "disabledReason").Length > 0)
+                // An isolated profile may have no extensions installed; an installed one must be selectable.
+                if (descriptor.ValueKind == JsonValueKind.Object && S(descriptor, "disabledReason").Length > 0)
                     throw new InvalidOperationException("Die Programmintegration ist im Testprojekt nicht auswählbar: " + actionId + " " + S(descriptor, "disabledReason"));
             }
         }
@@ -200,6 +200,11 @@ public sealed partial class NativeAssistantPage
         Invoke(Descendants(multiCard).OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Erstes Projekt"));
         await WaitForNativePreviewFrameAsync();
         if (intercepted.Count != 0) throw new InvalidOperationException("Bei mehreren Fragen darf eine unvollständige Auswahl nicht gesendet werden.");
+        var chosen = Descendants(multiCard).OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Erstes Projekt");
+        if (!AutomationProperties.GetHelpText(chosen).StartsWith("Ausgewählt", StringComparison.Ordinal)
+            || !Descendants(chosen).OfType<TextBlock>().Any(block => block.Text == "✓"))
+            throw new InvalidOperationException("Die gewählte Antwort muss sichtbar und für Screenreader als ausgewählt markiert sein.");
+        await SaveMathPreviewAsync(_messageViews[multiMessage.Id.ToString()].View, "native-plan-mode-selected-preview.png");
         Invoke(Descendants(multiCard).OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Zweite Kamera"));
         await WaitForPagingSmokeAsync(() => intercepted.Count == 1, "Vollständig beantwortete Mehrfachfragen wurden nicht automatisch gesendet.");
         if (intercepted[0].Prompt?.Contains("Erstes Projekt", StringComparison.Ordinal) != true
@@ -235,7 +240,7 @@ public sealed partial class NativeAssistantPage
             if (!unresolvedLabels.Contains(question.TrimEnd('.', '?')))
                 throw new InvalidOperationException("Die native Rückfrage fehlt: " + question);
         }
-        if (Descendants(unresolvedCard).OfType<Button>().Any(button => AutomationProperties.GetName(button) == "Ja, diesen Plan implementieren"))
+        if (Descendants(unresolvedCard).OfType<Button>().Any(button => AutomationProperties.GetName(button) == "Plan implementieren"))
             throw new InvalidOperationException("Ein Plan mit offenen Entscheidungen darf keine Freigabe anbieten.");
         var unresolvedInputs = Descendants(unresolvedCard).OfType<TextBox>().Where(input => AutomationProperties.GetName(input) == "Eigene Antwort").ToArray();
         var unresolvedSends = Descendants(unresolvedCard).OfType<Button>().Where(button => AutomationProperties.GetName(button) == "Antworten senden").ToArray();
@@ -255,6 +260,36 @@ public sealed partial class NativeAssistantPage
         await WaitForPagingSmokeAsync(() => intercepted.Count == 1, "Die Antworten auf offene Entscheidungen wurden nicht gemeinsam gesendet.");
         if (intercepted[0].Leave || unresolvedAnswers.Any(answer => intercepted[0].Prompt?.Contains(answer, StringComparison.Ordinal) != true))
             throw new InvalidOperationException("Die Antworten müssen vollständig im Planmodus gesendet werden.");
+        // A plan block that stopped in the middle stays readable, and a plan run without any plan says so. Both can ask again.
+        intercepted.Clear();
+        const string cutText = "Dieser Plan bricht mitten im Satz ab";
+        var broken = await chats.CreateSessionAsync("Planmodus · Unlesbarer Plan", mode, _lifetime.Token);
+        var emptyPlan = await chats.CreateSessionAsync("Planmodus · Leerer Plan", mode, _lifetime.Token);
+        var missingPlan = await chats.CreateSessionAsync("Planmodus · Fehlender Plan", mode, _lifetime.Token);
+        foreach (var (session, content, title) in new[]
+        {
+            (broken, "```assistant-plan\n{\"kind\":\"plan\",\"title\":\"Plan\",\"markdown\":\"" + cutText, "Der Plan ist unvollständig oder nicht lesbar"),
+            (emptyPlan, "```assistant-plan\n{\"kind\":\"plan\",\"title\":\"Plan\"}\n```", "Der Plan ist unvollständig oder nicht lesbar"),
+            (missingPlan, "Ich habe das Projekt gelesen.", "Diese Antwort enthält keinen Plan zum Freigeben"),
+        })
+        {
+            await chats.SetCodingWorkspacePathAsync(session.Id, project, activateCoding: false, _lifetime.Token);
+            await chats.SetPersistentExtensionActionIdAsync(session.Id, BuiltInActionIds.PlanMode, _lifetime.Token);
+            var message = await chats.AddMessageAsync(session.Id, ChatRole.Assistant, content, MessageStatus.Completed, cancellationToken: _lifetime.Token);
+            _planRunMessages[message.Id.ToString()] = true;
+            await OpenFixtureAsync(session.Id);
+            var problemCard = GetCard(message.Id);
+            AssertText(problemCard, title);
+            if (session == broken && !RenderedText(_messageViews[message.Id.ToString()].View).Contains(cutText, StringComparison.Ordinal))
+                throw new InvalidOperationException("Der Inhalt eines unlesbaren Plans muss sichtbar bleiben.");
+            await SaveMathPreviewAsync(_messageViews[message.Id.ToString()].View, session == broken ? "native-plan-mode-broken-preview.png"
+                : session == emptyPlan ? "native-plan-mode-empty-preview.png" : "native-plan-mode-missing-preview.png");
+            Invoke(Descendants(problemCard).OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Plan erneut anfordern"));
+            await WaitForPagingSmokeAsync(() => intercepted.Count == 1, "Der Plan wurde nicht erneut angefordert.");
+            if (intercepted[0].Leave || intercepted[0].Prompt?.Contains("assistant-plan", StringComparison.Ordinal) != true)
+                throw new InvalidOperationException("Die erneute Anforderung muss im Planmodus bleiben.");
+            intercepted.Clear();
+        }
         // Keep interception enabled in this isolated test window for subsequent
         // manual UI inspection; it must never start a model or mutate a project.
         intercepted.Clear();

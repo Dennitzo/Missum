@@ -290,7 +290,7 @@ public sealed partial class AssistantCoordinator(
             documents = documentItems.Select(ToDocumentDto),
             submittedDocumentIds = await artifacts.ListSubmittedDocumentIdsAsync(session.Id, cancellationToken).ConfigureAwait(false),
             attachments = attachmentItems.Select(ToAttachmentDto),
-            actionDescriptors = BuildActionDescriptors(selectedChatMode, page.TotalMessages, extensionWorkspaceRoot),
+            actionDescriptors = BuildActionDescriptors(selectedChatMode, extensionWorkspaceRoot),
             actionGroups = BuildActionGroupDescriptors(selectedChatMode),
             // Live connection summary of program integrations (Blender and later editors), so the
             // composer chip can show which scene is open or that the connection is still missing.
@@ -362,7 +362,7 @@ public sealed partial class AssistantCoordinator(
         ? new { active = (object?)null, pending = Array.Empty<object>(), queueDepth = 0, isIdle = true }
         : ToRunQueueDto(_runScheduler.Snapshot);
 
-    private object[] BuildActionDescriptors(ChatMode chatMode, int messageCount, string? workspaceRoot)
+    private object[] BuildActionDescriptors(ChatMode chatMode, string? workspaceRoot)
     {
         var extensionMode = chatMode switch
         {
@@ -378,9 +378,6 @@ public sealed partial class AssistantCoordinator(
             var disabledReason = action.DisabledReason;
             if (action.ActionId == BuiltInActionIds.SelfImprovement && !SelfImprovementTool.Allows(workspaceRoot))
                 disabledReason = "Nur im zugeordneten Missum-Projekt verfügbar.";
-            if (string.Equals(action.ActionId, BuiltInActionIds.ExportChatPdf, StringComparison.Ordinal)
-                && messageCount == 0)
-                disabledReason = "Der Chat enthält noch keine Nachrichten.";
             if (string.Equals(action.ActionId, BuiltInActionIds.ComputerUse, StringComparison.Ordinal)
                 && modelCapabilities?.SupportsComputerUse(CurrentSettings.SelectedModel) == false)
                 disabledReason = "Das ausgewählte lokale Codex-Modell benötigt Bildverarbeitung und Werkzeugaufrufe. Wähle ein geeignetes Vision-Modell.";
@@ -755,6 +752,11 @@ public sealed partial class AssistantCoordinator(
                 else await missumAi.StopSubagentAsync(stoppedRun, cancellationToken).ConfigureAwait(false);
                 break;
             }
+            case "process.stop":
+                // Ends one background process; its run goes on with the partial output.
+                if (missumAi is null || !await missumAi.StopBackgroundProcessAsync(GetRequiredString(envelope.Payload, "stepId", 200)).ConfigureAwait(false))
+                    throw new InvalidOperationException("Dieser Hintergrundprozess läuft nicht mehr.");
+                break;
             case "document.remove":
                 // A run consumes the frozen selection it snapshotted at send time and its own artifact
                 // copies, so withdrawing an attachment never changes what the AI is already reading.

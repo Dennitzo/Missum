@@ -16,6 +16,8 @@ internal sealed class BackgroundProcessMonitor : IAsyncDisposable
     internal const string ToolStoppedErrorCode = "client.tool_stopped_by_monitor";
     internal const string CommandStoppedReason = "Die Prozessüberwachung hat diesen Befehl beendet.";
     internal const string ToolStoppedReason = "Die Prozessüberwachung hat dieses Werkzeug beendet.";
+    internal const string UserStoppedReason = "Der Nutzer hat diesen Prozess in Missum gestoppt. Starte ihn nicht von dir aus erneut; "
+        + "arbeite ohne ihn weiter.";
     private static readonly TimeSpan UploadTimeout = TimeSpan.FromSeconds(3);
     private static readonly JsonSerializerOptions JsonOptions = MissumAiProtocol.CreateJsonOptions();
     private readonly string _proposalId;
@@ -52,10 +54,21 @@ internal sealed class BackgroundProcessMonitor : IAsyncDisposable
         _nextUpload = (long)(firstUpload ?? TimeSpan.FromSeconds(1)).TotalMilliseconds;
     }
 
-    /// <summary>Cancelled only by a gateway stop request for this tool.</summary>
+    /// <summary>Cancelled only by a stop request for this tool, from the gateway or from the user.</summary>
     internal CancellationToken StopToken => _stop.Token;
     internal bool StopRequested => _stop.IsCancellationRequested;
     internal string? StopReason { get; private set; }
+    internal bool StoppedByUser { get; private set; }
+
+    /// <summary>The user ends this process in the overview; the run goes on and gets the partial output.</summary>
+    internal async Task StopByUserAsync()
+    {
+        if (_stop.IsCancellationRequested || Volatile.Read(ref _disposed) != 0) return;
+        StoppedByUser = true;
+        StopReason = UserStoppedReason;
+        try { await _stop.CancelAsync().ConfigureAwait(false); }
+        catch (ObjectDisposedException) { /* The process ended by itself in the same moment. */ }
+    }
 
     internal CodingCommandProgress? Latest
     {
@@ -96,7 +109,7 @@ internal sealed class BackgroundProcessMonitor : IAsyncDisposable
             try
             {
                 var receipt = await _upload(progress, timeout.Token).ConfigureAwait(false);
-                if (receipt.StopRequested)
+                if (receipt.StopRequested && !_stop.IsCancellationRequested)
                 {
                     StopReason = string.IsNullOrWhiteSpace(receipt.Reason)
                         ? _tool == ClientToolNames.CodingCommand ? CommandStoppedReason : ToolStoppedReason
@@ -151,7 +164,7 @@ internal sealed class BackgroundProcessMonitor : IAsyncDisposable
         var payload = command
             ? JsonSerializer.SerializeToElement(new
             {
-                success = false, cancelled = true, supervisionStopped = true, processExitVerified = true,
+                success = false, cancelled = true, supervisionStopped = true, stoppedByUser = StoppedByUser, processExitVerified = true,
                 partialOutput = true, outputComplete = false, exitCode = (int?)null, reason,
                 stdout = latest?.Stdout ?? string.Empty, stderr = latest?.Stderr ?? string.Empty,
                 truncated = latest?.Truncated ?? false, elapsedMilliseconds = latest?.ElapsedMilliseconds ?? 0,
@@ -160,7 +173,7 @@ internal sealed class BackgroundProcessMonitor : IAsyncDisposable
             }, JsonOptions)
             : JsonSerializer.SerializeToElement(new
             {
-                success = false, cancelled = true, supervisionStopped = true, tool = _tool,
+                success = false, cancelled = true, supervisionStopped = true, stoppedByUser = StoppedByUser, tool = _tool,
                 // Every executor of these tools ends its process tree or container on cancellation
                 // before it propagates; the publication renderer is only killed, not awaited.
                 processExitVerified = _tool != ClientToolNames.SciencePublicationBuild,

@@ -76,6 +76,11 @@ public sealed partial class NativeAssistantPage
             await VerifyModelHubSmokeAsync();
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MODELHUB") == "search")
+        {
+            await VerifyModelHubSearchSmokeAsync();
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MODELHUB") == "context")
         {
             await VerifyModelHubContextSmokeAsync();

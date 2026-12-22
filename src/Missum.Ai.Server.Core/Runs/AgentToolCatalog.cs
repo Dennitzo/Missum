@@ -134,10 +134,13 @@ public sealed partial class AgentToolCatalog
 
     /// <summary>
     /// Plan mode only inspects: no writes, processes, plan commits or generated media. Subagents may inspect as well;
-    /// <see cref="PlanModeSpawnRefusal"/> checks what kind of subagent a call starts.
+    /// <see cref="GrantedAccess"/> keeps them reading.
     /// </summary>
     public static bool PlanModeAllowsTool(RunRequest request, AgentToolSpec tool) =>
         request.ConversationProfile != ConversationProfile.PlanMode
+        // Looking at web pages: the app allows only opening, scrolling and waiting there (computer.act), and the agent
+        // that does it keeps plan mode. Notes go to the memory, never to the project.
+        || tool.Name is "computer.act" or InlineAgentCatalog.RunTool or MemoryNoteToolContract.Name
         || (tool.RiskClass == ToolRiskClass.ReadOnly
             && tool.Name is not (CodingWorkingStateTools.PlanTool or "image.generate" or "speech.synthesize" or "context.embed"));
 

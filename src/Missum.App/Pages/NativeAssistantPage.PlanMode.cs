@@ -2,7 +2,10 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Missum.App.Controls;
+using Missum.App.Services;
+using Missum.Core.Contracts;
 using Missum.Core.Extensions;
+using Missum.Core.Models;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation;
@@ -20,6 +23,12 @@ public sealed partial class NativeAssistantPage
     // Answers chosen for a plan's questions, kept per message so the card stays collapsed.
     private readonly Dictionary<string, IReadOnlyList<(string Question, string Answer)>> _planAnswers = new(StringComparer.Ordinal);
     internal const string PlanAnswersHeader = "Meine Antworten zum Plan";
+    // Whether a message came from a plan-mode run; asked once per message, for the hint about a missing plan.
+    private readonly Dictionary<string, bool> _planRunMessages = new(StringComparer.Ordinal);
+    private const string RepeatPlanPrompt = "Deine letzte Antwort enthält keinen lesbaren assistant-plan-Block. "
+        + "Gib deinen vollständigen Plan oder deine Rückfragen jetzt als genau einen assistant-plan-Block aus: gültiges JSON, "
+        + "Zeilenumbrüche im Feld markdown als \\n, am Ende der schließende Codezaun. "
+        + "Nutze deine vorhandenen Befunde und lies dafür keine Dateien erneut.";
 
     private static int PlanPayloadStart(string content)
     {
@@ -40,14 +49,15 @@ public sealed partial class NativeAssistantPage
         if (source.StartsWith(PlanMarker, StringComparison.OrdinalIgnoreCase))
         {
             var end = source.IndexOf("\n```", PlanMarker.Length, StringComparison.Ordinal);
-            if (end < 0) return null;
-            length = end + 4;
-            source = source[PlanMarker.Length..end].Trim();
+            // A complete payload whose closing fence is missing is still readable.
+            if (end >= 0) length = end + 4;
+            source = source[PlanMarker.Length..(end < 0 ? source.Length : end)].Trim();
         }
         try
         {
             var data = JsonSerializer.Deserialize<JsonElement>(source);
-            return S(data, "kind") is "questions" or "plan" ? data : null;
+            // Questions without any readable text count as unreadable, so their block stays visible.
+            return S(data, "kind") == "plan" || S(data, "kind") == "questions" && StructuredPlanQuestions(data).Length > 0 ? data : null;
         }
         catch (JsonException) { return null; }
     }
@@ -78,21 +88,99 @@ public sealed partial class NativeAssistantPage
         return string.Join("\n\n", new[] { title, body }.Where(part => part.Length > 0));
     }
 
-    private sealed record PlanQuestion(string Text, JsonElement[] Options, bool AllowFreeText);
+    /// <summary>
+    /// The text a person reads in a plan-mode answer, for copying and reading aloud: the plan as Markdown or the
+    /// questions with their options, never the JSON of the block. Other content stays as it is.
+    /// </summary>
+    internal static string PlanReadableText(string content)
+    {
+        var start = PlanPayloadStart(content);
+        if (start < 0 || ReadPlanPayload(content[start..], out var length) is not { } payload
+            || IsEmptyPlan(content, start, length, payload)) return content;
+        if (S(payload, "kind") == "plan" && FullPlanText(content, start, length, payload) is { Length: > 0 } plan) return plan;
+        var questions = PlanQuestions(payload, "").Select(question => string.Join("\n",
+            new[] { question.Text }.Concat(question.Options.Select(option => "- " + option.Label
+                + (option.Recommended ? " (" + NativeText.Get("Empfohlen") + ")" : "")
+                + (option.Description.Length > 0 ? ": " + option.Description : "")))));
+        return string.Join("\n\n", new[] { content[..start].Trim() }.Concat(questions).Append(content[(start + length)..].Trim())
+            .Where(part => part.Length > 0));
+    }
+
+    private sealed record PlanQuestion(string Text, PlanOption[] Options, bool AllowFreeText);
+
+    internal sealed record PlanOption(string Label, string Description, bool Recommended);
+
+    [GeneratedRegex(@"^\s*[(\[]?(?:empfohlen|empfehlung|recommended)[)\]]?\s*[:–—-]\s*(?<label>\S.*)$", RegexOptions.IgnoreCase)]
+    private static partial Regex RecommendedPrefix();
+
+    [GeneratedRegex(@"^(?<label>.*\S)\s*(?:[(\[]\s*(?:empfohlen|recommended)\s*[)\]]|(?:\s[–—-]|[,:])\s*(?:empfohlen|recommended))\s*\.?\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex RecommendedSuffix();
+
+    /// <summary>One answer option; models write the recommendation as a flag or somewhere in the label.</summary>
+    internal static PlanOption ReadPlanOption(JsonElement option)
+    {
+        if (option.ValueKind == JsonValueKind.String) return Read(option.GetString()!, "", false);
+        if (option.ValueKind != JsonValueKind.Object) return new("", "", false);
+        var flagged = option.TryGetProperty("recommended", out var flag) && (flag.ValueKind == JsonValueKind.True
+            || flag.ValueKind == JsonValueKind.String && bool.TryParse(flag.GetString(), out var text) && text);
+        return Read(S(option, "label"), S(option, "description").Trim(), flagged);
+
+        static PlanOption Read(string label, string description, bool recommended)
+        {
+            label = label.Trim();
+            // Only the mark and no name: the description says what the option is.
+            if (label.Trim('(', ')', '[', ']', '.', ':', ' ').ToUpperInvariant() is "EMPFOHLEN" or "RECOMMENDED")
+                return description.Length > 0 ? new(description, "", true) : new(label, "", true);
+            var match = RecommendedPrefix().Match(label);
+            if (!match.Success) match = RecommendedSuffix().Match(label);
+            return match.Success ? new(match.Groups["label"].Value.Trim(), description, true) : new(label, description, recommended);
+        }
+    }
 
     private static PlanQuestion[] PlanQuestions(JsonElement payload, string plan)
     {
-        var structured = Items(payload, "questions")
-            .Where(question => !string.IsNullOrWhiteSpace(S(question, "text")))
-            .Select(question => new PlanQuestion(S(question, "text"), Items(question, "options").Take(12).ToArray(),
-                !question.TryGetProperty("allowFreeText", out var allow) || allow.ValueKind != JsonValueKind.False))
-            .ToArray();
+        var structured = StructuredPlanQuestions(payload);
         return structured.Length > 0 ? structured
             : [.. ReadOpenPlanQuestions(plan).Select(text => new PlanQuestion(text, [], true))];
     }
 
+    private static PlanQuestion[] StructuredPlanQuestions(JsonElement payload)
+    {
+        return Items(payload, "questions").Select(Read).Where(question => question.Text.Length > 0).ToArray();
+
+        static PlanQuestion Read(JsonElement question)
+        {
+            if (question.ValueKind == JsonValueKind.String) return new(question.GetString()!.Trim(), [], true);
+            if (question.ValueKind != JsonValueKind.Object) return new("", [], true);
+            return new((S(question, "text") is { Length: > 0 } text ? text : S(question, "question")).Trim(),
+                Items(question, "options").Select(ReadPlanOption).Where(option => option.Label.Length > 0).Take(12).ToArray(),
+                !question.TryGetProperty("allowFreeText", out var allow) || allow.ValueKind != JsonValueKind.False);
+        }
+    }
+
+    /// <summary>True for a plan block that names a plan but contains none: nothing to show, approve or answer.</summary>
+    private static bool IsEmptyPlan(string content, int start, int length, JsonElement payload) => S(payload, "kind") == "plan"
+        && FullPlanText(content, start, length, payload).Length == 0 && StructuredPlanQuestions(payload).Length == 0;
+
     [GeneratedRegex(@"^(?:[0-9]+[\\]?[.)]|[-+*])\s+")]
     private static partial Regex PlanQuestionListMarker();
+
+    [GeneratedRegex(@"^[0-9]+(?:\.[0-9]+)*\\?[.):]?\s+")]
+    private static partial Regex HeadingNumber();
+
+    // "Keine.", "Aktuell gibt es keine offenen Fragen.", "Keine. Alles ist geklärt.", "None – everything is settled."
+    [GeneratedRegex(@"^(?:(?:(?:(?:es|hier|derzeit|aktuell|momentan|zurzeit|gibt|bestehen|sind|bleiben)\s+)*keine(?:\s+(?:weiteren?|offenen?|fragen|rückfragen|entscheidungen|punkte|und|oder|mehr|offen|vorhanden|verblieben|nötig|notwendig|erforderlich))*)"
+        + @"|entfällt|alles\s+(?:ist\s+)?geklärt|alle\s+(?:offenen\s+)?(?:fragen|entscheidungen|punkte)(?:\s+(?:und|oder)\s+(?:fragen|entscheidungen|punkte))?\s+(?:sind|wurden)\s+(?:bereits\s+)?(?:geklärt|beantwortet|getroffen)"
+        + @"|none|(?:there\s+are\s+)?no(?:\s+(?:open|further|remaining|more|questions|decisions|and|or|left|remain))+|all\s+(?:open\s+)?(?:questions|decisions)\s+(?:are|have\s+been)\s+(?:resolved|settled|answered))"
+        + @"\s*(?:[.!,;:–—(-].*)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex NoOpenQuestions();
+
+    // "Keine, außer der Wahl der Datenbank" still leaves a decision to the owner.
+    [GeneratedRegex(@"\?|\b(?:außer|bis\s+auf|abgesehen|aber|allerdings|jedoch|bitte|entscheide|entscheiden\s+sie|except|apart\s+from|but|however|please)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex RemainingDecision();
+
+    [GeneratedRegex(@"^(?:[-*_]\s*){3,}$")]
+    private static partial Regex HorizontalRule();
 
     internal static IReadOnlyList<string> ReadOpenPlanQuestions(string plan)
     {
@@ -125,7 +213,7 @@ public sealed partial class NativeAssistantPage
 
             line = line.TrimEnd('\\').TrimEnd();
             if (line.Length == 0) continue;
-            var label = line.Trim('#', ' ', ':', '*', '_');
+            var label = HeadingNumber().Replace(line.Trim('#', ' ', ':', '*', '_'), "").Trim(' ', ':', '*', '_');
             if (label.Equals("Offene Fragen", StringComparison.OrdinalIgnoreCase)
                 || label.Equals("Offene Entscheidungen", StringComparison.OrdinalIgnoreCase)
                 || label.Equals("Open questions", StringComparison.OrdinalIgnoreCase)
@@ -142,6 +230,7 @@ public sealed partial class NativeAssistantPage
                 inQuestionSection = false;
                 continue;
             }
+            if (HorizontalRule().IsMatch(line)) { FinishQuestion(); continue; }
             var marker = PlanQuestionListMarker().Match(line);
             if (marker.Success) FinishQuestion();
             if (question.Length > 0) question.Append(' ');
@@ -155,9 +244,7 @@ public sealed partial class NativeAssistantPage
             var text = question.ToString().Trim();
             question.Clear();
             if (text.Length == 0) return;
-            if (text.TrimEnd('.', '!', ' ').ToUpperInvariant() is
-                "KEINE" or "KEINE OFFENEN FRAGEN" or "KEINE OFFENEN ENTSCHEIDUNGEN" or "ENTFÄLLT" or "NONE" or "NO OPEN QUESTIONS")
-                return;
+            if (NoOpenQuestions().IsMatch(text.Trim('*', '_', ' ')) && !RemainingDecision().IsMatch(text)) return;
             questions.Add(text);
         }
     }
@@ -176,11 +263,52 @@ public sealed partial class NativeAssistantPage
         var content = MessageContent(message);
         if (ActiveSubagent is not null || S(message, "role") != "assistant") return content;
         var start = PlanPayloadStart(content);
-        if (start >= 0 && ReadPlanPayload(content[start..], out _) is { } payload && S(payload, "kind") == "plan")
+        if (start < 0) return content;
+        if (ReadPlanPayload(content[start..], out var length) is { } payload
+            && !(PlanAnswerFinished(message) && IsEmptyPlan(content, start, length, payload)))
             // All visible plan text moves into the compact card and its full tab.
             // Preserve original offsets for any message attachments/tool rows.
-            return new string(' ', content.Length);
-        return HidePlanPayload(content);
+            return S(payload, "kind") == "plan" ? new string(' ', content.Length) : HidePlanPayload(content);
+        // Still being written: keep the JSON out of sight. An unreadable block of a finished answer stays visible,
+        // otherwise its content would be lost.
+        return PlanAnswerFinished(message) ? content : HidePlanPayload(content);
+    }
+
+    private static bool PlanAnswerFinished(JsonElement message) => S(message, "status") is "completed" or "failed" or "cancelled" or "interrupted";
+
+    /// <summary>Card for a plan-mode answer whose plan block is unreadable or missing, or null.</summary>
+    private Border? PlanProblemCard(Guid session, string messageId, bool unreadable, bool canRepeat)
+    {
+        var card = PlanCard();
+        var layout = (StackPanel)card.Child;
+        layout.Children.Add(PlanLabel(NativeText.Get(unreadable
+            ? "Der Plan ist unvollständig oder nicht lesbar" : "Diese Antwort enthält keinen Plan zum Freigeben"), bold: true));
+        if (unreadable) layout.Children.Add(PlanLabel(NativeText.Get("Der empfangene Text steht unverändert darüber."), bold: false));
+        if (canRepeat)
+            layout.Children.Add(PlanOptionRow("↻", NativeText.Get("Plan erneut anfordern"), "", () =>
+                SubmitPlanInteractionAsync(session, messageId, RepeatPlanPrompt)));
+        else if (!unreadable) return null;
+        return card;
+    }
+
+    /// <summary>Asks once whether a plan-mode run wrote this answer, then shows the hint about the missing plan.</summary>
+    private async Task ResolvePlanRunMessageAsync(Guid session, string messageId, StackPanel panel, StackPanel footer)
+    {
+        if (!Guid.TryParse(messageId, out var id) || !_planRunMessages.TryAdd(messageId, false)) return;
+        try
+        {
+            var run = await App.Current.GetService<IMissumAiRunRepository>().GetByAssistantMessageIdAsync(id, _lifetime.Token);
+            if (run?.Action != PromptTriggerAction.PlanMode || _disposed) return;
+            _planRunMessages[messageId] = true;
+            if (_session == session && panel.Children.Contains(footer) && DisplayMessages.TryGetValue(messageId, out var current))
+                UpdatePlanInteraction(messageId, current, panel, footer);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Only the hint is missing then; the answer itself is complete. The next rendering asks again.
+            _planRunMessages.Remove(messageId);
+        }
     }
 
     private void UpdatePlanInteraction(string messageId, JsonElement message, StackPanel panel, StackPanel footer)
@@ -190,22 +318,31 @@ public sealed partial class NativeAssistantPage
         var start = ActiveSubagent is null && S(message, "role") == "assistant" ? PlanPayloadStart(content) : -1;
         var length = 0;
         var data = start < 0 ? null : ReadPlanPayload(content[start..], out length);
-        if (data is not { } payload)
-        {
-            if (old is not null) panel.Children.Remove(old);
-            return;
-        }
-
+        if (data is { } empty && PlanAnswerFinished(message) && IsEmptyPlan(content, start, length, empty)) data = null;
         var session = _session;
         var latest = !DisplayMessages.Values.Any(other => MessageCreatedAt(other) > MessageCreatedAt(message)
             || MessageCreatedAt(other) == MessageCreatedAt(message) && S(other, "role") == "assistant"
                 && string.CompareOrdinal(S(other, "id"), messageId) > 0);
         var canSubmit = latest && !_discardedPlans.Contains(messageId) && S(message, "status") == "completed"
             && _persistentAction == BuiltInActionIds.PlanMode;
+        if (data is not { } payload)
+        {
+            var unreadable = start >= 0 && PlanAnswerFinished(message);
+            var canRepeat = latest && _persistentAction == BuiltInActionIds.PlanMode && PlanAnswerFinished(message);
+            var missing = start < 0 && canSubmit && ActiveSubagent is null && S(message, "role") == "assistant";
+            if (missing && !_planRunMessages.ContainsKey(messageId)) _ = ResolvePlanRunMessageAsync(session, messageId, panel, footer);
+            missing = missing && _planRunMessages.GetValueOrDefault(messageId);
+            var problemKey = (unreadable, missing, canRepeat);
+            if (old is not null && Equals(old.Tag, problemKey)) return;
+            if (old is not null) panel.Children.Remove(old);
+            if ((unreadable || missing) && PlanProblemCard(session, messageId, unreadable, canRepeat) is { } problem)
+                panel.Children.Insert(panel.Children.IndexOf(footer), new Border { Name = PlanCardName, Tag = problemKey, Child = problem });
+            return;
+        }
         var isPlan = S(payload, "kind") == "plan";
         var fullPlan = isPlan ? FullPlanText(content, start, length, payload) : "";
         var questions = PlanQuestions(payload, fullPlan);
-        var answered = questions.Length > 0 ? AnsweredPlanQuestions(messageId, message) : null;
+        var answered = questions.Length > 0 ? AnsweredPlanQuestions(messageId, message, questions) : null;
         var key = (payload.GetRawText(), canSubmit, fullPlan, answered is null ? "" : string.Join("|", answered.Select(a => a.Answer)));
         if (old is not null && Equals(old.Tag, key)) return;
         if (old is not null) panel.Children.Remove(old);
@@ -220,7 +357,7 @@ public sealed partial class NativeAssistantPage
         }
         else if (questions.Length > 0)
         {
-            var answers = new List<Func<string?>>();
+            var answers = new List<Func<(string Question, string Answer)?>>();
             var interaction = PlanCard();
             var layout = (StackPanel)interaction.Child;
             async Task SendAnswersAsync()
@@ -230,11 +367,12 @@ public sealed partial class NativeAssistantPage
                 // answer is complete only after its own send arrow is pressed.
                 if (selected.Length == 0 || selected.Any(answer => answer is null)) return;
                 // Collapse right away: the card now shows question and chosen answer.
-                _planAnswers[messageId] = ParsePlanAnswers(string.Join("\n\n", selected));
-                var collapsedCard = AnsweredPlanCard(_planAnswers[messageId]);
+                var given = selected.Select(answer => answer!.Value).ToList();
+                _planAnswers[messageId] = given;
+                var collapsedCard = AnsweredPlanCard(given);
                 var index = contentPanel.Children.IndexOf(interaction);
                 if (index >= 0) contentPanel.Children[index] = collapsedCard;
-                var sent = await SubmitPlanInteractionAsync(session, messageId, PlanAnswersHeader + "\n\n" + string.Join("\n\n", selected));
+                var sent = await SubmitPlanInteractionAsync(session, messageId, PlanAnswersText(given));
                 if (!sent)
                 {
                     // Nothing was sent (e.g. a run is still busy): offer the choices again.
@@ -261,23 +399,15 @@ public sealed partial class NativeAssistantPage
                 {
                     for (var i = 0; i < optionButtons.Count; i++)
                     {
-                        optionButtons[i].Background = i == selectedIndex ? ThemeBrush("MissumHoverBrush", 65) : TransparentBrush();
-                        AutomationProperties.SetHelpText(optionButtons[i], i == selectedIndex ? "Ausgewählt" : "Auswählen");
+                        SetPlanOptionSelected(optionButtons[i], i == selectedIndex);
                     }
                 }
                 for (var i = 0; i < options.Length; i++)
                 {
                     var index = i;
                     var option = options[index];
-                    var label = S(option, "label");
-                    var recommended = option.TryGetProperty("recommended", out var flag) && flag.ValueKind == JsonValueKind.True;
-                    const string suffix = " (Empfohlen)";
-                    if (label.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-                    {
-                        recommended = true;
-                        label = label[..^suffix.Length];
-                    }
-                    var row = PlanOptionRow((index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), label, S(option, "description"), recommended: recommended);
+                    var row = PlanOptionRow((index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), option.Label,
+                        option.Description, recommended: option.Recommended);
                     row.IsEnabled = canSubmit;
                     row.Click += async (_, _) =>
                     {
@@ -293,7 +423,7 @@ public sealed partial class NativeAssistantPage
                 }
                 if (allowFreeText)
                 {
-                    var input = PlanInput("Eigene Antwort", canSubmit, out own, canSubmit ? async value =>
+                    var input = PlanInput(NativeText.Get("Eigene Antwort"), NativeText.Get("Antworten senden"), canSubmit, out own, canSubmit ? async value =>
                     {
                         confirmedAnswer = value.Text.Trim();
                         confirmation.Visibility = confirmedAnswer.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -312,8 +442,8 @@ public sealed partial class NativeAssistantPage
                     layout.Children.Add(confirmation);
                 }
                 answers.Add(() => confirmedAnswer is { Length: > 0 } answer && own?.Text.Trim() == answer
-                    ? questionText + "\n" + answer
-                    : selectedIndex >= 0 ? questionText + "\n" + S(options[selectedIndex], "label") : null);
+                    ? (questionText, PlanLines(answer))
+                    : selectedIndex >= 0 ? (questionText, options[selectedIndex].Label) : null);
             }
             contentPanel.Children.Add(interaction);
         }
@@ -322,14 +452,16 @@ public sealed partial class NativeAssistantPage
             var interaction = PlanCard();
             var layout = (StackPanel)interaction.Child;
             layout.Children.Add(PlanLabel(NativeText.Get("Diesen Plan implementieren?"), bold: true));
-            layout.Children.Add(PlanOptionRow("✓", NativeText.Get("Ja, diesen Plan implementieren"), "", () =>
+            layout.Children.Add(PlanOptionRow("✓", NativeText.Get("Plan implementieren"),
+                NativeText.Get("Beendet den Planmodus und startet die Umsetzung."), () =>
                 SubmitPlanInteractionAsync(session, messageId, null, leavePlanMode: true)));
-            layout.Children.Add(PlanOptionRow("×", NativeText.Get("Verwerfen"), "", () =>
+            layout.Children.Add(PlanOptionRow("×", NativeText.Get("Verwerfen"),
+                NativeText.Get("Beendet den Planmodus, ohne etwas umzusetzen."), () =>
                 SubmitPlanInteractionAsync(session, messageId, null, leavePlanMode: true, discard: true)));
-            var input = PlanInput(NativeText.Get("Änderungswünsche zum Plan"), true, out _, async revision =>
+            var input = PlanInput(NativeText.Get("Änderungswünsche zum Plan"), NativeText.Get("Plan überarbeiten"), true, out _, async revision =>
             {
                 if (revision.Text.Trim() is { Length: > 0 } changes)
-                    await SubmitPlanInteractionAsync(session, messageId, "Überarbeite den Plan wie folgt.\n\n" + changes);
+                    await SubmitPlanInteractionAsync(session, messageId, "Überarbeite den Plan wie folgt.\n\n" + PlanLines(changes));
             });
             layout.Children.Add(input);
             contentPanel.Children.Add(interaction);
@@ -342,7 +474,8 @@ public sealed partial class NativeAssistantPage
     /// The answers given to a plan's questions: from this window's own choice, or read back from
     /// the answer message that followed the plan (so the collapsed card survives reloads).
     /// </summary>
-    private IReadOnlyList<(string Question, string Answer)>? AnsweredPlanQuestions(string messageId, JsonElement message)
+    private IReadOnlyList<(string Question, string Answer)>? AnsweredPlanQuestions(string messageId, JsonElement message,
+        PlanQuestion[] questions)
     {
         if (_planAnswers.TryGetValue(messageId, out var known)) return known;
         var created = MessageCreatedAt(message);
@@ -353,15 +486,45 @@ public sealed partial class NativeAssistantPage
         if (reply.ValueKind != JsonValueKind.Object) return null;
         var text = MessageContent(reply);
         if (!text.StartsWith(PlanAnswersHeader, StringComparison.Ordinal)) return null;
-        var parsed = ParsePlanAnswers(text[PlanAnswersHeader.Length..]);
+        var parsed = ParsePlanAnswers(text[PlanAnswersHeader.Length..], [.. questions.Select(question => question.Text)]);
         if (parsed.Count == 0) return null;
         _planAnswers[messageId] = parsed;
         return parsed;
     }
 
-    /// <summary>"Frage\nAntwort" blocks separated by blank lines.</summary>
-    internal static IReadOnlyList<(string Question, string Answer)> ParsePlanAnswers(string text) =>
-        text.Replace("\r\n", "\n", StringComparison.Ordinal)
+    /// <summary>A text box separates lines with a carriage return only.</summary>
+    private static string PlanLines(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
+
+    /// <summary>The message sent for a plan's questions; <see cref="ParsePlanAnswers(string, IReadOnlyList{string})"/> reads it back.</summary>
+    internal static string PlanAnswersText(IReadOnlyList<(string Question, string Answer)> answers) => PlanAnswersHeader + "\n\n"
+        + string.Join("\n\n", answers.Select(answer => answer.Question + "\n" + answer.Answer));
+
+    /// <summary>
+    /// "Frage\nAntwort" blocks separated by blank lines. The plan's own questions mark where an answer starts, so a
+    /// free-text answer may contain blank lines itself.
+    /// </summary>
+    internal static IReadOnlyList<(string Question, string Answer)> ParsePlanAnswers(string text, IReadOnlyList<string> questions)
+    {
+        text = PlanLines(text);
+        var found = new List<(string Question, int Start, int Answer)>();
+        var from = 0;
+        foreach (var question in questions.Select(PlanLines))
+        {
+            var start = question.Length == 0 ? -1 : text.IndexOf(question + "\n", from, StringComparison.Ordinal);
+            while (start > 0 && !text.AsSpan(0, start).EndsWith("\n\n", StringComparison.Ordinal))
+                start = text.IndexOf(question + "\n", start + 1, StringComparison.Ordinal);
+            if (start < 0) return ParsePlanAnswerBlocks(text);
+            from = start + question.Length + 1;
+            found.Add((question, start, from));
+        }
+        if (found.Count == 0) return ParsePlanAnswerBlocks(text);
+        return [.. found.Select((item, index) => (item.Question,
+            text[item.Answer..(index + 1 < found.Count ? found[index + 1].Start : text.Length)].Trim()))
+            .Where(item => item.Item2.Length > 0)];
+    }
+
+    private static List<(string Question, string Answer)> ParsePlanAnswerBlocks(string text) =>
+        text
             .Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(block => block.Split('\n', 2))
             .Where(parts => parts.Length == 2 && parts[0].Trim().Length > 0 && parts[1].Trim().Length > 0)
@@ -446,10 +609,16 @@ public sealed partial class NativeAssistantPage
                 Foreground = ThemeBrush("MissumMutedTextBrush", 180) });
         Grid.SetColumn(text, 1);
         row.Children.Add(text);
-        var button = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(7, 5, 7, 5),
+        // The frame carries the border: unlike the button's own, it keeps the accent of the chosen answer on hover.
+        var frame = new Border { Child = row, Padding = new Thickness(7, 5, 7, 5), CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1) };
+        var button = new Button { Content = frame, HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(0), BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(8), Background = TransparentBrush() };
+        button.Tag = new PlanOptionParts(frame, badge, number, string.Join(". ",
+            new[] { recommended ? NativeText.Get("Empfohlen") : "", description }.Where(part => !string.IsNullOrWhiteSpace(part))));
         AutomationProperties.SetName(button, label);
+        SetPlanOptionSelected(button, false);
         if (invoke is not null) button.Click += async (_, _) =>
         {
             button.IsEnabled = false;
@@ -459,7 +628,22 @@ public sealed partial class NativeAssistantPage
         return button;
     }
 
-    private static Border PlanInput(string placeholder, bool enabled, out TextBox textBox, Func<TextBox, Task>? submit = null)
+    private sealed record PlanOptionParts(Border Frame, Border Badge, string Marker, string Help);
+
+    /// <summary>The chosen answer has an accent border and a check mark, so it does not depend on a shade of gray.</summary>
+    private static void SetPlanOptionSelected(Button button, bool selected)
+    {
+        var parts = (PlanOptionParts)button.Tag;
+        parts.Frame.BorderBrush = parts.Badge.BorderBrush = selected ? ThemeBrush("MissumAccentBrush", 180) : ThemeBrush("MissumStrokeBrush", 50);
+        parts.Frame.Background = selected ? ThemeBrush("MissumHoverBrush", 65) : TransparentBrush();
+        var marker = (TextBlock)parts.Badge.Child;
+        marker.Text = selected ? "✓" : parts.Marker;
+        marker.Foreground = selected ? ThemeBrush("MissumTextBrush", 230) : ThemeBrush("MissumMutedTextBrush", 180);
+        AutomationProperties.SetHelpText(button, string.Join(". ", new[] { selected ? NativeText.Get("Ausgewählt") : "", parts.Help }
+            .Where(part => part.Length > 0)));
+    }
+
+    private static Border PlanInput(string placeholder, string sendName, bool enabled, out TextBox textBox, Func<TextBox, Task>? submit = null)
     {
         var grid = new Grid { ColumnSpacing = 4 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -481,7 +665,8 @@ public sealed partial class NativeAssistantPage
         {
             var send = new Button { Content = new FontIcon { Glyph = "\uE72A", FontSize = 15 },
                 VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(8), Background = TransparentBrush() };
-            AutomationProperties.SetName(send, placeholder == "Eigene Antwort" ? "Antworten senden" : "Plan überarbeiten");
+            AutomationProperties.SetName(send, sendName);
+            ToolTipService.SetToolTip(send, sendName);
             send.Click += async (_, _) =>
             {
                 send.IsEnabled = false;
@@ -513,40 +698,61 @@ public sealed partial class NativeAssistantPage
     {
         if (_disposed || _submittingPlanInteraction || _session != session || _running || _sendPending
             || _persistentAction != BuiltInActionIds.PlanMode || !DisplayMessages.TryGetValue(messageId, out var message)
-            || S(message, "status") != "completed"
+            || !PlanAnswerFinished(message) || leavePlanMode && S(message, "status") != "completed"
             || DisplayMessages.Values.Any(other => MessageCreatedAt(other) > MessageCreatedAt(message))) return false;
         if (leavePlanMode && !discard)
         {
             var plan = PlanApprovalText(MessageContent(message));
             if (plan.Length == 0) return false;
-            prompt = "Implementiere den von mir freigegebenen Plan.\n\n" + plan;
+            prompt = MissumAiAssistantService.PlanApprovalPrefix + "\n\n" + plan;
         }
         _submittingPlanInteraction = true;
+        var leftPlanMode = false;
+        var sent = false;
         try
         {
             if (IsMessageFooterSmoke && _planInteractionSmokeAdapter is { } smokeAdapter)
             {
                 await smokeAdapter(prompt, leavePlanMode);
-                return true;
+                return sent = true;
             }
             if (leavePlanMode)
             {
-                if (!await CommandAsync("action.invoke", new { sessionId = session, actionId = BuiltInActionIds.PlanMode, enabled = false })
-                    || _session != session) return false;
+                leftPlanMode = await CommandAsync("action.invoke", new { sessionId = session, actionId = BuiltInActionIds.PlanMode, enabled = false });
+                if (!leftPlanMode || _session != session) return false;
                 // Only Plan mode goes; the session's other tools stay on for the implementation.
                 SetToolSelection(ToolSelectionIds.Toggle(_selectedActions, BuiltInActionIds.PlanMode, false));
             }
-            if (prompt is not null)
-                await SendAsync(prompt);
+            if (prompt is not null) return sent = await SendAsync(prompt);
             else
             {
                 _discardedPlans.Add(messageId);
                 await RefreshForExternalActivationAsync();
             }
-            return true;
+            return sent = true;
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return false; }
         catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError(exception.Message); return false; }
-        finally { _submittingPlanInteraction = false; }
+        finally
+        {
+            // The approval did not go out: back to plan mode, so the plan can be approved again.
+            if (leftPlanMode && !sent && !_disposed) await RestorePlanModeAsync(session);
+            _submittingPlanInteraction = false;
+        }
+    }
+
+    private async Task RestorePlanModeAsync(Guid session)
+    {
+        try
+        {
+            if (await CommandAsync("action.invoke", new { sessionId = session, actionId = BuiltInActionIds.PlanMode, enabled = true })
+                && _session == session)
+            {
+                SetToolSelection(ToolSelectionIds.Toggle(_selectedActions, BuiltInActionIds.PlanMode, true));
+                RenderMessagesNow();
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError(exception.Message); }
     }
 }

@@ -24,7 +24,7 @@ public sealed class NativeActionLifecycleTests
         {
             using var cancellation = new CancellationTokenSource();
             var wait = DocumentPdfExporter.WaitForExportExitAsync(process,
-                cancelCaller ? DocumentPdfExporter.MaximumExportDuration(scientificPublication, false, 0)
+                cancelCaller ? DocumentPdfExporter.MaximumExportDuration(scientificPublication)
                     : TimeSpan.FromMilliseconds(50), cancellation.Token);
             if (cancelCaller)
             {
@@ -44,12 +44,10 @@ public sealed class NativeActionLifecycleTests
         }
     }
 
-    [Theory]
-    [InlineData(512)]
-    [InlineData(2 * 1024 * 1024)]
-    public async Task ScientificPublicationWaitsForNaturalRendererExitWithoutADeadline(long sourceLength)
+    [Fact]
+    public async Task ScientificPublicationWaitsForNaturalRendererExitWithoutADeadline()
     {
-        var duration = DocumentPdfExporter.MaximumExportDuration(scientificPublication: true, chatTranscript: false, sourceLength);
+        var duration = DocumentPdfExporter.MaximumExportDuration(scientificPublication: true);
         Assert.Equal(Timeout.InfiniteTimeSpan, duration);
         var start = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
         foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Milliseconds 500; exit 23" })

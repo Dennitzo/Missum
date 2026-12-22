@@ -17,7 +17,7 @@ public sealed partial class NativeAssistantPage
     {
         title = string.IsNullOrWhiteSpace(title) ? "Plan" : title.Trim();
         var text = new StackPanel { Spacing = 8 };
-        text.Children.Add(new TextBlock { Text = hasOpenQuestions ? "Planentwurf" : "Plan", FontSize = 12,
+        text.Children.Add(new TextBlock { Text = NativeText.Get(hasOpenQuestions ? "Planentwurf" : "Plan"), FontSize = 12,
             Foreground = ThemeBrush("MissumMutedTextBrush", 180) });
         var heading = PlanLabel(title, bold: true); heading.FontSize = 18;
         text.Children.Add(heading);
@@ -31,12 +31,13 @@ public sealed partial class NativeAssistantPage
         if (preview.Length > 0)
             text.Children.Add(new TextBlock { Text = preview, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis,
                 TextWrapping = TextWrapping.Wrap, Foreground = ThemeBrush("MissumTextBrush", 220) });
-        var open = new Button { Content = new Border { Child = text, Padding = new Thickness(16),
+        var open = new Button { Content = new Border { Child = text, Padding = new Thickness(16, 14, 16, 14),
                 BorderBrush = ThemeBrush("MissumStrokeBrush", 50), BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12), Background = ThemeBrush("MissumLayerBrush", 40) },
+                CornerRadius = new CornerRadius(18), Background = ThemeBrush("MissumLayerStrongBrush", 44) },
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(0), Background = TransparentBrush() };
-        AutomationProperties.SetName(open, "Vollständigen Plan öffnen: " + title);
+            Padding = new Thickness(0), BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(18),
+            Background = TransparentBrush() };
+        AutomationProperties.SetName(open, NativeText.Get("Vollständigen Plan öffnen") + ": " + title);
         ToolTipService.SetToolTip(open, NativeText.Get("Vollständigen Plan im Tab öffnen"));
         open.Click += (_, _) => OpenPlanModeTab(session, messageId, title, fullPlan);
         return open;
@@ -167,10 +168,10 @@ public sealed partial class NativeAssistantPage
             ApplyTabAppearance(tab.Container, tab.Select, active);
             SetTabCloseForeground(tab.Close);
             SetTabEnabled(tab.Select, !_sessionTabNavigationBusy); SetTabEnabled(tab.Close, !_sessionTabNavigationBusy);
-            SetTabName(tab.Select, "Plan-Tab: " + tab.Title);
-            SetTabName(tab.Close, "Plan-Tab schließen: " + tab.Title);
-            SetTabHelp(tab.Select, active ? "Aktiver Plan" : "Vollständigen Plan öffnen");
-            SetTabToolTip(tab.Select, tab.Title); SetTabToolTip(tab.Close, "Plan-Tab schließen");
+            SetTabName(tab.Select, NativeText.Get("Plan-Tab") + ": " + tab.Title);
+            SetTabName(tab.Close, NativeText.Get("Plan-Tab schließen") + ": " + tab.Title);
+            SetTabHelp(tab.Select, NativeText.Get(active ? "Aktiver Plan" : "Vollständigen Plan öffnen"));
+            SetTabToolTip(tab.Select, tab.Title); SetTabToolTip(tab.Close, NativeText.Get("Plan-Tab schließen"));
             PositionTab(tab.Container, index++);
         }
         return index;

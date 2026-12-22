@@ -76,20 +76,11 @@ public sealed partial class DocumentPdfExporter(ILogger<DocumentPdfExporter> log
         CancellationToken cancellationToken = default) =>
         EnsureCurrentAsync(sourcePath, sourceChanged, scientificPublication: false, cancellationToken);
 
-    public Task<string?> EnsureCurrentAsync(
+    public async Task<string?> EnsureCurrentAsync(
         string sourcePath,
         bool sourceChanged,
         bool scientificPublication,
-        CancellationToken cancellationToken = default) =>
-        RenderAsync(sourcePath, sourceChanged, scientificPublication, chatTranscript: false, cancellationToken);
-
-    /// <summary>Archives a conversation without rejecting its historic invalid model output.</summary>
-    public Task<string?> EnsureChatTranscriptAsync(string sourcePath, bool sourceChanged,
-        CancellationToken cancellationToken = default) =>
-        RenderAsync(sourcePath, sourceChanged, scientificPublication: false, chatTranscript: true, cancellationToken);
-
-    private async Task<string?> RenderAsync(string sourcePath, bool sourceChanged,
-        bool scientificPublication, bool chatTranscript, CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
         var source = Path.GetFullPath(sourcePath);
@@ -142,7 +133,6 @@ public sealed partial class DocumentPdfExporter(ILogger<DocumentPdfExporter> log
                 startInfo.ArgumentList.Add(argument);
             }
             if (scientificPublication) startInfo.ArgumentList.Add("-ScientificPublication");
-            if (chatTranscript) startInfo.ArgumentList.Add("-ChatTranscript");
 
             using var process = new Process { StartInfo = startInfo };
             if (!process.Start())
@@ -157,7 +147,7 @@ public sealed partial class DocumentPdfExporter(ILogger<DocumentPdfExporter> log
             {
                 // Scientific manuscripts may require arbitrarily long typesetting.
                 // They stop only on completion or explicit caller cancellation.
-                var maximumDuration = MaximumExportDuration(scientificPublication, chatTranscript, new FileInfo(source).Length);
+                var maximumDuration = MaximumExportDuration(scientificPublication);
                 await WaitForExportExitAsync(process, maximumDuration, cancellationToken).ConfigureAwait(false);
             }
             catch
@@ -212,9 +202,8 @@ public sealed partial class DocumentPdfExporter(ILogger<DocumentPdfExporter> log
         return detail.Length == 0 ? null : detail.ToString();
     }
 
-    internal static TimeSpan MaximumExportDuration(bool scientificPublication, bool chatTranscript, long sourceLength) =>
-        scientificPublication ? Timeout.InfiniteTimeSpan
-            : chatTranscript && sourceLength > 1024 * 1024 ? TimeSpan.FromMinutes(10) : TimeSpan.FromMinutes(3);
+    internal static TimeSpan MaximumExportDuration(bool scientificPublication) =>
+        scientificPublication ? Timeout.InfiniteTimeSpan : TimeSpan.FromMinutes(3);
 
     internal static async Task WaitForExportExitAsync(Process process, TimeSpan maximumDuration,
         CancellationToken cancellationToken = default)

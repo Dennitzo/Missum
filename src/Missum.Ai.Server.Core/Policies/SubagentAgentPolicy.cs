@@ -47,6 +47,11 @@ public static class SubagentAgentPolicy
         + "Gleiche sie mit deinem Wissen aus diesem Gespräch ab, das er nicht kannte, und überprüfe zweifelhafte Punkte bei Bedarf selbst. "
         + "Setze zutreffende Befunde jetzt um und begründe kurz, welche du verwirfst.";
 
+    private const string PlanFindings =
+        "Der Subagent hat unabhängig von dir gelesen und analysiert. Bewerte seine Befunde kritisch: "
+        + "Gleiche sie mit deinem Wissen aus diesem Gespräch ab, das er nicht kannte, und überprüfe zweifelhafte Punkte bei Bedarf selbst. "
+        + "Arbeite zutreffende Befunde in deinen Plan oder deine Rückfragen ein und begründe kurz, welche du verwirfst. Umgesetzt wird erst nach der Freigabe des Plans.";
+
     private const string ScienceAcceptance =
         "Integriere die tatsächlichen delegierten Belege und ihre fachliche Zuordnung. Erfolgreiche unveränderte Prüfungen nicht erneut ausführen; "
         + "offene Fragen und fehlende Nachweise bleiben offen.";
@@ -85,13 +90,14 @@ public static class SubagentAgentPolicy
     /// How the main agent treats a finished result, appended after its receipt. Findings of a subagent that could only
     /// read or run are an opinion to weigh; files an editing one changed are finished work.
     /// </summary>
-    public static string Acceptance(string? access, bool science, bool compactProfile) =>
-        science ? ScienceAcceptance
+    public static string Acceptance(string? access, bool science, bool compactProfile, bool planMode = false) =>
+        planMode ? PlanFindings
+        : science ? ScienceAcceptance
         : SubagentAccess.Effective(access) != SubagentAccess.Edit ? Findings
         : compactProfile ? CompactCompletedWork : CompletedWork;
 
     /// <summary>The short instruction inside the receipt of a finished subagent.</summary>
     public static string ResultInstruction(string? access) => SubagentAccess.Effective(access) == SubagentAccess.Edit
         ? "Übernimm das abgeschlossene Ergebnis und die bereits ausgeführten Dateiänderungen direkt. Wiederhole die abgeschlossene Teilaufgabe nicht. Verarbeite nur ausdrücklich offene Punkte weiter."
-        : "Bewerte die Befunde kritisch und setze sie um; du darfst sie überprüfen. Der Subagent hat selbst keine Dateien bearbeitet.";
+        : "Bewerte die Befunde kritisch und verarbeite sie weiter; du darfst sie überprüfen. Der Subagent hat selbst keine Dateien bearbeitet.";
 }

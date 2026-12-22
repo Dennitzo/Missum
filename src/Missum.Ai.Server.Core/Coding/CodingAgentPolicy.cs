@@ -83,7 +83,7 @@ public static class CodingAgentPolicy
 
     public const string WorkingStatePrompt = """
         Beginne jeden Codex- und Science-Hauptlauf verpflichtend mit coding.updatePlan für einen knappen Arbeitsplan und explizite Akzeptanzkriterien des
-        Nutzerauftrags. Schritte und Kriterien dürfen gemeinsam in einem Aufruf angelegt und geändert werden.
+        Nutzerauftrags; nur Läufe im Planmodus legen keinen an. Schritte und Kriterien dürfen gemeinsam in einem Aufruf angelegt und geändert werden.
         Sende für jeden übermittelten Punkt id und title; bestehende Titel unverändert übernehmen.
         status ist optional: neue Einträge beginnen ohne Angabe als pending, bestehende behalten ihren Status.
         Aktualisiere nur tatsächlich geänderte Punkte anhand des tatsächlichen Arbeitsstands.

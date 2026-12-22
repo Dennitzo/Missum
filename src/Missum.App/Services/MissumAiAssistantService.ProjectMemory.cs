@@ -307,9 +307,9 @@ public sealed partial class MissumAiAssistantService
         return resolved.ProjectKey is { Length: > 0 } key ? ProjectMemoryScope.Parse(key, resolved.ProjectId) : null;
     }
 
-    /// <summary>memory.notes is offered wherever the chat has a knowledge room and memory is on; not in plan mode.</summary>
-    private async Task<bool> OffersMemoryNoteAsync(ChatSession session, PromptTriggerAction? action, CancellationToken cancellationToken) =>
-        projectMemory is not null && userMemory is not null && !UserMemoryService.Disabled && action != PromptTriggerAction.PlanMode
+    /// <summary>memory.notes is offered wherever the chat has a knowledge room and memory is on, in plan mode as well: notes never touch the project.</summary>
+    private async Task<bool> OffersMemoryNoteAsync(ChatSession session, CancellationToken cancellationToken) =>
+        projectMemory is not null && userMemory is not null && !UserMemoryService.Disabled
         && await userMemory.KnowledgeScopeAsync(session, cancellationToken).ConfigureAwait(false) is not null;
 
     // Das Gateway nimmt höchstens 16 dynamische Werkzeuge; die Notiz ist eine Zugabe und weicht, wenn eine
