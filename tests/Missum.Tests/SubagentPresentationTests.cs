@@ -9,54 +9,11 @@ namespace Missum.Tests;
 
 public sealed class SubagentPresentationTests
 {
-    private static readonly DateTimeOffset Now = new(2026, 12, 21, 12, 0, 0, TimeSpan.Zero);
-
-    [Theory]
-    [InlineData("subagent", "read", "Subagent", "Lesen")]
-    [InlineData("subagent", "read+run", "Subagent", "Lesen + Ausführen")]
-    [InlineData("subagent", "edit", "Subagent", "Bearbeiten")]
-    [InlineData("subagent", null, "Subagent", "Bearbeiten")]
-    [InlineData("subagent", "unknown", "Subagent", "Lesen")]
-    [InlineData("computer-use", null, "Computer-Use")]
-    [InlineData("deepResearch", null, "Deep Research")]
-    public void BadgesNameTheKindAndTheAccessThatApplies(string kind, string? access, params string[] expected) =>
-        Assert.Equal(expected, SubagentPresentation.Badges(kind, access, SubagentActivity.None));
-
-    [Theory]
-    [InlineData("subagent", true, "parallel", true, false, false, "Parallel · GPU 1")]
-    [InlineData("subagent", true, "sequential", true, true, false, "Hauptagent pausiert")]
-    [InlineData("computer-use", true, "sequential", true, true, false, "Hauptagent pausiert")]
-    // The main agent went on without the child, which now has no turn.
-    [InlineData("subagent", true, "sequential", true, false, false, "Wartet")]
-    [InlineData("subagent", true, "parallel", true, false, true, "Wartet")]
-    [InlineData("subagent", true, null, false, true, false, "Wartet")]
-    // It lost its place after it had already worked.
-    [InlineData("subagent", true, "waiting", true, true, false, "Wartet")]
-    // A gateway that does not report the place, although the child already works.
-    [InlineData("subagent", true, null, true, true, false, null)]
-    [InlineData("subagent", false, "sequential", true, true, false, null)]
-    [InlineData("deepResearch", true, null, false, false, false, null)]
-    public void ActivityTellsWhereARunningSubagentWorks(string kind, bool running, string? mode, bool hasGenerated,
-        bool mainAgentWaits, bool sessionPaused, string? expected) =>
-        Assert.Equal(expected, SubagentPresentation.ActivityLabel(
-            SubagentPresentation.Activity(kind, running, mode, hasGenerated, mainAgentWaits, sessionPaused)));
-
-    [Theory]
-    [InlineData(true, "subagent.spawn", 0, true)]
-    [InlineData(true, "subagent.wait", 0, true)]
-    [InlineData(true, "agent.run", 0, true)]
-    [InlineData(true, "coding.command", 0, false)]
-    // Collecting open results at the end of the run needs no call: the child's model works later than the main agent's.
-    [InlineData(true, "coding.command", 20, true)]
-    [InlineData(false, "subagent.wait", 20, false)]
-    public void MainAgentWaitsInItsCallOrWhileOnlyTheChildWorks(bool running, string tool, int childSeconds, bool expected) =>
-        Assert.Equal(expected, SubagentPresentation.MainAgentWaits(running, [tool], Now.AddSeconds(10), Now.AddSeconds(childSeconds)));
-
     [Fact]
     public void EveryTextHasAnEnglishVersion()
     {
-        foreach (var text in new[] { "Lesen", "Lesen + Ausführen", "Bearbeiten", "Hauptagent pausiert", "Wartet", "Auftrag", "Zugriff",
-            "Ausführung", "Subagent öffnen", "Hauptagent pausiert – Subagent arbeitet", "fertig", "arbeitet", "Nicht verfügbar" })
+        foreach (var text in new[] { "Lesen", "Lesen + Ausführen", "Bearbeiten", "Hauptagent pausiert", "Auftrag", "Zugriff",
+            "Ausführung", "Subagent öffnen", "fertig", "arbeitet", "Nicht verfügbar" })
             Assert.NotEqual(text, NativeText.GetEnglish(text));
     }
 

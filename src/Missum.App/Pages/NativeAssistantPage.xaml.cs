@@ -575,7 +575,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     private void RenderMessagesNow(bool deferLayout = false)
     {
         RefreshOpenToolTabs();
-        RefreshSubagentPlacement();
         if (!IsConversationActiveView) { _messagesDirty = true; return; }
         if (_conversationSelection?.IsSelecting == true)
         {
@@ -957,7 +956,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     private void SetRunning()
     {
         RenderComputerApprovals();
-        RefreshSubagentPlacement();
         RefreshWorkingPlanTab();
         UpdateComposerAttachmentControls();
         var hasText = !string.IsNullOrWhiteSpace(Composer.Text);

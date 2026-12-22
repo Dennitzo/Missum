@@ -28,6 +28,29 @@ public sealed class SubagentPlanetIdentityStoreTests
     }
 
     [Fact]
+    public void EveryRunOfAContinuedAgentHasItsOwnPlanetAlsoAfterARestart()
+    {
+        using var profile = new Profile();
+        using var restartedProfile = new Profile();
+        var store = new SubagentPlanetIdentityStore(profile.Directory);
+        // The planet from before the runs were told apart stays with the first run.
+        var earlier = store.GetOrAssign("computer-use-1");
+        var first = store.GetOrAssign("computer-use-1", "run-1");
+        var continued = store.GetOrAssign("computer-use-1", "run-2");
+        var again = store.GetOrAssign("computer-use-1", "run-3");
+        var other = store.GetOrAssign("computer-use-2", "run-4");
+        Assert.Equal(earlier, first);
+        Assert.Equal(4, new[] { first, continued, again, other }.Distinct().Count());
+        Assert.Equal(first, store.GetOrAssign("computer-use-1", ""));
+
+        File.Copy(store.StoragePath, Path.Combine(restartedProfile.Directory, "SubagentPlanets.json"));
+        var restarted = new SubagentPlanetIdentityStore(restartedProfile.Directory);
+        Assert.Equal([again, continued, first, other], new[] { ("computer-use-1", "run-3"), ("computer-use-1", "run-2"),
+            ("computer-use-1", "run-1"), ("computer-use-2", "run-4") }.Select(run => restarted.GetOrAssign(run.Item1, run.Item2)));
+        Assert.Equal(store.Count, restarted.Count);
+    }
+
+    [Fact]
     public void ReopeningPersistedProfileRestoresAllIndicesRegardlessOfAgentOrder()
     {
         using var profile = new Profile();

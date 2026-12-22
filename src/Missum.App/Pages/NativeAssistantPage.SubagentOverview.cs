@@ -102,18 +102,19 @@ public sealed partial class NativeAssistantPage
             var oldTitle = row.Children.OfType<TextBlock>().Single();
             var labels = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
             var title = ResearchTaskLabel(child.Title, child.IsDeepResearch);
-            labels.Children.Add(new TextBlock { Text = title, FontSize = 16, Foreground = ThemeBrush("MissumTextBrush", 230), TextWrapping = TextWrapping.Wrap });
+            var heading = new TextBlock { FontSize = 16, Foreground = ThemeBrush("MissumTextBrush", 230), TextWrapping = TextWrapping.Wrap };
+            // Directly behind the icon: when this subagent was started. Old entries without a time show only their title.
+            var started = SubagentStartedLabel(child);
+            if (started.Length > 0)
+                heading.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = started + "   ", FontSize = 14, Foreground = ThemeBrush("MissumMutedTextBrush", 145) });
+            heading.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = title });
+            labels.Children.Add(heading);
             labels.Children.Add(new TextBlock { Text = status, FontSize = 14,
                 Foreground = ThemeBrush("MissumMutedTextBrush", 145), Opacity = .75 });
-            var badges = SubagentBadges(child);
-            var badgeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new(0, 4, 0, 0) };
-            foreach (var badge in badges) badgeRow.Children.Add(SubagentBadge(badge));
-            labels.Children.Add(badgeRow);
             Grid.SetColumn(labels, Grid.GetColumn(oldTitle)); row.Children.Remove(oldTitle); row.Children.Add(labels);
             AutomationProperties.SetName(button, title + " · " + status);
-            AutomationProperties.SetHelpText(button, string.Join(" · ", badges) + ". "
-                + (child.IsDeepResearch ? "Deep-Research-Aufgabe und Werkzeugschritte öffnen" : "Subagent-Aufgabe und Werkzeugschritte öffnen"));
-            ToolTipService.SetToolTip(button, title + "\n" + status + "\n" + string.Join(" · ", badges));
+            AutomationProperties.SetHelpText(button, child.IsDeepResearch ? "Deep-Research-Aufgabe und Werkzeugschritte öffnen" : "Subagent-Aufgabe und Werkzeugschritte öffnen");
+            ToolTipService.SetToolTip(button, title + "\n" + status + (started.Length > 0 ? "\n" + started : ""));
             button.Click += async (_, _) => await ActivateSubagentTabAsync(child);
             body.Children.Add(button);
         }
@@ -125,6 +126,9 @@ public sealed partial class NativeAssistantPage
         });
         _subagentOverviewHost.Content = content;
     }
+
+    private static string SubagentStartedLabel(NativeSubagentState child) => child.CreatedAt?.ToLocalTime().ToString(
+        NativeText.Select("dd.MM.yyyy · HH:mm 'Uhr'", "MMM d, yyyy · h:mm tt"), NativeText.FormatCulture) ?? "";
 
     private int RenderSubagentOverviewTab(int index)
     {

@@ -4,7 +4,10 @@ using System.Text.Json;
 
 namespace Missum.App.Services;
 
-/// <summary>Retains each agent's planet identity across sessions, windows and application restarts.</summary>
+/// <summary>
+/// Retains each agent's planet identity across sessions, windows and application restarts. A continued agent keeps its
+/// id but starts another run; every further run gets a planet of its own, the first one keeps the agent's planet.
+/// </summary>
 public sealed class SubagentPlanetIdentityStore
 {
     public const string IdentityVersion = "planets-v1";
@@ -42,6 +45,31 @@ public sealed class SubagentPlanetIdentityStore
             return assigned;
         }
     }
+
+    /// <summary>The planet of one run of an agent.</summary>
+    public int GetOrAssign(string agentId, string? runId)
+    {
+        if (string.IsNullOrWhiteSpace(runId)) return GetOrAssign(agentId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
+        lock (_state.Gate)
+        {
+            if (Known() is { } existing) return existing;
+            Reload();
+            if (Known() is { } reloaded) return reloaded;
+            int assigned;
+            if (_state.FirstRuns.TryAdd(agentId, runId))
+                assigned = _state.Assignments.TryGetValue(agentId, out var agentPlanet) ? agentPlanet : Assign(agentId);
+            else assigned = Assign(RunKey(agentId, runId));
+            Persist();
+            return assigned;
+        }
+
+        int? Known() => _state.FirstRuns.TryGetValue(agentId, out var first) && first == runId
+            ? _state.Assignments.TryGetValue(agentId, out var planet) ? planet : null
+            : _state.Assignments.TryGetValue(RunKey(agentId, runId), out planet) ? planet : null;
+    }
+
+    private static string RunKey(string agentId, string runId) => agentId + "@" + runId;
 
     public void EnsureAssigned(IEnumerable<string> agentIds)
     {
@@ -89,6 +117,7 @@ public sealed class SubagentPlanetIdentityStore
     {
         if (snapshot is null) return;
         _state.NextIndex = Math.Max(_state.NextIndex, snapshot.NextIndex);
+        foreach (var pair in snapshot.FirstRuns ?? []) _state.FirstRuns.TryAdd(pair.Key, pair.Value);
         foreach (var pair in snapshot.Assignments.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             if (_state.Assignments.TryGetValue(pair.Key, out var previous))
@@ -135,7 +164,12 @@ public sealed class SubagentPlanetIdentityStore
                     else Trace.TraceWarning("Invalid subagent planet identity in {0}; ignoring damaged entry.", path);
                 }
             }
-            return new Snapshot(IdentityVersion, nextIndex, assignments);
+            var firstRuns = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (root.TryGetProperty("firstRuns", out var runs) && runs.ValueKind == JsonValueKind.Object)
+                foreach (var entry in runs.EnumerateObject())
+                    if (entry.Value.ValueKind == JsonValueKind.String && entry.Value.GetString() is { Length: > 0 } run)
+                        firstRuns.TryAdd(entry.Name, run);
+            return new Snapshot(IdentityVersion, nextIndex, assignments, firstRuns);
         }
         catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
         {
@@ -148,6 +182,8 @@ public sealed class SubagentPlanetIdentityStore
     {
         var snapshot = new Snapshot(IdentityVersion, _state.NextIndex,
             _state.Assignments.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal),
+            _state.FirstRuns.OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
         // Keep usable identities in memory even when a profile is temporarily unwritable.
         try { WriteAtomically(StoragePath, snapshot); }
@@ -185,11 +221,13 @@ public sealed class SubagentPlanetIdentityStore
         }
     }
 
-    private sealed record Snapshot(string Version, long NextIndex, Dictionary<string, int> Assignments);
+    private sealed record Snapshot(string Version, long NextIndex, Dictionary<string, int> Assignments,
+        Dictionary<string, string>? FirstRuns = null);
     private sealed class SharedState
     {
         internal object Gate { get; } = new();
         internal Dictionary<string, int> Assignments { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<string, string> FirstRuns { get; } = new(StringComparer.Ordinal);
         internal long NextIndex { get; set; }
         internal bool Loaded { get; set; }
     }

@@ -71,10 +71,12 @@ internal static class ProjectMemoryNoteTool
                 id = new { type = "string", minLength = 8, maxLength = 36, description = "Für update und delete: id des Eintrags aus den Erinnerungen oder aus list." },
                 kind = new { type = "string", @enum = Kinds.Keys.Concat(ProfileKinds.Keys).ToArray(),
                     description = "Für create, optional bei update: pitfall, rejected_approach, decision, verified_result, reasoning_error (korrigierter Denkfehler), false_assumption (widerlegte Annahme aus dem Training), project_state (Stand für neue Sitzungen); nur create: user_preference (Vorliebe, Wunsch, Arbeitsweise des Nutzers), user_trait (Persönlichkeit, Rolle, Kenntnisse)." },
-                text = new { type = "string",
-                    description = "Für create und update: kompakt formuliert, allgemein gültig und mit Grund, z. B. 'Falsch: … Richtig: … (Beleg)'. project_state: kompakter Stand für neue Sitzungen." },
+                // Some models can write the fields only in this order. The short scope stands before text, so choosing
+                // it first never makes the required text unreachable.
                 scope = new { type = "string", @enum = new[] { "project", "general" },
                     description = "Optional bei create: general gilt in allen Projekten (Standard für reasoning_error, false_assumption, user_preference und user_trait), project nur hier." },
+                text = new { type = "string",
+                    description = "Für create und update: kompakt formuliert, allgemein gültig und mit Grund, z. B. 'Falsch: … Richtig: … (Beleg)'. project_state: kompakter Stand für neue Sitzungen." },
                 query = new { type = "string", description = "Optional bei list: Suchwort." },
             },
             required = new[] { "action" },
@@ -112,13 +114,29 @@ internal static class ProjectMemoryNoteTool
         switch (action)
         {
             case NoteAction.Create when kind is null && profileKind is null || text is null:
-                throw new InvalidDataException("create benötigt kind und text.");
+                throw new InvalidDataException(MissingForCreate(kind is null && profileKind is null, text is null, query is not null));
             case NoteAction.Update when id is null || text is null && kind is null:
-                throw new InvalidDataException("update benötigt id und einen neuen text oder kind.");
+                throw new InvalidDataException(id is null
+                    ? "update benötigt id; es fehlt: id. Die id steht in den Erinnerungen oder in action=list."
+                    : "update benötigt einen neuen text oder kind; beide fehlen. " + TextOrderHint);
             case NoteAction.Delete when id is null:
                 throw new InvalidDataException("delete benötigt die id des Eintrags.");
         }
         return new Request(action, kind, text, id, string.IsNullOrEmpty(query) ? null : query, general, profileKind);
+    }
+
+    // Running sessions keep the former field order (text before scope), new ones have scope before text: valid for both.
+    private const string TextOrderHint =
+        "Der Inhalt gehört in text. Lässt sich text nach scope nicht mehr schreiben, setze text direkt hinter kind und scope danach.";
+
+    /// <summary>Names exactly what is missing, so the model corrects the call instead of repeating it.</summary>
+    private static string MissingForCreate(bool kindMissing, bool textMissing, bool hasQuery)
+    {
+        var missing = kindMissing && textMissing ? "kind und text" : kindMissing ? "kind" : "text";
+        var message = $"create benötigt kind und text; es fehlt: {missing}.";
+        if (textMissing) message += " " + TextOrderHint;
+        if (hasQuery) message += " query gilt nur für list.";
+        return message;
     }
 
     /// <summary>The id shown to the model: the first eight hex digits, unique enough within one project.</summary>

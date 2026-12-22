@@ -193,6 +193,12 @@ public sealed partial class NativeAssistantPage
         child.TranscriptRevision = transcriptRevision;
         if (!retainHydratedTranscript || preserveResearchTranscript) child.Snapshot = snapshot.Clone();
         child.SessionId = owner;
+        var planet = SubagentPlanetFor(agentId, runId);
+        if (planet != child.PlanetIndex)
+        {
+            child.PlanetIndex = planet;
+            ((StackPanel)child.Select.Content).Children.OfType<Controls.NativeSubagentAvatar>().Single().SetAgentId(agentId, planet);
+        }
         child.Title = SubagentChatState.TaskTitle(S(snapshot, "title", "Subagent"));
         child.Status = status;
         child.IsRunning = isRunning;
@@ -250,6 +256,11 @@ public sealed partial class NativeAssistantPage
         };
         return child;
     }
+
+    /// <summary>Every run of a subagent has its own planet, also when it continues the work of a cancelled one.</summary>
+    private int SubagentPlanetFor(string agentId, string runId) =>
+        _subagents.TryGetValue(agentId, out var child) && child.IsDeepResearch
+            ? PlanetIdentities.GetOrAssign(agentId) : PlanetIdentities.GetOrAssign(agentId, runId);
 
     private static NativeSubagentAvatar SubagentIcon(string agentId, double size, int? planetIndex = null) => new(agentId, size, planetIndex);
 
@@ -310,10 +321,11 @@ public sealed partial class NativeAssistantPage
 
     private sealed class SubagentLifecycleView : Button
     {
-        private readonly Func<string, int> _planetIndexFor;
+        private readonly Func<string, string, int> _planetIndexFor;
         internal event Func<string, Task>? SubagentRequested;
         internal string AgentId { get; private set; } = "";
         private string _runId = "";
+        private string _currentRunId = "";
         internal Task? NavigationTask { get; private set; }
         internal long InvocationCount { get; private set; }
         internal TextBlock TaskLabel { get; } = new() { FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis,
@@ -328,7 +340,7 @@ public sealed partial class NativeAssistantPage
         private bool _deepResearch;
         private string _displayTitle = "";
 
-        internal SubagentLifecycleView(Func<string, int> planetIndexFor)
+        internal SubagentLifecycleView(Func<string, string, int> planetIndexFor)
         {
             _planetIndexFor = planetIndexFor;
             var row = new Grid { ColumnSpacing = 6 };
@@ -379,6 +391,7 @@ public sealed partial class NativeAssistantPage
         internal void UpdateState(NativeSubagentState child)
         {
             AgentId = child.AgentId;
+            _currentRunId = S(child.Snapshot, "runId");
             _deepResearch = child.IsDeepResearch;
             if (_runId.Length > 0 && _runId != S(child.Snapshot, "runId"))
             {
@@ -398,7 +411,7 @@ public sealed partial class NativeAssistantPage
             TaskLabel.Text = ResearchTaskLabel(_displayTitle, _deepResearch);
             StateLabel.Text = _completion || _legacyCompletion
                 ? NativeText.Select("hat die Arbeit beendet", "has finished") : NativeText.Select("hat die Arbeit begonnen", "has started");
-            Icon.SetAgentId(AgentId, AgentId.Length == 0 ? null : _planetIndexFor(AgentId));
+            Icon.SetAgentId(AgentId, AgentId.Length == 0 ? null : _planetIndexFor(AgentId, _runId.Length > 0 ? _runId : _currentRunId));
             IsEnabled = canOpen;
             var label = TaskLabel.Text + " " + StateLabel.Text;
             AutomationProperties.SetName(this, label);
@@ -423,7 +436,7 @@ public sealed partial class NativeAssistantPage
             SetTabName(child.Select, kindLabel + "-Tab: " + child.Title);
             SetTabHelp(child.Select, active ? "Aktiver " + kindLabel + "-Tab" : "Aufgabe und Werkzeugschritte öffnen");
             SetTabName(child.Close, kindLabel + "-Tab schließen: " + child.Title);
-            SetTabToolTip(child.Select, SubagentTabToolTip(child));
+            SetTabToolTip(child.Select, child.Title + "\n" + SubagentStatusLabel(child));
             SetTabToolTip(child.Close, kindLabel + "-Tab schließen");
             PositionTab(child.Container, index);
             index++;
@@ -434,7 +447,6 @@ public sealed partial class NativeAssistantPage
     private void RenderSubagentOverlay()
     {
         RefreshResearchNavigation();
-        RefreshSubagentPlacement();
         var children = SessionSubagents();
         var signature = SubagentListSignature(children);
         if (_subagentOverlaySignature == signature) return;
@@ -521,8 +533,7 @@ public sealed partial class NativeAssistantPage
         .ThenByDescending(child => child.ObservationOrder).ToArray();
 
     private string SubagentListSignature(IEnumerable<NativeSubagentState> children) => _session + string.Join("|",
-        children.Select(child => child.AgentId + child.Title + child.Status + child.IsRunning + child.CreatedAt + child.ObservationOrder
-            + string.Concat(SubagentBadges(child))));
+        children.Select(child => child.AgentId + child.Title + child.Status + child.IsRunning + child.CreatedAt + child.ObservationOrder));
 
     private static DateTimeOffset? SubagentCreatedAt(JsonElement snapshot)
     {
@@ -625,7 +636,8 @@ public sealed partial class NativeAssistantPage
     private sealed class NativeSubagentState(string agentId, Guid sessionId, Border container, Button select, Button close, TextBlock label, int planetIndex)
     {
         internal string AgentId { get; } = agentId;
-        internal int PlanetIndex { get; } = planetIndex;
+        /// <summary>The planet of the current run; a continued subagent gets a new one.</summary>
+        internal int PlanetIndex { get; set; } = planetIndex;
         internal Guid SessionId { get; set; } = sessionId;
         internal string Title { get; set; } = "Subagent";
         internal string Status { get; set; } = "running";

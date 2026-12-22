@@ -29,7 +29,8 @@ public sealed partial class AssistantCoordinator
         state.GpuIndex, state.Access, state.Mode,
         sourceUpdates,
         state.TranscriptDeferred, state.ParentMessageId,
-        planetIndex = _browserPlanetIdentities.Value.GetOrAssign(state.AgentId),
+        planetIndex = state.IsDeepResearch ? _browserPlanetIdentities.Value.GetOrAssign(state.AgentId)
+            : _browserPlanetIdentities.Value.GetOrAssign(state.AgentId, state.RunId),
         messages = (state.PreviousMessages ?? []).Select(message => ToMessageDto(message,
             state.PreviousMessageArtifacts?.GetValueOrDefault(message.Id.ToString()), state.ToolStepWindows?.GetValueOrDefault(message.Id)))
             .Concat([ToMessageDto(state.UserMessage, toolWindow: state.ToolStepWindows?.GetValueOrDefault(state.UserMessage.Id)),

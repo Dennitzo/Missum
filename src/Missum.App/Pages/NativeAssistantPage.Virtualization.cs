@@ -422,7 +422,7 @@ public sealed partial class NativeAssistantPage
             case "steering": view = CreateSteeringPromptView(id, message, block.Data); break;
             case "artifacts": view = new NativeArtifactLinks(block.Artifacts ?? [], Guid.TryParse(id, out var guid) ? guid : null); break;
             case "subagent":
-                var lifecycle = new SubagentLifecycleView(PlanetIdentities.GetOrAssign);
+                var lifecycle = new SubagentLifecycleView(SubagentPlanetFor);
                 lifecycle.SubagentRequested += async agent => { if (_subagents.TryGetValue(agent, out var child)) await ActivateSubagentTabAsync(child); };
                 view = lifecycle;
                 break;

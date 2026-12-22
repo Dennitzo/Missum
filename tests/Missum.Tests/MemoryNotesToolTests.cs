@@ -24,8 +24,21 @@ public sealed class MemoryNotesToolTests
         Assert.False(descriptor.InputSchema.GetProperty("additionalProperties").GetBoolean());
     }
 
+    /// <summary>A model that writes the fields only in schema order must still reach text after choosing scope.</summary>
+    [Fact]
+    public void TextStaysReachableAfterEveryOtherCreateField()
+    {
+        var order = ProjectMemoryNoteTool.Descriptor.InputSchema.GetProperty("properties").EnumerateObject()
+            .Select(static property => property.Name).ToArray();
+        Assert.Equal(["action", "id", "kind", "scope", "text", "query"], order);
+    }
+
     [Theory]
-    [InlineData("""{"action":"create","text":"mut ist in Lean reserviert; Variablen anders benennen."}""", "create benötigt kind")]
+    [InlineData("""{"action":"create","text":"mut ist in Lean reserviert; Variablen anders benennen."}""", "es fehlt: kind.")]
+    [InlineData("""{"action":"create"}""", "es fehlt: kind und text.")]
+    [InlineData("""{"action":"create","kind":"user_preference","scope":"project","query":"Laborserver"}""", "es fehlt: text. Der Inhalt gehört in text.")]
+    [InlineData("""{"action":"create","kind":"user_preference","scope":"project","query":"Laborserver"}""", "query gilt nur für list.")]
+    [InlineData("""{"action":"update","text":"Neuer Text ohne id."}""", "es fehlt: id.")]
     [InlineData("""{"action":"update","id":"a1b2c3d4"}""", "update benötigt")]
     [InlineData("""{"action":"delete"}""", "delete benötigt")]
     [InlineData("""{"action":"forget","id":"a1b2c3d4"}""", "action")]

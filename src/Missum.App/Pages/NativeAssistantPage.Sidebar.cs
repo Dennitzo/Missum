@@ -242,7 +242,7 @@ public sealed partial class NativeAssistantPage
                     foreach (var item in paused.EnumerateArray())
                         if (Guid.TryParse(item.GetString(), out var pausedId)) _pausedSessions.Add(pausedId);
                     // The open session's activity row says "Pausiert" instead of "Denke nach".
-                    if (wasPaused != _pausedSessions.Contains(_session)) { InvalidateAllMessagePresentations(); RefreshSubagentPlacement(); }
+                    if (wasPaused != _pausedSessions.Contains(_session)) InvalidateAllMessagePresentations();
                 }
             }
             if (S(update, "isAiBusy") == "True" && Guid.TryParse(S(update, "activeRunSessionId"), out var runningId))
