@@ -1,5 +1,6 @@
 ﻿using System.Text.Json;
 using Microsoft.UI.Xaml;
+using Missum.Core.Models;
 using Microsoft.UI.Xaml.Controls;
 using Windows.System;
 
@@ -7,6 +8,7 @@ namespace Missum.App.Pages;
 
 public sealed partial class NativeAssistantPage
 {
+    // PageTitles also holds the titles of search hits nobody opened or linked; Urls never lists those.
     private sealed record SourceAction(string Id, string Title, string[] Urls, DateTimeOffset Time,
         JsonElement? Attachment = null, IReadOnlyDictionary<string, string>? PageTitles = null);
     private readonly Dictionary<Guid, SourceAction[]> _sessionSources = [];
@@ -63,12 +65,16 @@ public sealed partial class NativeAssistantPage
             var input = ToolStepView.ReadMetadata(S(step, "inputJson"));
             var query = S(input, "query");
             actions.Add(new(S(step, "id"), query.Length > 0 ? title + ": " + query : title,
-                urls.ToArray(), DateTimeOffset.TryParse(S(step, "updatedAt", S(step, "startedAt")), out var time) ? time : MessageCreatedAt(message), PageTitles: pageTitles));
+                tool == ConversationSource.SearchTool ? [] : urls.ToArray(), DateTimeOffset.TryParse(S(step, "updatedAt", S(step, "startedAt")), out var time) ? time : MessageCreatedAt(message), PageTitles: pageTitles));
         }
         foreach (var item in Items(_snapshot, "documents").Concat(Items(_snapshot, "attachments")))
             actions.Add(new("attachment:" + S(item, "id"), S(item, "fileName"), [],
                 DateTimeOffset.TryParse(S(item, "createdAt"), out var created) ? created : DateTimeOffset.MinValue, item.Clone()));
-        return ResolveSourceTitles(actions.GroupBy(item => item.Id).Select(group => group.Last()).OrderByDescending(item => item.Time).ToArray(), []);
+        return ResolveSourceTitles(actions.GroupBy(item => item.Id).Select(group => group.Last() is { Urls.Length: 0 } hits
+                // Only the stored index knows which hits of a search an answer links.
+                ? hits with { Urls = group.SelectMany(item => item.Urls).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() } : group.Last())
+                .OrderByDescending(item => item.Time).ToArray(), [])
+            .Where(item => item.Urls.Length > 0 || item.Attachment is not null).ToArray();
     }
 
     private static SourceAction[] ResolveSourceTitles(SourceAction[] actions, JsonElement[] works)
@@ -269,16 +275,17 @@ public sealed partial class NativeAssistantPage
             {
                 var urls = group.Select(item => S(item, "url")).Where(url => Uri.TryCreate(url, UriKind.Absolute, out var uri)
                     && uri.Scheme is "http" or "https").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var used = group.Where(item => !item.TryGetProperty("used", out var mark) || mark.ValueKind != JsonValueKind.False)
+                    .Select(item => S(item, "url")).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var first = group.First();
                 var tool = S(first, "tool");
-                var title = tool == "web.search" ? "Websuche" : tool == "web.fetch" ? "Webseite"
-                    : tool == "subagent" ? "Subagent-Recherche" : "Recherche";
-                return new SourceAction(group.Key, title, urls,
+                var title = tool == "web.search" ? "Websuche" : tool == "web.fetch" ? "Webseite" : "Recherche";
+                return new SourceAction(group.Key, title, urls.Where(used.Contains).ToArray(),
                     DateTimeOffset.TryParse(S(first, "time"), out var at) ? at : DateTimeOffset.MinValue,
                     PageTitles: group.Where(item => S(item, "title").Length > 0)
                         .GroupBy(item => S(item, "url"), StringComparer.OrdinalIgnoreCase)
                         .ToDictionary(page => page.Key, page => S(page.Last(), "title"), StringComparer.OrdinalIgnoreCase));
-            }).Where(action => action.Urls.Length > 0).ToArray();
+            }).Where(action => action.Urls.Length > 0 || action.PageTitles?.Count > 0).ToArray();
 
     private void RenderSourcesContent()
     {

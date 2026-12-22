@@ -53,7 +53,9 @@ public sealed partial class AssistantCoordinator
                 && field.ValueKind == JsonValueKind.String ? field.GetString() ?? fallback : fallback;
             Parse(source.OutputJson, 0); Parse(source.InputJson, 0);
             return new(urls.Select(pair => new ConversationSource(source.Id, source.Tool, pair.Value, pair.Key,
-                source.UpdatedAt ?? source.CompletedAt ?? source.StartedAt ?? DateTimeOffset.MinValue)).ToArray());
+                source.UpdatedAt ?? source.CompletedAt ?? source.StartedAt ?? DateTimeOffset.MinValue,
+                // Whether an answer links a search hit is known only to the stored index.
+                source.Tool != ConversationSource.SearchTool)).ToArray());
         }).Sources;
 
     private async Task<bool> HandleSourceReadAsync(WebBridgeEnvelope envelope,

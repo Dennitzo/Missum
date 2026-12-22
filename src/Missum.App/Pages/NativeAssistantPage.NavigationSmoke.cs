@@ -687,7 +687,7 @@ public sealed partial class NativeAssistantPage
             || SourcesSummaryIcon.Glyph != "\uE774" || SourcesSummaryIcon.Opacity != 1
             || SourcesPanel.Visibility != Visibility.Visible
             || SourcesSummaryButton.Visibility != Visibility.Visible
-            || SourcesSummaryButton.IsEnabled != (count > 0 && _session != Guid.Empty))
+            || SourcesSummaryButton.IsEnabled != (_session != Guid.Empty))
             throw new InvalidOperationException("The output overlay must show only its accessible Quellen summary with a right-aligned primary-color count.");
         VerifySidebarTextBrush(SourcesSummaryIcon.Foreground);
         if (Descendants(Inspector).OfType<TextBlock>().Any(label => label.Text is "Alle anzeigen" or "Noch keine Quellen")
@@ -712,11 +712,15 @@ public sealed partial class NativeAssistantPage
         snapshot["chatMode"] = JsonSerializer.SerializeToElement("general");
         snapshot["documents"] = snapshot["attachments"] = JsonSerializer.SerializeToElement(Array.Empty<object>());
         snapshot["messages"] = JsonSerializer.SerializeToElement(new[] { new { id = Guid.NewGuid(), sessionId = owner, role = "assistant", status = "streaming", content = "",
-            createdAt = now, updatedAt = now, toolSteps = Enumerable.Range(0, 4).Select(index => new { id = "search-" + index, tool = "web.search", status = "completed",
+            createdAt = now, updatedAt = now, toolSteps = Enumerable.Range(0, 4).Select(index => new { id = "search-" + index, tool = "web.fetch", status = "completed",
                 inputJson = JsonSerializer.Serialize(new { query = "Recherche " + index }),
                 outputJson = actualWebResult ?? JsonSerializer.Serialize(new { results = new[] { new { title = "Wissenschaftliche Quelle " + index,
                     url = "https://example.org/source-" + index, thumbnailUrl = "https://example.org/preview.png" } } }),
-                updatedAt = now.AddSeconds(index) }).ToArray() } });
+                updatedAt = now.AddSeconds(index) })
+                // A hit that nobody opened or linked is not a source.
+                .Append(new { id = "unopened-search", tool = "web.search", status = "completed", inputJson = JsonSerializer.Serialize(new { query = "Unbekannter Name" }),
+                    outputJson = JsonSerializer.Serialize(new { results = new[] { new { title = "Unpassendes Hotel", url = "https://example.org/hotel", thumbnailUrl = "" } } }),
+                    updatedAt = now.AddSeconds(9) }).ToArray() } });
         ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot)); RenderMessagesNow();
         if (_sessionSources[owner].Length != 4 || !_sessionSources[owner][0].Title.EndsWith('3')
             || !_sessionSources[owner].Select(action => action.Id).SequenceEqual(Enumerable.Range(0, 4).Reverse().Select(index => "search-" + index)))

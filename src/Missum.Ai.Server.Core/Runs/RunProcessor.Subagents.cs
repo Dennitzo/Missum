@@ -215,7 +215,7 @@ public sealed partial class RunProcessor
         // A wait that ended early for another session has delivered nothing yet.
         if (IsRunningSubagentReceipt(result)) return null;
         if (toolName == SubagentToolNames.Wait) return arguments.GetProperty("runId").GetString();
-        return toolName is SubagentToolNames.Spawn or InlineAgentCatalog.RunTool && Text("status") is "completed" or "failed"
+        return toolName is SubagentToolNames.Spawn or InlineAgentCatalog.RunTool && SubagentToolNames.IsEndedStatus(Text("status"))
             && Text("result") is not null ? Text("runId") : null;
 
         string? Text(string name) => result.ValueKind == JsonValueKind.Object && result.TryGetProperty(name, out var value)

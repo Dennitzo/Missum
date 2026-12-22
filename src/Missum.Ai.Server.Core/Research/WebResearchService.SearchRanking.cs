@@ -53,6 +53,31 @@ public sealed partial class WebResearchService
         return selected;
     }
 
+    /// <summary>A hint for the model only; the results themselves stay, since a hit in another language can still fit.</summary>
+    internal static bool ContainNoQueryWord(string query, IReadOnlyList<WebSearchResult> results)
+    {
+        var words = SearchWordSet(SearchExcludedWords.Replace(SearchOperators.Replace(query, " "), " "));
+        return words.Count > 0 && results.Count > 0 && results.All(result =>
+            !words.Any(word => result.Title.Contains(word, StringComparison.OrdinalIgnoreCase)
+                || result.Snippet?.Contains(word, StringComparison.OrdinalIgnoreCase) == true
+                || result.Url.Contains(word, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>Removes the identifiers search engines and advertisers add to an address; the page stays the same.</summary>
+    internal static string WithoutTrackingParameters(string url)
+    {
+        var start = url.IndexOf('?', StringComparison.Ordinal);
+        if (start < 0) return url;
+        var end = url.IndexOf('#', start);
+        var query = end < 0 ? url[(start + 1)..] : url[(start + 1)..end];
+        var kept = query.Split('&').Where(static part => !IsTrackingParameter(part.Split('=')[0])).ToArray();
+        if (kept.Length == query.Split('&').Length) return url;
+        return url[..start] + (kept.Length > 0 ? "?" + string.Join('&', kept) : "") + (end < 0 ? "" : url[end..]);
+    }
+
+    private static bool IsTrackingParameter(string name) => name.StartsWith("utm_", StringComparison.OrdinalIgnoreCase)
+        || name.ToLowerInvariant() is "msockid" or "msclkid" or "gclid" or "fbclid";
+
     private static HashSet<string> SearchWordSet(string text) => SearchWords.Matches(text)
         .Select(static match => match.Value)
         .Where(static word => word.Length >= 3 && word.Any(char.IsLetter) && !SearchStopWords.Contains(word))

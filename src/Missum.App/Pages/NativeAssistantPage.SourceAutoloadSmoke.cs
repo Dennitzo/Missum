@@ -21,10 +21,10 @@ public sealed partial class NativeAssistantPage
         var fixture = await Task.Run(async () =>
         {
             var owner = await chats.CreateSessionAsync("Quellen automatisch laden", _lifetime.Token);
-            var answer = await chats.AddMessageAsync(owner.Id, ChatRole.Assistant, "Älterer Beleg", MessageStatus.Completed,
+            var answer = await chats.AddMessageAsync(owner.Id, ChatRole.Assistant, "Älterer Beleg: [Original](https://example.org/original).", MessageStatus.Completed,
                 cancellationToken: _lifetime.Token);
             await chats.SaveToolStepAsync(answer.Id, new("old-source", "web.search", "completed",
-                OutputJson: "{\"results\":[{\"title\":\"Historische Originalquelle\",\"url\":\"https://example.org/original\"}]}",
+                OutputJson: "{\"results\":[{\"title\":\"Historische Originalquelle\",\"url\":\"https://example.org/original\"},{\"title\":\"Unpassendes Hotel\",\"url\":\"https://example.org/hotel\"}]}",
                 UpdatedAt: DateTimeOffset.UtcNow), _lifetime.Token);
             for (var index = 0; index < 30; index++)
                 await chats.AddMessageAsync(owner.Id, ChatRole.User, "Späterer Beitrag " + index, MessageStatus.Completed,
@@ -73,8 +73,8 @@ public sealed partial class NativeAssistantPage
             // A live result precedes write-behind and its displayed receipt has
             // no URLs. Its compact metadata must reveal the hidden summary now.
             var liveMessage = (await chats.GetMessageAsync(fixture.EmptyMessage, _lifetime.Token))!;
-            var liveStep = new AssistantToolStep("first-live-source", "web.search", "completed",
-                OutputJson: "{\"results\":[{\"title\":\"Erster Livebeleg\",\"url\":\"https://example.org/live\"}]}",
+            var liveStep = new AssistantToolStep("first-live-source", "web.fetch", "completed",
+                OutputJson: "{\"title\":\"Erster Livebeleg\",\"url\":\"https://example.org/live\"}",
                 UpdatedAt: DateTimeOffset.UtcNow);
             await App.Current.GetService<AssistantCoordinator>().EmitMissumAiUpdateAsync(
                 new(MissumAiAssistantUpdateKind.Delta, liveMessage with { ToolSteps = [liveStep] }, ToolStep: liveStep),

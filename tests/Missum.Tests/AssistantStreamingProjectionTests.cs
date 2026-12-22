@@ -116,6 +116,8 @@ public sealed class AssistantStreamingProjectionTests
         Assert.Equal(step.Id, source.GetProperty("id").GetString());
         Assert.Equal("Originalbeleg", source.GetProperty("title").GetString());
         Assert.Equal("https://example.org/paper", source.GetProperty("url").GetString());
+        Assert.False(source.GetProperty("used").GetBoolean());
+        Assert.True(Assert.Single(AssistantCoordinator.LiveSourcesFor(step with { Tool = "web.fetch" })!).Used);
         Assert.Equal(JsonValueKind.Null, displayed.GetProperty("toolStep").GetProperty("inputJson").ValueKind);
         Assert.Equal(JsonValueKind.Null, displayed.GetProperty("toolStep").GetProperty("outputJson").ValueKind);
         Assert.True(displayed.GetRawText().Length < 4000);

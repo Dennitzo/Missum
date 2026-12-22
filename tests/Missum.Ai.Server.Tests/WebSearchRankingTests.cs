@@ -67,6 +67,19 @@ public sealed class WebSearchRankingTests
     }
 
     [Theory]
+    [InlineData("Viva Hotel", true)]
+    [InlineData("Missum Labs", false)]
+    public async Task AnswersWithoutAnyQueryWordComeWithAHintAndWithoutTrackingParameters(string title, bool hint)
+    {
+        using var handler = new SearchHandler(JsonSerializer.Serialize(new { results = new[]
+            { new { title, url = "https://booking.example/viva.html?id=7&msockid=2d6d#rooms", engine = "bing" } } }));
+        using var service = new WebResearchService(new TestClientFactory(handler), Options.Create(new MissumAiServerOptions()));
+        var response = await service.SearchAsync(new("\"MissumDomain\" OR \"Missum Labs\" Lernplattform", Profile: "general"));
+        Assert.Equal("https://booking.example/viva.html?id=7#rooms", Assert.Single(response.Results).Url);
+        Assert.Equal(hint, response.SearchGuidance?.Contains("Verwende diese Treffer nicht als Beleg", StringComparison.Ordinal) == true);
+    }
+
+    [Theory]
     [InlineData("https://dx.doi.org/10.1142/EXAMPLE_0012")]
     [InlineData("https://publisher.example/doi/pdf/10.1142/example_0012")]
     [InlineData("https://publisher.example/article/10.1142%2Fexample_0012")]

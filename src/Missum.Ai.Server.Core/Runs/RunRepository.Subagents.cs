@@ -252,6 +252,6 @@ public sealed partial class RunRepository
         bool IsFinal(JsonElement receipt) => receipt.ValueKind == JsonValueKind.Object
             && receipt.TryGetProperty("runId", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() == childRunId
             && receipt.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String
-            && status.GetString() is "completed" or "failed";
+            && SubagentToolNames.IsEndedStatus(status.GetString());
     }
 }

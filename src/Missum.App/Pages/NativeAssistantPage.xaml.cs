@@ -433,6 +433,8 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             _finishedSessions.Add(_session); _running = false; SetRunning();
             ClearConversationThinkingState(); RefreshThinkingIndicators();
             _ = RefreshForExternalActivationAsync();
+            // Only the finished answer shows which search hits it links.
+            _ = LoadSourceIndexAsync(_session);
             if (type == "chat.failed") ShowError(S(data, "error", "Die Anfrage ist fehlgeschlagen."));
         }
         if (type == "status.changed")

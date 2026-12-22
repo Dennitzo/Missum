@@ -706,6 +706,55 @@ public sealed partial class SubagentLifecycleTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheMainAgentFinishesOnceAfterTheUserStoppedItsComputerUseAgent(bool interruptedBeforeDeliveryWasNoted)
+    {
+        using var gateway = new Gateway(copy: false);
+        gateway.Runtime.Respond = turn => turn.Child ? Tool("computer.observe", new { })
+            : turn.Number == 1 && !interruptedBeforeDeliveryWasNoted
+                ? Tool(SubagentToolNames.Spawn, new { agent = InlineAgents.ComputerUse, task = "AUFTRAG-1" }) : Text("Fertig.");
+        var request = ComputerRequest() with { ClientCapabilities = ["workspace", "subagents"] };
+        string parent;
+        if (interruptedBeforeDeliveryWasNoted)
+        {
+            // The receipt is in the prompt, but the gateway stopped before it noted that.
+            parent = (await gateway.Repository.CreateAsync(request, null)).Snapshot.RunId;
+            var start = gateway.Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
+                JsonSerializer.SerializeToElement(new { agent = InlineAgents.ComputerUse, task = "AUFTRAG-1" }), parent, "first", request,
+                Selection, SubagentToolset.Current, gateway.Token);
+            await StopAsync(parent);
+            var receipt = (await start).Result.GetRawText();
+            await gateway.Repository.SaveCheckpointAsync(parent, new([new("system", "Regeln"), new("user", "SITZUNG-A"),
+                new("assistant", null, ToolCalls: [new("call", SubagentToolNames.Spawn, JsonSerializer.SerializeToElement(new { task = "AUFTRAG-1" }))]),
+                new("tool", receipt, ToolCallId: "call")], 1, 0, 0, 0, SelectedModelId: Main));
+            await gateway.StartAsync();
+        }
+        else
+        {
+            await gateway.StartAsync();
+            parent = await gateway.RunAsync("SITZUNG-A", request);
+            await StopAsync(parent);
+        }
+
+        await gateway.UntilAsync(parent, RunState.Completed);
+
+        var turns = gateway.Runtime.Turns.Where(static turn => !turn.Child).ToArray();
+        Assert.Equal(interruptedBeforeDeliveryWasNoted ? 1 : 2, turns.Length);
+        Assert.Contains("Der Nutzer hat Computer-Use gestoppt", string.Concat(turns[^1].Messages.Select(static message => System.Text.RegularExpressions.Regex.Unescape(message))));
+        Assert.DoesNotContain("MISSUM_SUBAGENT_RESULTS", turns[^1].Body);
+        Assert.Single(await gateway.Repository.GetEventsAfterAsync(parent, 0), static item => item.Type == SubagentToolNames.ResultConsumedEvent);
+
+        async Task StopAsync(string owner)
+        {
+            var child = await gateway.ChildAsync(owner, "AUFTRAG-1");
+            _ = await gateway.ProposalAsync(child);
+            Assert.True(await gateway.Repository.CancelAsync(child, RunProcessor.SubagentStoppedByUserCode, "user", gateway.Token));
+            _ = gateway.Processor.Cancel(child);
+        }
+    }
+
+    [Theory]
     [InlineData("C:\\Work", "src/A.txt", "c:/work/SRC/./b/../a.TXT", true)]
     [InlineData("C:\\Work\\", "a.txt", "\\\\?\\C:\\work\\a.txt", true)]
     [InlineData("C:\\Work", "a.txt. ", "a.txt", true)]

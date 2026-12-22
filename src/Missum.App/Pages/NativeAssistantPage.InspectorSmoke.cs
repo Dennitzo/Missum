@@ -177,7 +177,7 @@ public sealed partial class NativeAssistantPage
                 sessionId = owner,
                 sourceUpdates = Enumerable.Range(1, 12).Select(index => new
                 {
-                    id = "sidebar-preview-source-" + index, tool = "web.search", title = "Beispielquelle " + index,
+                    id = "sidebar-preview-source-" + index, tool = "web.fetch", title = "Beispielquelle " + index,
                     url = "https://example.org/forschung/quelle-" + index, time = now,
                 }).ToArray(),
             }, JsonOptions));

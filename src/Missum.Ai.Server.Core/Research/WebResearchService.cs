@@ -139,7 +139,7 @@ public sealed partial class WebResearchService : IDisposable
 
                 results.Add(new WebSearchResult(
                     title,
-                    url,
+                    WithoutTrackingParameters(url),
                     GetString(raw, "content"),
                     GetString(raw, "engine"),
                     null,
@@ -150,6 +150,7 @@ public sealed partial class WebResearchService : IDisposable
         // the Planck satellite). Prefer concrete query coverage before limiting
         // results, retaining original titles, sources and weaker alternatives.
         results = RankSearchResults(query, results, maximum);
+        var unrelated = request.Profile != "images" && ContainNoQueryWord(query, results);
 
         var failures = ReadEngineFailures(document.RootElement);
         foreach (var failure in failures)
@@ -185,7 +186,9 @@ public sealed partial class WebResearchService : IDisposable
             selectedEngines,
             results.Count == 0 && selectedEngines is not null
                 ? "Die antwortenden Suchmaschinen lieferten keine Treffer. Verkürze die nächste Abfrage auf den exakten API-Namen und einen Aspekt oder prüfe eine bekannte Originalquelle mit web.fetch. Vorübergehend gesperrte Engines werden ausgelassen."
-                : null);
+                : unrelated
+                    ? "Kein Treffer enthält ein Wort der Suchanfrage. Wahrscheinlich kennt die Suchmaschine den gesuchten Begriff nicht und liefert Fremdes. Verwende diese Treffer nicht als Beleg, außer sie passen erkennbar zur Frage."
+                    : null);
     }
 
     private static TimeSpan EngineCooldownDuration(string reason) =>
