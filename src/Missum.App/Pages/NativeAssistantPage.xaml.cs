@@ -764,8 +764,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     private async void OnModeClick(object sender, RoutedEventArgs e) { await NavigateAsync("mode.switch", new { chatMode = ((MenuFlyoutItem)sender).Tag.ToString() }); }
     private void OnSearchClick(object sender, RoutedEventArgs e)
     {
-        // The Model Hub always shows its own search field.
-        if (IsModelHubMode) { _hubSearchBox?.Focus(FocusState.Programmatic); return; }
+        if (IsModelHubMode) { ToggleHubSearchBox(); return; }
         SearchBox.Visibility = SearchBox.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         SearchBox.Focus(FocusState.Programmatic);
     }

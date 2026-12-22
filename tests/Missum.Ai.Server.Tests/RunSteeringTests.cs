@@ -343,6 +343,30 @@ public sealed class RunSteeringTests
         Assert.Single(await repository.GetEventsAfterAsync(run, 0), item => item.Type == RunEventTypes.ServerToolStarted);
     }
 
+    [Fact]
+    public async Task APauseDoesNotStopAModelThatBeganToWriteWhileThePauseWasLookedUp()
+    {
+        using var context = new TestServerContext();
+        var repository = Repository(context);
+        var run = await CreateAsync(repository);
+        await repository.RequestPauseAsync(run);
+        var checks = 0;
+        var checkedAgain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // The model writes its first token between the first check and the answer of the database.
+        await using var steering = repository.WatchSteering(run, CancellationToken.None, () =>
+        {
+            if (Interlocked.Increment(ref checks) == 1) return true;
+            checkedAgain.TrySetResult();
+            return false;
+        });
+
+        await checkedAgain.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Delay(100);
+
+        Assert.False(steering.PauseRequested);
+        Assert.False(steering.Token.IsCancellationRequested);
+    }
+
     private static RunRepository Repository(TestServerContext context) => new(context.Database, new RunEventNotifier());
 
     private static async Task<string> CreateAsync(RunRepository repository, RunMode mode = RunMode.Coding, RunState state = RunState.Running)

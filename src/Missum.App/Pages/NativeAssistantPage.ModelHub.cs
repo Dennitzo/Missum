@@ -48,6 +48,8 @@ public sealed partial class NativeAssistantPage
     private Grid? _hubHost;
     private ContentControl? _hubPanel;
     private TextBox? _hubSearchBox;
+    private bool _hubSearchOpen;
+    private bool _hubSidebarShown;
     private StackPanel? _hubBody;
     private StackPanel? _hubQuantPanel;
     private ModelHubReadmeView? _hubReadme;
@@ -414,8 +416,9 @@ public sealed partial class NativeAssistantPage
     /// <summary>
     /// The search field has its own fixed row above the list, like the session search. The list is rebuilt while
     /// the user types; a field inside it would leave the window for a moment and lose the keyboard focus.
+    /// It appears only after a click on the magnifier.
     /// </summary>
-    private void ShowHubSearchBox()
+    private void UpdateHubSearchBox()
     {
         if (_hubSearchBox is null)
         {
@@ -435,14 +438,26 @@ public sealed partial class NativeAssistantPage
             Grid.SetRow(_hubSearchBox, Grid.GetRow(SearchBox));
             ((Panel)SearchBox.Parent).Children.Add(_hubSearchBox);
         }
+        _hubSidebarShown = true;
         SearchBox.Visibility = Visibility.Collapsed;
-        _hubSearchBox.Visibility = Visibility.Visible;
+        _hubSearchBox.Visibility = _hubSearchOpen ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>The magnifier in the sidebar shows or hides the field, like the session search.</summary>
+    private void ToggleHubSearchBox()
+    {
+        _hubSearchOpen = !_hubSearchOpen;
+        UpdateHubSearchBox();
+        if (_hubSearchOpen) _hubSearchBox!.Focus(FocusState.Programmatic);
     }
 
     private void HideHubSearchBox()
     {
-        if (_hubSearchBox is not { Visibility: Visibility.Visible }) return;
+        if (!_hubSidebarShown || _hubSearchBox is null) return;
+        _hubSidebarShown = false;
         _hubSearchBox.Visibility = Visibility.Collapsed;
+        // The hub opens again without the field, unless a search still applies.
+        _hubSearchOpen = _hubSearchBox.Text.Length > 0;
         // A session filter that still applies must stay visible.
         if (SearchBox.Text.Length > 0) SearchBox.Visibility = Visibility.Visible;
     }
@@ -450,7 +465,7 @@ public sealed partial class NativeAssistantPage
     private void RenderModelHubSidebar()
     {
         if (!IsModelHubMode) return;
-        ShowHubSearchBox();
+        UpdateHubSearchBox();
         ProjectsHeader.Visibility = Visibility.Collapsed;
         ProjectsPanel.Children.Clear();
 

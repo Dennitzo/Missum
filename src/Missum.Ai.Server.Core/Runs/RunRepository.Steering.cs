@@ -202,7 +202,9 @@ internal sealed class RunSteeringCancellation : IAsyncDisposable
                     return;
                 }
                 if (_pauseInterruptible?.Invoke() == true
-                    && await repository.IsPauseRequestedAsync(runId, _watch.Token).ConfigureAwait(false))
+                    && await repository.IsPauseRequestedAsync(runId, _watch.Token).ConfigureAwait(false)
+                    // The model may have begun to write while the database answered; that text is not thrown away.
+                    && _pauseInterruptible())
                 {
                     PauseRequested = true;
                     await _model.CancelAsync().ConfigureAwait(false);

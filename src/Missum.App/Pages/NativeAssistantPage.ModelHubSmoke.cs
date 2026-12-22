@@ -140,8 +140,11 @@ public sealed partial class NativeAssistantPage
         await NavigateAsync("mode.switch", new { chatMode = ModelHubMode });
         await WaitForLongAsync(() => IsModelHubMode && _hubModels.Count >= 10, 60, "Modellliste kam nicht von Hugging Face");
         // Slow typing: every pause runs a search and rebuilds the list; the field keeps the keyboard focus.
-        _hubSearchBox!.Focus(FocusState.Programmatic);
+        checks["hiddenUntilMagnifier"] = _hubSearchBox!.Visibility == Visibility.Collapsed && SearchBox.Visibility == Visibility.Collapsed;
+        await CaptureWindowAsync("modelhub-2a-search-closed.png");
+        OnSearchClick(this, new RoutedEventArgs());
         await Task.Delay(200);
+        checks["magnifierOpens"] = _hubSearchBox.Visibility == Visibility.Visible;
         var focusLost = 0;
         _hubSearchBox.LostFocus += (_, _) => focusLost++;
         foreach (var typed in new[] { "Smol", "SmolLM2", "SmolLM2-135M" })
@@ -153,6 +156,8 @@ public sealed partial class NativeAssistantPage
         await CaptureWindowAsync("modelhub-2b-search.png");
         checks["searchMatches"] = _hubModels.All(m => m.Id.Contains("SmolLM2-135M", StringComparison.OrdinalIgnoreCase));
         checks["oneSearchField"] = SearchBox.Visibility == Visibility.Collapsed && _hubSearchBox.Visibility == Visibility.Visible;
+        OnSearchClick(this, new RoutedEventArgs());
+        checks["magnifierCloses"] = _hubSearchBox.Visibility == Visibility.Collapsed;
         await NavigateAsync("mode.switch", new { chatMode = "coding" });
         await WaitForLongAsync(() => !IsModelHubMode, 20, "Codex kam nicht zurück");
         await Task.Delay(500);
