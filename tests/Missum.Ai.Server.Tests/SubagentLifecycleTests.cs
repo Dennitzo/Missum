@@ -832,7 +832,7 @@ public sealed partial class SubagentLifecycleTests
         private readonly HttpClient _workerHttp;
         private readonly ModelRuntimeClient _client;
         private readonly ServiceProvider _services;
-        private readonly CancellationTokenSource _deadline = new(TimeSpan.FromSeconds(30));
+        private readonly CancellationTokenSource _deadline = new(HangGuard.Limit);
         private bool _started;
 
         internal Gateway(bool copy)

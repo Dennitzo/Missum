@@ -52,7 +52,7 @@ public sealed class NativeNetworkModelLoadTests
         using var handler = new LoadingHandler(managedPlacement);
         using var http = new HttpClient(handler);
         using var runtime = CreateRuntime(http);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stop = new CancellationTokenSource(HangGuard.Limit);
         var loading = runtime.EnsureModelLoadedAsync(ModelId, 32768, stop.Token);
         await handler.LoadEntered.Task.WaitAsync(stop.Token);
 

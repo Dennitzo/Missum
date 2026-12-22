@@ -263,12 +263,12 @@ public sealed class ModelRuntimeClientTests
         };
         using var client = CreateClient(new HttpClient(handler), clock);
         var preparation = client.PrepareSubagentAsync(ChildPreparation());
-        var token = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var token = await entered.Task.WaitAsync(HangGuard.Limit);
         clock.Advance(TimeSpan.FromMinutes(6));
         Assert.False(token.IsCancellationRequested);
         Assert.False(preparation.IsCompleted);
         release.SetResult();
-        var result = await preparation.WaitAsync(TimeSpan.FromSeconds(5));
+        var result = await preparation.WaitAsync(HangGuard.Limit);
         Assert.Equal((NativeGeneralId + "@subagent", 1, SubagentPlacement.Parallel, "seeded", 9_000, "created", 9_000),
             (result.InstanceId, result.GpuIndex, result.Placement, result.CacheStatus, result.CachedTokens, result.PrefixStatus, result.PrefixTokens));
         Assert.Empty(handler.ModelOperations);
@@ -406,9 +406,9 @@ public sealed class ModelRuntimeClientTests
         };
         using var client = CreateClient(new HttpClient(handler));
         var preparation = client.PrepareSubagentAsync(ChildPreparation());
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await entered.Task.WaitAsync(HangGuard.Limit);
 
-        await client.CompleteChatAsync("gpt-oss-120b", [new("user", "Hauptauftrag")], []).WaitAsync(TimeSpan.FromSeconds(5));
+        await client.CompleteChatAsync("gpt-oss-120b", [new("user", "Hauptauftrag")], []).WaitAsync(HangGuard.Limit);
         Assert.Equal(1, handler.ChatAttempts);
         var unload = client.UnloadAllModelsAsync();
         await Task.Delay(50);
@@ -416,8 +416,8 @@ public sealed class ModelRuntimeClientTests
         Assert.Empty(handler.ModelOperations);
 
         release.SetResult();
-        await preparation.WaitAsync(TimeSpan.FromSeconds(5));
-        await unload.WaitAsync(TimeSpan.FromSeconds(5));
+        await preparation.WaitAsync(HangGuard.Limit);
+        await unload.WaitAsync(HangGuard.Limit);
         Assert.NotEmpty(handler.ModelOperations);
     }
 
@@ -478,15 +478,15 @@ public sealed class ModelRuntimeClientTests
         };
         using var client = CreateClient(new HttpClient(handler));
         var preparation = client.PrepareSubagentAsync(ChildPreparation());
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await entered.Task.WaitAsync(HangGuard.Limit);
 
-        Assert.True(await client.DiscardSubagentSessionAsync(NativeGeneralId + "@subagent", "finished-child").WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await client.DiscardSubagentSessionAsync(NativeGeneralId + "@subagent", "finished-child").WaitAsync(HangGuard.Limit));
         var body = handler.DiscardBody!.Value;
         Assert.Equal((NativeGeneralId + "@subagent", "finished-child"), (body.GetProperty("model").GetString(), body.GetProperty("sessionKey").GetString()));
         handler.FailDiscard = true;
-        Assert.False(await client.DiscardSubagentSessionAsync(NativeGeneralId + "@subagent", "finished-child").WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(await client.DiscardSubagentSessionAsync(NativeGeneralId + "@subagent", "finished-child").WaitAsync(HangGuard.Limit));
         release.SetResult();
-        await preparation.WaitAsync(TimeSpan.FromSeconds(5));
+        await preparation.WaitAsync(HangGuard.Limit);
     }
 
     private static SubagentPreparationRequest ChildPreparation() => new("gpt-oss-120b", NativeGeneralId + "@subagent", "child", "child-session",
@@ -517,13 +517,13 @@ public sealed class ModelRuntimeClientTests
         };
         using var client = CreateClient(new HttpClient(handler));
         var parent = client.CompleteChatAsync("gpt-oss-120b", [new("user", "Hauptauftrag")], [], sessionCacheKey: "parent-key");
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await entered.Task.WaitAsync(HangGuard.Limit);
         var child = client.CompleteChatAsync("gpt-oss-120b", [new("user", "Rechercheauftrag")], [],
             sessionCacheKey: "child-key", runtimeInstanceId: NativeGeneralId);
         Assert.False(child.IsCompleted);
         Assert.Equal(1, preparations);
         release.SetResult();
-        await Task.WhenAll(parent, child).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(parent, child).WaitAsync(HangGuard.Limit);
         Assert.Equal(2, preparations);
         Assert.Equal(2, handler.ChatAttempts);
         Assert.Equal("parent-key", handler.CacheBodies[0].GetProperty("sessionKey").GetString());
@@ -548,17 +548,17 @@ public sealed class ModelRuntimeClientTests
         using var client = CreateClient(new HttpClient(handler), clock);
         using var caller = new CancellationTokenSource();
         var preparation = client.PrepareSubagentAsync(ChildPreparation(), caller.Token);
-        var token = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var token = await entered.Task.WaitAsync(HangGuard.Limit);
         clock.Advance(TimeSpan.FromMinutes(129));
         Assert.False(token.IsCancellationRequested);
         clock.Advance(TimeSpan.FromMinutes(1));
         var exception = await Assert.ThrowsAsync<SubagentPreparationTimeoutException>(
-            () => preparation.WaitAsync(TimeSpan.FromSeconds(5)));
+            () => preparation.WaitAsync(HangGuard.Limit));
         Assert.Equal("deadline_exceeded", exception.FailureKind);
         Assert.IsAssignableFrom<OperationCanceledException>(exception.InnerException);
         Assert.False(caller.IsCancellationRequested);
         await client.CompleteChatAsync("gpt-oss-120b", [new("user", "Hauptauftrag fortsetzen")], [])
-            .WaitAsync(TimeSpan.FromSeconds(5));
+            .WaitAsync(HangGuard.Limit);
         Assert.Equal(1, handler.ChatAttempts);
     }
 
@@ -578,11 +578,11 @@ public sealed class ModelRuntimeClientTests
         using var client = CreateClient(new HttpClient(handler));
         using var caller = new CancellationTokenSource();
         var preparation = client.PrepareSubagentAsync(ChildPreparation(), caller.Token);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await entered.Task.WaitAsync(HangGuard.Limit);
         await caller.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparation.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparation.WaitAsync(HangGuard.Limit));
         await client.CompleteChatAsync("gpt-oss-120b", [new("user", "Neuer Auftrag")], [])
-            .WaitAsync(TimeSpan.FromSeconds(5));
+            .WaitAsync(HangGuard.Limit);
         Assert.Equal(1, handler.ChatAttempts);
     }
 
@@ -617,27 +617,27 @@ public sealed class ModelRuntimeClientTests
         using var client = CreateClient(new HttpClient(handler));
         using var caller = new CancellationTokenSource();
         var preparation = client.PrepareSubagentAsync(ChildPreparation() with { InstanceId = instance, ContextLength = 16_384 }, caller.Token);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await entered.Task.WaitAsync(HangGuard.Limit);
         Assert.Equal((instance, 16_384), (handler.SubagentPrepareBody!.Value.GetProperty("instanceId").GetString(),
             handler.SubagentPrepareBody.Value.GetProperty("contextLength").GetInt32()));
         if (end == "answered")
         {
             // The supervisor has ended by itself; nothing is left to wait for.
-            await Assert.ThrowsAsync<HttpRequestException>(() => preparation.WaitAsync(TimeSpan.FromSeconds(5)));
+            await Assert.ThrowsAsync<HttpRequestException>(() => preparation.WaitAsync(HangGuard.Limit));
             Assert.DoesNotContain("/sessions/barrier", handler.RequestPaths);
             return;
         }
         if (end == "stop") await caller.CancelAsync();
-        await barrier.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await barrier.Task.WaitAsync(HangGuard.Limit);
         Assert.Equal(instance, handler.CacheBodies[^1].GetProperty("model").GetString());
         var following = client.FlushSessionCacheAsync(NativeGeneralId, "next", instance);
         await Task.Delay(50);
         Assert.False(preparation.IsCompleted);
         Assert.False(following.IsCompleted);
         idle.SetResult();
-        if (end == "stop") await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparation.WaitAsync(TimeSpan.FromSeconds(5)));
-        else await Assert.ThrowsAsync<HttpRequestException>(() => preparation.WaitAsync(TimeSpan.FromSeconds(5)));
-        await following.WaitAsync(TimeSpan.FromSeconds(5));
+        if (end == "stop") await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparation.WaitAsync(HangGuard.Limit));
+        else await Assert.ThrowsAsync<HttpRequestException>(() => preparation.WaitAsync(HangGuard.Limit));
+        await following.WaitAsync(HangGuard.Limit);
     }
 
     [Fact]
@@ -658,10 +658,10 @@ public sealed class ModelRuntimeClientTests
         using var client = CreateClient(new HttpClient(handler));
         // Any work that owns the turn of the copy.
         var child = client.PrepareSubagentAsync(ChildPreparation());
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await entered.Task.WaitAsync(HangGuard.Limit);
 
         // The loaded window: the main agent goes on next to its child.
-        await client.EnsureModelLoadedAsync("gpt-oss-120b", 32_768).WaitAsync(TimeSpan.FromSeconds(5));
+        await client.EnsureModelLoadedAsync("gpt-oss-120b", 32_768).WaitAsync(HangGuard.Limit);
         Assert.Empty(handler.LoadBodies);
         // The supervisor would unload the copy as well.
         var reload = client.EnsureModelLoadedAsync("gpt-oss-120b", 16_384);
@@ -670,8 +670,8 @@ public sealed class ModelRuntimeClientTests
         Assert.Empty(handler.LoadBodies);
 
         release.SetResult();
-        await child.WaitAsync(TimeSpan.FromSeconds(5));
-        await reload.WaitAsync(TimeSpan.FromSeconds(5));
+        await child.WaitAsync(HangGuard.Limit);
+        await reload.WaitAsync(HangGuard.Limit);
         Assert.Equal(16_384, Assert.Single(handler.LoadBodies).GetProperty("contextLength").GetInt32());
     }
 
@@ -707,7 +707,7 @@ public sealed class ModelRuntimeClientTests
         Assert.Equal(NativeGeneralId, exception.ModelId);
         Assert.Contains(detail, exception.Message, StringComparison.Ordinal);
         await client.CompleteChatAsync("gpt-oss-120b", [new("user", "Weiter")], [])
-            .WaitAsync(TimeSpan.FromSeconds(5));
+            .WaitAsync(HangGuard.Limit);
         Assert.Equal(1, handler.ChatAttempts);
     }
 

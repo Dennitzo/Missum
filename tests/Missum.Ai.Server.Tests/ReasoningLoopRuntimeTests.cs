@@ -89,7 +89,7 @@ public sealed class ReasoningLoopRuntimeTests
             + SseDelta(new { reasoning_content = "Nächster Gedanke." }));
         using var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream) };
         response.Content.Headers.ContentType = new("text/event-stream");
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var stop = new CancellationTokenSource(HangGuard.Limit);
         var secondReasoning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var parsing = ModelRuntimeClient.ParseStreamingChatResponseAsync(response, NoTools, (value, _) =>
         {

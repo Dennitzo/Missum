@@ -49,7 +49,7 @@ public sealed class RecognitionLifecycleTests
         await fixture.Workers.PrepareLiveCaptionResourcesAsync("microphone", LiveCaptionProfile.Dictation);
         fixture.Handler.HoldTranscription = true;
         var transcription = fixture.Workers.TranscribeAsync(new("upload-" + new string('0', 32), "de"));
-        await fixture.Handler.TranscriptionEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.Handler.TranscriptionEntered.Task.WaitAsync(HangGuard.Limit);
         await fixture.Workers.ReleaseLiveCaptionResourcesAsync("microphone");
         Assert.DoesNotContain("/recognition/release", fixture.Handler.Requests);
         fixture.Handler.FinishTranscription.TrySetResult();

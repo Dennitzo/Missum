@@ -176,11 +176,11 @@ public sealed class CodingRunBudgetTests
         await harness.SetCreatedAtAsync(runId, DateTimeOffset.UtcNow.AddDays(-7));
         using var cancellation = new CancellationTokenSource();
         var processing = harness.Processor.ProcessAsync(runId, cancellation.Token);
-        await harness.Handler.GenerationStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await harness.Handler.GenerationStarted.Task.WaitAsync(HangGuard.Limit);
 
         await cancellation.CancelAsync();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing.WaitAsync(HangGuard.Limit));
         Assert.NotNull(await harness.Repository.GetCheckpointAsync(runId));
         Assert.DoesNotContain(await harness.Repository.GetEventsAfterAsync(runId, 0), item => item.Type == RunEventTypes.RunCompleted);
     }
@@ -433,7 +433,7 @@ public sealed class CodingRunBudgetTests
         Assert.Equal(0, await harness.Deadlines.QueueExpiredAsync(DateTimeOffset.UtcNow));
         Assert.Equal(RunState.Queued, (await harness.Repository.GetAsync(runId))!.State);
 
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
         using var subscription = harness.Notifier.Subscribe(runId);
         await harness.Processor.StartAsync(deadline.Token);
         try
@@ -460,7 +460,7 @@ public sealed class CodingRunBudgetTests
         harness.Handler.FailTokenCounting = true;
         harness.Handler.TokenCountingFailureStatus = HttpStatusCode.BadRequest;
         var runId = await harness.CreateRunAsync();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
         using var subscription = harness.Notifier.Subscribe(runId);
         await harness.Processor.StartAsync(deadline.Token);
         try

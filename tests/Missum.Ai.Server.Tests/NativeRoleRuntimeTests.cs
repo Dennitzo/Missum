@@ -81,7 +81,7 @@ public sealed class NativeRoleRuntimeTests
         using var http = new HttpClient(handler);
         using var client = CreateClient(http);
         var chat = client.CompleteChatAsync("gpt-oss-120b", [new LmChatMessage("user", "Hello")], []);
-        await handler.ChatEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await handler.ChatEntered.Task.WaitAsync(HangGuard.Limit);
         var embedding = client.CreateEmbeddingsAsync("text-embedding-bge-m3", EmbeddingInputs);
         try
         {

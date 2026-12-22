@@ -59,11 +59,11 @@ public sealed class ScientificNativeContextRecoveryIntegrationTests
         var originalEvents = (await repository.GetEventsAfterAsync(run, 0))
             .ToDictionary(item => item.Id, item => item.Data.GetRawText());
         var originalRequest = JsonSerializer.Serialize(await repository.GetRequestAsync(run));
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cancellation = new CancellationTokenSource(HangGuard.Limit);
         var processing = provider.GetRequiredService<RunProcessor>().ProcessAsync(run, cancellation.Token);
         try
         {
-            await native.InferenceStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await native.InferenceStarted.Task.WaitAsync(HangGuard.Limit);
             var events = await repository.GetEventsAfterAsync(run, 0);
             var compacted = Assert.Single(events, item => item.Type == RunEventTypes.ContextChanged
                 && item.Data.GetProperty("wasCompacted").GetBoolean());
@@ -102,7 +102,7 @@ public sealed class ScientificNativeContextRecoveryIntegrationTests
         finally
         {
             await cancellation.CancelAsync();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing.WaitAsync(TimeSpan.FromSeconds(5)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing.WaitAsync(HangGuard.Limit));
         }
     }
 

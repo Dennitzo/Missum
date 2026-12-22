@@ -92,7 +92,7 @@ public sealed class DeepResearchCompactionTests
     public async Task StopDuringResearchCompactionCancelsTheActualSummaryWithoutStartingTheResearchPhase()
     {
         using var harness = await Harness.CreateAsync(largeHistory: true, holdSummary: true);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var stop = new CancellationTokenSource(HangGuard.Limit);
         var execution = harness.RunAsync(stop.Token);
         await harness.Handler.SummaryEntered.Task.WaitAsync(stop.Token);
 

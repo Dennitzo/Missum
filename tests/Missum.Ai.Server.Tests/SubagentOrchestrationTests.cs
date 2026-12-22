@@ -48,7 +48,7 @@ public sealed class SubagentOrchestrationTests
             {
                 Plan = [new("s1", "Recherche delegieren und Bericht übernehmen", "in_progress")],
             }, PlanFormatVersion: CodingPlanFormat.CurrentVersion, SciencePlanInitialized: true));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         await provider.GetRequiredService<RunProcessor>().ProcessAsync(parent.RunId, timeout.Token);
 
@@ -107,7 +107,7 @@ public sealed class SubagentOrchestrationTests
         var repository = provider.GetRequiredService<RunRepository>();
         var request = Request();
         var parent = (await repository.CreateAsync(request, null)).Snapshot;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         var result = await provider.GetRequiredService<RunProcessor>().ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
             JsonSerializer.SerializeToElement(new { task = "Only one model instance is loaded" }), parent.RunId, "sequential-operation",
             request, new(ModelId, "general", 32768), SubagentToolset.Current, timeout.Token);
@@ -151,7 +151,7 @@ public sealed class SubagentOrchestrationTests
             GpuIndex: independent ? 1 : 0, Specialization: legacyResearch ? "deepResearch" : null) };
         var child = await repository.CreateSubagentAsync(childRequest,
             new([new("system", "Subagent mit eigener Sitzung: SAVED_POLICY"), new("user", "Saved task")], 0, 0, 0, 0, SelectedModelId: ModelId), "saved-child");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         if (!legacyResearch)
         {
             // The main model is restored for the waiting main agent; the copy comes back with it and takes both children.
@@ -222,7 +222,7 @@ public sealed class SubagentOrchestrationTests
         await repository.CancelAsync(previousParent.Snapshot.RunId);
         var newParent = await repository.CreateAsync(request with { Messages = [new("user", [new("text", "Fortsetzen.")])] }, null);
         var parentMessages = new List<LmChatMessage> { new("system", "CURRENT_PARENT_PREFIX"), new("user", "Fortsetzen.") };
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         await processor.AppendSubagentContinuationStateAsync(newParent.Snapshot.RunId, previousParent.Snapshot.RunId,
             request, parentMessages, timeout.Token);
         Assert.Contains(parentMessages, message => message.Content?.Contains("\"state\":\"cancelled\"", StringComparison.Ordinal) == true);
@@ -492,7 +492,7 @@ public sealed class SubagentOrchestrationTests
         var child = await repository.CreateSubagentAsync(request, new(
             [new("system", "Child policy"), new("user", "Own task"), new("assistant", ToolCalls: [call])],
             1, 1, 0, 0, ActiveToolCalls: [call], SelectedModelId: ModelId), "limited-operation");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         await provider.GetRequiredService<RunProcessor>().ProcessAsync(child.RunId, timeout.Token);
 
@@ -521,7 +521,7 @@ public sealed class SubagentOrchestrationTests
         var request = Request() with { ClientTools = [new("computer.observe", "Observe", ToolRiskClass.ReadOnly, schema, 300, 10000),
             new("computer.act", "Act", ToolRiskClass.LocalMutation, schema, 300, 10000)] };
         var parent = (await repository.CreateAsync(request, null)).Snapshot;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         var arguments = JsonSerializer.SerializeToElement(new { task = "Rechner öffnen", agent = InlineAgents.ComputerUse, access = "edit" });
 
         var processor = provider.GetRequiredService<RunProcessor>();
@@ -721,7 +721,7 @@ public sealed class SubagentOrchestrationTests
         var repository = provider.GetRequiredService<RunRepository>();
         var processor = provider.GetRequiredService<RunProcessor>();
         var parent = await repository.CreateAsync(Request(), null);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         var processing = processor.ProcessAsync(parent.Snapshot.RunId, timeout.Token);
         long cursor = 0;
         var executed = new HashSet<string>(StringComparer.Ordinal);
@@ -789,7 +789,7 @@ public sealed class SubagentOrchestrationTests
         using var provider = services.BuildServiceProvider();
         var repository = provider.GetRequiredService<RunRepository>();
         var parent = await repository.CreateAsync(Request(), null);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         await provider.GetRequiredService<RunProcessor>().ProcessAsync(parent.Snapshot.RunId, timeout.Token);
 
@@ -834,7 +834,7 @@ public sealed class SubagentOrchestrationTests
         var checkpoint = new AgentRunCheckpoint(messages, 2, 1, 138_000, 100,
             ContextTools: storedTools ? tools : null, UseStableSubagentToolCatalog: true);
         await repository.SaveCheckpointAsync(parent.Snapshot.RunId, checkpoint);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         var result = await provider.GetRequiredService<RunProcessor>().ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
             JsonSerializer.SerializeToElement(new { task = "Prüfe ausschließlich den Lean-Beweis." }), parent.Snapshot.RunId,
@@ -882,7 +882,7 @@ public sealed class SubagentOrchestrationTests
         await repository.CancelAsync(oldParent.Snapshot.RunId);
         var parent = await repository.CreateAsync(request, null);
         var messages = new List<LmChatMessage> { new("system", "CURRENT_PARENT") };
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         await processor.AppendSubagentContinuationStateAsync(parent.Snapshot.RunId, oldParent.Snapshot.RunId, request, messages, timeout.Token);
         await repository.SaveCheckpointAsync(parent.Snapshot.RunId, new(messages, 0, 0, 0, 0));
 
@@ -925,7 +925,7 @@ public sealed class SubagentOrchestrationTests
             [new("system", "Test policy"), new("user", "Task"), new("assistant", ToolCalls: [spawn])],
             1, 1, 10, 10, ActiveToolCalls: [spawn], SelectedModelId: ModelId,
             UseStableSubagentToolCatalog: true, SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         await processor.ProcessAsync(parent.Snapshot.RunId, timeout.Token);
 
@@ -956,7 +956,7 @@ public sealed class SubagentOrchestrationTests
         using var provider = services.BuildServiceProvider();
         var repository = provider.GetRequiredService<RunRepository>();
         var parent = await repository.CreateAsync(Request(), null);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         var processing = provider.GetRequiredService<RunProcessor>().ProcessAsync(parent.Snapshot.RunId, timeout.Token);
         await handler.ParentStarted.Task.WaitAsync(timeout.Token);
@@ -1001,7 +1001,7 @@ public sealed class SubagentOrchestrationTests
             [new("system", "Test"), new("user", "Wait"), new("assistant", ToolCalls: [wait])],
             1, 1, 10, 10, ActiveToolCalls: [wait], SelectedModelId: ModelId,
             UseStableSubagentToolCatalog: true, SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         var processing = processor.ProcessAsync(parent.Snapshot.RunId, timeout.Token);
         await handler.ChildStarted.Task.WaitAsync(timeout.Token);
 
@@ -1043,7 +1043,7 @@ public sealed class SubagentOrchestrationTests
             [new("system", "Test"), new("user", "Wait"), new("assistant", ToolCalls: [wait])],
             1, 1, 10, 10, ActiveToolCalls: [wait], SelectedModelId: ModelId,
             UseStableSubagentToolCatalog: true, SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         var processing = processor.ProcessAsync(parent.Snapshot.RunId, timeout.Token);
         await handler.ChildStarted.Task.WaitAsync(timeout.Token);
         await repository.UpdateStateAsync(parent.Snapshot.RunId, parentState, errorCode: "fixture.terminal_parent");
@@ -1129,7 +1129,7 @@ public sealed class SubagentOrchestrationTests
         var child = await repository.CreateSubagentAsync(request, new(
             [new("system", "Exact inherited parent policy"), new("user", "Own task"), new("assistant", ToolCalls: [call])],
             1, 1, 0, 0, ActiveToolCalls: [call], SelectedModelId: ModelId, UseStableSubagentToolCatalog: true), "recursive-operation");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         await provider.GetRequiredService<RunProcessor>().ProcessAsync(child.RunId, timeout.Token);
 
@@ -1167,7 +1167,7 @@ public sealed class SubagentOrchestrationTests
         await repository.SaveCheckpointAsync(parent.Snapshot.RunId, new(
             [new("system", "Stable parent"), new("user", "Task"), new("assistant", ToolCalls: [spawn])],
             1, 1, 0, 0, ActiveToolCalls: [spawn], SelectedModelId: ModelId, UseStableSubagentToolCatalog: true));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         var processing = provider.GetRequiredService<RunProcessor>().ProcessAsync(parent.Snapshot.RunId, timeout.Token);
         await handler.ParentStarted.Task.WaitAsync(timeout.Token);

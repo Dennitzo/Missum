@@ -47,11 +47,11 @@ public sealed class ContextCapacityIntegrationTests
         // without requiring a publication or a second model response.
         await repository.SaveCheckpointAsync(run, new AgentRunCheckpoint(
             [new("user", "Prüfe die aktuelle Forschungsfrage.")], 0, 0, 0, 0));
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cancellation = new CancellationTokenSource(HangGuard.Limit);
         var processing = provider.GetRequiredService<RunProcessor>().ProcessAsync(run, cancellation.Token);
         try
         {
-            await native.InferenceStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await native.InferenceStarted.Task.WaitAsync(HangGuard.Limit);
             var changed = Assert.Single(await repository.GetEventsAfterAsync(run, 0),
                 item => item.Type == RunEventTypes.ContextChanged);
             Assert.Equal(expectedWindow, changed.Data.GetProperty("contextLimit").GetInt32());
@@ -63,7 +63,7 @@ public sealed class ContextCapacityIntegrationTests
         {
             await cancellation.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => processing.WaitAsync(TimeSpan.FromSeconds(5)));
+                () => processing.WaitAsync(HangGuard.Limit));
         }
     }
 

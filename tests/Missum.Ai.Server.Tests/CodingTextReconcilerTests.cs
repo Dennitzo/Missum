@@ -88,7 +88,7 @@ public sealed class CodingTextReconcilerTests
         using var harness = new Harness(diverge: true, streamReasoning: true);
         harness.Handler.HoldRetry = true;
         var runId = await harness.CreateRunAsync();
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stop = new CancellationTokenSource(HangGuard.Limit);
         var interrupted = harness.Processor.ProcessAsync(runId, stop.Token);
         await harness.Handler.RetryEntered.Task.WaitAsync(stop.Token);
         await stop.CancelAsync();
@@ -125,7 +125,7 @@ public sealed class CodingTextReconcilerTests
         using var harness = new Harness(diverge);
         harness.Handler.HoldRetry = true;
         var runId = await harness.CreateRunAsync();
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stop = new CancellationTokenSource(HangGuard.Limit);
         var interrupted = harness.Processor.ProcessAsync(runId, stop.Token);
         await harness.Handler.RetryEntered.Task.WaitAsync(stop.Token);
         await stop.CancelAsync();
@@ -157,7 +157,7 @@ public sealed class CodingTextReconcilerTests
         using var harness = new Harness(diverge: false, streamReasoning: true);
         harness.Handler.HoldFirstTail = true;
         var runId = await harness.CreateRunAsync(mode);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var stop = new CancellationTokenSource(HangGuard.Limit);
         var processing = harness.Processor.ProcessAsync(runId, stop.Token);
         try
         {
@@ -186,7 +186,7 @@ public sealed class CodingTextReconcilerTests
         using var harness = new Harness(diverge: false);
         harness.Handler.HoldToolArguments = true;
         var runId = await harness.CreateRunAsync(mode);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var stop = new CancellationTokenSource(HangGuard.Limit);
         var processing = harness.Processor.ProcessAsync(runId, stop.Token);
         try
         {

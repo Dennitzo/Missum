@@ -183,13 +183,19 @@ public sealed class MissumAiDatabase : IDisposable
             Cache = SqliteCacheMode.Private,
             Pooling = true,
         };
-        var connection = new SqliteConnection(builder.ToString());
+        var busyMilliseconds = Math.Max(1, _options.DatabaseBusyTimeoutMilliseconds);
+        var connection = new SqliteConnection(builder.ToString())
+        {
+            // The provider repeats a locked statement itself until this time is over, whatever busy_timeout says.
+            // Whole seconds; 0 would mean without end.
+            DefaultTimeout = (busyMilliseconds + 999) / 1000,
+        };
         try
         {
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout="
-                + Math.Max(1, _options.DatabaseBusyTimeoutMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture) + ";";
+            command.CommandText = (_options.FlushDatabaseToDisk ? "" : "PRAGMA synchronous=OFF; ") + "PRAGMA foreign_keys=ON; PRAGMA busy_timeout="
+                + busyMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture) + ";";
             _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             return connection;
         }

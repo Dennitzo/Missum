@@ -141,7 +141,7 @@ public sealed class ModelRuntimeResidentOnlyTests
         using var runtime = CreateClient(http);
         using var stop = new CancellationTokenSource();
         var first = ReviewAsync(runtime, stop.Token);
-        await handler.ChatEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await handler.ChatEntered.Task.WaitAsync(HangGuard.Limit);
         var catalogReads = handler.CatalogReads;
         var second = ReviewAsync(runtime);
         try
@@ -150,11 +150,11 @@ public sealed class ModelRuntimeResidentOnlyTests
             Assert.Equal(catalogReads, handler.CatalogReads);
             Assert.Single(handler.ChatBodies);
             await stop.CancelAsync();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(5)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(HangGuard.Limit));
         }
         finally { handler.ReleaseChat.TrySetResult(); }
 
-        Assert.Equal("Prüfung abgeschlossen.", (await second.WaitAsync(TimeSpan.FromSeconds(5))).Content);
+        Assert.Equal("Prüfung abgeschlossen.", (await second.WaitAsync(HangGuard.Limit)).Content);
         Assert.Equal(2, handler.ChatBodies.Count);
         Assert.Equal(0, handler.LoadCalls);
         Assert.All(handler.CacheBodies, body => Assert.Equal(CacheKey, body.GetProperty("sessionKey").GetString()));

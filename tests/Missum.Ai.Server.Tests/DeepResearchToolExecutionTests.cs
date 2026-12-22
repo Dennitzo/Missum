@@ -29,7 +29,7 @@ public sealed class DeepResearchToolExecutionTests
         var processor = provider.GetRequiredService<RunProcessor>();
         var args = JsonSerializer.SerializeToElement(new { task = "Vergleiche öffentliche API-Dokumentation.", profile = "web" });
         var tools = new AgentToolCatalog().GetAvailableTools(request);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         var first = await processor.ExecuteCodingDeepResearchAsync(parent.RunId, "tool-operation", args,
             Model, "general", 32768, 24, 27, tools, null, cancellationToken: timeout.Token);
@@ -141,7 +141,7 @@ public sealed class DeepResearchToolExecutionTests
         var repository = provider.GetRequiredService<RunRepository>();
         var request = Request();
         var parent = (await repository.CreateAsync(request, null)).Snapshot;
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var stop = new CancellationTokenSource(HangGuard.Limit);
         var execution = provider.GetRequiredService<RunProcessor>().ExecuteCodingDeepResearchAsync(parent.RunId, "stopped-tool",
             JsonSerializer.SerializeToElement(new { task = "Vergleiche öffentliche API-Dokumentation.", profile = "web" }),
             Model, "general", 32768, 24, 27, new AgentToolCatalog().GetAvailableTools(request), null, cancellationToken: stop.Token);
@@ -149,7 +149,7 @@ public sealed class DeepResearchToolExecutionTests
         if (steer)
         {
             _ = await repository.AcceptSteeringAsync(parent.RunId, new(request.SessionId!, "new-direction", "Andere Frage."));
-            Assert.Equal("run.steered", (await execution.WaitAsync(TimeSpan.FromSeconds(10))).Result.ErrorCode);
+            Assert.Equal("run.steered", (await execution.WaitAsync(HangGuard.Limit)).Result.ErrorCode);
         }
         else
         {

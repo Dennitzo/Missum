@@ -35,7 +35,7 @@ public sealed class SessionContextCompactionClientTests
         using var client = new MissumAiClient(http);
         using var stop = new CancellationTokenSource();
         var pending = client.CompactSessionContextAsync(new("session-123"), stop.Token);
-        await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await handler.Started.Task.WaitAsync(HangGuard.Limit);
         await stop.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         Assert.Equal(1, handler.Calls);

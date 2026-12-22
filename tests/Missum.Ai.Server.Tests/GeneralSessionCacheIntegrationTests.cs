@@ -622,7 +622,7 @@ public sealed class GeneralSessionCacheIntegrationTests
             var id = (await Repository.CreateAsync(request, null)).Snapshot.RunId;
             using var stop = new CancellationTokenSource();
             var processing = _provider.GetRequiredService<RunProcessor>().ProcessAsync(id, stop.Token);
-            await started.WaitAsync(TimeSpan.FromSeconds(10));
+            await started.WaitAsync(HangGuard.Limit);
             Assert.True(await Repository.CancelAsync(id));
             await stop.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing);

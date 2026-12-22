@@ -41,7 +41,7 @@ public sealed class CommandMonitoringTests
         using var harness = new Harness();
         harness.Handler.Decision = """{"message":"Ich stoppe nur diesen fehlerhaften Prozess.","action":"stop","reason":"Konkreter Ausgabefehler."}""";
         var run = await harness.SeedPendingAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
         await harness.Repository.SaveClientToolResultAsync(run, new(Harness.ProposalId, "failed", J("""{"success":false,"exitCode":1,"stderr":"Process stopped for diagnosis"}""")));
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
@@ -224,7 +224,7 @@ public sealed class CommandMonitoringTests
     {
         using var harness = new Harness();
         var run = await harness.SeedPendingAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
         var events = await harness.Repository.GetEventsAfterAsync(run, 0);
         Assert.Contains(events, item => item.Type == RunEventTypes.TextDelta
@@ -276,7 +276,7 @@ public sealed class CommandMonitoringTests
         using var harness = new Harness();
         harness.Handler.Decision = """{"message":"Ich stoppe den Prozess wegen des wiederholten konkreten Rechenfehlers.","action":"stop","reason":"Die Ausgabe meldet wiederholt Division durch null."}""";
         var run = await harness.SeedPendingAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
         var response = await harness.Repository.SaveClientToolProgressAsync(run,
             new(Harness.ProposalId, 2, CommandMonitoringPolicy.FirstCheckMilliseconds + 5_000, "ZeroDivisionError", "", false));
@@ -293,7 +293,7 @@ public sealed class CommandMonitoringTests
         const string rejected = "<tool_call>coding.updatePlan</tool_call>";
         harness.Handler.Decision = rejected;
         var run = await harness.SeedPendingAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
         var saved = (await harness.Repository.GetCheckpointAsync(run))!;
         Assert.DoesNotContain(saved.Messages, message => message.Content == rejected);
@@ -314,7 +314,7 @@ public sealed class CommandMonitoringTests
         using var harness = new Harness();
         harness.Handler.FailGeneration = true;
         var run = await harness.SeedPendingAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
         Assert.Equal(RunState.WaitingForClient, (await harness.Repository.GetAsync(run))!.State);
         var saved = (await harness.Repository.GetCheckpointAsync(run))!;
@@ -341,7 +341,7 @@ public sealed class CommandMonitoringTests
         var run = await harness.SeedPendingAsync();
         harness.Handler.DuringGeneration = () => harness.Repository.SaveClientToolResultAsync(run,
             new(Harness.ProposalId, "completed", J("""{"success":true,"stdout":"Fertig","exitCode":0}""")));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
         var saved = (await harness.Repository.GetCheckpointAsync(run))!;
         Assert.Equal(1, saved.NextToolIndex);

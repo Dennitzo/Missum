@@ -83,7 +83,7 @@ public sealed class ModelCatalogRaceTests
             "all" => client.UnloadAllModelsAsync(),
             _ => client.UnloadModelsExceptAsync([]),
         };
-        await handler.TransitionEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await handler.TransitionEntered.Task.WaitAsync(HangGuard.Limit);
         try
         {
             var before = handler.CatalogReads;
@@ -99,7 +99,7 @@ public sealed class ModelCatalogRaceTests
             Assert.Equal(operation == "switch" ? "loading" : "unloaded", Assert.Single(status.Models, model => model.Id == NextId).State);
         }
         finally { handler.ReleaseUnload.TrySetResult(); }
-        await transition.WaitAsync(TimeSpan.FromSeconds(5));
+        await transition.WaitAsync(HangGuard.Limit);
         var completed = await client.GetStatusAsync();
         Assert.True(completed.ProviderReachable);
         Assert.DoesNotContain(completed.Models, model => model.State is "loading" or "unloading");
@@ -112,7 +112,7 @@ public sealed class ModelCatalogRaceTests
         using var http = new HttpClient(handler);
         using var client = CreateClient(http);
         var status = client.GetStatusAsync();
-        await handler.PropsEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await handler.PropsEntered.Task.WaitAsync(HangGuard.Limit);
         var transition = client.EnsureModelLoadedAsync(NextId, 16_384);
         try
         {
@@ -120,8 +120,8 @@ public sealed class ModelCatalogRaceTests
             Assert.False(transition.IsCompleted);
         }
         finally { handler.ReleaseProps.TrySetResult(); }
-        Assert.True((await status.WaitAsync(TimeSpan.FromSeconds(5))).ProviderReachable);
-        Assert.Equal(NextId, await transition.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True((await status.WaitAsync(HangGuard.Limit)).ProviderReachable);
+        Assert.Equal(NextId, await transition.WaitAsync(HangGuard.Limit));
         Assert.Equal(0, handler.PropsWhileUnloading);
     }
 
@@ -132,10 +132,10 @@ public sealed class ModelCatalogRaceTests
         using var http = new HttpClient(handler);
         using var client = CreateClient(http);
         var transition = client.EnsureModelLoadedAsync(NextId, 16_384);
-        await handler.TransitionEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await handler.TransitionEntered.Task.WaitAsync(HangGuard.Limit);
         try { Assert.False((await client.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(1))).ProviderReachable); }
         finally { handler.ReleaseUnload.TrySetResult(); }
-        await transition.WaitAsync(TimeSpan.FromSeconds(5));
+        await transition.WaitAsync(HangGuard.Limit);
         Assert.True((await client.GetStatusAsync()).ProviderReachable);
     }
 
@@ -147,7 +147,7 @@ public sealed class ModelCatalogRaceTests
         using var client = CreateClient(http);
         Assert.True((await client.GetStatusAsync()).ProviderReachable);
         var load = client.EnsureModelLoadedAsync(NextId, 16_384);
-        await handler.LoadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await handler.LoadEntered.Task.WaitAsync(HangGuard.Limit);
         try
         {
             var busy = await client.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(1));
@@ -162,7 +162,7 @@ public sealed class ModelCatalogRaceTests
             Assert.Equal(reads + 1, handler.CatalogReads);
         }
         finally { handler.ReleaseLoad.TrySetResult(); }
-        Assert.Equal(NextId, await load.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(NextId, await load.WaitAsync(HangGuard.Limit));
         var loaded = await client.GetStatusAsync();
         Assert.True(loaded.ProviderReachable);
         Assert.True(Assert.Single(loaded.Models, model => model.Id == NextId).Loaded);
@@ -175,7 +175,7 @@ public sealed class ModelCatalogRaceTests
         using var http = new HttpClient(handler);
         using var client = CreateClient(http);
         var load = client.EnsureModelLoadedAsync(NextId, 16_384);
-        await handler.LoadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await handler.LoadEntered.Task.WaitAsync(HangGuard.Limit);
         try
         {
             var status = await client.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(1));
@@ -184,7 +184,7 @@ public sealed class ModelCatalogRaceTests
             Assert.Empty(status.Models);
         }
         finally { handler.ReleaseLoad.TrySetResult(); }
-        await load.WaitAsync(TimeSpan.FromSeconds(5));
+        await load.WaitAsync(HangGuard.Limit);
     }
 
     [Fact]
@@ -196,7 +196,7 @@ public sealed class ModelCatalogRaceTests
         using var http = new HttpClient(handler);
         using var client = CreateClient(http);
 
-        await client.EnsureModelLoadedAsync(NextId, 16_384).WaitAsync(TimeSpan.FromSeconds(10));
+        await client.EnsureModelLoadedAsync(NextId, 16_384).WaitAsync(HangGuard.Limit);
 
         Assert.DoesNotContain("/sessions/save", handler.Requests);
         Assert.Contains("/models/unload " + FirstId, handler.Requests);

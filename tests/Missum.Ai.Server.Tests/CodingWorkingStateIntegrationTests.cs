@@ -1097,7 +1097,7 @@ public sealed class CodingWorkingStateIntegrationTests
                 }) + "\n\n", Encoding.UTF8, "text/event-stream"),
             }
             : harness.Handler.CompleteResponse());
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
         using var subscription = harness.Notifier.Subscribe(run);
         await harness.PrepareAsync(run);
         await harness.Processor.StartAsync(deadline.Token);
@@ -1176,7 +1176,7 @@ public sealed class CodingWorkingStateIntegrationTests
             return NativeHandler.EmptyResponse(reasoning: true);
         };
         var processing = harness.ProcessAsync(run, stop.Token);
-        await secondRequest.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await secondRequest.Task.WaitAsync(HangGuard.Limit);
         await stop.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing);
         var interrupted = (await harness.Repository.GetCheckpointAsync(run))!;
@@ -1258,7 +1258,7 @@ public sealed class CodingWorkingStateIntegrationTests
             return NativeHandler.EmptyResponse(reasoning: true, streaming: true);
         };
         var processing = harness.ProcessAsync(run, stop.Token);
-        await secondRequest.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await secondRequest.Task.WaitAsync(HangGuard.Limit);
         await stop.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing);
         var interrupted = (await harness.Repository.GetCheckpointAsync(run))!;

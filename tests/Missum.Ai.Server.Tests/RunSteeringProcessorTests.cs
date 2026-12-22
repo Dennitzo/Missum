@@ -88,7 +88,7 @@ public sealed class RunSteeringProcessorTests
     {
         using var harness = new Harness(mode, blockFirst: true);
         var run = await harness.CreateAsync();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
         var processing = harness.Processor.ProcessAsync(run, deadline.Token);
         await harness.Handler.Blocked.Task.WaitAsync(deadline.Token);
         var input = await harness.Repository.AcceptSteeringAsync(run, new("steering-session", "input-1", "Die Ausgabe soll jetzt blau sein."), deadline.Token);
@@ -271,7 +271,7 @@ public sealed class RunSteeringProcessorTests
     {
         using var harness = new Harness(mode, blockFirst: true, silentFirst: true);
         var run = await harness.CreateAsync();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
         var processing = harness.Processor.ProcessAsync(run, deadline.Token);
         await harness.Handler.Blocked.Task.WaitAsync(deadline.Token);
         Assert.Equal("pauseRequested", (await harness.Repository.RequestPauseAsync(run, deadline.Token)).State);
@@ -304,7 +304,7 @@ public sealed class RunSteeringProcessorTests
         using (var harness = new Harness(mode, blockFirst: true))
         {
             var run = await harness.CreateAsync();
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var deadline = new CancellationTokenSource(HangGuard.Limit);
             var processing = harness.Processor.ProcessAsync(run, deadline.Token);
             await harness.Handler.Blocked.Task.WaitAsync(deadline.Token);
             await harness.Repository.RequestPauseAsync(run, deadline.Token);

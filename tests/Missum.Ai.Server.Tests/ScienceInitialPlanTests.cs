@@ -40,7 +40,7 @@ public sealed class ScienceInitialPlanTests
         harness.Handler.FirstText = "```assistant-plan\n{\"kind\":\"plan\",\"title\":\"Plan\",\"markdown\":\"Schritte\"}\n```";
         harness.Handler.Responses.Enqueue([]);
         var run = (await harness.Repository.CreateAsync(harness.Request with { ConversationProfile = ConversationProfile.PlanMode }, null)).Snapshot.RunId;
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
 
         await harness.Processor.ProcessAsync(run, deadline.Token);
 
@@ -61,7 +61,7 @@ public sealed class ScienceInitialPlanTests
         harness.Handler.Responses.Enqueue([harness.Plan]);
         harness.Handler.Responses.Enqueue([Read]);
         var run = await harness.CreateAsync();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
 
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, deadline.Token));
 
@@ -102,7 +102,7 @@ public sealed class ScienceInitialPlanTests
         var initial = RunProcessor.CreateInitialMessages(harness.Request, "coding", [], "compact-v1");
         await harness.Repository.SaveCheckpointAsync(run, new(initial, 0, 0, 0, 0, WorkingState: state,
             SelectedModelId: Handler.Model, ContextProfileVersion: "compact-v1"));
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
 
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, deadline.Token));
 
@@ -126,7 +126,7 @@ public sealed class ScienceInitialPlanTests
         harness.Handler.Responses.Enqueue([harness.Plan]);
         harness.Handler.Responses.Enqueue([Read]);
         var run = await harness.CreateAsync();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
 
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, deadline.Token));
 
@@ -152,7 +152,7 @@ public sealed class ScienceInitialPlanTests
         harness.Handler.Responses.Enqueue([harness.Plan]);
         harness.Handler.Responses.Enqueue([Read]);
         var run = await harness.CreateAsync();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
 
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, deadline.Token));
 
@@ -184,7 +184,7 @@ public sealed class ScienceInitialPlanTests
         var initial = RunProcessor.CreateInitialMessages(harness.Request, "coding", [], "compact-v1");
         await harness.Repository.SaveCheckpointAsync(run, new(initial, 1, 1, 0, 0, WorkingState: state,
             SelectedModelId: Handler.Model, ContextProfileVersion: "compact-v1", SciencePlanInitialized: entranceFlagWasSaved));
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
 
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, deadline.Token));
 
@@ -201,7 +201,7 @@ public sealed class ScienceInitialPlanTests
         harness.Handler.Responses.Enqueue([harness.Plan]);
         harness.Handler.Responses.Enqueue([Read]);
         var run = await harness.CreateAsync();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, deadline.Token));
         var checkpoint = (await harness.Repository.GetCheckpointAsync(run))!;
         Assert.True(checkpoint.SciencePlanInitialized);
@@ -238,7 +238,7 @@ public sealed class ScienceInitialPlanTests
                       {"id":"s2","title":"Zweite Prüfung","status":"completed"}],"phase":"final"}
             """))]);
         harness.Handler.Responses.Enqueue([Read]);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, deadline.Token));
         var receipts = await harness.Repository.GetServerToolCompletedEventsAsync(run);
         Assert.True(Assert.Single(receipts).Data.GetProperty("success").GetBoolean());
@@ -267,7 +267,7 @@ public sealed class ScienceInitialPlanTests
         harness.Handler.Responses.Enqueue([new("retry", "coding.updatePlan",
             J("""{"steps":[{"id":"s","title":"Phase 1: Prüfen","status":"completed"}]}"""))]);
         harness.Handler.Responses.Enqueue([Read]);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, deadline.Token));
         var receipt = Assert.Single(await harness.Repository.GetServerToolCompletedEventsAsync(run));
         Assert.True(receipt.Data.GetProperty("success").GetBoolean());

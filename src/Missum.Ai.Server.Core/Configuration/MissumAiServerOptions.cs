@@ -75,6 +75,9 @@ public sealed class MissumAiServerOptions
     /// </summary>
     public int DatabaseBusyTimeoutMilliseconds { get; set; } = 30_000;
 
+    /// <summary>Only tests turn this off: their databases need not survive a power failure. No setting can change it.</summary>
+    internal bool FlushDatabaseToDisk { get; set; } = true;
+
     public string UploadDirectory => Path.Combine(GetWorkerDataDirectory(), "uploads");
 
     public string ResolvedWorkerDataDirectory => GetWorkerDataDirectory();

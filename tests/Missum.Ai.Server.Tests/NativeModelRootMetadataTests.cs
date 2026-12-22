@@ -76,7 +76,7 @@ public sealed class NativeModelRootMetadataTests
         using var handler = new RuntimeHandler(mode: "hold");
         using var http = new HttpClient(handler);
         using var runtime = CreateRuntime(http);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancellation = new CancellationTokenSource(HangGuard.Limit);
         var pending = runtime.GetCodingModelsAsync(cancellation.Token);
         await handler.MetadataEntered.Task.WaitAsync(cancellation.Token);
 

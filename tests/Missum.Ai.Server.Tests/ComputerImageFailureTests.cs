@@ -46,7 +46,7 @@ public sealed class ComputerImageFailureTests
         var repository = provider.GetRequiredService<RunRepository>();
         var processor = provider.GetRequiredService<RunProcessor>();
         var pictures = provider.GetRequiredService<ComputerObservationStore>();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         LmToolCall first = new("observe-1", "computer.observe", J("{}")), second = new("observe-2", "computer.observe", J("{}"));
         var schema = J("""{"type":"object","properties":{},"required":[],"additionalProperties":false}""");

@@ -334,7 +334,7 @@ public sealed class RunSteeringTests
         using var registration = steering.Token.Register(() => cancelled.TrySetResult());
 
         await repository.AcceptSteeringAsync(run, new("session-fixture", "input", "Neue Priorität"));
-        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cancelled.Task.WaitAsync(HangGuard.Limit);
 
         Assert.True(steering.SteeringRequested);
         Assert.False(runCancellation.IsCancellationRequested);
@@ -360,7 +360,7 @@ public sealed class RunSteeringTests
             return false;
         });
 
-        await checkedAgain.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await checkedAgain.Task.WaitAsync(HangGuard.Limit);
         await Task.Delay(100);
 
         Assert.False(steering.PauseRequested);

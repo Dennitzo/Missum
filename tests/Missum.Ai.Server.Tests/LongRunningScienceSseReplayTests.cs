@@ -117,7 +117,7 @@ public sealed class LongRunningScienceSseReplayTests
         public async Task<List<RunEvent>> ReadAsync(string run, long cursor, MemoryStream? output = null,
             CancellationToken cancellationToken = default)
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var timeout = new CancellationTokenSource(HangGuard.Limit);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancellationToken);
             await using var owned = output is null ? new MemoryStream() : null;
             var body = output ?? owned!;

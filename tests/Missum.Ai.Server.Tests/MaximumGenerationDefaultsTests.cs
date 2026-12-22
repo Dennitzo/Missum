@@ -122,7 +122,7 @@ public sealed class MaximumGenerationDefaultsTests
         using var client = CreateClient(http);
         using var cancellation = new CancellationTokenSource();
         var operation = client.CompleteChatAsync(modelId, [new("user", "Cancel")], [], cancellationToken: cancellation.Token);
-        await handler.CountEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await handler.CountEntered.Task.WaitAsync(HangGuard.Limit);
         await cancellation.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation);
         Assert.Empty(handler.ChatBodies);

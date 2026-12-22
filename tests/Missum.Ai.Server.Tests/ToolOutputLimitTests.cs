@@ -29,7 +29,7 @@ public sealed class ToolOutputLimitTests
         await using var stream = new BlockingTailStream(ToolDelta(0, "blender_scene_edit", "{\"steps\":[{\"op\":\"object.create\",\"name\":\"")
             + RunawayArguments(ModelRuntimeClient.MaximumToolArgumentCharacters + 1));
         using var response = EventStream(stream);
-        using var ceiling = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var ceiling = new CancellationTokenSource(HangGuard.Limit);
 
         var failure = await Assert.ThrowsAnyAsync<IOException>(() => ModelRuntimeClient.ParseStreamingChatResponseAsync(
             response, NoTools, null, false, 1, Stopwatch.StartNew(), ceiling.Token));
@@ -67,7 +67,7 @@ public sealed class ToolOutputLimitTests
         await using var stream = new BlockingTailStream(ToolDelta(0, "blender_status", "{}")
             + ToolDelta(1, "blender_status", "{}"));
         using var response = EventStream(stream);
-        using var ceiling = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var ceiling = new CancellationTokenSource(HangGuard.Limit);
 
         var failure = await Assert.ThrowsAnyAsync<IOException>(() => ModelRuntimeClient.ParseStreamingChatResponseAsync(
             response, NoTools, null, false, 1, Stopwatch.StartNew(), ceiling.Token));

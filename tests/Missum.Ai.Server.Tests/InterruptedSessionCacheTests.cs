@@ -15,7 +15,7 @@ public sealed class InterruptedSessionCacheTests
     {
         using var context = new TestServerContext();
         context.Options.ModelRuntimeUri = new("http://native.test:19090");
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancellation = new CancellationTokenSource(HangGuard.Limit);
         using var handler = new InterruptedPrefillHandler(ModelId)
         {
             OnInference = token =>
@@ -72,7 +72,7 @@ public sealed class InterruptedSessionCacheTests
         using var handler = new InterruptedPrefillHandler(ModelId);
         using var http = new HttpClient(handler);
         using var runtime = new ModelRuntimeClient(http, context.WrappedOptions, NullLogger<ModelRuntimeClient>.Instance);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancellation = new CancellationTokenSource(HangGuard.Limit);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runtime.CompleteChatAsync(ModelId,
             [new("user", "Fortsetzen")], [], sessionCacheKey: "before-prefill-session",
@@ -105,7 +105,7 @@ public sealed class InterruptedSessionCacheTests
         };
         using var http = new HttpClient(handler);
         using var runtime = new ModelRuntimeClient(http, context.WrappedOptions, NullLogger<ModelRuntimeClient>.Instance);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancellation = new CancellationTokenSource(HangGuard.Limit);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runtime.CompleteChatAsync(ModelId,
             [new("user", "Fortsetzen")], [], sessionCacheKey: "completed-before-stop-session",
@@ -135,7 +135,7 @@ public sealed class InterruptedSessionCacheTests
         using var handler = new InterruptedPrefillHandler(modelId);
         using var http = new HttpClient(handler);
         using var runtime = new ModelRuntimeClient(http, context.WrappedOptions, NullLogger<ModelRuntimeClient>.Instance);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancellation = new CancellationTokenSource(HangGuard.Limit);
         var progress = new List<ModelRuntimeProgress>();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runtime.CompleteChatAsync(modelId,

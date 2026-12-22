@@ -69,7 +69,7 @@ public sealed class SubagentContextCompactionTests
         var child = await repository.CreateSubagentAsync(childRequest, checkpoint, "stored-child-attempt");
         var before = ContextPlanner.EstimateTokens(childMessages);
         Assert.Equal(!exactOverflow, before >= ContextCompactionPolicy.InputTokenBudget(Context));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         // Re-enter a durable child through the same manager path used after a
         // reconnect; its ordinary runner also forwards the compaction events.

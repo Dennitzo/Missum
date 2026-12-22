@@ -26,7 +26,7 @@ public sealed class MalformedSessionCacheResponseTests
         using var handler = new MalformedCacheHandler(invalidResponse);
         using var http = new HttpClient(handler);
         using var runtime = new ModelRuntimeClient(http, context.WrappedOptions, NullLogger<ModelRuntimeClient>.Instance);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancellation = new CancellationTokenSource(HangGuard.Limit);
         var progress = new List<ModelRuntimeProgress>();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runtime.CompleteChatAsync(ModelId,
             [new("user", "Erkläre das Beispiel.")], [], reasoningEffort: "high",

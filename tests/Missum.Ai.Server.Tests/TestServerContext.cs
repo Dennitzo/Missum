@@ -5,6 +5,15 @@ using Microsoft.Extensions.Options;
 
 namespace Missum.Ai.Server.Tests;
 
+/// <summary>
+/// How long a test waits for something that must happen. It only ends a test that hangs, so it is far above what a
+/// loaded build runner needs; it says nothing about how fast the code has to be.
+/// </summary>
+internal static class HangGuard
+{
+    internal static readonly TimeSpan Limit = TimeSpan.FromMinutes(2);
+}
+
 internal sealed class TestServerContext : IDisposable
 {
     public TestServerContext()
@@ -13,6 +22,8 @@ internal sealed class TestServerContext : IDisposable
         Options = new MissumAiServerOptions
         {
             DataDirectory = Root,
+            // Thousands of commits that each wait for the disk stall a build runner for half a minute.
+            FlushDatabaseToDisk = false,
         };
         Database = new MissumAiDatabase(Microsoft.Extensions.Options.Options.Create(Options));
     }

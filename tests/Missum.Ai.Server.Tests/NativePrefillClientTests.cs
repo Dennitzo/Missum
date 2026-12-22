@@ -108,7 +108,7 @@ public sealed class NativePrefillClientTests
         using var client = CreateClient(http);
         await Assert.ThrowsAsync<ModelProviderRequestException>(() => client.CompleteChatAsync(
             Model, [new("user", "Hallo")], [], modelRole: "coding", sessionCacheKey: "session-a")
-            .WaitAsync(TimeSpan.FromSeconds(10)));
+            .WaitAsync(HangGuard.Limit));
         Assert.Contains("/sessions/prefill", handler.Paths);
         Assert.Contains("/sessions/barrier", handler.Paths);
         Assert.DoesNotContain("/v1/chat/completions", handler.Paths);
@@ -142,7 +142,7 @@ public sealed class NativePrefillClientTests
         using var http = new HttpClient(handler);
         using var client = CreateClient(http);
         var result = await client.CompleteChatAsync(Model, [new("user", "Hallo")], [], modelRole: "coding",
-            sessionCacheKey: "session-a").WaitAsync(TimeSpan.FromSeconds(10));
+            sessionCacheKey: "session-a").WaitAsync(HangGuard.Limit);
         Assert.True(handler.Paths.IndexOf("/sessions/prefill") < handler.Paths.IndexOf("/sessions/barrier"));
         Assert.True(handler.Paths.IndexOf("/sessions/barrier") < handler.Paths.IndexOf("/v1/chat/completions"));
         Assert.Equal(expectedCached, result.Metrics!.CachedPromptTokens);
@@ -156,7 +156,7 @@ public sealed class NativePrefillClientTests
         using var http = new HttpClient(handler);
         using var client = CreateClient(http);
         await client.CompleteChatAsync(Model, [new("user", "Hallo")], [], modelRole: "coding",
-            sessionCacheKey: "session-a").WaitAsync(TimeSpan.FromSeconds(10));
+            sessionCacheKey: "session-a").WaitAsync(HangGuard.Limit);
 
         Assert.Equal(2, handler.BarrierAttempts);
         Assert.Single(handler.Paths, path => path == "/sessions/prefill");
@@ -174,7 +174,7 @@ public sealed class NativePrefillClientTests
         using var client = CreateClient(http);
         await Assert.ThrowsAsync<NativePrefillBarrierException>(() => client.CompleteChatAsync(
             Model, [new("user", "Hallo")], [], modelRole: "coding", sessionCacheKey: "session-a")
-            .WaitAsync(TimeSpan.FromSeconds(10)));
+            .WaitAsync(HangGuard.Limit));
 
         Assert.Equal(expectedAttempts, handler.BarrierAttempts);
         Assert.Single(handler.Paths, path => path == "/sessions/prefill");
@@ -194,17 +194,17 @@ public sealed class NativePrefillClientTests
             sessionCacheKey: "session-a", cancellationToken: stop.Token);
         try
         {
-            await handler.PrefillStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await handler.PrefillStarted.Task.WaitAsync(HangGuard.Limit);
             stop.Cancel();
-            await handler.BarrierStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await handler.BarrierStarted.Task.WaitAsync(HangGuard.Limit);
             Assert.False(first.IsCompleted);
             var second = client.CompleteChatAsync(Model, [new("user", "Second")], [], modelRole: "coding");
             await Task.Delay(100);
             Assert.DoesNotContain("/v1/chat/completions", handler.Paths);
             Assert.False(second.IsCompleted);
             handler.ReleaseBarrier.TrySetResult();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(10)));
-            await second.WaitAsync(TimeSpan.FromSeconds(10));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(HangGuard.Limit));
+            await second.WaitAsync(HangGuard.Limit);
             Assert.Single(handler.Paths, path => path == "/v1/chat/completions");
             Assert.Equal(transportFailures + 1, handler.BarrierAttempts);
         }

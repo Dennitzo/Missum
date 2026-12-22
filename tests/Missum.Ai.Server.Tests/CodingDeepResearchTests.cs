@@ -797,7 +797,7 @@ public sealed class CodingDeepResearchTests
         var harness = new Harness { FailSearch = true, HoldFetch = true };
         using var cancellation = new CancellationTokenSource();
         var run = harness.RunAsync(cancellationToken: cancellation.Token);
-        await harness.FetchEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await harness.FetchEntered.Task.WaitAsync(HangGuard.Limit);
         await cancellation.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
         Assert.Equal(2, harness.WebCalls.Count);
@@ -852,7 +852,7 @@ public sealed class CodingDeepResearchTests
         var harness = new Harness { HoldSearch = true };
         using var cancellation = new CancellationTokenSource();
         var run = harness.RunAsync(cancellationToken: cancellation.Token);
-        await harness.SearchEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await harness.SearchEntered.Task.WaitAsync(HangGuard.Limit);
         await cancellation.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
         Assert.Single(harness.WebCalls);

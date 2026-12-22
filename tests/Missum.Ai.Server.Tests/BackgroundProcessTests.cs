@@ -83,7 +83,7 @@ public sealed class BackgroundProcessTests
         await harness.AnswerEverySuspensionAsync();
         harness.Handler.Responses.Enqueue(Harness.Text("Der Build ist erfolgreich abgeschlossen."));
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         await harness.Processor.ProcessAsync(run, timeout.Token);
 
         Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
@@ -101,7 +101,7 @@ public sealed class BackgroundProcessTests
         harness.Handler.Responses.Enqueue(Harness.Calls(Build));
         harness.Handler.Responses.Enqueue(Harness.Text("Der Build ist erfolgreich abgeschlossen."));
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         await harness.Processor.ProcessAsync(run, timeout.Token);
 
         Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
@@ -132,7 +132,7 @@ public sealed class BackgroundProcessTests
     {
         using var harness = new Harness();
         var run = await harness.SeedAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         harness.Handler.Responses.Enqueue(Harness.Calls(Build));
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
         var pending = (await harness.Repository.GetCheckpointAsync(run))!;
@@ -210,7 +210,7 @@ public sealed class BackgroundProcessTests
     {
         using var harness = new Harness();
         var run = await harness.SeedAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         // The first Lean call waits once until the text of the Lean skill is there; the model then repeats both calls.
         harness.Handler.Responses.Enqueue(Harness.Calls(Train with { Id = "call-train-first" }, Proof with { Id = "call-proof-first" }));
         harness.Handler.Responses.Enqueue(Harness.Calls(Train, Proof));
@@ -350,7 +350,7 @@ public sealed class BackgroundProcessTests
     {
         using var harness = new Harness();
         var run = await harness.SeedAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         harness.Handler.Responses.Enqueue(Harness.Calls(Train));
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
         var train = (await harness.Repository.GetCheckpointAsync(run))!.PendingProposalId!;
@@ -392,7 +392,7 @@ public sealed class BackgroundProcessTests
     {
         using var harness = new Harness();
         var run = await harness.SeedAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         var now = DateTimeOffset.UtcNow;
         await harness.Repository.SaveToolProposalAsync(new("background", run, Train.Name, Train.Arguments, ToolRiskClass.Process, "Training", DateTimeOffset.MaxValue));
         await harness.Repository.SaveToolProposalAsync(new("pending", run, Build.Name, Build.Arguments, ToolRiskClass.Process, "Build", DateTimeOffset.MaxValue));
@@ -421,7 +421,7 @@ public sealed class BackgroundProcessTests
     {
         using var harness = new Harness();
         var run = await harness.SeedAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         harness.Handler.Responses.Enqueue(Harness.Calls(Train));
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
         var proposal = (await harness.Repository.GetCheckpointAsync(run))!.PendingProposalId!;
@@ -640,7 +640,7 @@ public sealed class BackgroundProcessTests
 
     private static async Task<string> ReadQueuedAsync(RunWorkChannel queue)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(HangGuard.Limit);
         await foreach (var queued in queue.ReadAllAsync(timeout.Token)) return queued;
         throw new InvalidOperationException("Run was not queued.");
     }

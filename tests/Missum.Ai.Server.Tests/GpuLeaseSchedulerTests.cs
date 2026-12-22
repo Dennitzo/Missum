@@ -43,7 +43,7 @@ public sealed class GpuLeaseSchedulerTests
             try { await (await acquiring).DisposeAsync(); }
             catch (OperationCanceledException) { }
         }
-        await using var next = await scheduler.AcquireAsync("subagent", "next", GpuLeaseMode.CodingSecondary).WaitAsync(TimeSpan.FromSeconds(10));
+        await using var next = await scheduler.AcquireAsync("subagent", "next", GpuLeaseMode.CodingSecondary).WaitAsync(HangGuard.Limit);
         Assert.Equal(next.LeaseId, scheduler.ActiveLease);
         Assert.Equal(0, scheduler.QueueLength);
     }

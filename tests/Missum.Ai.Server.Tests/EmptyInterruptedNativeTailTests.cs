@@ -36,7 +36,7 @@ public sealed class EmptyInterruptedNativeTailTests
         var stopped = (await repository.CreateAsync(request, null)).Snapshot.RunId;
         using var cancellation = new CancellationTokenSource();
         var processing = provider.GetRequiredService<RunProcessor>().ProcessAsync(stopped, cancellation.Token);
-        await handler.PrefillRead.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await handler.PrefillRead.Task.WaitAsync(HangGuard.Limit);
         Assert.True(await repository.CancelAsync(stopped));
         await cancellation.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing);

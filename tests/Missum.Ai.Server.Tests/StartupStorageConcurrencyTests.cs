@@ -28,7 +28,7 @@ public sealed class StartupStorageConcurrencyTests
         var recovery = Task.Run(() => repository.RecoverAsync());
         var finished = await Task.WhenAny(recovery, Task.Delay(TimeSpan.FromSeconds(3)));
         await reader.DisposeAsync();
-        var recovered = await recovery.WaitAsync(TimeSpan.FromSeconds(5));
+        var recovered = await recovery.WaitAsync(HangGuard.Limit);
         Assert.Same(recovery, finished);
         Assert.Contains(run, recovered);
         Assert.Equal(RunState.Queued, (await repository.GetAsync(run))!.State);
@@ -72,7 +72,7 @@ public sealed class StartupStorageConcurrencyTests
             Assert.False(recovering.IsCompleted);
         }
         finally { hold.Dispose(); }
-        await Task.WhenAll(cleaning, recovering).WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.WhenAll(cleaning, recovering).WaitAsync(HangGuard.Limit);
         Assert.Contains(active, await recovering);
         Assert.Equal(RunState.Queued, (await repository.GetAsync(active))!.State);
         Assert.NotNull(await repository.GetCheckpointAsync(active));

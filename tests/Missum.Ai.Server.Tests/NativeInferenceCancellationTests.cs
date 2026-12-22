@@ -42,7 +42,7 @@ public sealed class NativeInferenceCancellationTests
         var inference = InvokeAsync(stop.Token);
         try
         {
-            await handler.Blocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await handler.Blocked.Task.WaitAsync(HangGuard.Limit);
             await Task.Delay(120);
             Assert.Equal(Timeout.InfiniteTimeSpan, http.Timeout);
             Assert.False(inference.IsCompleted);
