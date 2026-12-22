@@ -128,7 +128,8 @@ public static class ComputerStepDescriptions
             "window" => (Text(action, "windowAction") switch
             {
                 "minimize" => "Fenster minimieren", "maximize" => "Fenster maximieren", "restore" => "Fenster wiederherstellen",
-                "focus" => "Fenster wechseln", _ => "Fenster",
+                "resize" => "Fenstergröße ändern" + (Text(action, "width") is { Length: > 0 } width ? " · " + width + " × " + Text(action, "height") : ""),
+                "close" => "Fenster schließen", "focus" => "Fenster wechseln", _ => "Fenster",
             }) + target,
             "launch" => "Programm starten" + target,
             "wait" => "Warten" + (Text(action, "seconds") is { Length: > 0 } seconds ? " · " + seconds + " s" : ""),

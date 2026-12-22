@@ -9,7 +9,8 @@ namespace Missum.App.Services;
 /// <summary>One Computer-Use step on a web page of the Missum browser.</summary>
 internal sealed record ComputerWebAction(string Kind, int? ElementIndex = null, double? X = null, double? Y = null,
     double? EndX = null, double? EndY = null, string? Url = null, string? Text = null, bool Submit = false, string? Key = null,
-    int? ScrollY = null, int? ScrollX = null, int? Seconds = null, string? Modifiers = null, string? Button = null);
+    int? ScrollY = null, int? ScrollX = null, int? Seconds = null, string? Modifiers = null, string? Button = null,
+    string? WindowAction = null, int? Width = null, int? Height = null);
 
 internal sealed record ComputerWebStepResult(string Kind, bool Success, string Message);
 
@@ -137,7 +138,11 @@ internal sealed partial class ComputerBrowser : IAsyncDisposable
             {
                 bool success;
                 string message;
-                try { (success, message) = await PerformAsync(tab, action, token).ConfigureAwait(false); }
+                try
+                {
+                    (success, message) = action.Kind == "window" ? await WindowAsync(tab, action, token).ConfigureAwait(false)
+                        : await PerformAsync(tab, action, token).ConfigureAwait(false);
+                }
                 catch (InvalidOperationException exception) { (success, message) = (false, exception.Message); }
                 steps.Add(new(action.Kind, success, message));
                 mayNavigate |= action.Kind is "navigate" or "click" or "double_click" or "back" or "forward"
@@ -235,6 +240,29 @@ internal sealed partial class ComputerBrowser : IAsyncDisposable
             : new(id, changes, false, notice);
     }
 
+    /// <summary>Maximizes, resizes, restores or minimizes the window of the Missum browser (no desktop control needed).</summary>
+    private async Task<(bool, string)> WindowAsync(Tab tab, ComputerWebAction action, CancellationToken token)
+    {
+        if (action.WindowAction == "focus")
+        {
+            await tab.Page!.SendAsync("Page.bringToFront", null, CommandTimeout, token).ConfigureAwait(false);
+            return (true, "Das Browserfenster ist vorn.");
+        }
+        var window = await _browser!.SendAsync("Browser.getWindowForTarget", new { targetId = tab.TargetId }, CommandTimeout, token).ConfigureAwait(false);
+        var windowId = window.GetProperty("windowId").GetInt32();
+        // The browser takes a size only for a window in its normal state.
+        var state = action.WindowAction switch { "maximize" => "maximized", "minimize" => "minimized", _ => "normal" };
+        await _browser.SendAsync("Browser.setWindowBounds", new { windowId, bounds = new { windowState = state } }, CommandTimeout, token).ConfigureAwait(false);
+        if (action.WindowAction == "resize")
+            await _browser.SendAsync("Browser.setWindowBounds", new { windowId, bounds = new { width = action.Width, height = action.Height } }, CommandTimeout, token).ConfigureAwait(false);
+        await Task.Delay(250, token).ConfigureAwait(false);
+        var bounds = (await _browser.SendAsync("Browser.getWindowBounds", new { windowId }, CommandTimeout, token).ConfigureAwait(false)).GetProperty("bounds");
+        var now = bounds.GetProperty("windowState").GetString();
+        if (now == "minimized") return (true, "Das Browserfenster ist minimiert.");
+        return (now == state, FormattableString.Invariant(
+            $"Das Browserfenster ist jetzt {bounds.GetProperty("width").GetInt32()} × {bounds.GetProperty("height").GetInt32()} Pixel groß{(now == "maximized" ? " (maximiert)" : "")}."));
+    }
+
     private static async Task<(bool, string)> PerformAsync(Tab tab, ComputerWebAction action, CancellationToken token)
     {
         var page = tab.Page!;
@@ -301,6 +329,7 @@ internal sealed partial class ComputerBrowser : IAsyncDisposable
             }
             case "type" or "set_value" when action.ElementIndex is null && action.X is null:
             {
+                if (await SetControlAsync(tab, action, token).ConfigureAwait(false) is { } focused) return focused;
                 // Into the focused field, as it is.
                 if (action.Text!.Length > 0)
                     await page.SendAsync("Input.insertText", new { text = action.Text }, CommandTimeout, token).ConfigureAwait(false);
@@ -309,6 +338,7 @@ internal sealed partial class ComputerBrowser : IAsyncDisposable
             }
             default:
             {
+                if (action.Kind is "type" or "set_value" && await SetControlAsync(tab, action, token).ConfigureAwait(false) is { } control) return control;
                 var target = await PointAsync(page, action.ElementIndex, action.X, action.Y, token).ConfigureAwait(false);
                 if (target is not var (x, y, hidden, covered)) return (false, Missing(action.ElementIndex));
                 var modifiers = Modifiers(action.Modifiers);
@@ -348,21 +378,96 @@ internal sealed partial class ComputerBrowser : IAsyncDisposable
                     : FormattableString.Invariant($"Punkt {x:0},{y:0}");
                 if (action.Kind is not ("type" or "set_value"))
                     return (true, (action.Kind == "click" ? "Geklickt: " : action.Kind.Replace('_', ' ') + ": ") + what);
+                const string Content = "(() => { const e = document.activeElement; return e && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') ? e.value : null; })()";
                 // type replaces the field's content with the text.
                 await EvaluateAsync(page, action.ElementIndex is { } field
                     ? $$"""(() => { const e = {{Find(field)}}; if (!e) return; e.focus(); if (typeof e.select === 'function') e.select(); else document.execCommand('selectAll'); })()"""
                     : "(() => { const e = document.activeElement; if (e && typeof e.select === 'function') e.select(); else document.execCommand('selectAll'); })()",
                     token).ConfigureAwait(false);
+                var before = await EvaluateAsync(page, Content, token).ConfigureAwait(false);
                 if (action.Text!.Length == 0) await PressAsync(page, "backspace", token).ConfigureAwait(false);
                 else await page.SendAsync("Input.insertText", new { text = action.Text }, CommandTimeout, token).ConfigureAwait(false);
+                // A field that is read-only or takes only certain characters drops the text without an error.
+                if (before.ValueKind == JsonValueKind.String)
+                {
+                    var after = await EvaluateAsync(page, Content, token).ConfigureAwait(false);
+                    if (after.ValueKind == JsonValueKind.String && after.GetString() == before.GetString()
+                        && !string.Equals(Line(after.GetString()), Line(action.Text), StringComparison.Ordinal))
+                        return (false, "Das Feld hat die Eingabe nicht angenommen; sein Inhalt ist unverändert (" + what + ").");
+                }
                 if (action.Submit) await PressAsync(page, "enter", token).ConfigureAwait(false);
                 return (true, "Eingegeben in " + what + (action.Submit ? " und abgeschickt" : ""));
             }
         }
 
+        static string Line(string? value) => (value ?? "").Replace("\r\n", "\n", StringComparison.Ordinal);
+
         static string Missing(int? index) => index is null
             ? "Das Ziel liegt außerhalb der Seite."
             : $"Element {index} gibt es auf der aktuellen Seite nicht mehr. Beobachte die Seite erneut.";
+    }
+
+    /// <summary>
+    /// Sets a control that takes no typed text (slider, colour, date and time fields, selection list) to the value.
+    /// Null for ordinary text fields. The answer names the value the control really has afterwards.
+    /// </summary>
+    private static async Task<(bool, string)?> SetControlAsync(Tab tab, ComputerWebAction action, CancellationToken token)
+    {
+        var page = tab.Page!;
+        var element = action.ElementIndex is { } index ? Find(index)
+            : action.X is { } x && action.Y is { } y ? FormattableString.Invariant($"document.elementFromPoint({x}, {y})")
+            : "document.activeElement";
+        var script = ComputerPageScripts.Library + $$"""
+            (async () => { const e = {{element}}, L = window.__missumLib;
+              if (!e || e.nodeType !== 1) return { kind: 'text' };
+              if (e.tagName === 'SELECT') return { kind: 'select', i: L.number(e, L.liveIds()) };
+              const type = (e.type || '').toLowerCase();
+              if (e.tagName !== 'INPUT') return { kind: e.getAttribute('role') === 'slider' ? 'slider' : 'text' };
+              if (!['range', 'color', 'date', 'time', 'datetime-local', 'month', 'week'].includes(type)) return { kind: 'text' };
+              if (e.disabled || e.readOnly && type !== 'range' && type !== 'color') return { kind: 'locked' };
+              let want = {{JsonSerializer.Serialize(action.Text!.Trim())}};
+              if (type === 'range') { want = want.replace(',', '.'); if (want === '' || !Number.isFinite(Number(want))) return { kind: 'invalid', type, value: e.value }; }
+              if (type === 'color') want = want.toLowerCase();
+              // The setter of the browser, not the one a framework (React) puts over it: only then does it notice the change.
+              const set = Object.getOwnPropertyDescriptor(e.ownerDocument.defaultView.HTMLInputElement.prototype, 'value').set;
+              const before = e.value;
+              e.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+              e.focus();
+              set.call(e, want);
+              if (type === 'color' ? e.value !== want : want !== '' && e.value === '') { set.call(e, before); return { kind: 'invalid', type, value: before }; }
+              if (e.value !== before) {
+                e.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                e.dispatchEvent(new Event('change', { bubbles: true }));
+                await L.sleep(60);
+              }
+              const step = e.step === 'any' ? 0 : Number(e.step) || 1;
+              const near = type !== 'range' || Math.abs(Number(e.value) - Number(want)) <= step / 2 + 1e-9;
+              return { kind: 'set', type, value: e.value, near, range: type === 'range' ? (e.min || '0') + ' bis ' + (e.max || '100') + ', Schritt ' + (e.step || '1') : '' }; })()
+            """;
+        var answer = await EvaluateAsync(page, script, token).ConfigureAwait(false);
+        string Field(string name) => answer.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
+        switch (answer.ValueKind == JsonValueKind.Object ? Field("kind") : "text")
+        {
+            case "select":
+                return await PerformAsync(tab, new ComputerWebAction("select", ElementIndex: answer.GetProperty("i").GetInt32(), Text: action.Text), token).ConfigureAwait(false);
+            case "slider":
+                return (false, "Dieser Schieberegler nimmt keinen Text an. Klicke ihn an und stelle ihn mit keypress left/right, home/end oder mit drag ein.");
+            case "locked":
+                return (false, "Dieses Feld ist gesperrt; sein Wert ist unverändert.");
+            case "invalid":
+                return (false, "Der Wert „" + action.Text + "“ passt nicht; das Feld steht weiter auf „" + Field("value") + "“. Erwartet: " + Field("type") switch
+                {
+                    "range" => "eine Zahl", "color" => "eine Farbe wie #ff8800", "date" => "JJJJ-MM-TT", "time" => "HH:MM",
+                    "datetime-local" => "JJJJ-MM-TTTHH:MM", "month" => "JJJJ-MM", _ => "JJJJ-Www",
+                } + ".");
+            case "set":
+                if (!answer.GetProperty("near").GetBoolean())
+                    return (false, "Der Regler steht jetzt auf " + Field("value") + ", nicht auf " + action.Text + ". Möglich: " + Field("range") + ".");
+                if (action.Submit) await PressAsync(page, "enter", token).ConfigureAwait(false);
+                return (true, "Eingestellt: " + Field("value"));
+            default:
+                return null;
+        }
     }
 
     /// <summary>
@@ -645,6 +750,7 @@ internal sealed partial class ComputerBrowser : IAsyncDisposable
         MigrateEarlierProfile(profile);
         Directory.CreateDirectory(profile);
         if (File.Exists(portFile)) File.Delete(portFile);
+        TurnOffTranslation(profile);
         // Its own profile: the user's browser, sign-ins and tabs stay untouched; DevTools listens on loopback only.
         // Pages keep running while the window is covered or in the background, so DOM actions never need the focus.
         // Scrolling is instant, so a search that scrolls through a page waits for content, not for animations.
@@ -661,6 +767,28 @@ internal sealed partial class ComputerBrowser : IAsyncDisposable
             if (await ReadLivePortAsync(portFile, token).ConfigureAwait(false) is { } port) return port;
         }
         throw new InvalidOperationException("Der Missum-Browser ist nicht rechtzeitig gestartet. Schließe ein offenes Missum-Browser-Fenster und versuche es erneut.");
+    }
+
+    /// <summary>
+    /// Turns off the offer to translate foreign pages in the settings of the Missum browser's own profile: its bubble
+    /// covers the page, and current versions no longer heed the command line switch. Only while the browser is closed.
+    /// </summary>
+    internal static void TurnOffTranslation(string profile)
+    {
+        var path = Path.Combine(profile, "Default", "Preferences");
+        try
+        {
+            var settings = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject : [];
+            if (settings is null) return;
+            if (settings["translate"] is not JsonObject translate) settings["translate"] = translate = [];
+            if (translate["enabled"] is JsonValue value && value.TryGetValue(out bool enabled) && !enabled) return;
+            translate["enabled"] = false;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var temporary = path + ".missum.tmp";
+            File.WriteAllText(temporary, settings.ToJsonString());
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { } // The browser still works, with the offer.
     }
 
     /// <summary>The profile of the earlier Browser-Use tool moves once (with its sign-ins) to the Missum browser.</summary>

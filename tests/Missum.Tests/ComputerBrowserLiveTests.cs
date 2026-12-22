@@ -244,6 +244,93 @@ public sealed class ComputerBrowserLiveTests
         return (server, prefix);
     }
 
+    // A page like a lesson: a closed menu that only looks closed, a long outline, formulas and controls without text input.
+    private const string LessonPage = """
+        <!doctype html><html><head><title>Lektion</title><style>
+          .menu { position: absolute; top: 40px; opacity: 0 } .falten { height: 0; overflow: hidden }
+          .schublade { position: fixed; top: 0; left: 0; width: 100%; height: 600px; overflow: auto; transform: translateY(-105%) }
+          .katex-mathml { position: absolute; clip: rect(1px,1px,1px,1px); width: 1px; height: 1px; overflow: hidden }
+        </style></head><body>
+        <div class="menu"><h2>Alle Themen</h2><p>Durchsuche diesen Blog</p></div><div class="falten"><h2>Archiv</h2><p>Alle Beiträge</p></div>
+        <div class="schublade"><div style="height:900px"></div><p>Schublade zu</p></div>
+        <h1>Flächen</h1><p>Sichtbarer Anfang</p>
+        <p>Es gilt <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>A</mi></mrow><annotation encoding="application/x-tex">A = \frac{a}{2}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span>A</span><span>=</span><span>a/2</span></span></span> immer.</p>
+        <input id="r" type="range" min="0" max="10" step="1" value="2" aria-label="Seite"><output id="o">2</output>
+        <input id="d" type="date" aria-label="Datum"><input id="n" readonly value="fest" aria-label="Gesperrt">
+        <script>
+          r.addEventListener('input', () => o.textContent = 'Seite ist ' + r.value);
+          for (let k = 1; k <= 30; k++) document.body.insertAdjacentHTML('beforeend', '<h2>Abschnitt ' + k + '</h2><div style="height:900px"></div>');
+        </script></body></html>
+        """;
+
+    [Fact]
+    public async Task LessonPagesShowOnlyWhatIsVisibleAndTheirControlsReallyChange()
+    {
+        if (Environment.GetEnvironmentVariable("MISSUM_LIVE_BROWSER_TEST") != "1"
+            || Environment.GetEnvironmentVariable("MISSUM_COMPUTER_BROWSER_ROOT") is not { Length: > 0 } root) return;
+        var (server, prefix) = Serve(_ => Task.FromResult(LessonPage));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var token = timeout.Token;
+        var session = Guid.NewGuid();
+        const string run = "run-lesson";
+        var browser = new ComputerBrowser(root);
+        try
+        {
+            async Task<(IReadOnlyList<ComputerWebStepResult> Steps, ComputerWebState State)> Act(params ComputerWebAction[] actions) =>
+                await browser.ActAsync(session, run, actions, token);
+            var (_, state) = await Act(new ComputerWebAction("navigate", Url: prefix));
+            var text = state.Content["text"]!.GetValue<string>();
+            Assert.Contains("Sichtbarer Anfang", text);
+            Assert.Contains("Es gilt $A = \\frac{a}{2}$ immer.", text);
+            Assert.DoesNotContain("Durchsuche", text);
+            Assert.DoesNotContain("Alle Beiträge", text);
+            Assert.DoesNotContain("Schublade", text);
+            string[] Headings() => [.. state.Content["headings"]!.AsArray().Select(static item => item!["text"]!.GetValue<string>())];
+            Assert.Equal(["Flächen", "Abschnitt 1"], Headings()[..2]);
+            int Index(string label) => state.Content["elements"]!.AsArray().First(item => item!["text"]?.GetValue<string>() == label)!["i"]!.GetValue<int>();
+            var (range, date, locked) = (Index("Seite"), Index("Datum"), Index("Gesperrt"));
+
+            (var steps, state) = await Act(new ComputerWebAction("set_value", ElementIndex: range, Text: "7"));
+            Assert.True(steps[0].Success, steps[0].Message);
+            Assert.Equal("Eingestellt: 7", steps[0].Message);
+            Assert.Contains("Seite ist 7", state.Content.ToJsonString());
+            (steps, _) = await Act(new ComputerWebAction("type", ElementIndex: range, Text: "50"));
+            Assert.False(steps[0].Success);
+            Assert.Contains("steht jetzt auf 10", steps[0].Message);
+            (steps, _) = await Act(new ComputerWebAction("type", ElementIndex: range, Text: "viel"));
+            Assert.False(steps[0].Success);
+            (steps, _) = await Act(new ComputerWebAction("type", ElementIndex: date, Text: "2026-12-22"));
+            Assert.Equal("Eingestellt: 2026-12-22", steps[0].Message);
+            (steps, _) = await Act(new ComputerWebAction("type", ElementIndex: date, Text: "22.12.2026"));
+            Assert.False(steps[0].Success);
+            (steps, _) = await Act(new ComputerWebAction("type", ElementIndex: locked, Text: "neu"));
+            Assert.False(steps[0].Success);
+
+            // The window of the browser itself.
+            (steps, _) = await Act(new ComputerWebAction("window", WindowAction: "maximize"));
+            Assert.True(steps[0].Success, steps[0].Message);
+            Assert.Contains("(maximiert)", steps[0].Message);
+            (steps, _) = await Act(new ComputerWebAction("window", WindowAction: "resize", Width: 1100, Height: 760));
+            Assert.Contains("1100 × 760", steps[0].Message);
+
+            // The source of a formula is no hidden part of the page.
+            var (search, _) = await browser.QueryAsync(session, run, "\\frac{a}{2}", 3000, token);
+            Assert.Equal("exact", search["found"]!.GetValue<string>());
+
+            await Act(new ComputerWebAction("scroll", Text: "Abschnitt 20"));
+            state = await browser.ObserveAsync(session, run, 3000, token);
+            Assert.Contains("Abschnitt 20", Headings());
+            Assert.Equal(("Flächen", 12), (Headings()[0], Headings().Length));
+            Assert.Equal("Abschnitt 20", state.Content["scroll"]!["section"]!.GetValue<string>());
+        }
+        finally
+        {
+            server.Stop();
+            await browser.DisposeAsync();
+            await CloseTestBrowserAsync(root);
+        }
+    }
+
     [Fact]
     public async Task ObserveAndActDriveTheMissumBrowser()
     {

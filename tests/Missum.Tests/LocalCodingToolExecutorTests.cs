@@ -33,6 +33,48 @@ public sealed class LocalCodingToolExecutorTests : IAsyncLifetime
         Assert.Contains("Auswertungsskript", error.Message);
         Assert.Equal(9 * 1024 * 1024, new FileInfo(path).Length);
     }
+    [Fact]
+    public async Task AnEditThatChangesNothingIsNotReportedAsApplied()
+    {
+        var path = Path.Combine(_root, "same.txt");
+        await File.WriteAllTextAsync(path, "eins\r\nzwei\r\n");
+        foreach (var same in new object[] { new { path = "same.txt", oldText = "eins\nzwei", newText = "eins\nzwei" },
+            new { path = "same.txt", edits = new[] { new { oldText = "eins", newText = "eins" } } } })
+            Assert.StartsWith("coding.edit.no_change", (await Assert.ThrowsAsync<InvalidOperationException>(() => Execute("coding.edit", same))).Message);
+        Assert.Equal("eins\r\nzwei\r\n", await File.ReadAllTextAsync(path));
+        var partly = await Execute("coding.edit", new { path = "same.txt", edits = new[] { new { oldText = "eins", newText = "eins" }, new { oldText = "zwei", newText = "drei" } } });
+        Assert.True(partly.GetProperty("applied").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(64)]
+    public void ProgramOutputIsReadAsUtf8AndElseWithTheSystemCodePage(int chunk)
+    {
+        static byte[] Ansi(string text) => CodePagesEncodingProvider.Instance.GetEncoding(1252)!.GetBytes(text);
+        byte[] bytes = [.. Encoding.UTF8.GetBytes("Größer √2 😀\n"), .. Ansi("Größe für Öl\n"), .. Encoding.UTF8.GetBytes("fertig ü")];
+        using var reader = new StreamReader(new SlowStream(bytes, chunk), new ProcessOutputEncoding(1252), true);
+        Assert.Equal("Größer √2 😀\nGröße für Öl\nfertig ü", reader.ReadToEnd());
+        Assert.Equal("Übergrößen", new ProcessOutputEncoding(850).GetString(CodePagesEncodingProvider.Instance.GetEncoding(850)!.GetBytes("Übergrößen")));
+    }
+
+    private sealed class SlowStream(byte[] bytes, int chunk) : MemoryStream(bytes)
+    {
+        public override int Read(byte[] buffer, int offset, int count) => base.Read(buffer, offset, Math.Min(count, chunk));
+        public override int Read(Span<byte> buffer) => base.Read(buffer[..Math.Min(buffer.Length, chunk)]);
+    }
+
+    [Fact]
+    public async Task CommandsKeepUmlautsOfUtf8Programs()
+    {
+        var file = Path.Combine(_root, "umlaut.txt");
+        await File.WriteAllTextAsync(file, "Größer als früher", new UTF8Encoding(false));
+        string[] arguments = ["/d", "/c", "type", "umlaut.txt"];
+        var result = await Execute("coding.command", new { executable = "cmd", arguments });
+        Assert.Contains("Größer als früher", result.GetProperty("stdout").GetString());
+    }
+
     [Theory]
     [InlineData("\n")]
     [InlineData("\r\n")]
@@ -373,17 +415,6 @@ public sealed class LocalCodingToolExecutorTests : IAsyncLifetime
         Assert.NotNull(patch);
         Assert.Contains("@@ -1,6000 +1,1000 @@", patch, StringComparison.Ordinal);
         await VerifyDiffAppliesAsync("different.txt", original, Encoding.UTF8.GetBytes(content), patch);
-    }
-
-    [Fact]
-    public async Task NoOpEditReportsEmptyActualDiff()
-    {
-        var written = await Execute("coding.write", new { path = "same.txt", content = "same\n" });
-        var edited = await Execute("coding.edit", new { path = "same.txt", oldText = "same", newText = "same", });
-        Assert.Equal(string.Empty, edited.GetProperty("diff").GetString());
-        Assert.Equal(0, edited.GetProperty("addedLines").GetInt32());
-        Assert.Equal(0, edited.GetProperty("removedLines").GetInt32());
-        Assert.False(edited.TryGetProperty("sha256", out _));
     }
 
     [Fact]

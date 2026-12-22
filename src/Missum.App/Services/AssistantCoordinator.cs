@@ -746,6 +746,15 @@ public sealed partial class AssistantCoordinator(
                         envelope.RequestId).ConfigureAwait(false);
                 }
                 break;
+            case "subagent.stop":
+            {
+                // Ends one subagent (Computer-Use, when the user needs the PC); the main agent goes on without it.
+                var stoppedRun = GetRequiredString(envelope.Payload, "runId", 200);
+                if (missumAi is null || missumAi.IsMainRun(stoppedRun))
+                    await CancelCurrentAsync(GetRequiredGuid(envelope.Payload, "sessionId")).ConfigureAwait(false);
+                else await missumAi.StopSubagentAsync(stoppedRun, cancellationToken).ConfigureAwait(false);
+                break;
+            }
             case "document.remove":
                 // A run consumes the frozen selection it snapshotted at send time and its own artifact
                 // copies, so withdrawing an attachment never changes what the AI is already reading.

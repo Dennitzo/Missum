@@ -1,6 +1,4 @@
-﻿using System.Collections.Concurrent;
-using System.Diagnostics;
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -48,9 +46,6 @@ public sealed partial record SubagentChatState(
             or "disabled" or "unavailable" or "rejected")
             && (declaredRunning || normalized is "running" or "pending" or "queued" or "waiting" or "waitingforclient");
     }
-
-    internal static bool OpenTabOnFirstObservation(string? status, bool declaredRunning, bool manuallyClosed) =>
-        !manuallyClosed && HasActiveRun(status, declaredRunning);
 
     internal static bool AcceptSnapshot(string currentRunId, DateTimeOffset? currentStartedAt, long currentRevision,
         IEnumerable<string> previousRunIds, string incomingRunId, DateTimeOffset? incomingStartedAt, long incomingRevision)
@@ -493,96 +488,4 @@ public sealed partial record SubagentChatState(
     internal static string StateName(RunState state) => JsonNamingPolicy.CamelCase.ConvertName(state.ToString());
     private static string? Text(JsonElement data, string property) => data.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     private static Guid StableId(string value) => new(SHA256.HashData(Encoding.UTF8.GetBytes(value)).AsSpan(0, 16));
-}
-
-/// <summary>Retains explicit tab closures without reopening historical transcripts.</summary>
-internal sealed class SubagentTabStateStore
-{
-    private static readonly ConcurrentDictionary<string, SharedState> States = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private readonly SharedState _state;
-    internal string StoragePath { get; }
-
-    internal SubagentTabStateStore(string dataDirectory)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
-        StoragePath = Path.GetFullPath(Path.Combine(dataDirectory, "SubagentTabs.json"));
-        _state = States.GetOrAdd(StoragePath, static _ => new SharedState());
-        lock (_state.Gate)
-        {
-            if (_state.Loaded) return;
-            foreach (var key in ReadClosedTabs(StoragePath)) _state.ClosedTabs.Add(key);
-            _state.Loaded = true;
-        }
-    }
-
-    internal bool WasManuallyClosed(Guid sessionId, string agentId)
-    {
-        lock (_state.Gate) return _state.ClosedTabs.Contains(Key(sessionId, agentId));
-    }
-
-    internal void Close(Guid sessionId, string agentId) => SetClosed(sessionId, agentId, closed: true);
-    internal void Open(Guid sessionId, string agentId) => SetClosed(sessionId, agentId, closed: false);
-
-    private static string Key(Guid sessionId, string agentId) => sessionId.ToString("N") + ":" + agentId;
-
-    private void SetClosed(Guid sessionId, string agentId, bool closed)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
-        lock (_state.Gate)
-        {
-            var key = Key(sessionId, agentId);
-            if (!(closed ? _state.ClosedTabs.Add(key) : _state.ClosedTabs.Remove(key))) return;
-            // Per-profile windows share this state. Background snapshots only
-            // read memory; filesystem writes happen on an explicit open/close.
-            var snapshot = new Snapshot(1, _state.ClosedTabs.Order(StringComparer.Ordinal).ToArray());
-            var temporary = StoragePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(StoragePath)!);
-                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                           4096, FileOptions.WriteThrough))
-                {
-                    JsonSerializer.Serialize(stream, snapshot, JsonOptions);
-                    stream.Flush(flushToDisk: true);
-                }
-                File.Move(temporary, StoragePath, overwrite: true);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            { Trace.TraceWarning("Cannot save subagent tab closures at {0}: {1}", StoragePath, exception.Message); }
-            finally
-            {
-                try { File.Delete(temporary); }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                { Trace.TraceWarning("Cannot remove temporary subagent tab closure file {0}: {1}", temporary, exception.Message); }
-            }
-        }
-    }
-
-    private static string[] ReadClosedTabs(string path)
-    {
-        try
-        {
-            if (!File.Exists(path) || new FileInfo(path).Length > 4 * 1024 * 1024) return [];
-            using var stream = File.OpenRead(path);
-            var snapshot = JsonSerializer.Deserialize<Snapshot>(stream, JsonOptions);
-            return snapshot is { Version: 1, ClosedTabs: not null }
-                ? snapshot.ClosedTabs.Where(key => key is { Length: > 33 } && key[32] == ':'
-                    && Guid.TryParseExact(key[..32], "N", out _) && !string.IsNullOrWhiteSpace(key[33..])).ToArray()
-                : [];
-        }
-        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
-        {
-            Trace.TraceWarning("Cannot read subagent tab closures at {0}: {1}", path, exception.Message);
-            return [];
-        }
-    }
-
-    private sealed record Snapshot(int Version, string[] ClosedTabs);
-    private sealed class SharedState
-    {
-        internal object Gate { get; } = new();
-        internal HashSet<string> ClosedTabs { get; } = new(StringComparer.Ordinal);
-        internal bool Loaded { get; set; }
-    }
 }

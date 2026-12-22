@@ -5,6 +5,24 @@ namespace Missum.Tests;
 
 public sealed class ComputerActionApprovalServiceTests
 {
+    [Theory]
+    [InlineData("run.completed", true)]
+    [InlineData("run.failed", true)]
+    [InlineData("run.cancelled", true)]
+    [InlineData("client.tool.proposed", false)]
+    public async Task TheStatusBarEndsWithTheSubagentHoweverItEnds(string lastEvent, bool ends)
+    {
+        // The desktop is active for the run of the subagent, not for the one of the main agent.
+        var approvals = new ComputerActionApprovalService();
+        using var desktop = new ComputerDesktopBroker(approvals, null!, null, null);
+        var session = Guid.NewGuid();
+        desktop.Begin(session, "run-child");
+        await approvals.ActivateAsync(session, "run-child", CancellationToken.None);
+        MissumAiAssistantService.EndComputerUseWith(lastEvent, "computer-use", () => { desktop.End(session, "run-child"); approvals.EndRun("run-child"); });
+        Assert.Equal(ends ? null : "run-child", approvals.ActiveRunFor(session));
+        MissumAiAssistantService.EndComputerUseWith(lastEvent, "general", () => Assert.Fail("Ein anderer Subagent beendet Computer-Use nicht."));
+    }
+
     private static readonly string[] ComputerToolNames = ["computer.act", "computer.observe"];
     [Fact]
     public void ComputerActionIsAvailableInEveryModeAndDeclaresBothTools()

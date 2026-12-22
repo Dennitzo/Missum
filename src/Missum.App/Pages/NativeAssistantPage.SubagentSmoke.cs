@@ -189,9 +189,12 @@ public sealed partial class NativeAssistantPage
             if (IsAcceptedSubagentManagementStep(failedManager, MessageSteps(_messages[parentMessage]).Where(step => S(step, "tool") == "subagent").ToArray()))
                 throw new InvalidOperationException("Failed manager calls must retain their own tool feedback.");
             if (ActiveSubagent is not null || !ReferenceEquals(parentBubble, _messageViews[parentMessage].View)
-                || childState.Container.Parent != SessionTabsPanel || SubagentsSection.Visibility != Visibility.Visible
+                || childState.TabOpen || childState.Container.Parent is not null || SubagentsSection.Visibility != Visibility.Visible
                 || SubagentsPanel.Children.Count != 1)
-                throw new InvalidOperationException("Subagent discovery must create a tab and output entry while preserving the active parent.");
+                throw new InvalidOperationException("A starting subagent must add its output entry without opening a tab or leaving the active parent.");
+            childState.TabOpen = true; RenderSessionTabs();
+            if (childState.Container.Parent != SessionTabsPanel)
+                throw new InvalidOperationException("The subagent's tab must appear once it is opened.");
             var summaryButton = VerifySubagentSummarySmoke("1 arbeitet");
             var summaryIcons = SubagentSummarySmokeIcons(summaryButton);
             (string State, bool Running)[] overlayStates =
@@ -249,18 +252,16 @@ public sealed partial class NativeAssistantPage
                 throw new InvalidOperationException("The live child tab lacks an accessible close button.");
             closeChild.Invoke();
             for (var attempt = 0; attempt < 20 && childState.TabOpen; attempt++) await Task.Delay(10);
-            if (childState.TabOpen || childState.Container.Parent is not null
-                || !SubagentTabStates.WasManuallyClosed(session, agentId))
+            if (childState.TabOpen || childState.Container.Parent is not null)
                 throw new InvalidOperationException("Closing a running child tab did not preserve the user's choice.");
             ApplyEvent("subagent.snapshot", child);
             if (childState.TabOpen)
                 throw new InvalidOperationException("A background child update reopened its manually closed tab.");
             _subagents.Remove(agentId);
-            _subagentTabStates = new SubagentTabStateStore(App.Current.DataDirectory);
             ApplyEvent("subagent.snapshot", child);
             childState = _subagents[agentId];
             if (childState.TabOpen || childState.Container.Parent is not null)
-                throw new InvalidOperationException("Rehydrating a live child ignored its persisted closed-tab state.");
+                throw new InvalidOperationException("A starting child opened its tab by itself.");
             VerifyParentStillStreaming();
             Inspector.Visibility = Visibility.Visible; UpdateLayout();
             if (SourcesSummaryButton.TransformToVisual(Inspector).TransformPoint(new(0, 0)).Y

@@ -77,11 +77,53 @@ public sealed class ComputerBrowserTests
     [InlineData("""{"kind":"launch","target":"calc.exe"}""", null, null, "desktop")]
     [InlineData("""{"kind":"window","windowAction":"focus","windowId":"1"}""", null, "web", "desktop")]
     [InlineData("""{"kind":"click","elementIndex":3}""", "web-4", "desktop", "web")]
+    [InlineData("""{"kind":"inspect","x":1,"y":1}""", "web-4", "web", "web")]
+    [InlineData("""{"kind":"inspect","x":1,"y":1}""", null, "web", "web")]
+    [InlineData("""{"kind":"inspect","x":1,"y":1}""", "a1b2", "web", "desktop")]
+    [InlineData("""{"kind":"focus","windowId":"1"}""", null, "web", "desktop")]
+    [InlineData("""{"kind":"window","windowAction":"maximize"}""", null, "web", "web")]
+    [InlineData("""{"kind":"window","windowAction":"maximize"}""", null, "desktop", "desktop")]
+    [InlineData("""{"kind":"window","windowAction":"maximize"}""", null, null, "desktop")]
     [InlineData("""{"kind":"click","elementIndex":3}""", "a1b2", "web", "desktop")]
     [InlineData("""{"kind":"click","elementIndex":3}""", null, "desktop", "desktop")]
     [InlineData("""{"kind":"click","elementIndex":3}""", null, null, "web")]
     public void StepsGoToTheSurfaceTheyName(string step, string? observationId, string? current, string expected) =>
         Assert.Equal(expected, LocalToolBroker.SurfaceOf(Json(step), observationId, current));
+
+    [Fact]
+    public void TranslationIsTurnedOffWithoutTouchingOtherSettings()
+    {
+        var profile = Directory.CreateTempSubdirectory("missum-browser-profile-").FullName;
+        try
+        {
+            var path = Path.Combine(profile, "Default", "Preferences");
+            ComputerBrowser.TurnOffTranslation(profile);
+            Assert.Equal("""{"translate":{"enabled":false}}""", File.ReadAllText(path));
+            File.WriteAllText(path, """{"homepage":"https://a.de","translate":{"enabled":true,"x":1}}""");
+            ComputerBrowser.TurnOffTranslation(profile);
+            Assert.Equal("""{"homepage":"https://a.de","translate":{"enabled":false,"x":1}}""", File.ReadAllText(path));
+            File.WriteAllText(path, "{broken");
+            ComputerBrowser.TurnOffTranslation(profile);
+            Assert.Equal("{broken", File.ReadAllText(path));
+        }
+        finally { Directory.Delete(profile, recursive: true); }
+    }
+
+    [Fact]
+    public void EmptyFieldsCountAsOmitted()
+    {
+        var call = LocalToolBroker.WithoutEmptyFields(Json("""{"kind":"set_value","elementIndex":3,"text":"","url":"","windowId":"","windowAction":"","arguments":"","key":null,"actions":[]}"""));
+        Assert.Equal("""{"kind":"set_value","elementIndex":3,"text":""}""", call.GetRawText());
+        LocalToolBroker.ValidateProposal(Proposal("computer.act", call.GetRawText()));
+        var batch = LocalToolBroker.WithoutEmptyFields(Json("""{"kind":"","actions":[{"kind":"click","elementIndex":2,"url":""}]}"""));
+        Assert.Equal("""{"actions":[{"kind":"click","elementIndex":2}]}""", batch.GetRawText());
+        LocalToolBroker.ValidateProposal(Proposal("computer.act", batch.GetRawText()));
+        // Two meanings at once stay an error, and inspect on a page names the right tool.
+        Assert.ThrowsAny<Exception>(() => LocalToolBroker.ValidateProposal(Proposal("computer.act",
+            LocalToolBroker.WithoutEmptyFields(Json("""{"kind":"click","actions":[{"kind":"wait"}]}""")).GetRawText())));
+        Assert.Contains("computer.observe", Assert.Throws<InvalidDataException>(() =>
+            LocalToolBroker.WebAction(Json("""{"kind":"inspect","elementIndex":3}"""))).Message);
+    }
 
     [Fact]
     public void KeysAcceptCombinations()

@@ -363,7 +363,18 @@ internal static partial class GatewayEndpoints
             throw new KeyNotFoundException("Run not found.");
         }
 
-        _ = await repository.SaveClientToolResultAsync(runId, result, context.RequestAborted).ConfigureAwait(false);
+        try
+        {
+            _ = await repository.SaveClientToolResultAsync(runId, result, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            // The step was still at work when its run was cancelled (a stopped subagent): nobody waits for the result
+            // any more, and the client must not take it for a failure of the run it goes on with.
+            if (await repository.GetAsync(runId, context.RequestAborted).ConfigureAwait(false) is not { State: RunState.Cancelled }) throw;
+            context.Response.StatusCode = StatusCodes.Status204NoContent;
+            return;
+        }
         // The proposal event can reach a fast local client before RunProcessor has finished
         // switching Running -> WaitingForClient. Queueing is therefore based atomically on the
         // persisted checkpoint and result, rather than on a racy state snapshot. Re-submitting an
@@ -465,7 +476,12 @@ internal static partial class GatewayEndpoints
         var processor = context.RequestServices.GetRequiredService<RunProcessor>();
         // Persist cancellation before signalling the in-memory worker: it may be
         // between its last native error and scheduling a durable retry.
-        _ = await repository.CancelAsync(runId, context.RequestAborted).ConfigureAwait(false);
+        // A subagent the user stopped on purpose carries its own code: the main agent reads why it ended and goes on.
+        var stoppedSubagent = context.Request.Query["stop"] == MissumAiProtocol.SubagentStopValue
+            && await repository.GetRequestAsync(runId, context.RequestAborted).ConfigureAwait(false) is { Subagent: not null };
+        _ = stoppedSubagent
+            ? await repository.CancelAsync(runId, RunProcessor.SubagentStoppedByUserCode, "user", context.RequestAborted).ConfigureAwait(false)
+            : await repository.CancelAsync(runId, context.RequestAborted).ConfigureAwait(false);
         _ = processor.Cancel(runId);
 
         context.Response.StatusCode = StatusCodes.Status202Accepted;

@@ -686,6 +686,28 @@ public sealed partial class MissumAiAssistantService(
         }
     }
 
+    /// <summary>Ends Computer-Use when this event of a subagent's run is its last one.</summary>
+    internal static void EndComputerUseWith(string eventType, string? agentKind, Action end)
+    {
+        if (InlineAgents.IsInline(agentKind)
+            && eventType is RunEventTypes.RunCompleted or RunEventTypes.RunFailed or RunEventTypes.RunCancelled) end();
+    }
+
+    /// <summary>Whether this is the run of the main agent (Computer-Use without a subagent works in the main run itself).</summary>
+    internal bool IsMainRun(string serverRunId)
+    {
+        lock (_activeRunLock) return string.Equals(_activeServerRunId, serverRunId, StringComparison.Ordinal);
+    }
+
+    /// <summary>Ends one subagent; the gateway tells the waiting main agent that the user stopped it.</summary>
+    internal async Task StopSubagentAsync(string childRunId, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        using var client = await CreateClientForActionAsync(null, timeout.Token).ConfigureAwait(false);
+        await client.StopSubagentAsync(childRunId, timeout.Token).ConfigureAwait(false);
+    }
+
     private async Task SetPendingRunCancellationAsync(string serverRunId, bool pending)
     {
         await _startupCleanupGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
@@ -2357,6 +2379,8 @@ public sealed partial class MissumAiAssistantService(
                         var observedChild = lifecycleChild.ObserveLifecycle(childInfo, item.Id, item.CreatedAt,
                             item.Type == RunEventTypes.SubagentStarted);
                         if (!ReferenceEquals(observedChild, lifecycleChild)) await SaveSubagentAsync(observedChild).ConfigureAwait(false);
+                        if (item.Type == RunEventTypes.SubagentCompleted && InlineAgents.IsInline(observedChild.Kind))
+                            toolBroker.EndComputerRun(localRun.SessionId, childInfo.RunId);
                         break;
                     case "subagent.continuationState":
                         if (item.RunId != localRun.ServerRunId)
@@ -2399,6 +2423,9 @@ public sealed partial class MissumAiAssistantService(
                             || !subagentStates.TryGetValue(childEvent.AgentId, out var childState) || childState.RunId != childEvent.RunId)
                             throw new InvalidDataException("Das Subagent-Ereignis gehört nicht zum delegierten Lauf.");
                         var childItem = childEvent.Event;
+                        // The desktop belongs to the subagent's own run: however it ends (finished, round limit, error,
+                        // stopped), Computer-Use ends with it and not only with the main run.
+                        EndComputerUseWith(childItem.Type, childState.Kind, () => toolBroker.EndComputerRun(localRun.SessionId, childEvent.RunId));
                         if (childItem.Type == RunEventTypes.ServerToolCompleted && StringProperty(childItem.Data, "tool") == "web.fetch")
                         {
                             if (!isScienceRun) await PersistSubagentResearchProgressAsync(localRun, item, childState, cancellationToken).ConfigureAwait(false);
@@ -3018,6 +3045,9 @@ public sealed partial class MissumAiAssistantService(
         {
             if (!streamDetached && AllowsComputerTools(localRun) && localRun.ServerRunId is { Length: > 0 } computerRunId)
                 toolBroker.EndComputerRun(localRun.SessionId, computerRunId);
+            if (!streamDetached)
+                foreach (var child in subagentStates.Values.Where(static child => InlineAgents.IsInline(child.Kind)))
+                    toolBroker.EndComputerRun(localRun.SessionId, child.RunId);
             lock (_activeRunLock)
                 if (ReferenceEquals(_activeSteeringSink, steeringSink)) _activeSteeringSink = null;
             try { await pump.DisposeAsync().ConfigureAwait(false); }

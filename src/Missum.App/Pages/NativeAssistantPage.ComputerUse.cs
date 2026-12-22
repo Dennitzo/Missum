@@ -40,7 +40,8 @@ public sealed partial class NativeAssistantPage
                 actions.Children.Add(show);
             }
             var stop = new Button { Content = NativeText.Get("Stoppen"), CornerRadius = new CornerRadius(8) };
-            AutomationProperties.SetName(stop, NativeText.Get("Computer-Use und Lauf stoppen"));
+            AutomationProperties.SetName(stop, NativeText.Get("Computer-Use stoppen, der Lauf geht weiter"));
+            ToolTipService.SetToolTip(stop, NativeText.Get("Beendet nur Computer-Use. Der Hauptagent arbeitet ohne Computer-Use weiter."));
             var runId = activeRun ?? pending!.RunId;
             var session = _session;
             stop.Click += async (_, _) => await StopComputerUseAsync(session, runId);
@@ -58,7 +59,7 @@ public sealed partial class NativeAssistantPage
         var content = (StackPanel)card.Child;
         content.Children.Add(PlanLabel(pending.IsActivation ? "Computer-Use für diesen Lauf aktivieren?" : "Computeraktion bestätigen", bold: true));
         var description = pending.IsActivation
-            ? "Missum darf den gesamten Windows-Desktop für diesen Lauf sehen und bedienen. Du kannst den Lauf jederzeit stoppen."
+            ? "Missum darf den gesamten Windows-Desktop für diesen Lauf sehen und bedienen. Du kannst Computer-Use jederzeit stoppen; der Lauf geht dann ohne Computer-Use weiter."
             : DescribeComputerAction(pending.Request!);
         content.Children.Add(PlanLabel(description, bold: false));
         if (pending.IsActivation)
@@ -86,11 +87,12 @@ public sealed partial class NativeAssistantPage
         });
     }
 
+    /// <summary>Gives mouse and keyboard back at once and ends only the Computer-Use subagent; the main agent goes on.</summary>
     private async Task StopComputerUseAsync(Guid sessionId, string runId)
     {
         App.Current.GetService<ComputerDesktopBroker>().End(sessionId, runId);
         _computerApprovals.EndRun(runId);
-        await CommandAsync("chat.cancel", new { sessionId });
+        await CommandAsync("subagent.stop", new { sessionId, runId });
     }
 
     private static string DescribeComputerAction(ComputerApprovalRequest request)

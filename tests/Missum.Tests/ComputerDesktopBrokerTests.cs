@@ -174,6 +174,17 @@ public sealed class ComputerDesktopBrokerTests
         else ComputerDesktopBroker.ValidateAction(action, frame);
     }
 
+    [Theory]
+    [InlineData(1200, 800, false)]
+    [InlineData(1200, null, true)]
+    [InlineData(10, 800, true)]
+    public void ResizeNeedsBothSizes(int? width, int? height, bool rejected)
+    {
+        var frame = new ComputerObservation("frame", [], "image/png", 100, 50, 0, 0, 100, 50, "", 0, []);
+        var action = new ComputerAction("frame", "window", WindowAction: "resize", Width: width, Height: height);
+        Assert.Equal(rejected, Record.Exception(() => ComputerDesktopBroker.ValidateAction(action, frame)) is ArgumentException);
+    }
+
     [Fact]
     public async Task FocusActionMarksTheIntendedWindowAsExpected()
     {

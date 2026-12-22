@@ -640,6 +640,33 @@ public sealed partial class SubagentLifecycleTests
         Assert.Single(await gateway.Repository.GetSubagentRunsAsync(parent));
     }
 
+    [Fact]
+    public async Task AComputerUseAgentTheUserStopsEndsAloneAndTheMainAgentGoesOnWithoutIt()
+    {
+        using var gateway = new Gateway(copy: true);
+        gateway.Runtime.Respond = static _ => Tool("computer.observe", new { });
+        var request = ComputerRequest() with { ClientCapabilities = ["workspace", "subagents"] };
+        var parent = (await gateway.Repository.CreateAsync(request, null)).Snapshot.RunId;
+        var start = gateway.Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
+            JsonSerializer.SerializeToElement(new { agent = InlineAgents.ComputerUse, task = "AUFTRAG-1" }), parent, "first", request,
+            Selection, SubagentToolset.Current, gateway.Token);
+        var child = await gateway.ChildAsync(parent, "AUFTRAG-1");
+        _ = await gateway.ProposalAsync(child);
+        // What the cancel request with stop=subagent does.
+        Assert.True(await gateway.Repository.CancelAsync(child, RunProcessor.SubagentStoppedByUserCode, "user", gateway.Token));
+        _ = gateway.Processor.Cancel(child);
+        _ = await start;
+        var result = await gateway.WaitAsync(parent, JsonSerializer.SerializeToElement(new { runId = child }));
+
+        Assert.Equal(("cancelled", RunProcessor.SubagentStoppedByUserCode, false), (result.Result.GetProperty("status").GetString(),
+            result.ErrorCode, result.Result.GetProperty("isRunning").GetBoolean()));
+        var instruction = result.Result.GetProperty("instruction").GetString();
+        Assert.Contains("Der Nutzer hat Computer-Use gestoppt", instruction);
+        Assert.Contains("Dein eigener Auftrag läuft weiter", instruction);
+        Assert.Contains("Starte Computer-Use nicht erneut", instruction);
+        Assert.False((await gateway.Repository.GetAsync(parent))!.State is RunState.Cancelled or RunState.Failed);
+    }
+
     [Theory]
     [InlineData("C:\\Work", "src/A.txt", "c:/work/SRC/./b/../a.TXT", true)]
     [InlineData("C:\\Work\\", "a.txt", "\\\\?\\C:\\work\\a.txt", true)]

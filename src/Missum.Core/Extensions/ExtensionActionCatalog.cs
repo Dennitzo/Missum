@@ -241,6 +241,9 @@ public static class BuiltInExtensionCatalog
         "keypress", "scroll", "drag", "move", "inspect", "focus", "window", "launch", "wait",
     ];
 
+    /// <summary>windowAction values of the kind window: for program windows and the window of the Missum browser.</summary>
+    public static readonly string[] ComputerWindowActions = ["focus", "maximize", "resize", "restore", "minimize", "close"];
+
     /// <summary>Most steps one <c>computer.act</c> call may chain.</summary>
     public const int ComputerMaximumBatchActions = 24;
 
@@ -331,8 +334,11 @@ public static class BuiltInExtensionCatalog
                     scrollY = new { type = "integer", description = "Vertikal scrollen: positiv nach unten, negativ nach oben (Programme: 120 je Mausradrastung, Webseiten: Pixel)." },
                     scrollX = new { type = "integer", description = "Horizontal scrollen: positiv nach rechts." },
                     seconds = new { type = "integer", minimum = 1, maximum = 10, description = "Wartezeit bei wait (Standard 2)." },
-                    windowId = new { type = "string", description = "Fenster aus windows für focus oder window." },
-                    windowAction = new { type = "string", @enum = new[] { "focus", "maximize", "minimize", "restore", "close" } },
+                    windowId = new { type = "string", description = "Fenster aus windows für focus oder window. Ohne windowId gilt window dem Arbeitsfenster, auf Webseiten dem Fenster des Missum-Browsers." },
+                    windowAction = new { type = "string", @enum = ComputerWindowActions,
+                        description = "Für kind window: maximize füllt den Bildschirm, resize setzt die Größe mit width und height, restore stellt die vorige Größe her." },
+                    width = new { type = "integer", minimum = 200, maximum = 16000, description = "Neue Fensterbreite in Bildschirmpixeln bei resize; höchstens die Arbeitsfläche." },
+                    height = new { type = "integer", minimum = 150, maximum = 16000, description = "Neue Fensterhöhe bei resize." },
                     target = new { type = "string", description = "Für launch: Programm (notepad, calc, explorer, unreal), Pfad, Ordner oder .uproject-Datei. Webseiten öffnet navigate." },
                     arguments = new { type = "string", description = "Optionale Startparameter für launch." },
                     image = new { type = "boolean", description = "Nach der Aktion ein Bild des Arbeitsfensters anhängen (spart einen eigenen observe-Schritt)." },
@@ -351,7 +357,8 @@ public static class BuiltInExtensionCatalog
                                 endX = new { type = "number" }, endY = new { type = "number" }, button = new { type = "string" }, modifiers = new { type = "string" },
                                 text = new { type = "string" }, submit = new { type = "boolean" }, url = new { type = "string" }, key = new { type = "string" },
                                 scrollY = new { type = "integer" }, scrollX = new { type = "integer" }, seconds = new { type = "integer", minimum = 1, maximum = 10 },
-                                windowId = new { type = "string" }, windowAction = new { type = "string" }, target = new { type = "string" },
+                                windowId = new { type = "string" }, windowAction = new { type = "string", @enum = ComputerWindowActions },
+                                width = new { type = "integer" }, height = new { type = "integer" }, target = new { type = "string" },
                                 arguments = new { type = "string" },
                             },
                             required = new[] { "kind" }, additionalProperties = false,

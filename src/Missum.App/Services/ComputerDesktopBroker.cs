@@ -31,7 +31,8 @@ public sealed record ComputerAction(string ObservationId, string Kind, double? X
     double? EndX = null, double? EndY = null, int? ImageWidth = null, int? ImageHeight = null,
     string? Text = null, string? Key = null, int? ScrollY = null, string? WindowId = null,
     string? CoordinateSpace = null, int? ElementIndex = null, int? ScrollX = null, string? Target = null,
-    string? Arguments = null, string? WindowAction = null, string? Button = null, string? Modifiers = null);
+    string? Arguments = null, string? WindowAction = null, string? Button = null, string? Modifiers = null,
+    int? Width = null, int? Height = null);
 
 public sealed record ComputerElement(string Name, int ControlType, int ProcessId, bool IsEnabled, bool IsPassword, string RuntimeId = "");
 
@@ -53,6 +54,8 @@ internal interface IComputerDesktopPlatform
     Task<ComputerElement> InspectAsync(ComputerFrame frame, ComputerAction action, CancellationToken cancellationToken);
     /// <summary>Describes the desktop after an action (new or closed windows, foreground, focus).</summary>
     Task<ComputerAfter?> DescribeAsync(ComputerFrame frame, CancellationToken cancellationToken) => Task.FromResult<ComputerAfter?>(null);
+    /// <summary>The size and state of the window after a window action; null when it is unknown.</summary>
+    string? DescribeWindow(ComputerFrame frame, ComputerAction action) => null;
     /// <summary>The process of the window a window observation would show now (null when there is none).</summary>
     int? SubjectProcessId() => null;
 }
@@ -60,7 +63,7 @@ internal interface IComputerDesktopPlatform
 /// <summary>
 /// Serializes input and owns a run-bound desktop session. Computer-Use controls the real desktop
 /// directly: actions run without per-action approvals and without waiting for a particular
-/// foreground window; the user stops a run with "Stoppen". An observation stays usable for further
+/// foreground window; the user stops Computer-Use with "Stoppen". An observation stays usable for further
 /// actions until the next observation replaces it; the model decides when to look again.
 /// </summary>
 public sealed class ComputerDesktopBroker : IDisposable
@@ -111,6 +114,9 @@ public sealed class ComputerDesktopBroker : IDisposable
 
     /// <summary>The surface the run works on now ("web" or "desktop"); null before its first step.</summary>
     internal string? Surface(Guid sessionId, string runId) => GetSession(sessionId, runId).Surface;
+
+    /// <summary>Ends with Computer-Use of this run, so a step under way stops when the user stops Computer-Use.</summary>
+    internal CancellationToken Lifetime(Guid sessionId, string runId) => GetSession(sessionId, runId).Lifetime.Token;
 
     internal void SetSurface(Guid sessionId, string runId, string surface) => GetSession(sessionId, runId).Surface = surface;
 
@@ -224,7 +230,11 @@ public sealed class ComputerDesktopBroker : IDisposable
                 // The action already happened: a failed description must not report it as failed (the model would repeat it).
                 catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException)) { }
             }
-            return new("completed", "Aktion ausgeführt. Prüfe after; beobachte den Desktop erneut, wenn du den neuen Zustand sehen willst.", null, after);
+            // What the window really did: programs may refuse a size or not be resizable at all.
+            var window = kind == "window" && action.WindowAction != "close" ? _desktop.DescribeWindow(frame, action) : null;
+            return new("completed", window is null
+                ? "Aktion ausgeführt. Prüfe after; beobachte den Desktop erneut, wenn du den neuen Zustand sehen willst."
+                : window + " Beobachte das Fenster erneut, bevor du darin klickst.", null, after);
         }
         finally { session.Monitor.AllowMissum(false); _gate.Release(); }
     }
@@ -302,6 +312,15 @@ public sealed class ComputerDesktopBroker : IDisposable
         return keys;
     }
 
+    /// <summary>What is wrong with a window action, for program windows and the window of the Missum browser; null when it is fine.</summary>
+    internal static string? WindowActionProblem(string? windowAction, int? width, int? height)
+    {
+        if (!Missum.Core.Extensions.BuiltInExtensionCatalog.ComputerWindowActions.Contains(windowAction, StringComparer.Ordinal))
+            return "windowAction muss eines davon sein: " + string.Join(", ", Missum.Core.Extensions.BuiltInExtensionCatalog.ComputerWindowActions) + ".";
+        return windowAction == "resize" && (width is not (>= 200 and <= 16000) || height is not (>= 150 and <= 16000))
+            ? "resize benötigt width (ab 200) und height (ab 150) in Bildschirmpixeln." : null;
+    }
+
     internal static void ValidateAction(ComputerAction action, ComputerObservation frame, int targetCount = 0)
     {
         var kind = action.Kind?.ToLowerInvariant();
@@ -337,8 +356,8 @@ public sealed class ComputerDesktopBroker : IDisposable
             throw new ArgumentException("Ungültige Tastenkombination.");
         if (kind == "focus" && string.IsNullOrWhiteSpace(action.WindowId))
             throw new ArgumentException("Für Fensterwechsel ist eine beobachtete Fensterkennung erforderlich.");
-        if (kind == "window" && action.WindowAction is not ("focus" or "maximize" or "minimize" or "restore" or "close"))
-            throw new ArgumentException("windowAction muss focus, maximize, minimize, restore oder close sein.");
+        if (kind == "window" && WindowActionProblem(action.WindowAction, action.Width, action.Height) is { } problem)
+            throw new ArgumentException(problem);
         if (kind == "launch" && (string.IsNullOrWhiteSpace(action.Target) || action.Target.Length > 1024 || action.Arguments?.Length > 2048))
             throw new ArgumentException("launch benötigt target (Programm, Datei, Ordner, URL oder unreal).");
         if (kind == "scroll")

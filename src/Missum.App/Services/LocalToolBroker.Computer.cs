@@ -28,13 +28,38 @@ public sealed partial class LocalToolBroker
     private static readonly string[] ComputerStepProperties =
     [
         "kind", "elementIndex", "x", "y", "endX", "endY", "imageWidth", "imageHeight", "text", "submit", "url", "key", "scrollY",
-        "scrollX", "seconds", "windowId", "windowAction", "target", "arguments", "coordinateSpace", "button", "modifiers",
+        "scrollX", "seconds", "windowId", "windowAction", "width", "height", "target", "arguments", "coordinateSpace", "button", "modifiers",
     ];
 
     internal void EndComputerRun(Guid sessionId, string runId)
     {
         computerDesktop?.End(sessionId, runId);
         computerApproval?.EndRun(runId);
+    }
+
+    /// <summary>
+    /// The call without fields that say nothing: models fill unused optional fields with "", [] or null. An empty text
+    /// stays, because it clears a field.
+    /// </summary>
+    internal static JsonElement WithoutEmptyFields(JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object) return arguments;
+        static bool Empty(JsonProperty property) => property.Value.ValueKind switch
+        {
+            JsonValueKind.Null => true,
+            JsonValueKind.String => property.Name != "text" && property.Value.GetString()!.Length == 0,
+            JsonValueKind.Array => property.Value.GetArrayLength() == 0,
+            _ => false,
+        };
+        var result = new JsonObject();
+        foreach (var property in arguments.EnumerateObject())
+        {
+            if (Empty(property)) continue;
+            result[property.Name] = property.Name == "actions" && property.Value.ValueKind == JsonValueKind.Array
+                ? new JsonArray([.. property.Value.EnumerateArray().Select(static step => JsonNode.Parse(WithoutEmptyFields(step).GetRawText()))])
+                : JsonNode.Parse(property.Value.GetRawText());
+        }
+        return JsonSerializer.SerializeToElement(result);
     }
 
     private static void ValidateComputerArguments(string name, JsonElement arguments)
@@ -104,6 +129,18 @@ public sealed partial class LocalToolBroker
     {
         var broker = computerDesktop ?? throw new InvalidOperationException("Der Computer-Broker ist nicht verfügbar.");
         broker.Begin(sessionId, proposal.RunId);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, broker.Lifetime(sessionId, proposal.RunId));
+        try { return await ExecuteComputerStepsAsync(broker, proposal, sessionId, gatewayOverride, desktopAllowed, planMode, linked.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            // Only Computer-Use ended, not the run: an ordinary refused step, so the main agent goes on.
+            throw new InvalidOperationException("Computer-Use wurde vom Nutzer gestoppt.");
+        }
+    }
+
+    private async Task<ClientToolResult> ExecuteComputerStepsAsync(ComputerDesktopBroker broker, ToolProposal proposal, Guid sessionId,
+        Uri? gatewayOverride, bool desktopAllowed, bool planMode, CancellationToken token)
+    {
         var arguments = proposal.Arguments;
         var image = OptionalBoolean(arguments, "image");
         if (proposal.Name == "computer.observe")
@@ -112,8 +149,9 @@ public sealed partial class LocalToolBroker
             if (scope != "desktop" && await WorksOnWebAsync(broker, sessionId, proposal.RunId, desktopAllowed, token).ConfigureAwait(false))
                 return await ObserveWebAsync(broker, proposal, sessionId, gatewayOverride, image == true, token).ConfigureAwait(false);
             if (!desktopAllowed) throw new UnauthorizedAccessException(DesktopNotAllowedMessage);
+            var seen = await ObserveDesktopAsync(broker, proposal, sessionId, scope, gatewayOverride, image != false, token).ConfigureAwait(false);
             broker.SetSurface(sessionId, proposal.RunId, "desktop");
-            return await ObserveDesktopAsync(broker, proposal, sessionId, scope, gatewayOverride, image != false, token).ConfigureAwait(false);
+            return seen;
         }
         return await ActAsync(broker, proposal, sessionId, gatewayOverride, desktopAllowed, planMode, image == true, token).ConfigureAwait(false);
     }
@@ -209,10 +247,11 @@ public sealed partial class LocalToolBroker
                 if (planMode) { failure = PlanModeComputerMessage; break; }
                 if (!desktopAllowed) { failure = DesktopNotAllowedMessage; break; }
                 var action = DesktopAction(steps[index], observationId);
-                broker.SetSurface(sessionId, proposal.RunId, "desktop");
                 desktop = await broker.ExecuteAsync(sessionId, proposal.RunId, action, token).ConfigureAwait(false);
                 outcomes.Add(new(action.Kind, desktop.Status, desktop.Message));
-                if (desktop.Status is not ("completed" or "manual")) failure = desktop.Message;
+                // Only a step that worked moves the run to the desktop: after a refused one the next look stays on the page.
+                if (desktop.Status is "completed" or "manual") broker.SetSurface(sessionId, proposal.RunId, "desktop");
+                else failure = desktop.Message;
                 lastSurface = "desktop";
                 index++;
                 continue;
@@ -282,10 +321,12 @@ public sealed partial class LocalToolBroker
         var kind = step.GetProperty("kind").GetString();
         if (kind is "navigate" or "back" or "forward" or "select") return "web";
         if (kind == "launch") return step.TryGetProperty("target", out var target) && WebAddress(target.GetString()) is not null ? "web" : "desktop";
-        if (kind is "window" or "focus" or "inspect") return "desktop";
+        if (kind is "window" or "focus" && step.TryGetProperty("windowId", out var window) && window.GetString() is { Length: > 0 }) return "desktop";
         if (observationId is { Length: > 0 })
             return observationId.StartsWith(ComputerBrowser.ObservationPrefix, StringComparison.Ordinal) ? "web" : "desktop";
-        return current ?? "web";
+        // Without a named window or observation, window means the one the run works in; focus and inspect on a page get
+        // the message that says what to use there.
+        return current ?? (kind is "window" or "focus" or "inspect" ? "desktop" : "web");
     }
 
     /// <summary>An http(s) address for a web target ("example.com", "localhost:5173/x"); null for programs and files.</summary>
@@ -317,7 +358,7 @@ public sealed partial class LocalToolBroker
             throw new InvalidDataException("Auf Webseiten gelten Seitenpixel wie at: x/y mit coordinateSpace pixels oder elementIndex.");
         var action = new ComputerWebAction(kind, Integer("elementIndex"), Number("x"), Number("y"), Number("endX"), Number("endY"), url,
             Text("text"), OptionalBoolean(step, "submit") == true, Text("key")?.ToLowerInvariant(), Integer("scrollY"), Integer("scrollX"),
-            Integer("seconds"), Text("modifiers"), Text("button"));
+            Integer("seconds"), Text("modifiers"), Text("button"), Text("windowAction"), Integer("width"), Integer("height"));
         var pointed = action.ElementIndex is not null || action.X is not null && action.Y is not null;
         var problem = kind switch
         {
@@ -327,7 +368,10 @@ public sealed partial class LocalToolBroker
             "type" or "set_value" when action.Text is null => kind + " benötigt text.",
             "select" when action.ElementIndex is null || string.IsNullOrWhiteSpace(action.Text) => "select benötigt elementIndex und text (Option).",
             "keypress" when action.Key is null || ComputerBrowser.ParseKey(action.Key) is null => "keypress benötigt key, etwa enter, tab, escape, ctrl+a oder f5.",
-            "focus" or "window" or "inspect" => kind + " gilt nur für Programmfenster.",
+            "inspect" => "inspect gilt nur für Programmfenster. Eine Webseite liest du mit computer.observe, eine bestimmte Stelle mit query.",
+            "focus" => "focus gilt nur für Programmfenster (mit windowId). Ein Feld einer Webseite erreichst du mit click oder type und elementIndex.",
+            "window" when action.WindowAction == "close" => "Das Fenster des Missum-Browsers bleibt offen; öffne mit navigate eine andere Seite.",
+            "window" => ComputerDesktopBroker.WindowActionProblem(action.WindowAction, action.Width, action.Height),
             _ => null,
         };
         return problem is null ? action : throw new InvalidDataException(problem);

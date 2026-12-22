@@ -250,6 +250,7 @@ public sealed class AssistantToolStepHeadersTests
     [InlineData("computer.act", """{"kind":"back"}""", """{"status":"completed","result":{"surface":"web","page":{"title":"Start"}}}""", "Zurück · Start")]
     [InlineData("computer.act", """{"kind":"launch","target":"calc"}""", "", "Programm starten · calc")]
     [InlineData("computer.act", """{"kind":"window","windowAction":"maximize"}""", "", "Fenster maximieren")]
+    [InlineData("computer.act", """{"kind":"window","windowAction":"resize","width":1200,"height":800}""", "", "Fenstergröße ändern · 1200 × 800")]
     [InlineData("computer.act", """{"actions":[{"kind":"click","elementIndex":25},{"kind":"click","elementIndex":31},{"kind":"click","elementIndex":32},{"kind":"type","text":"x"},{"kind":"click","elementIndex":21}]}""", "",
         "5 Aktionen: Klick · Element 25, 31, 32; Text eingeben · „x“; Klick · Element 21")]
     [InlineData("computer.act", """{"kind":"click","x":120,"y":40}""", """{"error":"Kein Fenster"}""", "Klick · 120, 40 · Kein Fenster")]

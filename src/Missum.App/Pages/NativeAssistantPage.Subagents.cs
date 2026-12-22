@@ -26,8 +26,6 @@ public sealed partial class NativeAssistantPage
     private readonly Dictionary<int, NativeSubagentAvatar> _subagentSummaryAvatars = [];
     private SubagentPlanetIdentityStore? _subagentPlanetIdentities;
     private SubagentPlanetIdentityStore PlanetIdentities => _subagentPlanetIdentities ??= new(App.Current.DataDirectory);
-    private SubagentTabStateStore? _subagentTabStates;
-    private SubagentTabStateStore SubagentTabStates => _subagentTabStates ??= new(App.Current.DataDirectory);
 
     // Coordinator events always update _messages, the parent transcript. A tab is
     // a projection, so a child delta cannot replace or navigate its parent's run.
@@ -158,10 +156,7 @@ public sealed partial class NativeAssistantPage
             _subagents[agentId] = child = CreateSubagentTab(agentId, owner, S(snapshot, "kind") == "deepResearch");
             child.ObservationOrder = ++_subagentObservationOrder;
             child.IsRunning = isRunning;
-            // The history is available through the overview; restoring a session
-            // must not open one tab for every terminal child in that history.
-            child.TabOpen = SubagentChatState.OpenTabOnFirstObservation(status, isRunning,
-                SubagentTabStates.WasManuallyClosed(owner, agentId));
+            // A tab opens only when the user calls the subagent up (its row in the chat or the overview).
         }
         else
         {
@@ -182,7 +177,6 @@ public sealed partial class NativeAssistantPage
                 child.PreviousRunIds.Add(previousRunId);
                 child.ObservationOrder = ++_subagentObservationOrder;
                 child.ContextUsed = child.ContextLimit = 0;
-                if (isRunning && !SubagentTabStates.WasManuallyClosed(owner, agentId)) child.TabOpen = true;
             }
         }
         foreach (var previousRun in Items(snapshot, "previousRunIds"))
@@ -250,7 +244,6 @@ public sealed partial class NativeAssistantPage
         close.Click += (_, _) =>
         {
             child.TabOpen = false;
-            SubagentTabStates.Close(child.SessionId, child.AgentId);
             if (_activeSubagentId == child.AgentId) ShowParentConversation();
             RenderSessionTabs();
         };
@@ -567,7 +560,7 @@ public sealed partial class NativeAssistantPage
         if (ActiveSubagent is null)
         { _parentComposerDraft = Composer.Text; _parentComposerPlaceholder = Composer.PlaceholderText; _draftTimer.Stop(); }
         ShowChatView();
-        child.TabOpen = true; SubagentTabStates.Open(child.SessionId, child.AgentId); _activeSubagentId = child.AgentId;
+        child.TabOpen = true; _activeSubagentId = child.AgentId;
         _rendering = true; Composer.Text = ""; Composer.PlaceholderText = child.IsDeepResearch
             ? "Deep Research · Nur-Lese-Ansicht. Steuerung im Hauptchat." : "Aufgabe vom Hauptagenten"; _rendering = false;
         RefreshConversationTab();

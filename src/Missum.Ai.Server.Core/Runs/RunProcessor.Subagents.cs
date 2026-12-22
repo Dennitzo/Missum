@@ -13,6 +13,17 @@ public sealed partial class RunProcessor
     private const string SubagentModelSwitchInstruction =
         "Dieser Auftrag wurde wegen des Modellwechsels nicht gestartet. Beauftrage ihn mit einem neuen Aufruf erneut, falls er noch benötigt wird.";
 
+    /// <summary>The user stopped this subagent (the stop control of Computer-Use); the main agent goes on without it.</summary>
+    internal const string SubagentStoppedByUserCode = "subagent.stopped_by_user";
+    private const string SubagentStoppedByUserInstruction =
+        "Der Nutzer hat diesen Subagenten gestoppt. Er ist beendet und arbeitet nicht mehr. Dein eigener Auftrag läuft weiter: "
+        + "Nutze die vorhandenen Teilergebnisse und erledige die übrige Arbeit selbst mit deinen anderen Werkzeugen. "
+        + "Starte ihn nicht erneut und setze ihn nicht fort, außer der Nutzer bittet darum. Nenne in deiner Antwort, was dadurch offen geblieben ist.";
+    private const string ComputerUseStoppedByUserInstruction =
+        "Der Nutzer hat Computer-Use gestoppt, zum Beispiel weil er den PC gerade selbst braucht. Der Subagent ist beendet und arbeitet nicht mehr. "
+        + "Dein eigener Auftrag läuft weiter: Nutze seine vorhandenen Ergebnisse und erledige die übrige Arbeit ohne Computer-Use mit deinen anderen Werkzeugen. "
+        + "Starte Computer-Use nicht erneut und setze ihn nicht fort, außer der Nutzer bittet darum. Nenne in deiner Antwort, was dadurch offen oder ungeprüft geblieben ist.";
+
     // Serializes finding, creating and registering a child; never held while a child runs, waits or is prepared.
     private readonly SemaphoreSlim _subagentSpawnGate = new(1, 1);
     private readonly SubagentCoordinator _subagents = new();
@@ -492,6 +503,7 @@ public sealed partial class RunProcessor
                     ? "Der Teilauftrag ist technisch beendet. Übernimm seine tatsächlichen Belege ohne unnötige Wiederholung, prüfe die fachliche Zuordnung und beachte scientificOutcome sowie offene Punkte. Ein technischer Abschluss beweist keine fachliche Vollständigkeit."
                     : SubagentAgentPolicy.ResultInstruction(relation.Access)
                 : child.ErrorCode == SubagentModelSwitchCode ? SubagentModelSwitchInstruction
+                : child.ErrorCode == SubagentStoppedByUserCode ? SubagentStoppedByUserInstruction
                 : "Die Teilaufgabe ist abgebrochen und arbeitet nicht mehr. Bewahre belegte Teilergebnisse und setze nur offene Arbeit mit subagent.spawn/resumeRunId fort.",
         }, MissumAiProtocol.CreateJsonOptions()), [], Succeeded: child.State == RunState.Completed,
             ErrorCode: child.State == RunState.Completed ? null : child.ErrorCode ?? "subagent.failed");

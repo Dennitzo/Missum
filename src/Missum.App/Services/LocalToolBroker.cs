@@ -92,6 +92,7 @@ public sealed partial class LocalToolBroker(
                 // Computer-Use (checked per step). Research actors work with their own tools.
                 if (researchActorAgentId is not null)
                     throw new UnauthorizedAccessException("Computer-Use ist für Recherche-Teilagenten nicht freigegeben.");
+                proposal = proposal with { Arguments = WithoutEmptyFields(proposal.Arguments) };
                 ValidateProposal(proposal);
                 return await ExecuteComputerToolAsync(proposal, sessionId, gatewayOverride, computerUseEnabled || computerToolsAllowed,
                     runAction == PromptTriggerAction.PlanMode, cancellationToken).ConfigureAwait(false);

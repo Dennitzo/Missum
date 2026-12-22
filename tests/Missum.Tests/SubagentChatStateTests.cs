@@ -177,10 +177,9 @@ public sealed class SubagentChatStateTests
     [InlineData("disabled")]
     [InlineData("unavailable")]
     [InlineData("rejected")]
-    public void HistoricalTerminalSubagentsDoNotOpenTabsEvenWithAStaleRunningFlag(string status)
+    public void TerminalSubagentsDoNotCountAsRunningEvenWithAStaleRunningFlag(string status)
     {
         Assert.False(SubagentChatState.HasActiveRun(status, declaredRunning: true));
-        Assert.False(SubagentChatState.OpenTabOnFirstObservation(status, declaredRunning: true, manuallyClosed: false));
     }
 
     [Theory]
@@ -189,72 +188,16 @@ public sealed class SubagentChatStateTests
     [InlineData("queued")]
     [InlineData("waiting")]
     [InlineData("waitingForClient")]
-    public void OnlyActiveSubagentsAutomaticallyOpenUnlessTheirTabWasManuallyClosed(string status)
+    public void ActiveStatesCountAsRunningWithoutTheFlag(string status)
     {
-        Assert.True(SubagentChatState.OpenTabOnFirstObservation(status, declaredRunning: false, manuallyClosed: false));
-        Assert.False(SubagentChatState.OpenTabOnFirstObservation(status, declaredRunning: true, manuallyClosed: true));
+        Assert.True(SubagentChatState.HasActiveRun(status, declaredRunning: false));
     }
 
     [Fact]
-    public void UnknownSubagentStatusesNeedExplicitRunEvidenceToAutomaticallyOpen()
+    public void UnknownSubagentStatusesNeedExplicitRunEvidence()
     {
-        Assert.False(SubagentChatState.OpenTabOnFirstObservation("unknown", declaredRunning: false, manuallyClosed: false));
-        Assert.True(SubagentChatState.OpenTabOnFirstObservation("unknown", declaredRunning: true, manuallyClosed: false));
-    }
-
-    [Fact]
-    public async Task ManualTabClosuresSurviveAReopenAndRemainScopedToTheirSessionAndProfile()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var session = Guid.NewGuid();
-        var store = new SubagentTabStateStore(environment.Directory);
-        Assert.False(store.WasManuallyClosed(session, "agent-1"));
-        store.Close(session, "agent-1");
-        Assert.True(store.WasManuallyClosed(session, "agent-1"));
-        Assert.False(store.WasManuallyClosed(Guid.NewGuid(), "agent-1"));
-        Assert.False(store.WasManuallyClosed(session, "agent-2"));
-        Assert.True(new SubagentTabStateStore(environment.Directory).WasManuallyClosed(session, "agent-1"));
-
-        // A different path has no in-memory cache; importing the saved file
-        // verifies the same disk restoration used after an application restart.
-        var reopenedDirectory = Path.Combine(environment.Directory, "reopened");
-        Directory.CreateDirectory(reopenedDirectory);
-        File.Copy(store.StoragePath, Path.Combine(reopenedDirectory, "SubagentTabs.json"));
-        var reopened = new SubagentTabStateStore(reopenedDirectory);
-        Assert.True(reopened.WasManuallyClosed(session, "agent-1"));
-        reopened.Open(session, "agent-1");
-        Assert.False(reopened.WasManuallyClosed(session, "agent-1"));
-        Assert.True(store.WasManuallyClosed(session, "agent-1"));
-        using var stored = JsonDocument.Parse(await File.ReadAllTextAsync(reopened.StoragePath));
-        Assert.Empty(stored.RootElement.GetProperty("closedTabs").EnumerateArray());
-    }
-
-    [Fact]
-    public async Task RepeatedManualTabClosureDoesNotWriteThePreferenceAgain()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var session = Guid.NewGuid();
-        var store = new SubagentTabStateStore(environment.Directory);
-        store.Close(session, "agent-1");
-        var marker = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        File.SetLastWriteTimeUtc(store.StoragePath, marker);
-        store.Close(session, "agent-1");
-        Assert.Equal(marker, File.GetLastWriteTimeUtc(store.StoragePath));
-        Assert.Empty(Directory.GetFiles(environment.Directory, "SubagentTabs.json.*.tmp"));
-    }
-
-    [Fact]
-    public async Task MalformedStoredTabPreferencesDoNotPreventLoadingSubagentHistory()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        await File.WriteAllTextAsync(Path.Combine(environment.Directory, "SubagentTabs.json"), "{broken");
-        var session = Guid.NewGuid();
-        var store = new SubagentTabStateStore(environment.Directory);
-        Assert.False(store.WasManuallyClosed(session, "agent-1"));
-        store.Close(session, "agent-1");
-        Assert.True(store.WasManuallyClosed(session, "agent-1"));
-        using var stored = JsonDocument.Parse(await File.ReadAllTextAsync(store.StoragePath));
-        Assert.Equal(1, stored.RootElement.GetProperty("version").GetInt32());
+        Assert.False(SubagentChatState.HasActiveRun("unknown", declaredRunning: false));
+        Assert.True(SubagentChatState.HasActiveRun("unknown", declaredRunning: true));
     }
 
     [Fact]

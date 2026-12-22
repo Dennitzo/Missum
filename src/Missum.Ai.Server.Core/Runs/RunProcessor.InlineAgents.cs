@@ -53,18 +53,21 @@ public sealed partial class RunProcessor
         var steps = (await _repository.GetEventsAfterAsync(child.RunId, 0, cancellationToken).ConfigureAwait(false))
             .Count(static item => item.Type is RunEventTypes.ClientToolProposed or RunEventTypes.ServerToolStarted);
         var completed = child.State == RunState.Completed;
+        var stoppedByUser = child.ErrorCode == SubagentStoppedByUserCode;
         return new(JsonSerializer.SerializeToElement(new
         {
-            status = completed ? "completed" : "failed",
+            status = completed ? "completed" : stoppedByUser ? "cancelled" : "failed",
             agent = agent.Id, mode = SubagentMode(relation), agentId = relation.AgentId, runId = child.RunId, steps,
             result = report, errorCode = child.ErrorCode, isRunning = false,
             instruction = completed
                 ? "Der Agent ist fertig. Verwende seinen Bericht direkt; wiederhole seine Schritte nicht selbst."
                 : child.ErrorCode == SubagentModelSwitchCode ? SubagentModelSwitchInstruction
+                : stoppedByUser ? agent.Id == InlineAgents.ComputerUse ? ComputerUseStoppedByUserInstruction : SubagentStoppedByUserInstruction
                 : "Der Agent hat den Auftrag nicht abgeschlossen. Nutze seinen Bericht und entscheide, ob ein neuer, genauerer Auftrag nötig ist.",
         }, MissumAiProtocol.CreateJsonOptions()), [], Succeeded: completed,
             ErrorCode: completed ? null : child.ErrorCode ?? "agent.failed",
-            ErrorMessage: completed ? null : "Der Agent " + agent.DisplayName + " hat den Auftrag nicht abgeschlossen.");
+            ErrorMessage: completed ? null : stoppedByUser ? "Der Nutzer hat den Agenten " + agent.DisplayName + " gestoppt."
+                : "Der Agent " + agent.DisplayName + " hat den Auftrag nicht abgeschlossen.");
     }
 
     /// <summary>The agent's closing answer; its short notes between the steps stay in its tab.</summary>

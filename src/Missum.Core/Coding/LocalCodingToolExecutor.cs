@@ -320,7 +320,11 @@ public sealed class LocalCodingToolExecutor
             var replacement = replacements[index];
             result.Remove(replacement.Start, replacement.Length).Insert(replacement.Start, replacement.NewText);
         }
-        return result.ToString();
+        var text = result.ToString();
+        if (string.Equals(text, original, StringComparison.Ordinal))
+            throw new InvalidOperationException("coding.edit.no_change: oldText und newText sind gleich. Es wurde nichts geändert. "
+                + "Gib in newText die neue Fassung an. Steht die gewünschte Fassung schon in der Datei, ist keine Änderung nötig.");
+        return text;
     }
 
     private async Task<JsonElement> CommandAsync(JsonElement args, CancellationToken cancellationToken)
@@ -409,14 +413,9 @@ public sealed class LocalCodingToolExecutor
         CancellationToken cancellationToken, Func<CodingCommandProgress, Task>? commandProgress = null, bool completeOutput = false)
     {
         var startInfo = new ProcessStartInfo(executable) { WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-        var commandName = Path.GetFileNameWithoutExtension(executable);
-        if (commandName.Equals("powershell", StringComparison.OrdinalIgnoreCase) || commandName.Equals("pwsh", StringComparison.OrdinalIgnoreCase))
-        {
-            // PowerShell scripts used by Coding should explicitly emit UTF-8 (Console.OutputEncoding).
-            // Match that contract without changing decoding for arbitrary native executables.
-            startInfo.StandardOutputEncoding = Encoding.UTF8;
-            startInfo.StandardErrorEncoding = Encoding.UTF8;
-        }
+        // Node, git, dotnet and most build tools write UTF-8; older Windows programs write a system code page.
+        startInfo.StandardOutputEncoding = new ProcessOutputEncoding(Path.GetFileNameWithoutExtension(executable));
+        startInfo.StandardErrorEncoding = startInfo.StandardOutputEncoding;
         foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
         startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
         startInfo.Environment["CI"] = "true";

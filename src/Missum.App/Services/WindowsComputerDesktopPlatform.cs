@@ -199,7 +199,12 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
             var handle = action.WindowId is { Length: > 0 } id ? ParseHandle(id) : ParseHandle(frame.Subject?.Id ?? "");
             if (handle == 0) throw new InvalidOperationException("Kein Fenster für diese Aktion gefunden. Beobachte erneut.");
             EnsureNotMissum(handle);
-            ApplyWindowAction(handle, kind == "focus" ? "focus" : action.WindowAction!);
+            if (kind == "window" && action.WindowAction == "resize")
+            {
+                ResizeWindow(handle, action.Width!.Value, action.Height!.Value);
+                await Task.Delay(150, cancellationToken).ConfigureAwait(false);
+            }
+            else ApplyWindowAction(handle, kind == "focus" ? "focus" : action.WindowAction!);
             return;
         }
 
@@ -478,6 +483,36 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
     private static int GetForegroundProcessId() =>
         GetWindowThreadProcessId(GetForegroundWindow(), out var pid) != 0 ? (int)pid : 0;
 
+    /// <summary>Sets the size of a window; it stays where it is unless it would leave the work area of its screen.</summary>
+    private static void ResizeWindow(nint handle, int width, int height)
+    {
+        if (IsIconic(handle) || IsZoomed(handle)) ShowWindow(handle, 9);
+        var work = WorkArea(handle);
+        if (!GetWindowRect(handle, out var now) || work.Right <= work.Left) throw new InvalidOperationException("Das Fenster ist nicht mehr da. Beobachte erneut.");
+        width = Math.Min(width, work.Right - work.Left);
+        height = Math.Min(height, work.Bottom - work.Top);
+        var x = Math.Clamp(now.Left, work.Left, work.Right - width);
+        var y = Math.Clamp(now.Top, work.Top, work.Bottom - height);
+        if (!SetWindowPos(handle, 0, x, y, width, height, 0x0004 | 0x0010))
+            throw new InvalidOperationException("Windows hat die Größenänderung abgelehnt (etwa bei einem Programm mit Administratorrechten).");
+        BringToFront(handle);
+    }
+
+    private static Rect WorkArea(nint handle)
+    {
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        return GetMonitorInfo(MonitorFromWindow(handle, 2), ref info) ? info.Work : default;
+    }
+
+    public string? DescribeWindow(ComputerFrame frame, ComputerAction action)
+    {
+        var handle = ParseHandle(action.WindowId is { Length: > 0 } id ? id : frame.Subject?.Id ?? "");
+        if (handle == 0 || !GetWindowRect(handle, out var rect)) return null;
+        if (IsIconic(handle)) return "Das Fenster ist minimiert.";
+        var work = WorkArea(handle);
+        return FormattableString.Invariant($"Das Fenster ist jetzt {rect.Right - rect.Left} × {rect.Bottom - rect.Top} Pixel groß{(IsZoomed(handle) ? " (maximiert)" : "")}; die Arbeitsfläche hat {work.Right - work.Left} × {work.Bottom - work.Top}.");
+    }
+
     private static void ApplyWindowAction(nint handle, string windowAction)
     {
         switch (windowAction)
@@ -675,6 +710,11 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool EnumWindows(EnumWindowsProc callback, nint parameter);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsIconic(nint window);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsZoomed(nint window);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+    [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo { public int Size; public Rect Monitor; public Rect Work; public uint Flags; }
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowRect(nint window, out Rect rect);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool ShowWindow(nint window, int command);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);

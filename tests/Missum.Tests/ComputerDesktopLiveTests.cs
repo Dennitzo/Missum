@@ -7,6 +7,46 @@ namespace Missum.Tests;
 
 public sealed class ComputerDesktopLiveTests
 {
+    /// <summary>Sizes only the owned test window; no mouse or keyboard input.</summary>
+    [Fact]
+    public async Task ResizesAndMaximizesTheOwnedTestWindow()
+    {
+        if (Environment.GetEnvironmentVariable("MISSUM_COMPUTER_WINDOW_LIVE") != "1") return;
+        _ = SetProcessDpiAwarenessContext((nint)(-4));
+        var title = "Missum Window Test " + Guid.NewGuid().ToString("N");
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("MISSUM_COMPUTER_TEST_TARGET")!) { UseShellExecute = false };
+        start.Environment["MISSUM_COMPUTER_TEST_WINDOW"] = title;
+        using var target = Process.Start(start)!;
+        try
+        {
+            nint window = 0;
+            for (var attempt = 0; attempt < 100 && (window = FindWindow(null, title)) == 0; attempt++) await Task.Delay(100);
+            Assert.NotEqual((nint)0, window);
+            await Task.Delay(300);
+            using var broker = new ComputerDesktopBroker(new LiveApproval(), new DesktopScreenshotService(NullLogger<DesktopScreenshotService>.Instance));
+            var session = Guid.NewGuid(); const string run = "run-window";
+            broker.Begin(session, run);
+            var id = Assert.Single((await broker.ObserveAsync(session, run, "desktop")).Windows, item => item.Title.EndsWith(title, StringComparison.Ordinal)).Id;
+            async Task<string> Act(string action, int? width = null, int? height = null)
+            {
+                var seen = await broker.ObserveAsync(session, run, "desktop");
+                return (await broker.ExecuteAsync(session, run, new(seen.ObservationId, "window", WindowId: id, WindowAction: action, Width: width, Height: height))).Message;
+            }
+            Assert.Contains("900 × 600", await Act("resize", 900, 600), StringComparison.Ordinal);
+            Assert.True(GetWindowRect(window, out var size));
+            Assert.Equal((900, 600), (size.Right - size.Left, size.Bottom - size.Top));
+            Assert.Contains("(maximiert)", await Act("maximize"), StringComparison.Ordinal);
+            Assert.Contains("900 × 600", await Act("restore"), StringComparison.Ordinal);
+            // From maximized, and larger than the screen: limited to the work area.
+            await Act("maximize");
+            Assert.DoesNotContain("16000", await Act("resize", 16000, 700), StringComparison.Ordinal);
+            Assert.True(GetWindowRect(window, out size));
+            Assert.Equal(700, size.Bottom - size.Top);
+            broker.End(session, run);
+        }
+        finally { if (!target.HasExited) { target.Kill(entireProcessTree: true); await target.WaitForExitAsync(); } }
+    }
+
     // Explicit opt-in because this test temporarily raises a window and injects real input.
     // Build tests/Missum.ComputerControl.TestTarget first and provide its executable path.
     [Fact]

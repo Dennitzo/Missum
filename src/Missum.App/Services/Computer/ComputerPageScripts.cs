@@ -13,8 +13,8 @@ internal static class ComputerPageScripts
     /// scrolls through a page so that content it loads on scrolling appears.
     /// </summary>
     internal const string Library = """
-        if (!window.__missumLib || window.__missumLib.v !== 1) window.__missumLib = (() => {
-          const lib = { v: 1 };
+        if (!window.__missumLib || window.__missumLib.v !== 2) window.__missumLib = (() => {
+          const lib = { v: 2 };
           const clean = s => (s || '').replace(/\s+/g, ' ').trim();
           // Text to compare: one Unicode form, no soft hyphens or zero-width characters, single spaces, lower case.
           const norm = s => (s || '').normalize('NFKC').replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -67,6 +67,42 @@ internal static class ComputerPageScripts
             return { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y, width: r.width, height: r.height };
           };
           const shown = e => e.checkVisibility ? e.checkVisibility({ visibilityProperty: true }) : e.getClientRects().length > 0;
+
+          // Whether a person sees text of this element: not transparent, not cut away by a closed menu or by the 1-pixel box
+          // of a text for screen readers. Scroll areas do not count as cutting: their text is reached by scrolling.
+          const clips = new Map();
+          const cut = (a, b) => a && b ? { left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) } : a || b;
+          const clipOf = e => {
+            if (!e || e.nodeType !== 1 || e.tagName === 'BODY' || e.tagName === 'HTML') return null;
+            if (clips.has(e)) return clips.get(e);
+            clips.set(e, null);
+            const s = getComputedStyle(e);
+            let box = clipOf(s.position === 'fixed' ? null : s.position === 'absolute' ? e.offsetParent : e.parentElement);
+            const own = e.getBoundingClientRect(), scrolls = /auto|scroll/.test(s.overflowX + s.overflowY);
+            // A scroll area pushed out of the window (a closed menu) shows nothing, although its overflow reaches into the view.
+            const away = scrolls && (Math.min(own.bottom, innerHeight) - Math.max(own.top, 0) < 40 || Math.min(own.right, innerWidth) - Math.max(own.left, 0) < 40);
+            if (s.position === 'fixed' && (away || e.getAttribute('aria-hidden') === 'true')) box = { left: 0, top: 0, right: 0, bottom: 0 };
+            const hides = v => v === 'hidden' || v === 'clip' || away && v !== 'visible';
+            if ((hides(s.overflowX) || hides(s.overflowY)) && s.display !== 'inline' && s.display !== 'contents') {
+              const r = own, far = 1e7;
+              box = cut(box, { left: hides(s.overflowX) ? r.left : -far, right: hides(s.overflowX) ? r.right : far,
+                top: hides(s.overflowY) ? r.top : -far, bottom: hides(s.overflowY) ? r.bottom : far });
+            }
+            clips.set(e, box);
+            return box;
+          };
+          const seen = (e, r) => {
+            if (e.checkVisibility && !e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true })) return false;
+            const box = cut({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }, clipOf(e));
+            return box.right - box.left > 1 && box.bottom - box.top > 1;
+          };
+          lib.seen = seen;
+          lib.freshClips = () => clips.clear();
+          // The source of a formula (TeX, MathML for screen readers) is no text of the page: the drawn formula it belongs to.
+          const formulaOf = e => {
+            const source = e.closest && e.closest('.katex-mathml,mjx-assistive-mml,annotation,annotation-xml');
+            return source ? source.closest('.katex,mjx-container') || source.closest('math') : null;
+          };
 
           // Pages that draw elements anew (React and similar replace the nodes on every change) would lose the numbers:
           // an element keeps its number by identity (tag, label and place on the page; tag and label when it moved).
@@ -275,7 +311,10 @@ internal static class ComputerPageScripts
             const all = holders(want, list, o.quick ? 12 : 40);
             const whole = all.filter(e => norm(e.textContent) === want || labelText(e) === want);
             const ordered = [...whole, ...all.filter(e => !whole.includes(e))];
-            const visible = ordered.filter(shown), hidden = ordered.filter(e => !shown(e));
+            // A hit in the source of a formula stands for the drawn formula, and only when the page shows no other hit.
+            const plain = ordered.filter(e => !formulaOf(e)), formulas = [...new Set(ordered.map(formulaOf).filter(Boolean))].filter(shown);
+            const direct = plain.filter(shown), hidden = plain.filter(e => !shown(e));
+            const visible = direct.length ? direct : formulas;
             lib.hits = visible.length ? visible : hidden;
             if (o.quick) return visible.length > 0;
             const live = liveIds(list), max = o.maxText || 3000, result = { found: 'none' };
@@ -466,6 +505,7 @@ internal static class ComputerPageScripts
             if (tag === 'a') { const h = e.getAttribute('href') || ''; if (h && !h.startsWith('javascript:')) item.href = e.href.slice(0, 120); }
             if ((tag === 'input' && !['submit', 'button', 'checkbox', 'radio'].includes(type)) || tag === 'textarea') {
               item.value = (e.value || '').slice(0, 80); if (e.placeholder) item.placeholder = e.placeholder.slice(0, 60);
+              if (type === 'range') { item.min = e.min || '0'; item.max = e.max || '100'; if (e.step) item.step = e.step; }
             }
             if (type === 'checkbox' || type === 'radio') item.checked = e.checked;
             if (tag === 'select') { item.value = clean(e.options[e.selectedIndex] ? e.options[e.selectedIndex].text : '').slice(0, 60);
@@ -474,16 +514,23 @@ internal static class ComputerPageScripts
           }
           let text = '', truncated = false;
           if (document.body) {
+            L.freshClips();
             const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-            const parts = []; let length = 0, last = null, visited = 0;
+            const formulas = new Set(), parts = []; let length = 0, last = null, visited = 0;
             while (walker.nextNode() && visited++ < 30000) {
-              const node = walker.currentNode, value = clean(node.nodeValue);
+              const node = walker.currentNode; let value = clean(node.nodeValue);
               if (!value || !node.parentElement) continue;
               const p = node.parentElement, tagName = p.tagName;
               if (tagName === 'SCRIPT' || tagName === 'STYLE' || tagName === 'NOSCRIPT') continue;
-              const range = document.createRange(); range.selectNodeContents(node);
-              const r = range.getBoundingClientRect();
-              if (r.width === 0 || r.bottom < 0 || r.top > vh) continue;
+              // A drawn formula falls apart into single signs; its source says it in one piece, once.
+              const formula = p.closest('.katex'), source = formula && formula.querySelector('annotation');
+              let r, box = p;
+              if (source) {
+                if (formulas.has(formula)) continue;
+                formulas.add(formula);
+                box = formula; r = formula.getBoundingClientRect(); value = '$' + clean(source.textContent) + '$';
+              } else { const range = document.createRange(); range.selectNodeContents(node); r = range.getBoundingClientRect(); }
+              if (r.width === 0 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw || !L.seen(box, r)) continue;
               const block = p.closest('p,li,h1,h2,h3,h4,h5,h6,td,th,div,section,article,dd,dt,pre,blockquote');
               parts.push((block !== last && parts.length ? '\n' : ' ') + value); last = block;
               length += value.length + 1;
@@ -493,10 +540,19 @@ internal static class ComputerPageScripts
           }
           const height = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
           // The page outline: an empty list means the page has no heading (its name is then only the title).
-          const headings = [...document.querySelectorAll('h1,h2,h3,[role=heading]')]
-            .filter(h => { const r = h.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
-            .slice(0, 12).map(h => ({ level: h.tagName.length === 2 ? Number(h.tagName[1]) : Number(h.getAttribute('aria-level') || 2),
-              text: clean(h.innerText).slice(0, 120) })).filter(h => h.text);
+          // A long outline is shown around the current position, with the page's name first; closed menus and
+          // navigation bars do not belong to it.
+          const outline = [...document.querySelectorAll('h1,h2,h3,[role=heading]')]
+            .filter(h => { const r = h.getBoundingClientRect(); return r.width > 0 && r.height > 0 && L.seen(h, r)
+              && !h.closest('nav,[role=navigation],[role=menu],[role=menubar],[aria-hidden=true]') && clean(h.innerText); });
+          let current = -1;
+          outline.forEach((h, k) => { if (h.getBoundingClientRect().top < vh * 0.5) current = k; });
+          const from = Math.max(0, Math.min(current - 4, outline.length - 12));
+          let shownHeadings = outline.slice(from, from + 12);
+          const name = outline.find(h => h.tagName === 'H1');
+          if (name && !shownHeadings.includes(name)) shownHeadings = [name, ...outline.slice(from + 1, from + 12)];
+          const headings = shownHeadings.map(h => ({ level: h.tagName.length === 2 ? Number(h.tagName[1]) : Number(h.getAttribute('aria-level') || 2),
+              text: clean(h.innerText).slice(0, 120) }));
           // Drawings carry their meaning in shapes, not text: list the visible coloured shapes, lines and labels of
           // each SVG in view (centre in viewport pixels like elements[].at), skipping blank backgrounds.
           const blank = /^(none|transparent|#fff|#ffffff|white|rgb\(255, ?255, ?255\))$/i;
@@ -526,7 +582,8 @@ internal static class ComputerPageScripts
             if (items.length) graphics.push({ label: clean(svg.getAttribute('aria-label') || '').slice(0, 80), box: [Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)], items });
           }
           return { url: location.href, title: document.title, headings, elements, graphics, text, textTruncated: truncated,
-            scroll: { y: Math.round(scrollY), viewport: vh, height: Math.round(height) },
+            scroll: { y: Math.round(scrollY), viewport: vh, height: Math.round(height),
+              ...(current >= 0 && outline.length > 12 ? { section: clean(outline[current].innerText).slice(0, 80) } : {}) },
             moreAbove: scrollY > 4, moreBelow: scrollY + vh < height - 4, doc: window.__missumDoc, next: window.__missumNext };
         })()
         """;
