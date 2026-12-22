@@ -180,8 +180,10 @@ public sealed partial class SubagentLifecycleTests
         Assert.Equal(1, gateway.Runtime.PeakOnMain);
     }
 
-    [Fact]
-    public async Task APauseReturnsFromASequentialStartAndTheChildIsAwaitedAgainLater()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APauseReturnsFromASequentialStartAndTheChildIsAwaitedAgainLater(bool childWaitsForItsClient)
     {
         using var gateway = new Gateway(copy: false);
         var held = gateway.Runtime.Hold("AUFTRAG-A");
@@ -196,17 +198,26 @@ public sealed partial class SubagentLifecycleTests
         await gateway.StartAsync();
         var a = await gateway.RunAsync("SITZUNG-A");
         await gateway.Runtime.StartedAsync("AUFTRAG-A");
-        await gateway.Repository.RequestPauseAsync(a);
+        var child = await gateway.ChildAsync(a, "AUFTRAG-A");
+        ToolProposal? proposal = null;
+        if (childWaitsForItsClient)
+        {
+            held.SetResult();
+            proposal = await gateway.ProposalAsync(child);
+        }
+        await gateway.PauseAsync(a);
         var b = await gateway.RunAsync("SITZUNG-B");
-        held.SetResult();
-        var proposal = await gateway.ProposalAsync(await gateway.ChildAsync(a, "AUFTRAG-A"));
         // Its client answers during the pause: the child still does not work until its main agent waits again.
-        await gateway.AnswerAsync(proposal);
+        if (proposal is not null) await gateway.AnswerAsync(proposal);
+        // It still writes when its main agent leaves: it finishes the text, but its tool call waits as well.
+        else held.SetResult();
 
         await gateway.UntilAsync(b, RunState.Completed);
 
         Assert.Equal(["SITZUNG-A", "AUFTRAG-A", "SITZUNG-B", "AUFTRAG-B", "SITZUNG-B"], gateway.Runtime.Turns.Select(static turn => turn.Name));
+        Assert.Equal(childWaitsForItsClient, (await gateway.Repository.GetEventsAfterAsync(child, 0)).Any(static item => item.Type == RunEventTypes.ClientToolProposed));
         await gateway.ResumeAsync(a);
+        if (proposal is null) await gateway.AnswerAsync(await gateway.ProposalAsync(child));
         await gateway.UntilAsync(a, RunState.Completed);
         Assert.Equal(["SITZUNG-A", "AUFTRAG-A", "SITZUNG-A"], gateway.Runtime.Turns.Skip(5).Select(static turn => turn.Name));
         var receipt = (await gateway.Repository.GetEventsAfterAsync(a, 0)).First(static item => item.Type == RunEventTypes.ServerToolCompleted).Data.GetProperty("result");
@@ -811,6 +822,15 @@ public sealed partial class SubagentLifecycleTests
             var runId = request is null ? await ParentAsync(session) : (await Repository.CreateAsync(request, null)).Snapshot.RunId;
             await _services.GetRequiredService<RunWorkChannel>().EnqueueAsync(runId, Token);
             return runId;
+        }
+
+        /// <summary>
+        /// Pauses a main run and waits until it has left the run queue. It notices the pause only at its next look, so
+        /// what a child does right after the request may still happen before or after that.
+        /// </summary>
+        internal async Task PauseAsync(string runId)
+        {
+            while ((await Repository.RequestPauseAsync(runId)).State != "paused") await StepAsync(runId + " is not paused");
         }
 
         internal async Task ResumeAsync(string runId)
