@@ -36,6 +36,43 @@ public sealed class ComputerActionApprovalServiceTests
     }
 
     [Fact]
+    public async Task TheBarStaysUntilTheLastAgentOfTheSessionEndsAndNeverComesBackForAnEndedOne()
+    {
+        var approvals = new ComputerActionApprovalService();
+        var changes = 0;
+        approvals.Changed += () => changes++;
+        var session = Guid.NewGuid();
+        Assert.True(await approvals.ActivateAsync(session, "run-a", CancellationToken.None));
+        Assert.True(await approvals.ActivateAsync(session, "run-a", CancellationToken.None)); // Every step reports it.
+        Assert.Equal(1, changes);
+        Assert.True(await approvals.ActivateAsync(session, "run-b", CancellationToken.None));
+        approvals.EndRun("run-b");
+        Assert.Equal("run-a", approvals.ActiveRunFor(session));
+        approvals.EndRun("run-a");
+        Assert.False(await approvals.ActivateAsync(session, "run-a", CancellationToken.None));
+        Assert.Null(approvals.ActiveRunFor(session));
+    }
+
+    [Fact]
+    public async Task TheBrowserClosesWithTheLastRunThatUsedIt()
+    {
+        using var desktop = new ComputerDesktopBroker(new ComputerActionApprovalService(), null!, null,
+            new ComputerBrowser(Path.Combine(Path.GetTempPath(), "missum-no-browser-" + Guid.NewGuid().ToString("N"))));
+        Guid first = Guid.NewGuid(), second = Guid.NewGuid();
+        foreach (var (session, run) in new[] { (first, "a"), (first, "b"), (second, "c"), (second, "desktop") }) desktop.Begin(session, run);
+        foreach (var (session, run) in new[] { (first, "a"), (first, "b"), (second, "c") }) desktop.SetSurface(session, run, "web");
+        desktop.SetSurface(second, "desktop", "desktop");
+        desktop.End(first, "a");
+        Assert.Equal(ComputerBrowserRelease.None, desktop.ReleaseFor(first));
+        desktop.End(first, "b");
+        Assert.Equal(ComputerBrowserRelease.Tab, desktop.ReleaseFor(first));
+        desktop.End(second, "c");
+        Assert.Equal(ComputerBrowserRelease.Browser, desktop.ReleaseFor(second));
+        // No browser runs in this folder: nothing is started just to be closed.
+        await desktop.BrowserClosed.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task RunsOfDifferentSessionsKeepTheirOwnStopControl()
     {
         var approvals = new ComputerActionApprovalService();

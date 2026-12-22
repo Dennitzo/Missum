@@ -12,6 +12,9 @@ internal sealed record ComputerWebAction(string Kind, int? ElementIndex = null, 
     int? ScrollY = null, int? ScrollX = null, int? Seconds = null, string? Modifiers = null, string? Button = null,
     string? WindowAction = null, int? Width = null, int? Height = null);
 
+/// <summary>What closes when a run is done with the Missum browser.</summary>
+internal enum ComputerBrowserRelease { None, Tab, Browser }
+
 internal sealed record ComputerWebStepResult(string Kind, bool Success, string Message);
 
 /// <summary>
@@ -200,6 +203,71 @@ internal sealed partial class ComputerBrowser : IAsyncDisposable
             return Convert.FromBase64String(shot.GetProperty("data").GetString()!);
         }
         finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Closes the browser (or only the tab of this chat) after its run ended, the way a user closes it: Chrome writes
+    /// its profile and ends itself. What may close is asked once no step runs any more; the next run waits for the end
+    /// here and then starts the browser anew. Never throws and never kills the process.
+    /// </summary>
+    public async Task ReleaseAsync(Guid sessionId, Func<ComputerBrowserRelease> release)
+    {
+        try
+        {
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                var what = release();
+                if (what == ComputerBrowserRelease.None) return;
+                Tab[] closing;
+                lock (_tabs)
+                {
+                    closing = what == ComputerBrowserRelease.Browser ? [.. _tabs.Values] : _tabs.TryGetValue(sessionId, out var own) ? [own] : [];
+                    if (what == ComputerBrowserRelease.Browser) _tabs.Clear(); else _tabs.Remove(sessionId);
+                }
+                foreach (var tab in closing) if (tab.Page is not null) await tab.Page.DisposeAsync().ConfigureAwait(false);
+                if (_browser is not { IsOpen: true })
+                {
+                    // Closed by the user already, or only the connection is gone: it is never started just to be closed.
+                    if (await ReadLivePortAsync(Path.Combine(ProfileDirectory, "DevToolsActivePort"), CancellationToken.None).ConfigureAwait(false) is null) return;
+                    _ = await ConnectBrowserAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                if (what == ComputerBrowserRelease.Tab)
+                {
+                    foreach (var tab in closing)
+                        await _browser!.SendAsync("Target.closeTarget", new { targetId = tab.TargetId }, CommandTimeout, CancellationToken.None).ConfigureAwait(false);
+                    return;
+                }
+                using var process = await BrowserProcessAsync(CancellationToken.None).ConfigureAwait(false);
+                try { await _browser!.SendAsync("Browser.close", null, TimeSpan.FromSeconds(10), CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception exception) when (IsConnectionEnd(exception)) { } // It may be gone before it answers.
+                if (process is not null)
+                {
+                    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    try { await process.WaitForExitAsync(limit.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { } // Still busy: the next run connects to it or starts a new one.
+                }
+                await _browser!.DisposeAsync().ConfigureAwait(false);
+                _browser = null;
+            }
+            finally { _gate.Release(); }
+        }
+        catch (Exception exception) when (IsConnectionEnd(exception)) { }
+    }
+
+    private static bool IsConnectionEnd(Exception exception) => exception is InvalidOperationException or HttpRequestException or IOException
+        or System.Net.WebSockets.WebSocketException or OperationCanceledException or TimeoutException or KeyNotFoundException or JsonException;
+
+    private async Task<Process?> BrowserProcessAsync(CancellationToken token)
+    {
+        var info = await _browser!.SendAsync("SystemInfo.getProcessInfo", null, CommandTimeout, token).ConfigureAwait(false);
+        foreach (var process in info.GetProperty("processInfo").EnumerateArray())
+            if (process.GetProperty("type").GetString() == "browser")
+            {
+                try { return Process.GetProcessById(process.GetProperty("id").GetInt32()); }
+                catch (ArgumentException) { return null; }
+            }
+        return null;
     }
 
     /// <summary>The process id of the running Missum browser; null when it is not running (it is never started for this).</summary>

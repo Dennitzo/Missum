@@ -9,7 +9,8 @@ public sealed class ComputerActionApprovalService : IComputerActionApproval
     private string? _activeRun;
     private readonly HashSet<string> _endedRuns = new(StringComparer.Ordinal);
     // Runs of different sessions control the desktop side by side: each keeps its own status bar and stop control.
-    private readonly Dictionary<Guid, string> _activeRuns = [];
+    // Several Computer-Use agents of one session: the bar shows the newest and stays until the last one ends.
+    private readonly Dictionary<Guid, List<string>> _activeRuns = [];
 
     public event Action? Changed;
 
@@ -21,13 +22,14 @@ public sealed class ComputerActionApprovalService : IComputerActionApproval
     /// <summary>The Computer-Use run currently active in this session, if any.</summary>
     public string? ActiveRunFor(Guid sessionId)
     {
-        lock (_gate) return _activeRuns.GetValueOrDefault(sessionId);
+        lock (_gate) return _activeRuns.GetValueOrDefault(sessionId)?[^1];
     }
 
     public Task<bool> ActivateAsync(Guid sessionId, string runId, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
         cancellationToken.ThrowIfCancellationRequested();
+        var changed = false;
         lock (_gate)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -35,9 +37,10 @@ public sealed class ComputerActionApprovalService : IComputerActionApproval
             // A newer run takes over the desktop; runs of other sessions are never refused.
             _activeSession = sessionId;
             _activeRun = runId;
-            _activeRuns[sessionId] = runId;
+            if (!_activeRuns.TryGetValue(sessionId, out var runs)) _activeRuns[sessionId] = runs = [];
+            if (!runs.Contains(runId, StringComparer.Ordinal)) { runs.Add(runId); changed = true; }
         }
-        NotifyChanged();
+        if (changed) NotifyChanged();
         return Task.FromResult(true);
     }
 
@@ -72,8 +75,8 @@ public sealed class ComputerActionApprovalService : IComputerActionApproval
         {
             _endedRuns.Add(runId);
             if (string.Equals(_activeRun, runId, StringComparison.Ordinal)) { _activeRun = null; _activeSession = Guid.Empty; }
-            foreach (var session in _activeRuns.Where(item => string.Equals(item.Value, runId, StringComparison.Ordinal)).Select(static item => item.Key).ToArray())
-                _activeRuns.Remove(session);
+            foreach (var (session, runs) in _activeRuns.ToArray())
+                if (runs.Remove(runId) && runs.Count == 0) _activeRuns.Remove(session);
             if (_pending is { } pending && string.Equals(pending.RunId, runId, StringComparison.Ordinal)) completion = pending.Completion;
         }
         completion?.TrySetResult(ComputerActionDecision.Cancel);

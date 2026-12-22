@@ -206,7 +206,7 @@ public sealed class BackgroundProcessTests
     }
 
     [Fact]
-    public async Task SeveralBackgroundProcessesRunInParallelAndTheCompletionBarrierWaitsForEachResult()
+    public async Task SeveralBackgroundProcessesRunInParallelAndTheCompletionBarrierDeliversEachResult()
     {
         using var harness = new Harness();
         var run = await harness.SeedAsync();
@@ -231,6 +231,7 @@ public sealed class BackgroundProcessTests
 
         await harness.ExpireGracePeriodAsync(run);
         harness.Handler.Responses.Enqueue(Harness.Text("Beide Prozesse laufen; ich werte sie aus, sobald sie fertig sind."));
+        harness.Handler.Responses.Enqueue(Harness.Calls(new LmToolCall("call-wait-both", BackgroundProcessPolicy.WaitTool, J("{}"))));
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
 
         var waiting = (await harness.Repository.GetCheckpointAsync(run))!;
@@ -242,11 +243,12 @@ public sealed class BackgroundProcessTests
         var events = await harness.Repository.GetEventsAfterAsync(run, 0);
         Assert.Contains(events, item => item.Type == BackgroundProcessPolicy.WaitingEventType);
         Assert.DoesNotContain(events, item => item.Type is RunEventTypes.RunCompleted or RunEventTypes.RunFailed);
-        Assert.Equal(3, harness.Handler.MainBodies.Count);
+        Assert.Equal(4, harness.Handler.MainBodies.Count);
+        Assert.True(HasMessage(harness.Handler.MainBodies[^1], "rufe jetzt process.wait auf"));
 
         // A spurious resume (restart, sweep) neither calls the model nor completes.
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
-        Assert.Equal(3, harness.Handler.MainBodies.Count);
+        Assert.Equal(4, harness.Handler.MainBodies.Count);
         Assert.Empty(await harness.Repository.QueueDueBackgroundWorkAsync(DateTimeOffset.UtcNow));
         Assert.False((await harness.Repository.SaveClientToolProgressAsync(run, new(proof, 1, 40_000, "", "lake build", false))).StopRequested);
         Assert.False(await harness.Repository.TryQueueClientToolProgressAsync(run, proof));
@@ -254,7 +256,9 @@ public sealed class BackgroundProcessTests
         await harness.Repository.SaveClientToolResultAsync(run, new(proof, "failed",
             J("""{"success":false,"exitCode":1,"stderr":"error: unsolved goals"}""")));
         Assert.True(await harness.Repository.TryQueueClientToolContinuationAsync(run, proof));
+        // process.wait renewed the decision: finishing now asks again instead of ending the training.
         harness.Handler.Responses.Enqueue(Harness.Text("Lean meldet offene Ziele; das Training läuft noch."));
+        harness.Handler.Responses.Enqueue(Harness.Calls(new LmToolCall("call-wait-train", BackgroundProcessPolicy.WaitTool, J("{}"))));
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, timeout.Token));
         var afterProof = harness.Handler.MainBodies[^1].GetProperty("messages").EnumerateArray().ToArray();
         Assert.Contains(afterProof, message => message.GetProperty("content").GetString()?.Contains("unsolved goals", StringComparison.Ordinal) == true);
@@ -272,8 +276,74 @@ public sealed class BackgroundProcessTests
         Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
         Assert.Contains(harness.Handler.MainBodies[^1].GetProperty("messages").EnumerateArray(), message =>
             message.GetProperty("content").GetString()?.Contains("Genauigkeit 0.97", StringComparison.Ordinal) == true);
-        Assert.Equal(5, harness.Handler.MainBodies.Count);
+        Assert.Equal(7, harness.Handler.MainBodies.Count);
     }
+
+    [Fact]
+    public async Task AForgottenServerNoLongerHoldsTheFinishedRun()
+    {
+        using var harness = new Harness();
+        var (run, server) = await StartServerAsync(harness);
+        harness.Handler.Responses.Enqueue(Harness.Text("Alle Seiten sind geprüft."));
+        harness.Handler.Responses.Enqueue(Harness.Text("Fertig."));
+
+        await harness.Processor.ProcessAsync(run, CancellationToken.None);
+
+        Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
+        Assert.Equal(3, harness.Handler.MainBodies.Count);
+        Assert.True(HasMessage(harness.Handler.MainBodies[^1], server));
+        Assert.DoesNotContain(await harness.Repository.GetEventsAfterAsync(run, 0), item => item.Type == BackgroundProcessPolicy.WaitingEventType);
+        // The client learns with its next report that the server has to end.
+        Assert.True((await harness.Repository.SaveClientToolProgressAsync(run, new(server, 1, 30_000, "", "", false))).StopRequested);
+    }
+
+    [Fact]
+    public async Task AStoppedServerLetsTheRunFinishWithoutANotice()
+    {
+        using var harness = new Harness();
+        var (run, server) = await StartServerAsync(harness);
+        harness.Handler.Responses.Enqueue(Harness.Calls(new LmToolCall("call-stop", BackgroundProcessPolicy.StopTool,
+            JsonSerializer.SerializeToElement(new { processId = server, reason = "Nicht mehr benötigt" }))));
+        harness.Handler.Responses.Enqueue(Harness.Text("Alle Seiten sind geprüft."));
+
+        await harness.Processor.ProcessAsync(run, CancellationToken.None);
+
+        Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
+        Assert.Equal(3, harness.Handler.MainBodies.Count);
+    }
+
+    [Fact]
+    public async Task AResultThatArrivesAfterTheNoticeIsStillProcessedBeforeTheRunEnds()
+    {
+        using var harness = new Harness();
+        var (run, server) = await StartServerAsync(harness);
+        var checkpoint = (await harness.Repository.GetCheckpointAsync(run))!;
+        await harness.Repository.SaveCheckpointAsync(run, checkpoint with { BackgroundFinishNoticeIds = [server] });
+        harness.Handler.BeforeResponse = () => harness.Repository.SaveClientToolResultAsync(run, new(server, "failed",
+            J("""{"success":false,"exitCode":1,"stderr":"Port belegt"}""")));
+        harness.Handler.Responses.Enqueue(Harness.Text("Fertig."));
+        harness.Handler.Responses.Enqueue(Harness.Text("Der Port war belegt."));
+
+        await harness.Processor.ProcessAsync(run, CancellationToken.None);
+
+        Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
+        Assert.True(HasMessage(harness.Handler.MainBodies[^1], "Port belegt"));
+    }
+
+    /// <summary>A server that outlived its grace period; the next resume moves it to the background.</summary>
+    private static async Task<(string Run, string Server)> StartServerAsync(Harness harness)
+    {
+        var run = await harness.SeedAsync();
+        harness.Handler.Responses.Enqueue(Harness.Calls(new LmToolCall("call-server", ClientToolNames.CodingCommand,
+            J("""{"executable":"node","arguments":["tools/dev-server.mjs"],"timeoutSeconds":7200}"""))));
+        await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, CancellationToken.None));
+        var server = (await harness.Repository.GetCheckpointAsync(run))!.PendingProposalId!;
+        await harness.ExpireGracePeriodAsync(run);
+        return (run, server);
+    }
+
+    private static bool HasMessage(JsonElement body, string text) => body.GetProperty("messages").EnumerateArray().Any(message =>
+        message.GetProperty("content").GetString()?.Contains(text, StringComparison.Ordinal) == true);
 
     [Fact]
     public async Task WaitToolSuspendsUntilTheNextResultAndIdleCommandsGetItsHintInstead()
@@ -695,6 +765,7 @@ public sealed class BackgroundProcessTests
             "missum-reasoning-levels:none|low|high", "missum-reasoning-default:high"];
         internal List<JsonElement> MainBodies { get; } = [];
         internal Queue<object> Responses { get; } = new();
+        internal Func<Task>? BeforeResponse { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
@@ -708,6 +779,7 @@ public sealed class BackgroundProcessTests
             if (path != "/v1/chat/completions") throw new InvalidOperationException("Unexpected native endpoint: " + path);
             var body = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
             MainBodies.Add(body);
+            if (BeforeResponse is { } before) { BeforeResponse = null; await before(); }
             if (Responses.Count == 0) throw new InvalidOperationException("No scripted model response left.");
             return Response(Responses.Dequeue());
         }

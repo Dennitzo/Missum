@@ -86,6 +86,8 @@ public sealed class ComputerDesktopBroker : IDisposable
         public long FrameRevision { get; set; }
         /// <summary>Where the agent works now: "web" (the Missum browser) or "desktop".</summary>
         public string? Surface { get; set; }
+        /// <summary>The run has worked in the Missum browser, which closes with the last such run.</summary>
+        public bool UsedBrowser { get; set; }
     }
 
     private readonly IComputerActionApproval _approval;
@@ -118,7 +120,26 @@ public sealed class ComputerDesktopBroker : IDisposable
     /// <summary>Ends with Computer-Use of this run, so a step under way stops when the user stops Computer-Use.</summary>
     internal CancellationToken Lifetime(Guid sessionId, string runId) => GetSession(sessionId, runId).Lifetime.Token;
 
-    internal void SetSurface(Guid sessionId, string runId, string surface) => GetSession(sessionId, runId).Surface = surface;
+    internal void SetSurface(Guid sessionId, string runId, string surface)
+    {
+        var session = GetSession(sessionId, runId);
+        session.Surface = surface;
+        if (surface == "web") session.UsedBrowser = true;
+    }
+
+    /// <summary>
+    /// What may close now: nothing while another run of the chat works in the browser, only the chat's tab while a run
+    /// of another chat does, otherwise the whole browser.
+    /// </summary>
+    internal ComputerBrowserRelease ReleaseFor(Guid sessionId)
+    {
+        var working = _sessions.Values.Where(static session => session.UsedBrowser).ToArray();
+        return working.Any(session => session.SessionId == sessionId) ? ComputerBrowserRelease.None
+            : working.Length > 0 ? ComputerBrowserRelease.Tab : ComputerBrowserRelease.Browser;
+    }
+
+    /// <summary>Completes when the Missum browser has closed after the runs that ended so far.</summary>
+    internal Task BrowserClosed { get; private set; } = Task.CompletedTask;
 
     /// <summary>The process of the window a window observation would show now.</summary>
     internal int? SubjectProcessId()
@@ -252,6 +273,10 @@ public sealed class ComputerDesktopBroker : IDisposable
             session.Frame = null;
             session.Lifetime.Cancel();
             session.Monitor.Dispose();
+            // The agent is done: its browser closes properly (sign-ins are saved), after the step under way has stopped.
+            if (session.UsedBrowser)
+                lock (_lifecycle)
+                    BrowserClosed = Task.WhenAll(BrowserClosed, Task.Run(() => Browser.ReleaseAsync(sessionId, () => ReleaseFor(sessionId))));
         }
     }
 
@@ -260,7 +285,7 @@ public sealed class ComputerDesktopBroker : IDisposable
         lock (_lifecycle) _disposed = true;
         foreach (var key in _sessions.Keys) End(key.Item1, key.Item2);
         _gate.Dispose();
-        _ = Browser.DisposeAsync().AsTask();
+        _ = BrowserClosed.ContinueWith(_ => Browser.DisposeAsync().AsTask(), TaskScheduler.Default);
     }
 
     /// <summary>Stands in for the frame of a launch or wait that comes without an observation.</summary>

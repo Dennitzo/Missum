@@ -876,6 +876,7 @@ public partial class App : Application
             if (!plannedRestart)
                 await RunShutdownStepAsync("runs", assistant.StopPersistedRunsForShutdownAsync, TimeSpan.FromSeconds(20));
             await RunShutdownStepAsync("run-drain", token => Task.WhenAll(activeRun, queue).WaitAsync(token), TimeSpan.FromSeconds(25));
+            await RunShutdownStepAsync("computer-browser", token => GetService<ComputerDesktopBroker>().BrowserClosed.WaitAsync(token), TimeSpan.FromSeconds(8));
             // A server acceptance can arrive while the first scan still sees a
             // queued local attempt. Drain first, then retire its saved identity.
             if (!plannedRestart)

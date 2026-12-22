@@ -31,6 +31,13 @@ public sealed partial class LocalToolBroker
         "scrollX", "seconds", "windowId", "windowAction", "width", "height", "target", "arguments", "coordinateSpace", "button", "modifiers",
     ];
 
+    /// <summary>
+    /// Shows „Computer-Use aktiv“ with its stop button for this run, whether it works on web pages or on the desktop.
+    /// A run that has ended is not shown again.
+    /// </summary>
+    internal void ShowComputerRun(Guid sessionId, string runId) =>
+        _ = computerApproval?.ActivateAsync(sessionId, runId, CancellationToken.None);
+
     internal void EndComputerRun(Guid sessionId, string runId)
     {
         computerDesktop?.End(sessionId, runId);
@@ -129,6 +136,7 @@ public sealed partial class LocalToolBroker
     {
         var broker = computerDesktop ?? throw new InvalidOperationException("Der Computer-Broker ist nicht verfügbar.");
         broker.Begin(sessionId, proposal.RunId);
+        ShowComputerRun(sessionId, proposal.RunId);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, broker.Lifetime(sessionId, proposal.RunId));
         try { return await ExecuteComputerStepsAsync(broker, proposal, sessionId, gatewayOverride, desktopAllowed, planMode, linked.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (linked.IsCancellationRequested && !token.IsCancellationRequested)
@@ -370,7 +378,7 @@ public sealed partial class LocalToolBroker
             "keypress" when action.Key is null || ComputerBrowser.ParseKey(action.Key) is null => "keypress benötigt key, etwa enter, tab, escape, ctrl+a oder f5.",
             "inspect" => "inspect gilt nur für Programmfenster. Eine Webseite liest du mit computer.observe, eine bestimmte Stelle mit query.",
             "focus" => "focus gilt nur für Programmfenster (mit windowId). Ein Feld einer Webseite erreichst du mit click oder type und elementIndex.",
-            "window" when action.WindowAction == "close" => "Das Fenster des Missum-Browsers bleibt offen; öffne mit navigate eine andere Seite.",
+            "window" when action.WindowAction == "close" => "Das Fenster des Missum-Browsers schließt sich von selbst, wenn du fertig bist; öffne mit navigate eine andere Seite.",
             "window" => ComputerDesktopBroker.WindowActionProblem(action.WindowAction, action.Width, action.Height),
             _ => null,
         };

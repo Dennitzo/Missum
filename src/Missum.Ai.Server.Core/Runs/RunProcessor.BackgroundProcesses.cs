@@ -34,6 +34,25 @@ public sealed partial class RunProcessor
         return (CommandMonitoringPolicy.DeferredResult(call, projected), workingState);
     }
 
+    /// <summary>
+    /// Whether an undelivered result is ready, and which processes really still run. A process whose
+    /// stop is already requested ends by itself and does not hold back the final answer.
+    /// </summary>
+    private async Task<(bool Finished, IReadOnlyList<BackgroundProcessCheckpoint> Running)> InspectBackgroundAsync(string runId,
+        IReadOnlyList<BackgroundProcessCheckpoint> processes, CancellationToken cancellationToken)
+    {
+        var finished = false;
+        var running = new List<BackgroundProcessCheckpoint>();
+        foreach (var process in processes.Where(static item => !item.Delivered))
+        {
+            if (await _repository.GetClientToolResultAsync(process.ProposalId, cancellationToken).ConfigureAwait(false) is not null)
+                finished = true;
+            else if (!(await _repository.GetClientToolStopAsync(runId, process.ProposalId, cancellationToken).ConfigureAwait(false)).StopRequested)
+                running.Add(process);
+        }
+        return (finished, running);
+    }
+
     internal async Task<AgentToolExecutionResult> ExecuteProcessToolAsync(string toolName, JsonElement arguments,
         string runId, IReadOnlyList<BackgroundProcessCheckpoint> processes, CancellationToken cancellationToken)
     {

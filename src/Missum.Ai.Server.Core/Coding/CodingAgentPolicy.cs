@@ -225,7 +225,9 @@ public static class CodingAgentPolicy
         dürfen gleichzeitig laufen. Den Zwischenstand liefern process.status und process.output, process.stop beendet
         einen nicht mehr benötigten oder fehlerhaften Prozess. Das Endergebnis mit vollständiger Ausgabe kommt automatisch.
         Brauchst du ein Ergebnis, bevor du weiterarbeiten kannst, rufe process.wait auf, statt wiederholt abzufragen oder
-        Befehle auszuführen, die nur warten oder Text ausgeben; Missum setzt fort, sobald ein Prozess endet. Vor dem Abschluss wartet Missum auf alle Hintergrundprozesse.
+        Befehle auszuführen, die nur warten oder Text ausgeben; Missum setzt fort, sobald ein Prozess endet. Vor dem
+        Abschluss auf noch benötigte Prozesse mit process.wait warten und Dauerläufer wie Entwicklungsserver mit process.stop
+        beenden; mit dem Lauf beendet Missum alle noch laufenden Hintergrundprozesse.
         Python- und PowerShell-Aufgaben laufen bei Bedarf über coding.command mit dem passenden Programm und getrennten Argumenten.
         Ändere mit Dateitools niemals .git Interna. Prüfe Git-Diffs nur in erkannten Git-Projekten und soweit der
         Nutzerauftrag diesen Zugriff erlaubt; ein reiner Dateiwerkzeug-Auftrag erfordert keinen Git-Prozess.

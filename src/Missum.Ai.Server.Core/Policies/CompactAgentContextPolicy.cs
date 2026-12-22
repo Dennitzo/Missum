@@ -136,7 +136,8 @@ public static class CompactAgentContextPolicy
         Hintergrundprozess fort: arbeite parallel weiter, starte sie nicht erneut; mehrere dürfen gleichzeitig laufen.
         Zwischenstand mit process.status/process.output, Abbruch mit process.stop. Endergebnisse liefert Missum
         automatisch. Brauchst du ein Ergebnis, rufe process.wait auf statt Warte-/Echo-Befehlen oder Abfragen; vor dem
-        Abschluss wartet Missum auf alle Hintergrundprozesse, nicht mehr benötigte also beenden. Keine Löschung,
+        Abschluss auf noch benötigte Prozesse mit process.wait warten, Dauerläufer wie Entwicklungsserver mit process.stop
+        beenden; mit dem Lauf enden alle übrigen. Keine Löschung,
         Deployments, Pushes oder dauerhaft laufenden Dienste ohne Auftrag; keine Administratorrechte oder .git-Dateiänderungen. gitDiff nur in erkanntem Git-Projekt und autorisiert;
         Dateiarbeit braucht keinen Git-Prozess. undo betrifft nur Workspace, untracked Dateien bleiben bestehen.
         Benötigte Abhängigkeiten bei autorisierten Änderungen selbstständig projektlokal installieren: bestätigten

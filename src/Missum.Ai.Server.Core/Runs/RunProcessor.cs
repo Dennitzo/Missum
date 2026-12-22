@@ -534,6 +534,7 @@ public sealed partial class RunProcessor : BackgroundService
         var backgroundProcesses = (checkpoint.BackgroundProcesses ?? []).ToList();
         var pendingDetachAt = checkpoint.PendingDetachAt;
         var waitingForBackground = checkpoint.WaitingForBackground;
+        var finishNoticeIds = checkpoint.BackgroundFinishNoticeIds ?? [];
         var preserveSessionPromptPrefix = checkpoint.PreserveSessionPromptPrefix;
         var workingStatePromptIncluded = checkpoint.WorkingStatePromptIncluded;
         var appliedSteeringSequence = checkpoint.AppliedSteeringSequence;
@@ -1886,15 +1887,32 @@ public sealed partial class RunProcessor : BackgroundService
             if (response.ToolCalls.Count == 0 && backgroundProcesses.Any(static process => !process.Delivered))
             {
                 // Background completion barrier, ahead of all completion-repair guards so they
-                // never push the model to restart a running process. The loop delivers any
-                // available result with a continuation instruction, otherwise it suspends
-                // until the next background process ends.
-                messages.Add(new LmChatMessage("assistant", response.Content, ReasoningContent: response.ReasoningContent));
-                waitingForBackground = true;
-                await SaveCheckpointAsync().ConfigureAwait(false);
-                _runtime.WriteLog("Information", "process.background.barrier",
-                    $"Run {runId}, Runde {roundCount}: Abschluss wartet auf {backgroundProcesses.Count(static process => !process.Delivered)} Hintergrundprozess(e).");
-                continue;
+                // never push the model to restart a running process. A finished result is
+                // delivered first. For running processes the model decides once: process.wait
+                // suspends the run, finishing again ends it. Waiting unasked would hang the
+                // run on every server, which never ends by itself.
+                var (finished, running) = await InspectBackgroundAsync(runId, backgroundProcesses, cancellationToken).ConfigureAwait(false);
+                var unannounced = running.Where(process => !finishNoticeIds.Contains(process.ProposalId, StringComparer.Ordinal)).ToArray();
+                // Without a model round left the notice could not be answered and would fail a finished run.
+                var canAsk = maximumModelRounds <= 0 || roundCount < maximumModelRounds;
+                if (finished || unannounced.Length > 0 && canAsk)
+                {
+                    messages.Add(new LmChatMessage("assistant", response.Content, ReasoningContent: response.ReasoningContent));
+                    if (finished) waitingForBackground = true;
+                    else
+                    {
+                        messages.Add(new LmChatMessage("system", BackgroundProcessPolicy.FinishNotice(running)));
+                        finishNoticeIds = running.Select(static process => process.ProposalId).ToArray();
+                    }
+                    await SaveCheckpointAsync().ConfigureAwait(false);
+                    _runtime.WriteLog("Information", "process.background.barrier", finished
+                        ? $"Run {runId}, Runde {roundCount}: Abschluss verarbeitet zuerst beendete Hintergrundprozesse."
+                        : $"Run {runId}, Runde {roundCount}: Abschluss bei {running.Count} laufenden Hintergrundprozess(en); das Modell entscheidet.");
+                    continue;
+                }
+                // The terminal state stops every process that is still running.
+                _runtime.WriteLog("Information", "process.background.finish",
+                    $"Run {runId}, Runde {roundCount}: Abschluss beendet {running.Count} laufende Hintergrundprozess(e).");
             }
             string? completionRepair = null;
             var unfinishedSciencePlan = false;
@@ -2019,6 +2037,7 @@ public sealed partial class RunProcessor : BackgroundService
             {
                 var originalCalls = response.ToolCalls;
                 var acceptedCalls = originalCalls;
+                if (originalCalls.Any(static call => !BackgroundProcessPolicy.KeepsFinishNotice(call.Name))) finishNoticeIds = [];
                 if (isCoding && maximumToolCalls > 0 && originalCalls.Count > maximumToolCalls - toolCallCount)
                     acceptedCalls = originalCalls.Take(CodingRunBudget.Remaining(maximumToolCalls, toolCallCount)).ToArray();
                 // The budget applies to the original prefix before any malformed
@@ -2126,7 +2145,8 @@ public sealed partial class RunProcessor : BackgroundService
                 BackgroundProcesses: backgroundProcesses.Count == 0 ? null : backgroundProcesses.ToArray(),
                 // The grace period belongs to exactly the pending dispatch.
                 PendingDetachAt: pendingProposalId is null ? null : pendingDetachAt,
-                WaitingForBackground: waitingForBackground),
+                WaitingForBackground: waitingForBackground,
+                BackgroundFinishNoticeIds: finishNoticeIds.Count == 0 ? null : finishNoticeIds),
             cancellationToken);
 
         // Long-running client processes continue after their grace period while the
@@ -2477,8 +2497,9 @@ public sealed partial class RunProcessor : BackgroundService
             activeCalls = null;
             pendingProposalId = null; pendingToolCallId = null; pendingDetachAt = null;
             // New user input is work for the model now; background processes keep running
-            // and are still delivered and awaited before the final answer.
+            // and the model decides about them again before the final answer.
             waitingForBackground = false;
+            finishNoticeIds = [];
             nextToolIndex = 0;
             activeCallRound = null;
             selectedToolName = null;

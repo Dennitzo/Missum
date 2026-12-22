@@ -55,7 +55,9 @@ public sealed record AgentRunCheckpoint(
     DateTimeOffset? PendingDetachAt = null,
     bool WaitingForBackground = false,
     // SubagentToolsetVersion of SessionToolCatalog; 0 on checkpoints from before the independent subagents.
-    int SubagentToolsetVersion = 0)
+    int SubagentToolsetVersion = 0,
+    // Running processes the model was told about when it wanted to finish; a further finish ends the run.
+    IReadOnlyList<string>? BackgroundFinishNoticeIds = null)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? RetiredReviewMainContent { get; init; }

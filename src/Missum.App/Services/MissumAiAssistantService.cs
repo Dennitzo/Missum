@@ -2379,6 +2379,8 @@ public sealed partial class MissumAiAssistantService(
                         var observedChild = lifecycleChild.ObserveLifecycle(childInfo, item.Id, item.CreatedAt,
                             item.Type == RunEventTypes.SubagentStarted);
                         if (!ReferenceEquals(observedChild, lifecycleChild)) await SaveSubagentAsync(observedChild).ConfigureAwait(false);
+                        if (item.Type == RunEventTypes.SubagentStarted && InlineAgents.IsInline(observedChild.Kind))
+                            toolBroker.ShowComputerRun(localRun.SessionId, childInfo.RunId);
                         if (item.Type == RunEventTypes.SubagentCompleted && InlineAgents.IsInline(observedChild.Kind))
                             toolBroker.EndComputerRun(localRun.SessionId, childInfo.RunId);
                         break;

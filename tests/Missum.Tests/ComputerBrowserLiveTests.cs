@@ -332,6 +332,62 @@ public sealed class ComputerBrowserLiveTests
     }
 
     [Fact]
+    public async Task TheBrowserClosesProperlyWithItsLastRunAndStartsAgainForTheNext()
+    {
+        if (Environment.GetEnvironmentVariable("MISSUM_LIVE_BROWSER_TEST") != "1"
+            || Environment.GetEnvironmentVariable("MISSUM_COMPUTER_BROWSER_ROOT") is not { Length: > 0 } root) return;
+        var (server, prefix) = Serve(static _ => Task.FromResult(Page));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var token = timeout.Token;
+        var browser = new ComputerBrowser(root);
+        using var desktop = new ComputerDesktopBroker(new ComputerActionApprovalService(), null!, null, browser);
+        try
+        {
+            Guid first = Guid.NewGuid(), second = Guid.NewGuid();
+            async Task<ComputerWebState> Open(Guid session, string run)
+            {
+                desktop.Begin(session, run);
+                desktop.SetSurface(session, run, "web");
+                var (steps, state) = await browser.ActAsync(session, run, [new("navigate", Url: prefix)], token);
+                Assert.True(steps[0].Success, steps[0].Message);
+                return state;
+            }
+            await Open(first, "a");
+            await Open(second, "b");
+            var id = Assert.IsType<int>(await browser.ProcessIdAsync(token));
+            using var process = System.Diagnostics.Process.GetProcessById(id);
+
+            // Another chat still works: only the tab of the finished one goes.
+            desktop.End(first, "a");
+            await desktop.BrowserClosed.WaitAsync(token);
+            Assert.False(process.HasExited);
+            Assert.False(browser.HasTab(first));
+            Assert.True(browser.HasTab(second));
+
+            // The next run is there already when the last one ends: the browser stays for it.
+            desktop.End(second, "b");
+            await Open(first, "c");
+            await desktop.BrowserClosed.WaitAsync(token);
+            Assert.False(process.HasExited);
+
+            // Nobody works in it any more: it ends itself, and a later run gets a new one.
+            desktop.End(first, "c");
+            await desktop.BrowserClosed.WaitAsync(token);
+            Assert.True(process.HasExited);
+            Assert.Contains("Preisliste", (await Open(first, "d")).Content.ToJsonString());
+            Assert.NotEqual(id, await browser.ProcessIdAsync(token));
+
+            desktop.End(first, "d");
+            await desktop.BrowserClosed.WaitAsync(token);
+            Assert.Null(await browser.ProcessIdAsync(token));
+            // Chrome notes a proper end in its profile; after a crash it would offer to restore the pages.
+            using var preferences = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(browser.ProfileDirectory, "Default", "Preferences"), token));
+            Assert.Equal("Normal", preferences.RootElement.GetProperty("profile").GetProperty("exit_type").GetString());
+        }
+        finally { server.Stop(); }
+    }
+
+    [Fact]
     public async Task ObserveAndActDriveTheMissumBrowser()
     {
         if (Environment.GetEnvironmentVariable("MISSUM_LIVE_BROWSER_TEST") != "1"
