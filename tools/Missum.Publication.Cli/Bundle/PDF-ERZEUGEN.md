@@ -29,13 +29,30 @@ ist ein anderer Projektordner über `-ProjectPath "C:\Pfad\Projekt"` möglich.
   Prüfzahlen und Fehler. Die Fehlerfelder enthalten, soweit zuordenbar, die
   Originalformel beziehungsweise Überschrift, den Grund, Abschnitt und Fundstellen
   mit Zeilennummern in `Publikation.md`.
+- `warnings` enthält Stellen, die den Bau nicht aufhalten, aber geprüft werden
+  sollten. Sie erscheinen auch im Fortschritt und mit `-CheckOnly`. Der Status
+  bleibt dabei `success`. Jede Warnung nennt Abschnitt, Textausschnitt, Grund und
+  die Zeile in `Publikation.md`:
+  - `emphasis`, `math`, `code`, `latex`, `link`, `image`: Auszeichnungsreste, die
+    sichtbar in der PDF stehen, etwa `*`, `$…$`, Backticks, LaTeX-Befehle oder
+    `![…](…)`. Der Stern eines Index („b_*“) zählt nicht.
+    Ein gewolltes Zeichen mit Backslash schreiben (`\*`); dann entfällt die Warnung.
+  - `numbering`: Die geschriebene Kapitelnummer weicht von der gezählten ab.
+    Überschriften ohne Nummer zählen mit. Verweise mit „Abschnitt“, „Kapitel“,
+    „§“ und „§§“ werden in der PDF angepasst, auch in Bereichen und Aufzählungen.
+    Angaben in Literaturklammern wie `[Autor2001, Abschn. 2.1]` und in Einträgen
+    des Literaturverzeichnisses bleiben unverändert.
+  Steht `approximate: true` an der Zeile, wurde nur der Abschnitt gefunden; die
+  Zeile ist dann die seiner Überschrift.
 - Bei einem Fehler diese Fundstellen in **`Publikation.md`** bearbeiten und den
   gleichen Befehl erneut ausführen. Keine Formeln still auslassen oder durch
   Platzhalter ersetzen. Dateifehler durch Korrektur des Bildpfads beziehungsweise
   der referenzierten Datei beheben.
 - Lokale PNG-/JPEG-Abbildungen werden relativ zur Publikation aufgelöst und
   eingebettet. Wie in Missum gelten bis zu 8 MiB pro Bild, 64 verschiedene Bilder
-  und 128 MiB insgesamt. Fehlende Bilder erzeugen einen Fehler.
+  und 128 MiB insgesamt. Fehlende oder nicht eingebettete lokale Bilder erzeugen
+  einen Fehler. Bildunterschriften werden wie Fließtext gesetzt, auch Formeln und
+  eckige Klammern; ein wörtliches Sonderzeichen erhält einen Backslash (`\*`).
 - Der Renderer bearbeitet das Manuskript nicht. Bei einem Fehler bleibt die
   bisherige PDF erhalten. Ändern sich Quellen während der Erzeugung, wird keine
   veraltete PDF übernommen.

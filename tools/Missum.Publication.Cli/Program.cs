@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Missum.App.Services;
 
 namespace Missum.Publication.Cli;
@@ -115,9 +116,11 @@ internal static class Program
                 {
                     report.Status = "up-to-date";
                     report.Counts = previous.Counts;
+                    report.Warnings.AddRange(previous.Warnings ?? []);
                     report.OutputSha256 = existingHash;
                     report.ExitCode = 0;
                     log.Write(step, "Unveränderte Eingaben und identische Renderer-Version: vorhandene PDF bleibt bytegleich erhalten.");
+                    LogWarnings(log, step, report.Warnings);
                     return 0;
                 }
             }
@@ -134,6 +137,7 @@ internal static class Program
             log.Write(step, checkOnly ? "KaTeX, Überschriften und Abbildungen werden geprüft; die PDF wird nicht ersetzt." : "KaTeX-Prüfung und PDF-Satz werden gestartet. Es gilt kein Zeitlimit.");
             var result = await RunRendererAsync(exporter, assets, stagedSource, stagedOutput, diagnosticsPath, checkOnly, log, token).ConfigureAwait(false);
             await ReadDiagnosticsAsync(diagnosticsPath, report, original, token).ConfigureAwait(false);
+            LogWarnings(log, step, report.Warnings);
             if (report.Errors.Count > 0)
             {
                 report.ExitCode = report.Errors.Any(error => error.Kind is "dependency" or "renderer" or "system") ? 3 : 2;
@@ -159,13 +163,14 @@ internal static class Program
                     try { File.Move(preparedPdf, output, overwrite: true); }
                     catch (IOException exception) { throw new IOException("Publikation.pdf konnte nicht ersetzt werden, etwa weil ein PDF-Programm sie sperrt. Die bisherige PDF bleibt erhalten. Datei schließen und erneut ausführen: " + output, exception); }
                     preparedPdf = null;
-                    report.LastSuccessfulRender = new SuccessfulRender(report.InputFingerprint!, report.OutputSha256!, report.Counts);
+                    report.LastSuccessfulRender = new SuccessfulRender(report.InputFingerprint!, report.OutputSha256!, report.Counts, report.Warnings);
                     log.Write(step, "PDF erfolgreich erstellt und atomar übernommen.", new { path = output, bytes = new FileInfo(output).Length });
                 }
             }
             report.Status = "success";
             report.ExitCode = 0;
-            if (checkOnly) log.Write("completed", "Alle Prüfungen erfolgreich. Die vorhandene PDF wurde nicht verändert.");
+            if (checkOnly) log.Write("completed", (report.Warnings.Count == 0 ? "Alle Prüfungen erfolgreich." : $"Prüfung ohne Fehler, aber mit {report.Warnings.Count} Warnungen.")
+                + " Die vorhandene PDF wurde nicht verändert.");
             return 0;
         }
         catch (OperationCanceledException)
@@ -210,7 +215,7 @@ internal static class Program
             try
             {
                 if (projectLock is not null) await WriteReportAsync(reportPath, report).ConfigureAwait(false);
-                log?.Write("result", "Publikationsvorgang beendet.", new { report.Status, report.ExitCode, reportPath });
+                log?.Write("result", "Publikationsvorgang beendet.", new { report.Status, report.ExitCode, warnings = report.Warnings.Count, reportPath });
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             { Console.Error.WriteLine("Bericht konnte nicht gespeichert werden: " + exception.Message); }
@@ -246,7 +251,7 @@ internal static class Program
 
     private static void RequireRenderingAssets(string exporter, string assets)
     {
-        string[] required = [exporter, Path.Combine(assets, "markdown.js"), Path.Combine(assets, "styles.css"),
+        string[] required = [exporter, Path.Combine(assets, "markdown.js"), Path.Combine(assets, "publication.js"), Path.Combine(assets, "styles.css"),
             Path.Combine(assets, "vendor", "katex", "0.16.10", "katex.min.js"), Path.Combine(assets, "vendor", "katex", "0.16.10", "katex.min.css")];
         foreach (var path in required)
             if (!File.Exists(path)) throw new FileNotFoundException("Eine originale Missum-Rendererdatei fehlt. Renderer-Bundle vollständig bereitstellen: " + path, path);
@@ -334,13 +339,66 @@ internal static class Program
         using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path, token).ConfigureAwait(false));
         if (document.RootElement.TryGetProperty("counts", out var counts) && counts.ValueKind == JsonValueKind.Object)
             report.Counts = counts.Deserialize<RenderCounts>(JsonOptions) ?? new();
+        var headingCount = document.RootElement.TryGetProperty("headingCount", out var headings) && headings.TryGetInt32(out var number) ? number : -1;
+        if (document.RootElement.TryGetProperty("warnings", out var warnings) && warnings.ValueKind == JsonValueKind.Array)
+        {
+            var locator = new PublicationSourceLocator(original, headingCount);
+            foreach (var warning in warnings.EnumerateArray())
+            {
+                var (section, location) = Locate(locator, warning, original);
+                var kind = Text(warning, "kind");
+                report.Warnings.Add(new(kind, section, kind == "numbering" ? section : Text(warning, "source"), Text(warning, "reason"), location is null ? [] : [location]));
+            }
+            report.Warnings.Sort(static (left, right) => Line(left).CompareTo(Line(right)));
+        }
         if (!document.RootElement.TryGetProperty("errors", out var errors) || errors.ValueKind != JsonValueKind.Array) return;
+        var errorLocator = new PublicationSourceLocator(original, headingCount);
         foreach (var error in errors.EnumerateArray())
         {
+            if (Text(error, "needle").Length > 0 && Locate(errorLocator, error, original) is { Location: { Approximate: false } place } found)
+            {
+                report.Errors.Add(new(Text(error, "kind"), found.Section, Text(error, "source"), Text(error, "reason"), [place], []));
+                continue;
+            }
             var source = Text(error, "source");
             if (source.Length == 0) source = Text(error, "text");
             report.Errors.Add(CreateError(Text(error, "kind"), Text(error, "section"), source, Text(error, "reason"), original));
         }
+    }
+
+    // The place of a finding in Publikation.md; without a match for its text the heading above it, marked as approximate.
+    private static (string Section, SourceLocation? Location) Locate(PublicationSourceLocator locator, JsonElement item, string original)
+    {
+        var index = item.TryGetProperty("heading", out var value) && value.TryGetInt32(out var parsed) ? parsed : -1;
+        var offset = item.TryGetProperty("needleOffset", out value) && value.TryGetInt32(out parsed) ? parsed : 0;
+        var heading = locator.Heading(index);
+        var section = heading?.Title ?? Text(item, "section");
+        var needle = Text(item, "needle");
+        if (locator.Find(index, needle, offset) is { } found) return (section, LocationAt(original, found, needle.Length - offset));
+        return (section, heading is { } line ? LocationAt(original, line.Index, line.Title.Length) with { Approximate = needle.Length > 0 } : null);
+    }
+
+    private static SourceLocation LocationAt(string original, int index, int length)
+    {
+        var before = original.AsSpan(0, index);
+        var line = before.Count('\n') + 1;
+        return new(line, line, index - before.LastIndexOf('\n'), index, length);
+    }
+
+    private static int Line(BuildWarning warning) => warning.SourceLocations.Count > 0 ? warning.SourceLocations[0].Line : int.MaxValue;
+
+    private static string Place(BuildWarning warning) => warning.SourceLocations.Count == 0 ? ""
+        : warning.SourceLocations[0].Approximate ? $", nach Zeile {warning.SourceLocations[0].Line} (genaue Zeile unbekannt)"
+        : ", Zeile " + warning.SourceLocations[0].Line;
+
+    private static void LogWarnings(ProgressLog log, string step, List<BuildWarning> warnings)
+    {
+        const int maximum = 50;
+        foreach (var warning in warnings.Take(maximum))
+            log.Write(step, "Warnung" + Place(warning) + ": " + warning.Reason,
+                new { warning.Kind, warning.Section, warning.Source }, "warning");
+        if (warnings.Count > maximum)
+            log.Write(step, $"{warnings.Count - maximum} weitere Warnungen stehen in publication-build.json.", null, "warning");
     }
 
     private static string Text(JsonElement value, string name) => value.TryGetProperty(name, out var property)
@@ -475,10 +533,12 @@ internal static class Program
     private sealed class SourceChangedException(string message, Exception? inner = null) : Exception(message, inner);
     private sealed record RendererResult(int ExitCode, string ErrorOutput);
     private sealed record RuntimeInfo(string EdgePath, string EdgeVersion, string CliVersion);
-    private sealed record SourceLocation(int Line, int EndLine, int Column, int Offset, int Length);
+    private sealed record SourceLocation(int Line, int EndLine, int Column, int Offset, int Length,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Approximate = false);
     private sealed record BuildError(string Kind, string Section, string Source, string Reason, List<SourceLocation> SourceLocations, List<SourceLocation> HeadingLocations);
-    private sealed record RenderCounts(int MathRendered = 0, int MathInvalid = 0, int HeadingInvalid = 0, int FigureInvalid = 0);
-    private sealed record SuccessfulRender(string InputFingerprint, string OutputSha256, RenderCounts Counts);
+    private sealed record RenderCounts(int MathRendered = 0, int MathInvalid = 0, int HeadingInvalid = 0, int FigureInvalid = 0, int Warnings = 0);
+    private sealed record BuildWarning(string Kind, string Section, string Source, string Reason, List<SourceLocation> SourceLocations);
+    private sealed record SuccessfulRender(string InputFingerprint, string OutputSha256, RenderCounts Counts, List<BuildWarning>? Warnings = null);
     private sealed class BuildReport(string source, string output, bool checkOnly)
     {
         public int SchemaVersion { get; } = 1;
@@ -494,6 +554,7 @@ internal static class Program
         public RuntimeInfo? Runtime { get; set; }
         public RenderCounts Counts { get; set; } = new();
         public List<BuildError> Errors { get; } = [];
+        public List<BuildWarning> Warnings { get; } = [];
         public SuccessfulRender? LastSuccessfulRender { get; set; }
     }
 }

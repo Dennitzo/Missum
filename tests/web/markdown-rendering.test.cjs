@@ -50,7 +50,7 @@ function pipeline(source, typeset = false) {
   });
   vm.runInContext(fs.readFileSync(path.join(webRoot, "markdown.js"), "utf8"), context);
   const sanitized = source;
-  return { sanitized, root: context.missumMarkdown.render(sanitized), copied, mathCalls };
+  return { sanitized, root: context.missumMarkdown.render(sanitized), caption: context.missumMarkdown.renderCaption, copied, mathCalls };
 }
 
 function descendants(node, predicate) {
@@ -111,6 +111,45 @@ test("complete strong emphasis keeps its closing delimiter", () => {
   assert.deepEqual(tags(root, "strong").map(node => node.textContent), ["Geändert (nur die Funktion multiply):", "Tests bestanden."]);
   assert.equal(tags(root, "code")[0].textContent, "multiply");
   assert.ok(!root.textContent.includes("**"));
+});
+
+test("emphasis has no length limit and single stars open nothing", () => {
+  const passage = "Eine lange Passage mit $x$. ".repeat(60).trim();
+  const { root } = pipeline(`*${passage}*\n\n2 * 3 * 4 und *kurz*`);
+  assert.equal(tags(root, "em").length, 2);
+  assert.equal(classes(tags(root, "em")[0], "math-selectable").length, 60);
+  assert.ok(root.textContent.includes("2 * 3 * 4 und kurz"));
+});
+
+test("bold in emphasis, emphasis in bold and both at once leave no stars", () => {
+  const { root } = pipeline("*Titel (hier **nicht** ausgeführt).* ***beides*** **fett *kursiv*** *kursiv **fett*** **b * c**");
+  assert.equal(root.textContent, "Titel (hier nicht ausgeführt). beides fett kursiv kursiv fett b * c");
+  assert.equal(tags(root, "em").length, 4);
+  assert.equal(tags(root, "strong").length, 5);
+});
+
+test("body text resolves masked characters but keeps formulas, code and paths", () => {
+  const { root } = pipeline(String.raw`G\_erweitert \*frei\* \[x+1\] \(y\) ${"`a\\_b`"} C:\Users\_x`);
+  assert.equal(root.textContent, String.raw`G_erweitert *frei* \[x+1\] \(y\) a\_b C:\Users\_x`);
+  assert.equal(classes(root, "math-selectable").length, 2);
+  const cells = tags(pipeline("| a\\|b | c |\n|---|---|\n| 1 | 2 |").root, "th");
+  assert.deepEqual(cells.map(cell => cell.textContent), ["a|b", "c"]);
+});
+
+test("link texts typeset their code and emphasis without nested links", () => {
+  const { root } = pipeline("[`datei`](work/x_y.md) [**fett**](https://example.org/a\\_b) [https://example.org](https://example.org)");
+  assert.equal(root.textContent, "datei fett https://example.org");
+  assert.deepEqual(tags(root, "a").map(node => node.href), ["https://example.org/a_b", "https://example.org/"]);
+  assert.equal(tags(root, "code").length, 1);
+});
+
+test("captions typeset like body text and resolve masked characters", () => {
+  const { caption } = pipeline("", true);
+  const root = caption(String.raw`Menge $\{a,b\}$ und $\sigma_{\max}<1$, *kursiv*, \[a\] n\_W \*fest\* &lt;b&gt; a &amp; b`);
+  assert.deepEqual(classes(root, "math-source-text").map(node => node.textContent), [String.raw`$\{a,b\}$`, String.raw`$\sigma_{\max}<1$`]);
+  assert.equal(classes(root, "invalid").length, 0);
+  assert.deepEqual(tags(root, "em").map(node => node.textContent), ["kursiv"]);
+  assert.ok(root.textContent.endsWith("[a] n_W *fest* <b> a & b"));
 });
 
 test("longer tool-output fences preserve literal Markdown fences and exact copied stdout", async () => {

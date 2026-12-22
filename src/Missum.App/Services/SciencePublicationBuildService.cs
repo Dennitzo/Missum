@@ -81,7 +81,9 @@ public sealed class SciencePublicationBuildService(ScientificPresentationCoordin
             errors.Add(Error(exitCode == 2 ? "content" : "renderer", "", string.IsNullOrWhiteSpace(errorOutput)
                 ? "Der Publikationsrenderer endete mit Exit-Code " + exitCode + "." : errorOutput.Trim()[..Math.Min(2000, errorOutput.Trim().Length)]));
         var total = receipt?["errors"] is JsonArray all ? all.Count : errors.Count;
-        return Report(exitCode == 0, status, exitCode, seconds, checkOnly, errors, total, receipt?["counts"]?.DeepClone());
+        var reportedWarnings = receipt?["warnings"] as JsonArray;
+        var warnings = (reportedWarnings ?? []).Take(MaximumReportedErrors).OfType<JsonNode>().Select(CompactError).ToArray();
+        return Report(exitCode == 0, status, exitCode, seconds, checkOnly, errors, total, receipt?["counts"]?.DeepClone(), warnings, reportedWarnings?.Count ?? 0);
     }
 
     private static JsonObject CompactError(JsonNode item)
@@ -103,7 +105,7 @@ public sealed class SciencePublicationBuildService(ScientificPresentationCoordin
         new() { ["kind"] = kind, ["section"] = section, ["reason"] = reason };
 
     private static (bool, JsonElement) Report(bool success, string status, int exitCode, double seconds, bool checkOnly,
-        List<JsonNode> errors, int? totalErrors = null, JsonNode? counts = null)
+        List<JsonNode> errors, int? totalErrors = null, JsonNode? counts = null, JsonObject[]? warnings = null, int totalWarnings = 0)
     {
         var result = new JsonObject
         {
@@ -116,8 +118,12 @@ public sealed class SciencePublicationBuildService(ScientificPresentationCoordin
             ["counts"] = counts,
             ["errorCount"] = totalErrors ?? errors.Count,
             ["errors"] = new JsonArray(errors.Select(static error => error.DeepClone()).ToArray()),
+            ["warningCount"] = totalWarnings,
+            ["warnings"] = new JsonArray(warnings ?? []),
             ["next"] = success
-                ? (checkOnly ? "Prüfung erfolgreich." : "Publikation.pdf ist aktuell.")
+                ? (checkOnly ? "Prüfung erfolgreich." : "Publikation.pdf ist aktuell.") + (totalWarnings == 0 ? "" : " Sieh dir die Warnungen an: "
+                    + "Auszeichnungsreste (*, $, `, LaTeX) stehen sichtbar in der PDF; korrigiere sie in Publikation.md, wenn sie nicht gewollt sind. "
+                    + "Bei kind=numbering weicht nur die geschriebene Kapitelnummer von der PDF ab.")
                 : "Behebe jede gemeldete Stelle direkt in Publikation.md (Zeile/Spalte, Abschnitt, Ursache) und rufe science.buildPublication erneut auf, bis der Bau erfolgreich ist. Die bisherige PDF bleibt bis dahin erhalten.",
         };
         return (success, JsonSerializer.SerializeToElement(result));

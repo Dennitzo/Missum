@@ -48,21 +48,31 @@ function Save-DocumentDiagnostics([string]$Dom) {
         $counts[$entry[0]] = $count
     }
     $issues = [Collections.Generic.List[object]]::new()
-    foreach ($entry in @(@('math', 'katex-errors'), @('heading', 'heading-errors'))) {
+    foreach ($entry in @(@('math', 'katex-errors'), @('heading', 'heading-errors'), @('figure', 'figure-errors'))) {
         if ($Dom -match ('data-missum-' + $entry[1] + '="([^"]*)"')) {
             $items = [Uri]::UnescapeDataString($Matches[1]) | ConvertFrom-Json
             foreach ($item in @($items)) {
                 if ($null -eq $item) { continue }
                 $issue = [ordered]@{ kind = $entry[0] }
                 foreach ($property in $item.PSObject.Properties) { $issue[$property.Name] = $property.Value }
+                $issue['kind'] = $entry[0]
                 $issues.Add($issue)
             }
         }
     }
-    if ($counts.figureInvalid -gt 0) {
+    if ($counts.figureInvalid -gt 0 -and @($issues | Where-Object { $_.kind -eq 'figure' }).Count -eq 0) {
         $issues.Add([ordered]@{ kind = 'figure'; reason = "$($counts.figureInvalid) nicht lesbare Abbildungen." })
     }
-    $report = [ordered]@{ schema = 'missum.pdf.diagnostics.v1'; source = $source; counts = $counts; errors = @($issues.ToArray()) }
+    # Markup left in the text and changed chapter numbers: reported, but they do not stop the build.
+    $warnings = @()
+    if ($Dom -match 'data-missum-warnings="([^"]*)"') {
+        $warnings = @([Uri]::UnescapeDataString($Matches[1]) | ConvertFrom-Json | ForEach-Object { $_ })
+    }
+    $counts['warnings'] = $warnings.Count
+    $headingCount = 0
+    if ($Dom -match 'data-missum-heading-count="([0-9]+)"') { $headingCount = [int]$Matches[1] }
+    $report = [ordered]@{ schema = 'missum.pdf.diagnostics.v1'; source = $source; counts = $counts; headingCount = $headingCount
+        errors = @($issues.ToArray()); warnings = $warnings }
     $destination = [IO.Path]::GetFullPath($DiagnosticsPath)
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
     [IO.File]::WriteAllText($destination, (ConvertTo-Json -InputObject $report -Depth 8), [Text.UTF8Encoding]::new($false))
@@ -136,6 +146,7 @@ $outputFilePath = Convert-ToExtendedFilePath $output
 
 $stylesUri = Convert-ToFileUri (Join-Path $webAssets 'styles.css')
 $markdownUri = Convert-ToFileUri (Join-Path $webAssets 'markdown.js')
+$publicationUri = Convert-ToFileUri (Join-Path $webAssets 'publication.js')
 $katexRoot = Join-Path $webAssets 'vendor\katex\0.16.10'
 $katexCssUri = Convert-ToFileUri (Join-Path $katexRoot 'katex.min.css')
 $katexScriptUri = Convert-ToFileUri (Join-Path $katexRoot 'katex.min.js')
@@ -158,7 +169,8 @@ if ($PublicationSectionOnly) {
 }
 if ($ScientificPublication) {
     $sourceDirectory = [IO.Path]::GetDirectoryName($source).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
-    $sourceText = [regex]::Replace($sourceText, '!\[(?<label>[^\]\r\n]*)\]\((?<path>[^\)\r\n]+)\)', {
+    # Only prepared figures (figures/<hash>) match, so the label may hold formulas, links and square brackets.
+    $sourceText = [regex]::Replace($sourceText, '!\[(?<label>(?:(?!!\[)[^\r\n])*?)\]\((?<path>\s*<?figures/[0-9a-f]{64}\.(?:png|jpg)>?\s*)\)', {
         param($match)
         $requested = $match.Groups['path'].Value.Trim().Trim('<', '>')
         if ($requested -notmatch '^figures/(?<hash>[0-9a-f]{64})\.(?<type>png|jpg)$') { return $match.Value }
@@ -250,6 +262,7 @@ if ($ScientificPublication) {
       display: block !important; width: 100% !important; max-width: none !important;
       font: inherit !important; line-height: inherit !important;
     }
+    /* A column container: only "avoid" keeps headings with their text here, "avoid-page" has no effect. */
     .scientific-publication .message-content { column-count: 1; column-gap: 0; width: 100% !important; }
     .scientific-publication .pdf-book__header,
     .scientific-publication .pdf-book__end-mark { display: none !important; }
@@ -261,7 +274,7 @@ if ($ScientificPublication) {
       color: #111 !important;
       text-align: left;
       hyphens: none;
-      break-after: avoid-page;
+      break-after: avoid;
     }
     .scientific-publication .publication-metadata {
       column-span: all;
@@ -269,7 +282,7 @@ if ($ScientificPublication) {
       font: 7.5pt/1.35 Arial, sans-serif !important;
       text-align: left !important;
       color: #53626c !important;
-      break-after: avoid-page;
+      break-after: avoid;
     }
     .scientific-publication .publication-metadata strong {
       color: #008fbd !important;
@@ -285,7 +298,7 @@ if ($ScientificPublication) {
       background: #eff8fb !important;
       color: #3d515e !important;
       font: 7.5pt/1.3 Arial, sans-serif !important;
-      break-inside: avoid-page;
+      break-inside: avoid;
     }
     .scientific-publication .publication-note p { text-align: left !important; }
     .scientific-publication .scientific-abstract {
@@ -305,13 +318,13 @@ if ($ScientificPublication) {
       margin: 5mm 0 2.5mm;
       font-size: 12.5pt !important;
       color: #111 !important;
-      overflow-wrap: anywhere; hyphens: auto; break-after: avoid-page;
+      overflow-wrap: anywhere; hyphens: auto; break-after: avoid;
     }
     .scientific-publication .message-content h3 {
       margin: 3.5mm 0 2mm;
       font: 700 9.5pt/1.2 Arial, sans-serif !important;
       color: #008fbd !important;
-      overflow-wrap: anywhere; hyphens: auto; break-after: avoid-page;
+      overflow-wrap: anywhere; hyphens: auto; break-after: avoid;
     }
     .scientific-publication .message-content h4,
     .scientific-publication .message-content h5,
@@ -319,7 +332,7 @@ if ($ScientificPublication) {
       margin: 3mm 0 1.8mm;
       font: 700 9pt/1.25 Arial, sans-serif !important;
       color: #111 !important;
-      overflow-wrap: anywhere; hyphens: auto; break-after: avoid-page;
+      overflow-wrap: anywhere; hyphens: auto; break-after: avoid;
     }
     .scientific-publication .message-content p { margin-bottom: 2mm; orphans: 3; widows: 3; text-align: justify; }
     .scientific-publication .message-content li { margin-bottom: 1mm; }
@@ -350,6 +363,7 @@ if ($ScientificPublication) {
     }
     .scientific-publication .math-selectable:not(.display) { display: inline !important; margin: 0 !important; padding: 0 !important; vertical-align: baseline; font-size: 1em !important; }
     .scientific-publication .math-selectable:not(.display) .math-render { display: inline !important; }
+    .scientific-publication .publication-math-group { white-space: nowrap; }
     .scientific-publication .math-selectable.display .math-render { display: block !important; flex: 1 1 auto; min-width: 0; font-size: inherit; }
     .scientific-publication .math-selectable.display.wide-equation { column-span: all; width: 169mm !important; }
     .scientific-publication .equation-number { flex: 0 0 auto; font: 8pt "Times New Roman", serif; color: #222; }
@@ -382,6 +396,7 @@ $html = @"
   </style>
   <script src="$katexScriptUri"></script>
   <script src="$markdownUri"></script>
+  <script src="$publicationUri"></script>
 </head>
 <body class="$bodyClass">
   <article class="pdf-book pdf-book--message">
@@ -420,6 +435,11 @@ $html = @"
       while (start.nextSibling && start.nextSibling !== end) start.nextSibling.remove();
       start.after(chapter);
     } else documentContent.append(globalThis.missumMarkdown.render(decodeUtf8('$sourceBase64')));
+    let publicationWarnings = [];
+    let missingFigures = [];
+    const allHeadings = Array.from(documentContent.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+    allHeadings.forEach((heading, index) => { heading.dataset.missumHeadingIndex = String(index); });
+    document.body.dataset.missumHeadingCount = String(allHeadings.length);
     if (document.body.classList.contains('scientific-publication')) {
       // The renderer owns navigation. Ignore legacy authored TOC lists before
       // numbering, bookmarks and the single generated TOC are derived. Genuine
@@ -485,6 +505,7 @@ $html = @"
           heading.classList.add('publication-references-heading');
           for (let element = heading.nextElementSibling; element && !/^H[1-6]$/.test(element.tagName); element = element.nextElementSibling) {
             element.querySelectorAll('li').forEach(entry => entry.classList.add('publication-reference-entry'));
+            element.dataset.missumBibliography = 'true';
           }
         }
         if (!numberedSection) continue;
@@ -501,19 +522,12 @@ $html = @"
         if (oldNumber) {
           if (headingNumbers.has(oldNumber)) ambiguousHeadingNumbers.add(oldNumber);
           else headingNumbers.set(oldNumber, newNumber);
+          if (oldNumber !== newNumber)
+            publicationWarnings.push({ kind: 'numbering', heading: Number(heading.dataset.missumHeadingIndex),
+              section: heading.dataset.missumOriginalHeading, source: heading.dataset.missumOriginalHeading, needle: '', needleOffset: 0,
+              reason: 'Die geschriebene Nummer ' + oldNumber + ' heißt in der PDF ' + newNumber + '.' });
         }
         heading.prepend(number);
-      }
-      // Preserve explicit textual section references when their original number
-      // identifies exactly one heading. Mathematical values, code and ambiguous
-      // references remain unchanged and require the scientific author's review.
-      const references = document.createTreeWalker(documentContent, NodeFilter.SHOW_TEXT);
-      let referenceText;
-      while ((referenceText = references.nextNode())) {
-        if (referenceText.parentElement?.closest('h1,h2,h3,h4,h5,h6,pre,code,.math-selectable,.katex,script,style')) continue;
-        referenceText.textContent = referenceText.textContent.replace(/(\b(?:Abschnitt|Kapitel|Unterabschnitt|Kap\.|Abschn\.)\s+)(\d+[a-z]?(?:\.\d+[a-z]?)*)(?=[\s,;:)\].]|$)/g,
-          (match, prefix, oldNumber) => headingNumbers.has(oldNumber) && !ambiguousHeadingNumbers.has(oldNumber)
-            ? prefix + headingNumbers.get(oldNumber) : match);
       }
       const numberedHeadings = Array.from(documentContent.querySelectorAll('[data-missum-main-topic]'));
       const mainTopicFor = element => {
@@ -544,20 +558,39 @@ $html = @"
       const figureNumbers = new Map();
       for (const entry of localFigures) {
         const placeholder = Array.from(documentContent.querySelectorAll('p')).find(item => item.textContent.trim() === entry.token);
-        if (!placeholder) continue;
+        if (!placeholder) {
+          missingFigures.push({ section: '', source: entry.label, reason: 'Die Abbildung steht an einer Stelle, an der sie nicht gesetzt werden kann. Setze sie in einen eigenen Absatz.' });
+          continue;
+        }
         const figure = document.createElement('figure');
         figure.className = 'publication-figure';
         const image = document.createElement('img');
         image.src = entry.url;
-        image.alt = entry.label;
         image.loading = 'eager';
         const caption = document.createElement('figcaption');
         const label = document.createElement('strong');
         label.textContent = 'Abbildung ' + nextTopicNumber(figureNumbers, placeholder) + '  ';
-        caption.append(label, document.createTextNode(entry.label));
+        caption.append(label, globalThis.missumMarkdown.renderCaption(entry.label));
+        const plain = caption.cloneNode(true);
+        plain.firstChild.remove();
+        plain.querySelectorAll('.math-render').forEach(rendered => rendered.remove());
+        image.alt = plain.textContent;
         figure.append(image, caption);
         placeholder.replaceWith(figure);
       }
+      // Leftover markup first: its text must still read as in the manuscript to find the line.
+      if (!sectionMode) {
+        const residues = globalThis.missumPublication.findResidues(documentContent);
+        missingFigures.push(...residues.filter(item => item.local).map(item => ({ ...item,
+          reason: 'Die lokale Abbildung wurde nicht eingebettet; ihr Markdown-Code stünde im Text. Prüfe Klammern und Pfad (Leerzeichen im Pfad nur in <…>).' })));
+        publicationWarnings.push(...residues.filter(item => !item.local));
+      }
+      // Section references follow the new numbers when their written number identifies exactly one heading.
+      // Formulas, code, citations of other works and ambiguous references remain unchanged.
+      globalThis.missumPublication.updateReferences(documentContent, oldNumber =>
+        headingNumbers.has(oldNumber) && !ambiguousHeadingNumbers.has(oldNumber) ? headingNumbers.get(oldNumber) : null);
+      globalThis.missumPublication.keepPunctuation(documentContent);
+      globalThis.missumPublication.breakLongPaths(documentContent);
       if (sectionMode) {
         // Numbers are final now; keep only the chapter between the markers.
         let inside = false;
@@ -655,7 +688,11 @@ $html = @"
             reason: (formula.dataset.mathError || '').slice(0, $diagnosticTextLimit) };
         })));
       document.body.dataset.missumKatexRendered = String(documentContent.querySelectorAll('.math-render[data-math-typeset="true"] .katex').length);
-      document.body.dataset.missumFigureInvalid = String(Array.from(documentContent.querySelectorAll('.publication-figure img')).filter(image => !image.complete || image.naturalWidth === 0).length);
+      const brokenFigures = Array.from(documentContent.querySelectorAll('.publication-figure img')).filter(image => !image.complete || image.naturalWidth === 0)
+        .map(image => ({ section: '', source: image.alt, reason: 'Die Abbildung ist nicht lesbar.' })).concat(missingFigures);
+      document.body.dataset.missumFigureInvalid = String(brokenFigures.length);
+      document.body.dataset.missumFigureErrors = encodeURIComponent(JSON.stringify(brokenFigures.slice(0, $diagnosticLimit)));
+      document.body.dataset.missumWarnings = encodeURIComponent(JSON.stringify(publicationWarnings));
       if (document.body.classList.contains('scientific-publication')) {
         const issues = [];
         const title = documentContent.querySelector(':scope > h1');
@@ -741,7 +778,13 @@ try {
         throw "Die PDF wurde nicht erzeugt, weil $invalidCount mathematische Ausdrücke nicht KaTeX-kompatibel sind. $formulaDetails"
     }
     if ($ScientificPublication -and $renderedDom -match 'data-missum-figure-invalid="([1-9][0-9]*)"') {
-        throw "Die Publikation enthaelt $($Matches[1]) nicht lesbare Abbildungen. Die bisherige PDF bleibt erhalten."
+        $figureCount = $Matches[1]
+        $figureDetails = ''
+        if ($renderedDom -match 'data-missum-figure-errors="([^"]*)"') {
+            $figureErrors = [Uri]::UnescapeDataString($Matches[1]) | ConvertFrom-Json
+            $figureDetails = (@($figureErrors) | ForEach-Object { '"' + $_.source + '": ' + $_.reason }) -join ' '
+        }
+        throw "Die Publikation enthält $figureCount nicht lesbare Abbildungen. $figureDetails Die bisherige PDF bleibt erhalten."
     }
     if ($ScientificPublication -and $renderedDom -match 'data-missum-heading-invalid="([1-9][0-9]*)"') {
         $headingDetails = ''

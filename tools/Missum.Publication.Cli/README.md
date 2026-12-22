@@ -18,7 +18,7 @@ Runtime requirements are Windows PowerShell 5.1 and Microsoft Edge only.
 CLI: `Missum.Publication.Cli.exe --project <directory> [--check-only]`.
 Each run writes JSONL progress to stdout and `publication-build.log`, then writes
 an atomic `publication-build.json` report including source locations for content
-errors. Exit codes: 0 success, 2 content, 3 dependency/runtime, 4 changed source.
+errors and warnings (leftover markup, changed chapter numbers; they do not fail the build). Exit codes: 0 success, 2 content, 3 dependency/runtime, 4 changed source.
 The last successful render receipt survives errors and check-only runs.
 Unchanged source, images, renderer and PDF bytes are reused; changing any of
 them reruns the deterministic typesetting pipeline. PDF metadata on a fresh

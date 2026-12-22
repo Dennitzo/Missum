@@ -173,6 +173,24 @@ public sealed class ScientificPublicationImagesTests : IDisposable
         Assert.Contains("nicht verfügbar", changed.Markdown);
     }
 
+    [Theory]
+    [InlineData(@"Menge $\{a,b\}$ mit $\sigma_{\max}$ und n_W", null)]
+    [InlineData("Bereich $[a,b)$ mit Klammern", null)]
+    [InlineData("Text [1] und [siehe [2]]", null)]
+    [InlineData(@"Maskiert \[a\] und \*", null)]
+    [InlineData("Offen [a", null)]
+    [InlineData("Code `x[0` und $a<b$ & c<d", "Code `x[0` und $a<b$ &amp; c&lt;d")]
+    public async Task CaptionsKeepFormulasAndAllowSquareBrackets(string caption, string? expected)
+    {
+        Directory.CreateDirectory(_root);
+        await File.WriteAllBytesAsync(Path.Combine(_root, "bild.png"), Png);
+        var prepared = await ScientificPublicationImages.PrepareDocumentAsync(
+            "Davor ![Erstes](bild.png) [Link](https://example.org) ![" + caption + "](bild.png) danach", _root, _root);
+        var image = Assert.Single(prepared.Images);
+        Assert.Equal("Davor ![Erstes](" + image.RelativePath + ") [Link](https://example.org) ![" + (expected ?? caption) + "]("
+            + image.RelativePath + ") danach", prepared.Markdown);
+    }
+
     private static byte[] PngWithMetadata(int index)
     {
         var data = Encoding.ASCII.GetBytes("Plot\0" + index);

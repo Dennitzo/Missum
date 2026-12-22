@@ -55,14 +55,14 @@ public static partial class ScientificPublicationImages
         var output = new StringBuilder(markdown.Length);
         var previous = 0;
         var total = 0L;
-        foreach (Match match in ImageReference().Matches(markdown))
+        foreach (var match in FindImages(markdown))
         {
             cancellationToken.ThrowIfCancellationRequested();
             output.Append(markdown, previous, match.Index - previous);
             previous = match.Index + match.Length;
             if (code.Any(range => match.Index >= range.Start && match.Index < range.End))
             { output.Append(match.Value); continue; }
-            var reference = DecodeTarget(match.Groups["target"].Value);
+            var reference = DecodeTarget(match.Target);
             if (reference is null) throw new ScientificPublicationContentException("Ein Abbildungspfad in der Publikation ist ungültig.");
             if (Uri.TryCreate(reference, UriKind.Absolute, out var remote) && remote.Scheme is "http" or "https")
             { output.Append(match.Value); continue; }
@@ -85,7 +85,7 @@ public static partial class ScientificPublicationImages
                     throw new ScientificPublicationContentException("Die Publikationsabbildungen überschreiten 64 Bilder oder 128 MiB.");
                 images.Add(image);
             }
-            output.Append("![").Append(EscapeCaption(match.Groups["alt"].Value)).Append("](").Append(image.RelativePath).Append(')');
+            output.Append("![").Append(EscapeCaption(match.Alt)).Append("](").Append(image.RelativePath).Append(')');
         }
         output.Append(markdown, previous, markdown.Length - previous);
         return new(output.ToString(), images.ToImmutable()) { SourceFiles = sourceFiles.ToArray() };
@@ -120,7 +120,7 @@ public static partial class ScientificPublicationImages
     {
         ArgumentNullException.ThrowIfNull(markdown);
         ArgumentNullException.ThrowIfNull(sandbox);
-        var matches = ImageReference().Matches(markdown);
+        var matches = FindImages(markdown);
         if (matches.Count == 0) return new(markdown, []);
         var code = CodeRanges(markdown);
         var images = ImmutableArray.CreateBuilder<ImageArtifact>();
@@ -131,7 +131,7 @@ public static partial class ScientificPublicationImages
         var layoutAttempted = false;
         var previous = 0;
         var totalBytes = 0;
-        foreach (Match match in matches)
+        foreach (var match in matches)
         {
             cancellationToken.ThrowIfCancellationRequested();
             output.Append(markdown, previous, match.Index - previous);
@@ -140,7 +140,7 @@ public static partial class ScientificPublicationImages
             {
                 output.Append(match.Value); continue;
             }
-            var reference = DecodeTarget(match.Groups["target"].Value);
+            var reference = DecodeTarget(match.Target);
             if (reference is not null && Uri.TryCreate(reference, UriKind.Absolute, out var remote)
                 && remote.Scheme is "http" or "https")
             {
@@ -193,8 +193,8 @@ public static partial class ScientificPublicationImages
                 // An unavailable or unsafe picture must never suppress the mandatory publication.
             }
             if (capacityFailure is not null) throw new ScientificPublicationContentException(capacityFailure);
-            if (image is null) output.Append(UnavailableCaption(match.Groups["alt"].Value));
-            else output.Append("![").Append(EscapeCaption(match.Groups["alt"].Value)).Append("](").Append(image.RelativePath).Append(')');
+            if (image is null) output.Append(UnavailableCaption(match.Alt));
+            else output.Append("![").Append(EscapeCaption(match.Alt)).Append("](").Append(image.RelativePath).Append(')');
         }
         output.Append(markdown, previous, markdown.Length - previous);
         return new(output.ToString(), images.ToImmutable());
@@ -280,16 +280,112 @@ public static partial class ScientificPublicationImages
         return "*Abbildung" + (label.Length == 0 ? "" : ": " + EscapeCaption(label)) + " · lokale Bilddatei nicht verfügbar.*";
     }
 
-    private static string EscapeCaption(string caption)
+    /// <summary>
+    /// The caption for the renderer (renderCaption in markdown.js), which typesets it like body text: formulas, code
+    /// and emphasis stay as written, only HTML characters outside formulas and code become entities.
+    /// </summary>
+    internal static string EscapeCaption(string caption)
     {
-        var label = MarkdownEscape().Replace(caption, "$1");
-        return label.Replace("&", "&amp;", StringComparison.Ordinal).Replace("\\", "\\\\", StringComparison.Ordinal)
-            .Replace("`", "\\`", StringComparison.Ordinal).Replace("[", "\\[", StringComparison.Ordinal)
-            .Replace("]", "\\]", StringComparison.Ordinal).Replace("*", "\\*", StringComparison.Ordinal)
-            .Replace("_", "\\_", StringComparison.Ordinal).Replace("<", "&lt;", StringComparison.Ordinal).Replace(">", "&gt;", StringComparison.Ordinal);
+        var output = new StringBuilder(caption.Length);
+        for (var index = 0; index < caption.Length;)
+        {
+            var end = LiteralEnd(caption, index, caption.Length);
+            if (end > index)
+            {
+                // An image start would be read as a figure of its own; a space changes no formula.
+                output.Append(caption[index..end].Replace("![", "! [", StringComparison.Ordinal));
+                index = end;
+                continue;
+            }
+            _ = caption[index] switch
+            {
+                '&' => output.Append("&amp;"),
+                '<' => output.Append("&lt;"),
+                '>' => output.Append("&gt;"),
+                '!' when index + 1 < caption.Length && caption[index + 1] == '[' => output.Append("\\!"),
+                var character => output.Append(character),
+            };
+            index++;
+        }
+        return output.ToString();
     }
 
-    private static List<(int Start, int End)> CodeRanges(string markdown)
+    private sealed record ImageMatch(int Index, int Length, string Value, string Alt, string Target);
+
+    /// <summary>
+    /// The image references of the text. As in Markdown a caption may contain balanced or escaped square brackets, and
+    /// brackets in its formulas and code do not count.
+    /// </summary>
+    private static List<ImageMatch> FindImages(string markdown)
+    {
+        var result = new List<ImageMatch>();
+        for (var start = markdown.IndexOf("![", StringComparison.Ordinal); start >= 0;)
+        {
+            var next = start + 2;
+            var lineEnd = markdown.AsSpan(next).IndexOfAny('\r', '\n') is >= 0 and var length ? next + length : markdown.Length;
+            var match = CaptionEnds(markdown, next, lineEnd)
+                .Select(end => (End: end, Target: ImageTarget().Match(markdown, end)))
+                .FirstOrDefault(static candidate => candidate.Target is { Success: true });
+            if (match.Target is { } target)
+            {
+                next = target.Index + target.Length;
+                result.Add(new(start, next - start, markdown[start..next], markdown[(start + 2)..match.End], target.Groups["target"].Value));
+            }
+            start = markdown.IndexOf("![", next, StringComparison.Ordinal);
+        }
+        return result;
+    }
+
+    // The balanced end first; with an unbalanced bracket the first one that a target follows, but never beyond another image.
+    private static IEnumerable<int> CaptionEnds(string text, int start, int lineEnd)
+    {
+        var depth = 0;
+        for (var index = start; index < lineEnd; index++)
+        {
+            if (LiteralEnd(text, index, lineEnd) is var end && end > index) { index = end - 1; continue; }
+            if (text[index] == '\\') index++;
+            else if (text[index] == '[') depth++;
+            else if (text[index] == ']' && depth-- == 0) { yield return index; break; }
+        }
+        for (var index = start; index < lineEnd; index++)
+        {
+            if (text[index] == '\\') index++;
+            else if (text[index] == '!' && index + 1 < lineEnd && text[index + 1] == '[') yield break;
+            else if (text[index] == ']') yield return index;
+        }
+    }
+
+    // The end of the formula or inline code that starts here, by the rules of markdown.js; otherwise the same index.
+    private static int LiteralEnd(string text, int index, int limit)
+    {
+        if (text[index] == '`')
+        {
+            var ticks = 1;
+            while (index + ticks < limit && text[index + ticks] == '`') ticks++;
+            var close = text.IndexOf(new string('`', ticks), index + ticks, limit - index - ticks, StringComparison.Ordinal);
+            return close < 0 ? index : close + ticks;
+        }
+        string delimiter;
+        int body;
+        if (text[index] == '$')
+        {
+            delimiter = index + 1 < limit && text[index + 1] == '$' ? "$$" : "$";
+            body = index + delimiter.Length;
+        }
+        else if (text[index] == '\\' && index + 1 < limit && text[index + 1] == '(') (delimiter, body) = ("\\)", index + 2);
+        else return index;
+        if (delimiter[0] == '$' && index > 0 && text[index - 1] == '\\') return index;
+        for (var end = body; end + delimiter.Length <= limit; end++)
+        {
+            if (string.CompareOrdinal(text, end, delimiter, 0, delimiter.Length) == 0)
+                return end == body || delimiter == "$" && (char.IsWhiteSpace(text[body]) || char.IsWhiteSpace(text[end - 1]))
+                    ? index : end + delimiter.Length;
+            if (text[end] == '\\') end++;
+        }
+        return index;
+    }
+
+    internal static List<(int Start, int End)> CodeRanges(string markdown)
     {
         var result = new List<(int, int)>();
         var fenceStart = -1;
@@ -321,8 +417,8 @@ public static partial class ScientificPublicationImages
         return result;
     }
 
-    [GeneratedRegex(@"!\[(?<alt>(?:\\.|[^\]\\\r\n])*)\]\(\s*(?<target><[^>\r\n]+>|(?:\\.|[^\s()\\]|\([^()\r\n]*\))+)(?:\s+(?:""[^""\r\n]*""|'[^'\r\n]*'))?\s*\)", RegexOptions.CultureInvariant)]
-    private static partial Regex ImageReference();
+    [GeneratedRegex(@"\G\]\(\s*(?<target><[^>\r\n]+>|(?:\\.|[^\s()\\]|\([^()\r\n]*\))+)(?:\s+(?:""[^""\r\n]*""|'[^'\r\n]*'))?\s*\)", RegexOptions.CultureInvariant)]
+    private static partial Regex ImageTarget();
     [GeneratedRegex(@"\\([\\`*_{}\[\]()#+.!<> -])", RegexOptions.CultureInvariant)]
     private static partial Regex MarkdownEscape();
     [GeneratedRegex(@"(?<ticks>`+)(?<content>[^`\r\n]+)\k<ticks>", RegexOptions.CultureInvariant)]

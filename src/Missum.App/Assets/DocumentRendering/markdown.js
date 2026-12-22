@@ -453,7 +453,15 @@
     return {end,latex};
   }
 
-  function protectMarkdownSegments(text) {
+  const escapedPunctuation = /\\[\\`*_{}\[\]()#+.!<>$|~-]/;
+
+  const unescapeMarkdown = value => value.replace(new RegExp(escapedPunctuation, "g"), match => match.slice(1));
+  // Windows paths and link targets keep their backslashes here.
+  const keepsBackslashes = /^(?:\]\(|https?:\/\/|[A-Za-z]:\\|\\\\[\p{L}\p{N}])/iu;
+
+  // A backslash before punctuation yields that character, as in standard Markdown; formulas and code keep theirs.
+  // \( … \) and \[ … \] are formulas. Only in a caption \[ is a bracket.
+  function protectMarkdownSegments(text, caption = false) {
     const source = String(text || "");
     const segments = [];
     let protectedText = "";
@@ -483,7 +491,17 @@
       }
 
       const literalEnd = looseLiteralEnd(source, index);
-      if (literalEnd > index) { protectedText += source.slice(index, literalEnd); index = literalEnd; continue; }
+      const literal = source.slice(index, literalEnd);
+      const isEscape = source[index] === "\\" && escapedPunctuation.test(source.slice(index, index + 2))
+        && !(source[index + 1] === "(" && (!caption || closingDelimiterIndex(source, index + 2, "\\)", true) >= 0))
+        && !(source[index + 1] === "[" && !caption);
+      if (isEscape && !keepsBackslashes.test(literal)) {
+        appendProtected(source.slice(index, index + 2), "escape");
+        index += 2;
+        continue;
+      }
+
+      if (literalEnd > index && (keepsBackslashes.test(literal) || !escapedPunctuation.test(source.slice(index, literalEnd + 1)))) { protectedText += source.slice(index, literalEnd); index = literalEnd; continue; }
 
       let open = "";
       let close = "";
@@ -554,15 +572,16 @@
     }
   }
 
-  function appendExternalLink(parent, url, label = url) {
+  // "label" holds the typeset link text.
+  function appendExternalLink(parent, url, label) {
     const safeUrl = safeExternalUrl(url);
     if (!safeUrl) {
-      parent.append(document.createTextNode(label));
+      parent.append(...label.childNodes);
       return;
     }
     const link = document.createElement("a");
     link.href = safeUrl;
-    link.textContent = label;
+    link.append(...label.childNodes);
     link.rel = "noopener noreferrer";
     parent.append(link);
   }
@@ -584,10 +603,32 @@
     parent.append(image);
   }
 
-  function appendInline(parent, text) {
-    const protectedSource = protectMarkdownSegments(String(text || ""));
+  // Emphasis has no length limit. As in CommonMark no space follows the opening or precedes the closing star,
+  // so single multiplication signs open nothing. Bold may stand in emphasis and emphasis in bold.
+  const inlinePattern = new RegExp([
+    String.raw`(\uE000MISSUM_MATH_[0-9A-Z]+\uE001)`,
+    String.raw`\*\*\*(?![\s*])(?<both>[^*\n]+)(?<!\s)\*\*\*`,
+    String.raw`\*\*(?<strong>(?:\*(?![\s*])[^*\n]+(?<!\s)\*|[^*\n])+?)\*\*`,
+    String.raw`\*(?!\s)(?<em>(?:\*\*[^*\n]+\*\*|[^*\n])+)(?<!\s)\*`,
+    String.raw`\*\*(?<loose>.+?)\*\*`,
+    String.raw`<(?<script>sub|sup)>(?<scripted>[^<>\r\n]+)<\/\k<script>>`,
+    String.raw`!\[(?<alt>[^\]\r\n]{1,500})\]\((?<image>https?:\/\/[^\s<>)]+)\)`,
+    String.raw`(?<!!)\[(?<label>[^\]\r\n]{1,500})\]\((?<target>[^\s<>)]+)\)`,
+    String.raw`(?<url>https?:\/\/[^\s<]+)`
+  ].join("|"), "gi");
+
+  // caption: see protectMarkdownSegments; linked: the text of a link, in which no further link starts.
+  function appendInline(parent, text, { caption = false, linked = false } = {}) {
+    const protectedSource = protectMarkdownSegments(String(text || ""), caption);
+    const original = value => restoreSegments(value, protectedSource.segments);
+    const appendNested = (tag, value) => {
+      const element = document.createElement(tag);
+      appendInline(element, original(value), { caption, linked });
+      parent.append(element);
+      return element;
+    };
     const segmentByToken = new Map(protectedSource.segments.map(segment => [segment.token, segment]));
-    const pattern = /(\uE000MISSUM_MATH_[0-9A-Z]+\uE001)|\*\*(.+?)\*\*|\*([^*\n]{1,400})\*|<(sub|sup)>([^<>\r\n]+)<\/\4>|!\[([^\]\r\n]{1,500})\]\((https?:\/\/[^\s<>)]+)\)|(?<!!)\[([^\]\r\n]{1,500})\]\(([^\s<>)]+)\)|(https?:\/\/[^\s<]+)/gi;
+    const pattern = new RegExp(inlinePattern);
     let cursor = 0;
     let match = pattern.exec(protectedSource.text);
     while (match) {
@@ -596,6 +637,12 @@
         const segment = segmentByToken.get(match[1]);
         if (!segment || segment.kind === "literal") {
           parent.append(document.createTextNode(segment?.source || match[1]));
+        } else if (segment.kind === "escape") {
+          // Marked, so an intended character does not count as leftover markup (publication.js).
+          const character = document.createElement("span");
+          character.className = "markdown-escape";
+          character.textContent = segment.source.slice(1);
+          parent.append(character);
         } else if (segment.kind === "code") {
           const code = document.createElement("code");
           code.textContent = segment.source.slice(segment.codeDelimiterLength, -segment.codeDelimiterLength);
@@ -603,24 +650,23 @@
         } else {
           parent.append(createSelectableMathNode(segment.source, segment.renderLatex));
         }
-      } else if (match[2] !== undefined) {
-        const strong = document.createElement("strong");
-        appendInline(strong, restoreSegments(match[2], protectedSource.segments));
-        parent.append(strong);
-      } else if (match[3] !== undefined) {
-        const emphasis = document.createElement("em");
-        appendInline(emphasis, restoreSegments(match[3], protectedSource.segments));
-        parent.append(emphasis);
-      } else if (match[4]) {
-        const semantic = document.createElement(match[4].toLowerCase());
-        semantic.textContent = restoreSegments(match[5], protectedSource.segments);
-        parent.append(semantic);
-      } else if (match[6] && match[7]) {
-        appendExternalImage(parent, match[7], restoreSegments(match[6], protectedSource.segments));
-      } else if (match[8] && match[9]) {
-        appendExternalLink(parent, match[9], restoreSegments(match[8], protectedSource.segments));
-      } else if (match[10]) {
-        appendExternalLink(parent, match[10]);
+      } else {
+        const { both, strong, loose, em, script, scripted, alt, image, label, target, url } = match.groups;
+        if (both) appendInline(appendNested("em", ""), `**${original(both)}**`, { caption, linked });
+        else if (strong || loose) appendNested("strong", strong || loose);
+        else if (em) appendNested("em", em);
+        else if (script) {
+          const semantic = document.createElement(script.toLowerCase());
+          semantic.textContent = unescapeMarkdown(original(scripted));
+          parent.append(semantic);
+        } else if (image) appendExternalImage(parent, unescapeMarkdown(original(image)), unescapeMarkdown(original(alt)));
+        else {
+          const content = document.createDocumentFragment();
+          if (target) appendInline(content, original(label), { caption, linked: true });
+          else content.append(document.createTextNode(unescapeMarkdown(url)));
+          if (linked) parent.append(...content.childNodes);
+          else appendExternalLink(parent, unescapeMarkdown(original(target || url)), content);
+        }
       }
       cursor = match.index + match[0].length;
       match = pattern.exec(protectedSource.text);
@@ -897,6 +943,16 @@
     lines.length = 0;
   }
 
+  // A figure caption: typeset like body text. ScientificPublicationImages writes &, < and > outside formulas
+  // and code as entities.
+  function renderCaption(text) {
+    const root = document.createDocumentFragment();
+    const source = protectMarkdownSegments(String(text || ""), true);
+    const decoded = source.text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    appendInline(root, restoreSegments(decoded, source.segments), { caption: true });
+    return root;
+  }
+
   function render(markdown) {
     const root = document.createDocumentFragment();
     const normalized = normalizeMarkdownOutsideCodeFences(
@@ -1035,5 +1091,5 @@
     return root;
   }
 
-  globalThis.missumMarkdown = Object.freeze({ render, selectedFormulaText });
+  globalThis.missumMarkdown = Object.freeze({ render, renderCaption, selectedFormulaText });
 })();
