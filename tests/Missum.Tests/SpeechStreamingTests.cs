@@ -195,6 +195,87 @@ public sealed class SpeechStreamingTests
     }
 
     [Fact]
+    public async Task TheLastSentenceIsReadWhenTheToolCallBeginsAndNotOnlyWhenTheToolStarts()
+    {
+        const string first = "Die Zahlen sind geprüft.";
+        const string second = "Ich trage jetzt den Phase-Eintrag in Changes.md ein; die Felder zur Abschlussprüfung und zum Bau bleiben zunächst als Platzhalter.";
+        foreach (var state in new[] { "toolCallGeneration", "toolSelected" })
+        {
+            var (initial, session, spoken, signal) = Listen();
+            using (session)
+            {
+                var full = initial with { Content = first + " " + second };
+                session.Observe(new(MissumAiAssistantUpdateKind.Delta, full));
+                Assert.True(await signal.WaitAsync(TimeSpan.FromSeconds(5)));
+                session.Observe(new(MissumAiAssistantUpdateKind.Status, full, GenerationState: "tokenProgress"));
+                session.Observe(new(MissumAiAssistantUpdateKind.Status, full, GenerationState: state));
+                Assert.True(await signal.WaitAsync(SpeechStreamingSession.SentenceIdle / 2), "The signal itself must release the sentence.");
+                Assert.Equal(2, spoken.Count);
+                session.Observe(new(MissumAiAssistantUpdateKind.Status, full, ToolStep: new("write", "coding.write", "running", "Eintrag")));
+                session.Observe(new(MissumAiAssistantUpdateKind.Completed, full));
+                await session.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(2, spoken.Count);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ThinkingBehindTheTextReleasesItButThinkingBeforeItDoesNot()
+    {
+        var (initial, session, spoken, signal) = Listen();
+        using var owned = session;
+        const string text = "Ich prüfe folgende Datei:";
+        var current = initial with { Content = text };
+        var thinking = new AssistantToolStep("thinking", "assistant.reasoning", "running", "INTERNAL", ContentOffset: 0);
+        session.Observe(new(MissumAiAssistantUpdateKind.Delta, current));
+        session.Observe(new(MissumAiAssistantUpdateKind.Status, current, ToolStep: thinking));
+        Assert.False(await signal.WaitAsync(100));
+        session.Observe(new(MissumAiAssistantUpdateKind.Status, current, ToolStep: thinking with { Id = "next", ContentOffset = text.Length }));
+        Assert.True(await signal.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(text, Assert.Single(spoken));
+    }
+
+    [Fact]
+    public async Task ADisplayedSentenceIsReadWithoutAnyFurtherEvent()
+    {
+        var (initial, session, spoken, signal) = Listen();
+        using var owned = session;
+        session.Observe(new(MissumAiAssistantUpdateKind.Delta, initial with { Content = "Version 3." }));
+        session.Observe(new(MissumAiAssistantUpdateKind.Delta, initial with { Content = "Version 3.14 ist fertig." }));
+        Assert.False(await signal.WaitAsync(SpeechStreamingSession.SentenceIdle / 2));
+        Assert.True(await signal.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("Version drei Komma eins vier ist fertig.", Assert.Single(spoken));
+        var next = initial with { Content = "Version 3.14 ist fertig. Danach folgt der Rest." };
+        session.Observe(new(MissumAiAssistantUpdateKind.Delta, next));
+        session.Observe(new(MissumAiAssistantUpdateKind.Completed, next));
+        await session.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("Danach folgt der Rest.", spoken.Last());
+        Assert.Equal(2, spoken.Count);
+    }
+
+    [Fact]
+    public void WaitingTextIsReleasedCompletelyButAnOpenCodeBlockStaysSilent()
+    {
+        var buffer = new SpeechStreamingTextBuffer();
+        Assert.Empty(buffer.Take("Ohne Satzzeichen am Ende"));
+        Assert.Empty(buffer.TakeWaiting(flushBlock: false));
+        Assert.Equal("Ohne Satzzeichen am Ende", Assert.Single(buffer.TakeWaiting(flushBlock: true)).Text);
+        Assert.False(buffer.HasWaitingText);
+        const string code = "Ohne Satzzeichen am Ende\n\n```python\nprint('DO_NOT_READ.')";
+        Assert.Empty(buffer.Take(code));
+        Assert.Empty(buffer.TakeWaiting(flushBlock: true));
+        Assert.Equal("Weiter.", Assert.Single(buffer.Take(code + "\nx = 1.\n```\nWeiter. ")).Text);
+    }
+
+    private static (ChatMessage Initial, SpeechStreamingSession Session, ConcurrentQueue<string> Spoken, SemaphoreSlim Signal) Listen()
+    {
+        var initial = Message();
+        var spoken = new ConcurrentQueue<string>();
+        var signal = new SemaphoreSlim(0);
+        return (initial, new(initial, (chunk, _) => { spoken.Enqueue(chunk.Text); signal.Release(); return Task.CompletedTask; }), spoken, signal);
+    }
+
+    [Fact]
     public async Task ResumeSkipsStoredTextAndPreservesAnOpenLongFenceUntilItsActualClosingMarker()
     {
         const string baseline = "Bereits gespeicherte Erklärung.\n````python\nprint('bereits";

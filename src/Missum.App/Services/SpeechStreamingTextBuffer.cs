@@ -20,6 +20,15 @@ internal sealed class SpeechStreamingTextBuffer(string initialContent = "")
     /// <summary>At most this much text that is already there is read again after a revision; more is skipped.</summary>
     internal const int MaximumRevisedReplay = 600;
 
+    /// <summary>Displayed text that has not been handed over for reading yet.</summary>
+    public bool HasWaitingText => !_completed && _consumed < _source.Length;
+
+    /// <summary>
+    /// Text that was held back because nothing followed it: a sentence at the end of the text only counts as finished
+    /// once a space follows ("Version 3." may go on with "14"). The caller knows that the model has moved on.
+    /// </summary>
+    public IReadOnlyList<SpeechStreamingChunk> TakeWaiting(bool flushBlock) => Take(_source, flushSentence: true, flushBlock: flushBlock);
+
     public IReadOnlyList<SpeechStreamingChunk> Take(string content, bool complete = false, bool flushSentence = false, bool flushBlock = false)
     {
         if (_completed) return [];
@@ -38,6 +47,8 @@ internal sealed class SpeechStreamingTextBuffer(string initialContent = "")
             _initialFence = FenceAtEnd(content[..start]);
         }
         _source = content;
+        // An open code block is not text to read; it stays until its end is written.
+        flushBlock = flushBlock && _consumed < content.Length && FenceAtEnd(content).Marker == '\0';
         var output = new List<SpeechStreamingChunk>();
         while (_consumed < _source.Length)
         {
