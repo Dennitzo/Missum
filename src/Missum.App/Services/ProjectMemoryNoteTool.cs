@@ -6,10 +6,10 @@ using Missum.Core.Memory;
 namespace Missum.App.Services;
 
 /// <summary>
-/// <c>memory.notes</c>: the model keeps the knowledge of its project itself. It records an insight
-/// the moment it learns it ("mut ist in Lean reserviert"), corrects or deletes an entry that turned
-/// out wrong or outdated, and lists entries to find one. Codex and Science work on the
-/// project's knowledge, ChatGPT on its own room. Lessons (a corrected reasoning error, a refuted
+/// <c>memory.notes</c>: the model writes the memory. Project knowledge is created, corrected and deleted only
+/// when the user asks for it: with trigger words the app recognises (<see cref="ProjectMemoryRequest"/>) or in
+/// any other wording the model quotes in <c>request</c>. Codex and Science work on the
+/// project's knowledge, ChatGPT on its own room. The rest needs no request. Lessons (a corrected reasoning error, a refuted
 /// assumption of the model's training) go to the room „Gelerntes“ that every project and mode
 /// recalls; the project state is one living entry per session. user_preference and user_trait add
 /// to the personal profile what the model derives from the user's prompts and projects: they only
@@ -18,14 +18,13 @@ namespace Missum.App.Services;
 internal static class ProjectMemoryNoteTool
 {
     // No limits: any length, any number of changes per run, every entry in a list. The model is only told to keep
-    // entries compact. (The automatic project state of a compaction skips fragments shorter than this.)
-    internal const int MinimumCharacters = 20;
-
+    // entries compact.
     internal enum NoteAction { Create, Update, Delete, List }
 
+    /// <param name="UserRequest">The user's own words that ask for a project entry.</param>
     /// <param name="General">True: the room of lessons; false: the project; null: by kind (lessons are general).</param>
     internal sealed record Request(NoteAction Action, ProjectMemoryKind? Kind, string? Text, string? Id, string? Query, bool? General = null,
-        UserMemoryKind? ProfileKind = null)
+        UserMemoryKind? ProfileKind = null, string? UserRequest = null)
     {
         /// <summary>Whether a new entry belongs to the room of lessons. The project state never does.</summary>
         internal bool IsGeneral => Kind != ProjectMemoryKind.ProjectState && (General ?? (Kind is { } kind && ProjectMemoryLessons.IsLesson(kind)));
@@ -61,7 +60,7 @@ internal static class ProjectMemoryNoteTool
     internal static ExtensionToolDescriptor Descriptor { get; } = new(
         "builtin.memory/notes",
         MemoryNoteToolContract.Name,
-        "Pflegt das Gedächtnis: create hält Dauerhaftes fest (Erkenntnisse, Fehler, Projektstand, abgeleitete Vorlieben und Persönlichkeit des Nutzers), update korrigiert, delete entfernt per id, list zeigt Einträge.",
+        "Pflegt das Gedächtnis: create hält Dauerhaftes fest (Gelerntes und Nutzerprofil selbstständig, Projektwissen und Projektstand nur auf Anweisung des Nutzers), update korrigiert, delete entfernt per id, list zeigt Einträge.",
         JsonSerializer.SerializeToElement(new
         {
             type = "object",
@@ -70,11 +69,13 @@ internal static class ProjectMemoryNoteTool
                 action = new { type = "string", @enum = Actions.Keys.ToArray(), description = "create, update, delete oder list." },
                 id = new { type = "string", minLength = 8, maxLength = 36, description = "Für update und delete: id des Eintrags aus den Erinnerungen oder aus list." },
                 kind = new { type = "string", @enum = Kinds.Keys.Concat(ProfileKinds.Keys).ToArray(),
-                    description = "Für create, optional bei update: pitfall, rejected_approach, decision, verified_result, reasoning_error (korrigierter Denkfehler), false_assumption (widerlegte Annahme aus dem Training), project_state (Stand für neue Sitzungen); nur create: user_preference (Vorliebe, Wunsch, Arbeitsweise des Nutzers), user_trait (Persönlichkeit, Rolle, Kenntnisse)." },
+                    description = "Für create, optional bei update: pitfall, rejected_approach, decision, verified_result, reasoning_error (korrigierter Denkfehler), false_assumption (widerlegte Annahme aus dem Training), project_state (Gesamtstand, ersetzt den vorigen; Einzelnes ist decision oder pitfall); nur create: user_preference (Vorliebe, Wunsch, Arbeitsweise des Nutzers), user_trait (Persönlichkeit, Rolle, Kenntnisse)." },
                 // Some models can write the fields only in this order. The short scope stands before text, so choosing
                 // it first never makes the required text unreachable.
                 scope = new { type = "string", @enum = new[] { "project", "general" },
-                    description = "Optional bei create: general gilt in allen Projekten (Standard für reasoning_error, false_assumption, user_preference und user_trait), project nur hier." },
+                    description = "Optional bei create: general gilt in allen Projekten (Standard für reasoning_error, false_assumption, user_preference und user_trait), project nur hier und nur auf Anweisung des Nutzers." },
+                request = new { type = "string",
+                    description = "Für jeden Projekteintrag (create, update, delete): wörtliches Zitat der Stelle, an der der Nutzer in diesem Chat darum bittet." },
                 text = new { type = "string",
                     description = "Für create und update: kompakt formuliert, allgemein gültig und mit Grund, z. B. 'Falsch: … Richtig: … (Beleg)'. project_state: kompakter Stand für neue Sitzungen." },
                 query = new { type = "string", description = "Optional bei list: Suchwort." },
@@ -122,7 +123,8 @@ internal static class ProjectMemoryNoteTool
             case NoteAction.Delete when id is null:
                 throw new InvalidDataException("delete benötigt die id des Eintrags.");
         }
-        return new Request(action, kind, text, id, string.IsNullOrEmpty(query) ? null : query, general, profileKind);
+        return new Request(action, kind, text, id, string.IsNullOrEmpty(query) ? null : query, general, profileKind,
+            String(arguments, "request"));
     }
 
     // Running sessions keep the former field order (text before scope), new ones have scope before text: valid for both.

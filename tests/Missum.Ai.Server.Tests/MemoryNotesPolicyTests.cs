@@ -22,6 +22,9 @@ public sealed class MemoryNotesPolicyTests
         Assert.Contains("kind=false_assumption", offered, StringComparison.Ordinal);
         Assert.Contains("kind=project_state", offered, StringComparison.Ordinal);
         Assert.Contains("in Lean reservierter Name wie mut", offered, StringComparison.Ordinal);
+        Assert.Contains("nur auf Anweisung des Nutzers", offered, StringComparison.Ordinal);
+        Assert.Contains("ist deshalb kein Projektstand", offered, StringComparison.Ordinal);
+        Assert.Contains("wörtlich in request", offered, StringComparison.Ordinal);
         Assert.Contains("action=update", offered, StringComparison.Ordinal);
         Assert.Contains("action=delete", offered, StringComparison.Ordinal);
         Assert.DoesNotContain("memory.notes", CompactAgentContextPolicy.Build(Request(mode), []), StringComparison.Ordinal);

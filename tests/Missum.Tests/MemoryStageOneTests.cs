@@ -11,8 +11,7 @@ namespace Missum.Tests;
 
 /// <summary>
 /// The memory is used for real: rights never come from it, a chat keeps its profile, suggestions
-/// expire, the settings switch governs everything and rejected approaches of agent runs outlive
-/// the chat they were found in.
+/// expire, and what is kept for a project fits the task it is recalled for.
 /// </summary>
 public sealed class MemoryStageOneTests
 {
@@ -140,24 +139,6 @@ public sealed class MemoryStageOneTests
     }
 
     [Fact]
-    public async Task ARunIsHarvestedOnceAndKnownApproachesAreNotRepeated()
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        await using var store = await StoreAsync(environment);
-        var scope = ProjectMemoryScope.FromProjectId("gowdy");
-        var first = await store.HarvestAsync(scope, "live:run-1", [Draft(scope, "Ein skalares Strompotential reicht für n>1 nicht aus.")]);
-        Assert.Single(first!);
-        Assert.Null(await store.HarvestAsync(scope, "live:run-1", [Draft(scope, "Ein anderer Ansatz, der später kam.")]));
-        var second = await store.HarvestAsync(scope, "live:run-2",
-            [Draft(scope, "ein skalares strompotential reicht für n>1 nicht aus."), Draft(scope, "Die Gowdy-Reduktion ohne Twist-Term scheitert am Zwangsrand.")]);
-        Assert.Equal("Die Gowdy-Reduktion ohne Twist-Term scheitert am Zwangsrand.", Assert.Single(second!).Content);
-
-        await store.SetAutoCaptureAsync(scope, enabled: false);
-        Assert.Empty((await store.HarvestAsync(scope, "live:run-3", [Draft(scope, "Wird bei ausgeschalteter Erfassung nicht gespeichert.")]))!);
-        Assert.Equal(2, (await store.ListAsync(scope)).Count(static entry => entry.Kind == ProjectMemoryKind.RejectedApproach));
-    }
-
-    [Fact]
     public async Task AnExistingSchemaThreeStoreKeepsItsEntriesAndAcceptsRejectedApproaches()
     {
         await using var environment = await TestEnvironment.CreateAsync();
@@ -199,25 +180,9 @@ public sealed class MemoryStageOneTests
         var kept = Assert.Single(await store.ListAsync(scope));
         Assert.Equal((ProjectMemoryKind.Requirement, "Tests mit xUnit schreiben.", 3L, true),
             (kept.Kind, kept.Content, kept.Version, kept.IsPinned));
-        var added = await store.HarvestAsync(scope, "live:run-alt", [Draft(scope, "Ein Ansatz, den das alte Schema nicht speichern konnte.")]);
-        Assert.Equal(ProjectMemoryKind.RejectedApproach, Assert.Single(added!).Kind);
+        var added = await store.NoteAsync(Draft(scope, "Ein Ansatz, den das alte Schema nicht speichern konnte."));
+        Assert.Equal(ProjectMemoryKind.RejectedApproach, added.Entry!.Kind);
         Assert.Equal(2, (await store.ListAsync(scope)).Count);
-    }
-
-    [Fact]
-    public void OnlySuccessfulPlanUpdatesYieldRejectedApproaches()
-    {
-        var collector = new MissumAiAssistantService.RejectedApproachCollector();
-        collector.Observe(Event(RunEventTypes.ServerToolStarted, "c1", rejected: ["Der direkte Ansatz über das Strompotential scheitert für n>1."]));
-        collector.Observe(Event(RunEventTypes.ServerToolCompleted, "c1", success: true));
-        collector.Observe(Event(RunEventTypes.ServerToolStarted, "c2", rejected: ["Ein abgelehnter Plan zählt nicht als Erkenntnis des Laufs."]));
-        collector.Observe(Event(RunEventTypes.ServerToolCompleted, "c2", success: false));
-        collector.Observe(Event(RunEventTypes.ServerToolStarted, "c3", rejected: ["zu kurz", "Exitcode 1 beim PDF-Bau, daher neuer Versuch ohne Bilder."]));
-        collector.Observe(Event(RunEventTypes.ServerToolCompleted, "c3", success: true));
-        collector.Observe(Event(RunEventTypes.ServerToolStarted, "c4", rejected: ["Der direkte Ansatz über das Strompotential scheitert für n>1."]));
-        collector.Observe(Event(RunEventTypes.ServerToolCompleted, "c4", success: true));
-
-        Assert.Equal(["Der direkte Ansatz über das Strompotential scheitert für n>1."], collector.Accepted);
     }
 
     [Fact]

@@ -204,6 +204,17 @@ public sealed partial class MissumAiAssistantService
         return expanded;
     }
 
+    /// <summary>
+    /// What the user wrote in a chat, oldest first: their messages and what they added while a run was working.
+    /// Attachments, tool results and inputs Missum sent itself are not the user's words.
+    /// </summary>
+    internal static IReadOnlyList<string> UserWords(IReadOnlyList<ChatMessage> messages) =>
+        [.. messages.OrderBy(static message => message.CreatedAt).SelectMany(static message => message.Role == ChatRole.User
+            ? [message.Content]
+            : (message.ToolSteps ?? []).Where(static step => step.Tool == "assistant.steering" && !WasAutomaticSteering(step))
+                .OrderBy(SteeringSequence).Select(static step => step.Detail ?? string.Empty))
+            .Where(static text => !string.IsNullOrWhiteSpace(text))];
+
     private static string SteeringModelText(AssistantToolStep step)
     {
         try

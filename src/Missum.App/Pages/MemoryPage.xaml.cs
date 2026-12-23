@@ -110,7 +110,7 @@ public sealed partial class MemoryPage : Page
                 CountText(section.Rules.Count + section.Knowledge.Count, section.Suggestions.Count), () => Open(key)));
         }
         if (!overview.Projects.Any(static section => !IsLessons(section)))
-            ContentPanel.Children.Add(Empty("Noch nichts für ein Projekt festgehalten. Sag in einem Projektchat etwa „In diesem Projekt schreiben wir Tests mit xUnit.“ – und die KI notiert Fallstricke, verworfene Ansätze, Entscheidungen und geprüfte Ergebnisse selbst, sobald sie sie lernt."));
+            ContentPanel.Children.Add(Empty("Noch nichts für ein Projekt festgehalten. Sag in einem Projektchat etwa „Merke dir für dieses Projekt: Tests schreiben wir mit xUnit.“ oder „Speichere den Projektstand.“ Von selbst legt Missum hier nichts an."));
         if (suggestions.Count > 0)
         {
             ContentPanel.Children.Add(SectionTitle("Vorschläge"));
@@ -150,7 +150,7 @@ public sealed partial class MemoryPage : Page
         if (IsLessons(project))
             SetHeading(ProjectMemoryLessons.RoomLabel, "Korrigierte Denkfehler und widerlegte Annahmen der KI. Sie gelten in jedem Projekt und Modus, damit derselbe Fehler nicht wieder vorkommt.");
         else
-            SetHeading(ProjectTitle(project), "Regeln von dir und Wissen der KI für dieses Projekt. Chats und Läufe des Projekts bekommen beides.");
+            SetHeading(ProjectTitle(project), "Was du für dieses Projekt festhalten lässt. Chats und Läufe des Projekts bekommen es mit.");
         var entries = project.Rules.Select(entry => (entry.UpdatedAt, Row: EntryItem(entry, "Von dir")))
             .Concat(project.Knowledge.Select(entry => (entry.UpdatedAt, Row: KnowledgeItem(entry))))
             .OrderByDescending(static item => item.UpdatedAt)

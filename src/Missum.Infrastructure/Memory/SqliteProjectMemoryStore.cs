@@ -325,12 +325,12 @@ public sealed partial class SqliteProjectMemoryStore : IProjectMemoryStore, IUse
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<ProjectMemoryNoteResult> NoteAsync(ProjectMemoryDraft draft, CancellationToken cancellationToken = default)
+    public async Task<ProjectMemoryNoteResult> NoteAsync(ProjectMemoryDraft draft, bool requested = false, CancellationToken cancellationToken = default)
     {
         var validated = ValidateDraft(draft);
         return await WriteAsync(async (connection, transaction, token) =>
         {
-            if (!await IsAutoCaptureEnabledAsync(connection, transaction, validated.Scope.ProjectKey, token).ConfigureAwait(false))
+            if (!requested && !await IsAutoCaptureEnabledAsync(connection, transaction, validated.Scope.ProjectKey, token).ConfigureAwait(false))
                 return new ProjectMemoryNoteResult(null, false, true);
             await using (var exists = connection.CreateCommand())
             {
@@ -350,14 +350,14 @@ public sealed partial class SqliteProjectMemoryStore : IProjectMemoryStore, IUse
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<ProjectMemoryNoteResult> SetStateAsync(ProjectMemoryDraft draft, int keep = 12, CancellationToken cancellationToken = default)
+    public async Task<ProjectMemoryNoteResult> SetStateAsync(ProjectMemoryDraft draft, int keep = 12, bool requested = false, CancellationToken cancellationToken = default)
     {
         var validated = ValidateDraft(draft);
         if (validated.Kind != ProjectMemoryKind.ProjectState) throw new ArgumentException("Nur ein Projektstand wird ersetzt.", nameof(draft));
         ArgumentOutOfRangeException.ThrowIfLessThan(keep, 1);
         return await WriteAsync(async (connection, transaction, token) =>
         {
-            if (!await IsAutoCaptureEnabledAsync(connection, transaction, validated.Scope.ProjectKey, token).ConfigureAwait(false))
+            if (!requested && !await IsAutoCaptureEnabledAsync(connection, transaction, validated.Scope.ProjectKey, token).ConfigureAwait(false))
                 return new ProjectMemoryNoteResult(null, false, true);
             string? existing;
             await using (var find = connection.CreateCommand())
@@ -406,58 +406,6 @@ public sealed partial class SqliteProjectMemoryStore : IProjectMemoryStore, IUse
                 await prune.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
             return new ProjectMemoryNoteResult(created, true, false);
-        }, cancellationToken).ConfigureAwait(false);
-    }
-
-    public async Task<IReadOnlyList<ProjectMemoryEntry>?> HarvestAsync(
-        ProjectMemoryScope scope,
-        string runKey,
-        IReadOnlyList<ProjectMemoryDraft> drafts,
-        CancellationToken cancellationToken = default)
-    {
-        scope = ValidateScope(scope);
-        ArgumentException.ThrowIfNullOrWhiteSpace(runKey);
-        ArgumentNullException.ThrowIfNull(drafts);
-        var validated = drafts.Select(ValidateDraft).ToArray();
-        if (validated.Any(draft => draft.Scope.ProjectKey != scope.ProjectKey))
-            throw new ArgumentException("Alle geernteten Einträge müssen zum selben Projekt gehören.", nameof(drafts));
-        return await WriteAsync<IReadOnlyList<ProjectMemoryEntry>?>(async (connection, transaction, token) =>
-        {
-            await using (var mark = connection.CreateCommand())
-            {
-                mark.Transaction = transaction;
-                mark.CommandText = """
-                    INSERT OR IGNORE INTO project_memory_harvested_runs(run_key,project_key,harvested_at)
-                    VALUES($run_key,$project_key,$at);
-                    """;
-                mark.Parameters.AddWithValue("$run_key", runKey.Trim());
-                mark.Parameters.AddWithValue("$project_key", scope.ProjectKey);
-                mark.Parameters.AddWithValue("$at", ToDb(DateTimeOffset.UtcNow));
-                if (await mark.ExecuteNonQueryAsync(token).ConfigureAwait(false) == 0) return null;
-            }
-
-            var added = new List<ProjectMemoryEntry>();
-            if (!await IsAutoCaptureEnabledAsync(connection, transaction, scope.ProjectKey, token).ConfigureAwait(false)) return added;
-            foreach (var draft in validated)
-            {
-                await using (var exists = connection.CreateCommand())
-                {
-                    exists.Transaction = transaction;
-                    exists.CommandText = """
-                        SELECT 1 FROM project_memory_entries
-                        WHERE project_key=$project_key AND kind=$kind AND lower(trim(content))=lower(trim($content)) LIMIT 1;
-                        """;
-                    exists.Parameters.AddWithValue("$project_key", scope.ProjectKey);
-                    exists.Parameters.AddWithValue("$kind", ToStorage(draft.Kind));
-                    exists.Parameters.AddWithValue("$content", draft.Content);
-                    if (await exists.ExecuteScalarAsync(token).ConfigureAwait(false) is not null) continue;
-                }
-
-                var created = CreateEntry(draft);
-                await InsertAsync(connection, transaction, created, token).ConfigureAwait(false);
-                added.Add(created);
-            }
-            return added;
         }, cancellationToken).ConfigureAwait(false);
     }
 

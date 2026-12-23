@@ -132,7 +132,7 @@ public sealed class UserMemoryRecognitionService(UserMemoryService userMemory, I
         foreach (var change in parsed.ScopeChanges.Take(MaximumMemoriesPerMessage))
         {
             if (intent.TemporaryOnly || (change.Scope == UserMemoryScopeKind.Project
-                    ? !intent.ProjectOnly || scope.ProjectKey is null
+                    ? !intent.ProjectOnly || !intent.Project.Asked || origin == "backfill" || scope.ProjectKey is null
                     : !intent.ExplicitGlobalScope)) continue;
             var target = ResolveKnown(change.Reference, known);
             if (target is null || target.Scope == change.Scope
@@ -173,7 +173,7 @@ public sealed class UserMemoryRecognitionService(UserMemoryService userMemory, I
         return new Outcome(decision, stored, forgotten, parsed.Summary, null, scopeUpdated);
     }
 
-    private async Task<UserMemoryEntry?> ApplyCandidateAsync(
+    internal async Task<UserMemoryEntry?> ApplyCandidateAsync(
         Candidate candidate,
         UserMemoryIntentScanner.UserMemoryIntent intent,
         ChatSession session,
@@ -193,12 +193,14 @@ public sealed class UserMemoryRecognitionService(UserMemoryService userMemory, I
 
         var entryScope = (intent.ProjectOnly && !intent.ExplicitGlobalScope) || evidenceIntent.ProjectOnly
             ? UserMemoryScopeKind.Project : candidate.Scope;
-        if (entryScope == UserMemoryScopeKind.Project && scope.ProjectKey is null) return null;
+        // Project entries, suggestions included, exist only when the user asks for them; an old chat asks for nothing any more.
+        if (entryScope == UserMemoryScopeKind.Project
+            && (scope.ProjectKey is null || !intent.Project.Asked || origin == "backfill")) return null;
 
         // The memory never grants rights: such a statement stays a suggestion and replaces nothing.
         var permission = UserMemoryPermissionGuard.SoundsLikePermission(content);
         if (permission && candidate.Replaces is not null) return null;
-        var confirmed = !permission && candidate.Confirmed && (intent.ExplicitPermanence || intent.ProjectOnly);
+        var confirmed = !permission && candidate.Confirmed && (intent.ExplicitPermanence || intent.Project.Asked);
         var replaced = candidate.Replaces is { Length: > 0 } reference ? ResolveKnown(reference, known) : null;
         if (candidate.Replaces is not null && (!confirmed || replaced is null || replaced.Scope != entryScope
                 || (origin == "backfill" && replaced.UpdatedAt > userMessage.CreatedAt))) return null;

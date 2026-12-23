@@ -176,10 +176,41 @@ public sealed class UserProfileAndRecognitionTests
     {
         var project = UserMemoryIntentScanner.Scan("Nur in diesem Projekt keine Screenshots.");
         Assert.True(project.ProjectOnly);
+        // Naming the project is no request to keep something for it.
+        Assert.False(project.WorthReviewing);
+        Assert.False(project.Project.Asked);
         Assert.False(project.TemporaryOnly);
 
         var once = UserMemoryIntentScanner.Scan("Nur diesmal darfst du die Datei löschen.");
         Assert.True(once.TemporaryOnly);
+    }
+
+    [Theory]
+    [InlineData("In diesem Projekt solltest du lieber anders vorgehen und Tabs nehmen.", "chat", false)]
+    [InlineData("Merke dir für dieses Projekt: Wir nehmen Tabs.", "chat", true)]
+    [InlineData("Merke dir für dieses Projekt: Wir nehmen Tabs.", "backfill", false)]
+    public async Task AProjectRuleOrSuggestionNeedsARequestInALiveChat(string prompt, string origin, bool stored)
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        await using var memory = new SqliteProjectMemoryStore(new ProjectMemoryOptions { SharedDataDirectory = environment.Directory });
+        environment.TrackDatabase(Path.Combine(environment.Directory, new ProjectMemoryOptions().DatabaseFileName));
+        await memory.InitializeAsync();
+        var chats = environment.Get<IChatRepository>();
+        var service = new UserMemoryService(memory, chats);
+        var recognition = new UserMemoryRecognitionService(service, memory);
+        var session = await chats.CreateSessionAsync("Zeta", ChatMode.Coding);
+        await chats.SetCodingWorkspacePathAsync(session.Id, Directory.CreateDirectory(Path.Combine(environment.Directory, "Zeta")).FullName);
+        session = (await chats.GetSessionAsync(session.Id))!;
+        await chats.AddTurnAsync(session.Id, prompt);
+        var message = (await chats.ListMessagesAsync(session.Id)).First(static item => item.Role == ChatRole.User);
+
+        var entry = await recognition.ApplyCandidateAsync(
+            new("Tabs verwenden.", UserMemoryKind.ProjectRule, UserMemoryScopeKind.Project, true, null, prompt),
+            UserMemoryIntentScanner.Scan(prompt), session, message, await service.ResolveScopeAsync(session, CancellationToken.None), [], origin, CancellationToken.None);
+
+        Assert.Equal(stored, entry is not null);
+        // Neither a suggestion nor a rule for every project takes its place.
+        Assert.Equal(stored ? 1 : 0, (await memory.ListAsync(new UserMemoryQuery(Limit: 50, AllProjects: true))).Count);
     }
 
     [Fact]

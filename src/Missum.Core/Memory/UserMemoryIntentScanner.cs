@@ -73,11 +73,14 @@ public static class UserMemoryIntentScanner
     {
         public bool ExplicitGlobalScope { get; init; }
 
+        /// <summary>What the message asks for the project: only such a request may create a project entry.</summary>
+        public ProjectMemoryRequest.Signal Project { get; init; }
+
         /// <summary>
         /// When the user states a standing rule, asks for the profile or wants something forgotten,
         /// the result has to be in effect for this very answer. Anything else can be reviewed later.
         /// </summary>
-        public bool RequiresImmediateReview => ExplicitPermanence || ForgetRequest || AsksForStoredProfile || ProjectOnly
+        public bool RequiresImmediateReview => ExplicitPermanence || ForgetRequest || AsksForStoredProfile || Project.Rule
             || ExplicitGlobalScope;
     }
 
@@ -102,25 +105,26 @@ public static class UserMemoryIntentScanner
         var explicitlyGlobal = GlobalScope.IsMatch(text);
         var temporary = TemporaryOnly.IsMatch(text);
         var correction = Correction.IsMatch(text);
+        var project = ProjectMemoryRequest.Read(text);
 
         // A bare question that is not about the profile is the current task, not a lasting rule.
-        if (!permanence && !forget && !asks && !projectOnly && !correction
+        if (!permanence && !forget && !asks && !project.Rule && !correction
             && QuestionOnly.IsMatch(text) && !temporary)
         {
             return new UserMemoryIntent(false, false, false, false, false, temporary, false, "question only");
         }
 
-        var worth = permanence || forget || asks || projectOnly || correction;
+        var worth = permanence || forget || asks || project.Rule || correction;
         var reason = string.Join("+", new[]
         {
             permanence ? "permanence" : null,
             forget ? "forget" : null,
             asks ? "profile-question" : null,
-            projectOnly ? "project-scope" : null,
+            project.Rule ? "project-rule" : projectOnly ? "project-scope" : null,
             correction ? "correction" : null,
         }.Where(static value => value is not null));
 
         return new UserMemoryIntent(worth, permanence, forget, asks, projectOnly, temporary, correction,
-            reason.Length == 0 ? "no signal" : reason) { ExplicitGlobalScope = explicitlyGlobal };
+            reason.Length == 0 ? "no signal" : reason) { ExplicitGlobalScope = explicitlyGlobal, Project = project };
     }
 }

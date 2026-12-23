@@ -32,24 +32,15 @@ public interface IProjectMemoryStore
 
     /// <summary>
     /// Stores one note the model recorded, unless the project already holds the same text or its
-    /// automatic capture is off.
+    /// automatic capture is off. What the user <paramref name="requested"/> is stored either way.
     /// </summary>
-    Task<ProjectMemoryNoteResult> NoteAsync(ProjectMemoryDraft draft, CancellationToken cancellationToken = default);
+    Task<ProjectMemoryNoteResult> NoteAsync(ProjectMemoryDraft draft, bool requested = false, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Stores the living state entry of its source (one per session): a later state replaces the text of the earlier
-    /// one, and only the newest <paramref name="keep"/> unpinned states of the project stay. Respects the off switch.
+    /// one, and only the newest <paramref name="keep"/> unpinned states of the project stay. Respects the off switch
+    /// unless the user <paramref name="requested"/> it.
     /// </summary>
-    Task<ProjectMemoryNoteResult> SetStateAsync(ProjectMemoryDraft draft, int keep = 12, CancellationToken cancellationToken = default);
+    Task<ProjectMemoryNoteResult> SetStateAsync(ProjectMemoryDraft draft, int keep = 12, bool requested = false, CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Stores what one finished run left behind, exactly once per run key and only while automatic
-    /// capture is on for the project. An entry whose text the project already holds is skipped.
-    /// Returns the entries that were added; null when the run was harvested before.
-    /// </summary>
-    Task<IReadOnlyList<ProjectMemoryEntry>?> HarvestAsync(
-        ProjectMemoryScope scope,
-        string runKey,
-        IReadOnlyList<ProjectMemoryDraft> drafts,
-        CancellationToken cancellationToken = default);
 }

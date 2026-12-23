@@ -1980,7 +1980,6 @@ public sealed partial class MissumAiAssistantService(
     {
         var isScienceRun = (await GetExecutionSessionAsync(localRun.SessionId, cancellationToken).ConfigureAwait(false))?.ChatMode == ChatMode.ClaudeScience;
         var refreshSciencePublication = isScienceRun && localRun.Action != PromptTriggerAction.PlanMode;
-        var rejectedApproaches = new RejectedApproachCollector();
         var lastSciencePublicationRefresh = DateTimeOffset.MinValue;
         var ownsClient = suppliedClient is null;
         var client = suppliedClient ?? await CreateClientForActionAsync(localRun.Action, cancellationToken).ConfigureAwait(false);
@@ -2667,8 +2666,6 @@ public sealed partial class MissumAiAssistantService(
                         var context = item.Data.Deserialize<ContextChangedEvent>(JsonOptions);
                         if (context is not null)
                         {
-                            // A summarizing compaction leaves what later sessions of the project should know.
-                            if (context.ProjectState is { Length: > 0 } projectState) await StoreProjectStateAsync(localRun.SessionId, projectState).ConfigureAwait(false);
                             if (context.CompactionPerformed ?? context.WasCompacted)
                             {
                                 await RecordToolStepAsync(activeCompactionStepId ?? $"context-compaction:{item.RunId}:{item.Id}",
@@ -2716,7 +2713,6 @@ public sealed partial class MissumAiAssistantService(
                         }
                         break;
                     case RunEventTypes.ServerToolStarted:
-                        rejectedApproaches.Observe(item);
                         if (IsDeepResearchInternalToolEvent(item, subagentStates.Values)) break;
                         var startedServerStepId = StringProperty(item.Data, "callId") ?? StringProperty(item.Data, "toolCallId")
                             ?? ContinuationFallbackToolStepId(item.RunId, item.Id);
@@ -2737,7 +2733,6 @@ public sealed partial class MissumAiAssistantService(
                             Model: model)).ConfigureAwait(false);
                         break;
                     case RunEventTypes.ServerToolCompleted:
-                        rejectedApproaches.Observe(item);
                         if (IsDeepResearchInternalToolEvent(item, subagentStates.Values)) break;
                         var serverToolName = StringProperty(item.Data, "tool") ?? "web.search";
                         var serverStepId = StringProperty(item.Data, "callId") ?? StringProperty(item.Data, "toolCallId")
@@ -2928,7 +2923,6 @@ public sealed partial class MissumAiAssistantService(
                         break;
                     case RunEventTypes.RunCompleted:
                         pump.Stop();
-                        await HarvestRejectedApproachesAsync(localRun.SessionId, localRun.ServerRunId, rejectedApproaches).ConfigureAwait(false);
                         var completed = item.Data.Deserialize<RunCompletedEvent>(JsonOptions);
                         return await CompleteAsync(
                             item.RunId,
@@ -2937,8 +2931,6 @@ public sealed partial class MissumAiAssistantService(
                             completed?.SessionTitle).ConfigureAwait(false);
                     case RunEventTypes.RunFailed:
                         pump.Stop();
-                        // A dead end stays a dead end when the run failed later for another reason.
-                        await HarvestRejectedApproachesAsync(localRun.SessionId, localRun.ServerRunId, rejectedApproaches).ConfigureAwait(false);
                         await FinishOpenToolStepsAsync("failed").ConfigureAwait(false);
                         await stream.AcknowledgeAsync(item.RunId, item.Id, "failed", model, force: true).ConfigureAwait(false);
                         var failed = item.Data.Deserialize<RunFailedEvent>(JsonOptions);
@@ -2956,7 +2948,6 @@ public sealed partial class MissumAiAssistantService(
                             failed?.Retryable ?? false);
                     case RunEventTypes.RunCancelled:
                         pump.Stop();
-                        await HarvestRejectedApproachesAsync(localRun.SessionId, localRun.ServerRunId, rejectedApproaches).ConfigureAwait(false);
                         await FinishOpenToolStepsAsync("cancelled").ConfigureAwait(false);
                         await stream.AcknowledgeAsync(item.RunId, item.Id, "cancelled", model, force: true).ConfigureAwait(false);
                         await runs.UpdateAsync(
@@ -3909,7 +3900,9 @@ public sealed partial class MissumAiAssistantService(
         }
 
         if (builder.Length == 0) return null;
-        builder.Append("Melde dem Nutzer nur, was hier tatsächlich steht.");
+        builder.Append(intent.Project.Asked
+            ? "Melde dem Nutzer nur, was hier tatsächlich steht oder was memory.notes in diesem Lauf als geändert meldet."
+            : "Melde dem Nutzer nur, was hier tatsächlich steht.");
         return builder.ToString();
     }
 

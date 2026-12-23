@@ -230,6 +230,9 @@ public sealed class ProjectMemoryTests
 
         await store.SetAutoCaptureAsync(scope, false);
         Assert.True((await store.SetStateAsync(State("Sitzung D", "Stand der Sitzung D."))).CaptureDisabled);
+        // What the user asks for is stored although nothing is captured automatically.
+        Assert.True((await store.SetStateAsync(State("Sitzung D", "Stand der Sitzung D."), requested: true)).Created);
+        Assert.True((await store.NoteAsync(new(scope, ProjectMemoryKind.Decision, "Auf Wunsch festgehalten.", "memory.notes", null), requested: true)).Created);
         await Assert.ThrowsAsync<ArgumentException>(() => store.SetStateAsync(new(scope, ProjectMemoryKind.Decision, "Kein Stand, sondern eine Entscheidung.", "x")));
     }
 

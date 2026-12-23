@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using Missum.Ai.Contracts;
 using Missum.Core.Memory;
+using Missum.Core.Models;
 using Action = Missum.App.Services.ProjectMemoryNoteTool.NoteAction;
 
 namespace Missum.App.Services;
@@ -27,9 +28,24 @@ public sealed partial class LocalToolBroker
     /// <summary>
     /// Runs <c>memory.notes</c> on the knowledge of this chat's project (ChatGPT: its own room):
     /// create, update, delete or list, as often as the model needs (no limit per run, list shows every entry in
-    /// full). Entries of other projects are never reachable; rights and the off switch are answered with a
+    /// full). Project entries change only when the user asked for it; lessons and the profile need no request.
+    /// Entries of other projects are never reachable; rights and the off switch are answered with a
     /// receipt instead of a change.
     /// </summary>
+    private const string NoRequestNote =
+        "Nichts geändert: Projekteinträge entstehen, ändern sich und verschwinden nur auf Anweisung des Nutzers. Hat er in diesem Chat "
+        + "darum gebeten, wiederhole den Aufruf mit seinen wörtlichen Worten in request. Sonst arbeite ohne Eintrag und ohne Rückfrage weiter.";
+
+    /// <summary>Whether the user asked in this chat, or with a rule of their own, to keep something for the project.</summary>
+    private async Task<bool> UserAskedForProjectEntryAsync(ChatSession session, string? quote, CancellationToken cancellationToken)
+    {
+        var words = MissumAiAssistantService.UserWords(await chats.ListMessagesAsync(session.Id, cancellationToken).ConfigureAwait(false));
+        var rules = await userMemory!.ListVisibleAsync(session, cancellationToken).ConfigureAwait(false);
+        return ProjectMemoryRequest.IsAuthorized(words, quote, rules
+            .Where(static entry => entry.IsEffective && entry.Origin != UserProfileFormatter.InferredOrigin)
+            .Select(static entry => entry.Content));
+    }
+
     private async Task<ClientToolResult> ExecuteMemoryNoteAsync(ToolProposal proposal, Guid sessionId, CancellationToken cancellationToken)
     {
         ValidateProposal(proposal, extensionTool: ProjectMemoryNoteTool.Descriptor);
@@ -66,6 +82,9 @@ public sealed partial class LocalToolBroker
         if (request.Text is { } text && UserMemoryPermissionGuard.SoundsLikePermission(text))
             return Result(proposal, "completed", new { changed = false,
                 note = "Nichts geändert: Das Gedächtnis vergibt keine Rechte und schaltet keine Rückfragen ab." });
+        // Asked at most once per call, and only when a project entry is about to change.
+        Task<bool> AskedAsync() => UserAskedForProjectEntryAsync(session, request.UserRequest, cancellationToken);
+        ClientToolResult NotAsked() => Result(proposal, "completed", new { changed = false, note = NoRequestNote });
         var source = string.Create(CultureInfo.InvariantCulture, $"memory.notes · Lauf {proposal.RunId} · Sitzung {sessionId:D}");
 
         if (request.Action == Action.Create && request.ProfileKind is { } profileKind)
@@ -73,6 +92,7 @@ public sealed partial class LocalToolBroker
             // Derived from the user's prompts and projects: active at once, global unless scope=project.
             var resolved = await userMemory.ResolveScopeAsync(session, cancellationToken).ConfigureAwait(false);
             var projectOnly = request.General == false && resolved.ProjectKey is not null;
+            if (projectOnly && !await AskedAsync().ConfigureAwait(false)) return NotAsked();
             // The chat's profile is frozen, so the model cannot see what it derived earlier: a rephrased
             // repetition of an active entry is caught here instead of piling up.
             var visible = await userMemory.ListVisibleAsync(session, cancellationToken).ConfigureAwait(false);
@@ -107,15 +127,21 @@ public sealed partial class LocalToolBroker
         if (request.Action == Action.Create)
         {
             var general = request.IsGeneral;
+            if (!general && !await AskedAsync().ConfigureAwait(false))
+            {
+                // A corrected mistake is worth keeping anyway: without a request it is a lesson, not a project entry.
+                if (request.Kind is not { } lesson || !ProjectMemoryLessons.IsLesson(lesson)) return NotAsked();
+                general = true;
+            }
             var scope = general ? ProjectMemoryLessons.Room : target.Scope;
             // The project state is one living entry per session; a later one replaces it.
             var outcome = request.Kind == ProjectMemoryKind.ProjectState
                 ? await projectMemory.SetStateAsync(new ProjectMemoryDraft(scope, ProjectMemoryKind.ProjectState, request.Text!,
-                    ProjectMemoryLessons.StateSource(sessionId), DateTimeOffset.UtcNow), cancellationToken: cancellationToken).ConfigureAwait(false)
+                    ProjectMemoryLessons.StateSource(sessionId), DateTimeOffset.UtcNow), requested: true, cancellationToken: cancellationToken).ConfigureAwait(false)
                 : await projectMemory.NoteAsync(new ProjectMemoryDraft(scope, request.Kind!.Value, request.Text!, source,
-                    DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false);
+                    DateTimeOffset.UtcNow), requested: !general, cancellationToken).ConfigureAwait(false);
             if (outcome.CaptureDisabled)
-                return Result(proposal, "completed", new { changed = false, note = "Nichts geändert: Das automatische Festhalten ist für dieses Projekt ausgeschaltet." });
+                return Result(proposal, "completed", new { changed = false, note = "Nichts geändert: Das automatische Festhalten ist ausgeschaltet." });
             return Result(proposal, "completed", new
             {
                 changed = outcome.Created,
@@ -138,6 +164,7 @@ public sealed partial class LocalToolBroker
             return Result(proposal, "completed", new { changed = false,
                 note = matches.Length == 0 ? "Kein Eintrag mit dieser id in diesem Projekt. Nutze action=list." : "Die id ist nicht eindeutig; nutze die längere id aus list." });
         var current = matches[0];
+        if (current.ProjectKey != ProjectMemoryLessons.Room.ProjectKey && !await AskedAsync().ConfigureAwait(false)) return NotAsked();
         try
         {
             if (request.Action == Action.Delete)

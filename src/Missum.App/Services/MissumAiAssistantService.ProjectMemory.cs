@@ -10,23 +10,18 @@ using Microsoft.Extensions.Logging;
 namespace Missum.App.Services;
 
 /// <summary>
-/// Knowledge of agent runs. Codex and Science runs record rejected hypotheses with
-/// coding.updatePlan; they used to vanish with the chat. They are kept per project now, once per
-/// run, and a later run in the same project gets the matching ones at the end of its context, so it
-/// does not walk the same dead end again. Three things join them there: the lessons of every
-/// project (corrected reasoning errors, refuted assumptions of the model's training), the project
-/// knowledge that fits the task, and the state earlier sessions of the project left, which a
-/// summarizing context compaction writes by itself. No extra model run is involved on either side.
+/// What a run gets from the memory at the end of its context: the lessons of every project (corrected reasoning
+/// errors, refuted assumptions of the model's training), the project knowledge that fits the task and the state
+/// earlier sessions of the project left. Nothing is written here: project entries exist only because the user asked
+/// for them (<see cref="ProjectMemoryRequest"/>), so neither a finished run nor a context compaction adds any.
 /// </summary>
 public sealed partial class MissumAiAssistantService
 {
-    internal const int MaximumHarvestPerRun = 12;
     internal const int MaximumRecalledApproaches = 5;
     internal const int MaximumRecallBytes = 1_500;
     internal const int MaximumRecalledLessons = 6;
     internal const int MaximumLessonBytes = 1_800;
     internal const int MaximumRecalledStates = 2;
-    private const int MinimumApproachCharacters = 30;
     // The gateway accepts at most 6.000 recall characters; whole entries that do not fit wait for a later run.
     internal const int MaximumRecallCharacters = 5_000;
     private static readonly Action<ILogger, Exception?> ProjectMemorySkipped = LoggerMessage.Define(
@@ -44,93 +39,6 @@ public sealed partial class MissumAiAssistantService
 
     // Entries a chat has already been given; a later run of the same chat gets only new ones.
     private readonly ConcurrentDictionary<Guid, HashSet<Guid>> _recalledBySession = new();
-
-    /// <summary>Collects rejected hypotheses of successful coding.updatePlan calls during one run.</summary>
-    internal sealed class RejectedApproachCollector
-    {
-        private readonly Dictionary<string, string[]> _pending = new(StringComparer.Ordinal);
-        private readonly List<string> _accepted = [];
-        private readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);
-
-        public IReadOnlyList<string> Accepted => _accepted;
-
-        public void Observe(RunEvent item)
-        {
-            if (item.Data.ValueKind != JsonValueKind.Object
-                || !item.Data.TryGetProperty("tool", out var tool) || tool.ValueKind != JsonValueKind.String
-                || tool.GetString() != "coding.updatePlan") return;
-            var callId = CallId(item.Data);
-            if (callId is null) return;
-            if (item.Type == RunEventTypes.ServerToolStarted)
-            {
-                var texts = Texts(item.Data);
-                if (texts.Length > 0) _pending[callId] = texts;
-                return;
-            }
-            if (item.Type != RunEventTypes.ServerToolCompleted || !_pending.Remove(callId, out var accepted)) return;
-            if (item.Data.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.False) return;
-            foreach (var text in accepted)
-                if (_seen.Add(text)) _accepted.Add(text);
-        }
-
-        private static string? CallId(JsonElement data)
-        {
-            foreach (var name in new[] { "callId", "toolCallId" })
-                if (data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-                    && value.GetString() is { Length: > 0 } id) return id;
-            return null;
-        }
-
-        private static string[] Texts(JsonElement data)
-        {
-            if (!data.TryGetProperty("arguments", out var arguments) || arguments.ValueKind != JsonValueKind.Object
-                || !arguments.TryGetProperty("rejectedHypotheses", out var rejected) || rejected.ValueKind != JsonValueKind.Array)
-                return [];
-            var texts = new List<string>();
-            foreach (var entry in rejected.EnumerateArray())
-            {
-                var text = entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("text", out var value)
-                    && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-                if (CleanApproach(text) is { } clean) texts.Add(clean);
-            }
-            return [.. texts];
-        }
-    }
-
-    /// <summary>Durable statements only: run receipts and fragments carry no knowledge for a later run.</summary>
-    internal static string? CleanApproach(string? text)
-    {
-        var clean = string.Join(' ', (text ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        if (clean.Length is < MinimumApproachCharacters or > 600) return null;
-        if (clean.Contains("updatePlan", StringComparison.OrdinalIgnoreCase)
-            || clean.Contains("Exitcode", StringComparison.OrdinalIgnoreCase)
-            || clean.Contains("exit code", StringComparison.OrdinalIgnoreCase)) return null;
-        return clean;
-    }
-
-    /// <summary>Stores the rejected approaches of one finished run in its project, once per run.</summary>
-    private async Task HarvestRejectedApproachesAsync(Guid sessionId, string? runId, RejectedApproachCollector collector)
-    {
-        if (projectMemory is null || userMemory is null || UserMemoryService.Disabled
-            || string.IsNullOrWhiteSpace(runId) || collector.Accepted.Count == 0) return;
-        try
-        {
-            var session = await GetExecutionSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
-            if (session is null || session.ChatMode is ChatMode.General or ChatMode.ModelHub) return;
-            var scope = await ProjectScopeAsync(session, CancellationToken.None).ConfigureAwait(false);
-            if (scope is null) return;
-            var source = string.Create(CultureInfo.InvariantCulture, $"Lauf {runId} · Sitzung {sessionId:D}");
-            var drafts = collector.Accepted.Take(MaximumHarvestPerRun)
-                .Select(text => new ProjectMemoryDraft(scope, ProjectMemoryKind.RejectedApproach, text, source, DateTimeOffset.UtcNow))
-                .ToArray();
-            await projectMemory.HarvestAsync(scope, "live:" + runId, drafts, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            // Project memory improves later runs; it never fails the run that just finished.
-            ProjectMemorySkipped(logger, exception);
-        }
-    }
 
     /// <summary>
     /// The rejected approaches of this project that fit the task, for the end of a run's context.
@@ -164,7 +72,9 @@ public sealed partial class MissumAiAssistantService
                 foreach (var entry in selected) shown.Add(entry.Id);
             }
             var recall = FormatRecall(selected);
-            return LooksLikeCorrection(task) ? CorrectionHint + (recall is null ? string.Empty : "\n" + recall) : recall;
+            var hints = new[] { LooksLikeCorrection(task) ? CorrectionHint : null, ProjectMemoryRequest.Read(task).Named ? RequestHint : null, recall }
+                .Where(static line => line is not null).ToArray();
+            return hints.Length == 0 ? null : string.Join('\n', hints);
         }
         catch (OperationCanceledException)
         {
@@ -182,6 +92,11 @@ public sealed partial class MissumAiAssistantService
         "- [Hinweis der Gedächtniserkennung] Diese Nachricht korrigiert vermutlich eine frühere Aussage oder Rechnung. "
         + "Bestätigt sich der Fehler, halte ihn mit memory.notes fest (kind=reasoning_error oder false_assumption), damit er nicht wieder vorkommt.";
 
+    /// <summary>What the model learns when a prompt reads like a request for the project memory: a recommendation, too.</summary>
+    internal const string RequestHint =
+        "- [Hinweis der Gedächtniserkennung] Der Nutzer bittet in dieser Nachricht vermutlich darum, etwas im Projektgedächtnis "
+        + "festzuhalten, zu ändern oder zu löschen. Erledige das mit memory.notes, sofern es nicht schon als gespeichert gemeldet ist.";
+
     private static readonly System.Text.RegularExpressions.Regex CorrectionPattern = new(
         @"\b(das\s+(ist|stimmt|war)\s+(so\s+)?(nicht|falsch)|stimmt\s+nicht|ist\s+falsch|falsch\s+(gerechnet|berechnet|angenommen|formuliert|bewiesen)|"
         + @"(dein|ein|der|einen)\s+(denk|rechen|vorzeichen|beweis)?fehler|du\s+hast\s+(dich\s+)?(verrechnet|geirrt|falsch)|nicht\s+korrekt|inkorrekt|"
@@ -195,28 +110,6 @@ public sealed partial class MissumAiAssistantService
         if (string.IsNullOrWhiteSpace(prompt)) return false;
         try { return CorrectionPattern.IsMatch(prompt.Length <= 600 ? prompt : prompt[..600]); }
         catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return false; }
-    }
-
-    /// <summary>
-    /// Keeps the lasting knowledge a summarizing compaction left as the state of this session in its project
-    /// (ChatGPT: in its room).
-    /// </summary>
-    internal async Task StoreProjectStateAsync(Guid sessionId, string? state)
-    {
-        if (projectMemory is null || userMemory is null || UserMemoryService.Disabled || string.IsNullOrWhiteSpace(state)) return;
-        try
-        {
-            var text = string.Join(' ', state.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-            if (text.Length < ProjectMemoryNoteTool.MinimumCharacters || UserMemoryPermissionGuard.SoundsLikePermission(text)) return;
-            var session = await GetExecutionSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
-            if (session is null || await userMemory.KnowledgeScopeAsync(session, CancellationToken.None).ConfigureAwait(false) is not { } target) return;
-            await projectMemory.SetStateAsync(new ProjectMemoryDraft(target.Scope, ProjectMemoryKind.ProjectState, text,
-                ProjectMemoryLessons.StateSource(sessionId), DateTimeOffset.UtcNow), cancellationToken: CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            ProjectMemorySkipped(logger, exception);
-        }
     }
 
     internal static IReadOnlyList<ProjectMemoryEntry> SelectRecall(IReadOnlyList<ProjectMemoryEntry> entries, string query,
@@ -263,15 +156,15 @@ public sealed partial class MissumAiAssistantService
     }
 
     /// <summary>
-    /// Every run that may write memory gets this line at the end of its context: the model looks for
-    /// lasting knowledge itself instead of waiting for "Speichere in dein Gedächtnis". It costs no
-    /// extra model run and sits behind the cached prefix.
+    /// Every run that may write memory gets this line at the end of its context: the model looks for lessons and
+    /// for the user's profile itself, and leaves the project alone unless the user asked. It costs no extra model
+    /// run and sits behind the cached prefix.
     /// </summary>
     internal const string MemoryReminder =
-        "- [Hinweis Gedächtnis] Prüfe vor deiner Schlussantwort selbstständig, ob dieser Lauf etwas Dauerhaftes ergeben hat "
-        + "(Fallstrick, verworfener Ansatz, Entscheidung, geprüftes Ergebnis, korrigierter Fehler, Projektstand) oder ob sich "
-        + "eine neue Vorliebe, ein Wunsch oder ein Persönlichkeitszug des Nutzers zeigt, und halte es kompakt mit memory.notes "
-        + "fest oder korrigiere einen veralteten Eintrag. Ist nichts Neues dabei, speichere nichts.";
+        "- [Hinweis Gedächtnis] Prüfe vor deiner Schlussantwort selbstständig, ob dieser Lauf einen Fehler oder eine falsche Annahme "
+        + "korrigiert hat oder ob sich eine neue Vorliebe, ein Wunsch oder ein Persönlichkeitszug des Nutzers zeigt, und halte es "
+        + "kompakt mit memory.notes fest. Projekteinträge und den Projektstand schreibst, änderst oder löschst du nur, wenn der "
+        + "Nutzer darum gebeten hat. Ist nichts Neues dabei, speichere nichts.";
 
     internal static string? WithMemoryReminder(string? recall, IReadOnlyList<ToolDescriptor>? clientTools) =>
         clientTools?.Any(static tool => tool.Name == MemoryNoteToolContract.Name) == true
@@ -300,12 +193,6 @@ public sealed partial class MissumAiAssistantService
     private static bool Matches(string content, string term) =>
         content.Contains(term, StringComparison.OrdinalIgnoreCase)
         || term.Length >= 9 && content.Contains(term[..7], StringComparison.OrdinalIgnoreCase);
-
-    private async Task<ProjectMemoryScope?> ProjectScopeAsync(ChatSession session, CancellationToken cancellationToken)
-    {
-        var resolved = await userMemory!.ResolveScopeAsync(session, cancellationToken).ConfigureAwait(false);
-        return resolved.ProjectKey is { Length: > 0 } key ? ProjectMemoryScope.Parse(key, resolved.ProjectId) : null;
-    }
 
     /// <summary>memory.notes is offered wherever the chat has a knowledge room and memory is on, in plan mode as well: notes never touch the project.</summary>
     private async Task<bool> OffersMemoryNoteAsync(ChatSession session, CancellationToken cancellationToken) =>
