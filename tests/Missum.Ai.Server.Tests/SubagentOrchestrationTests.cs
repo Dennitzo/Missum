@@ -18,8 +18,9 @@ public sealed class SubagentOrchestrationTests
     private const string ModelId = "coding/Qwen-Fixture-Q4~123456";
 
     [Theory]
-    [InlineData(SubagentToolNames.Spawn)]
-    public async Task CodingParentReceivesEntireDelegatedReportBeyondOrdinaryToolPreviewLimit(string toolName)
+    [InlineData(SubagentToolNames.Spawn, false)]
+    [InlineData(SubagentToolNames.Spawn, true)]
+    public async Task CodingParentReceivesEntireDelegatedReportBeyondOrdinaryToolPreviewLimit(string toolName, bool includeReasoning)
     {
         using var context = new TestServerContext();
         var report = "Anfang des Berichts mit Größen und Einheiten.\n" + new string('a', 20_000)
@@ -38,6 +39,7 @@ public sealed class SubagentOrchestrationTests
         {
             Mode = RunMode.Coding, PreferredCodingModelId = ModelId,
             AllowedServerTools = ["web.search", "web.fetch", "web.deepResearch"],
+            IncludeReasoningText = includeReasoning ? true : null,
         };
         var parent = (await repository.CreateAsync(request, null)).Snapshot;
         var call = new LmToolCall("delegated-report", toolName, JsonSerializer.SerializeToElement(new { task = "Originalquellen auswerten." }));
@@ -66,13 +68,20 @@ public sealed class SubagentOrchestrationTests
         Assert.Equal(report, CodingTextReconciler.Project(await repository.GetVisibleTextEventsAsync(child.Snapshot.RunId)));
         Assert.True(await repository.HasConsumedSubagentResultAsync(parent.RunId, child.Snapshot.RunId));
         var childEvents = await repository.GetEventsAfterAsync(child.Snapshot.RunId, 0);
-        Assert.DoesNotContain(childEvents, item => item.Type == RunEventTypes.ReasoningDelta);
+        // "Denkprozess anzeigen": the app that asked for the reasoning text gets the child's too; the model never does.
+        Assert.Equal(includeReasoning, childEvents.Any(item => item.Type == RunEventTypes.ReasoningDelta));
+        Assert.DoesNotContain("PRIVATE_CHILD_REASONING", handler.FinalDelegatedReceipt!, StringComparison.Ordinal);
         Assert.Contains(childEvents, item => item.Type == RunEventTypes.ModelGeneration
             && item.Data.GetProperty("state").GetString() == "reasoningStarted");
         Assert.Contains(childEvents, item => item.Type == RunEventTypes.ModelGeneration
             && item.Data.GetProperty("state").GetString() == "reasoningCompleted");
         var parentEvents = await repository.GetEventsAfterAsync(parent.RunId, 0);
-        Assert.DoesNotContain(parentEvents, item => item.Data.GetRawText().Contains("PRIVATE_CHILD_REASONING", StringComparison.Ordinal));
+        Assert.Equal(includeReasoning, parentEvents.Any(item => item.Data.GetRawText().Contains("PRIVATE_CHILD_REASONING", StringComparison.Ordinal)));
+        Assert.All(parentEvents.Where(item => item.Data.GetRawText().Contains("PRIVATE_CHILD_REASONING", StringComparison.Ordinal)), item =>
+        {
+            Assert.Equal(RunEventTypes.SubagentEvent, item.Type);
+            Assert.Equal(RunEventTypes.ReasoningDelta, item.Data.GetProperty("event").GetProperty("type").GetString());
+        });
         Assert.Contains(parentEvents, item => item.Type == RunEventTypes.SubagentEvent
             && item.Data.GetProperty("event").GetProperty("type").GetString() == RunEventTypes.ModelGeneration
             && item.Data.GetProperty("event").GetProperty("data").GetProperty("state").GetString() == "reasoningStarted");
@@ -635,6 +644,15 @@ public sealed class SubagentOrchestrationTests
         Assert.Equal(child.Snapshot.RunId, replay.Event.RunId);
         Assert.Equal(child.Snapshot.RunId, replay.Event.Data.GetProperty("runId").GetString());
         Assert.Equal("proposal-child", replay.Event.Data.GetProperty("proposalId").GetString());
+        // Later events follow in order, and a second subagent keeps a cursor of its own.
+        var sibling = await repository.CreateAsync(Request() with { Subagent = new(parent.Snapshot.RunId, "agent-2", "Task", "session-2") }, null);
+        var siblingEvent = await repository.AppendEventAsync(sibling.Snapshot.RunId, RunEventTypes.ReasoningDelta, new ReasoningDeltaEvent("B", 1));
+        var next = await repository.AppendEventAsync(child.Snapshot.RunId, RunEventTypes.ReasoningDelta, new ReasoningDeltaEvent("A", 1));
+        Assert.True(await repository.ForwardSubagentEventAsync(new("agent", parent.Snapshot.RunId, child.Snapshot.RunId, next)));
+        Assert.False(await repository.ForwardSubagentEventAsync(forwarded));
+        Assert.True(await repository.ForwardSubagentEventAsync(new("agent-2", parent.Snapshot.RunId, sibling.Snapshot.RunId, siblingEvent)));
+        Assert.Equal(next.Id, await repository.GetSubagentForwardCursorAsync(parent.Snapshot.RunId, child.Snapshot.RunId));
+        Assert.Equal(siblingEvent.Id, await repository.GetSubagentForwardCursorAsync(parent.Snapshot.RunId, sibling.Snapshot.RunId));
     }
 
     [Fact]

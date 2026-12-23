@@ -4,7 +4,7 @@ using Missum.Core.Models;
 
 namespace Missum.Infrastructure.Repositories;
 
-internal static class ConversationToolStepStorage
+public static class ConversationToolStepStorage
 {
     // Legacy messages are read without a global migration. An atomic per-message import selects the indexed rows instead.
     internal const string CompleteStepsSql = """
@@ -109,7 +109,8 @@ internal static class ConversationToolStepStorage
         };
     }
 
-    private static string? CompactReceipt(AssistantToolStep step)
+    /// <summary>What the display needs of a receipt; a subagent's own transcript, with its reasoning, stays out.</summary>
+    public static string? CompactReceipt(AssistantToolStep step)
     {
         if (step.OutputJson is null || step.Tool is not ("assistant.continuation" or "subagent" or "subagent.completed")) return null;
         using var document = JsonDocument.Parse(step.OutputJson);

@@ -1049,6 +1049,58 @@ public sealed class SubagentChatStateTests
     }
 
     [Fact]
+    public void ReasoningTextIsDisplayedOnlyWhileItIsSwitchedOnAndIsSealedBeforeAToolCall()
+    {
+        var child = Child();
+        child = child.Apply(Event(child, 1, RunEventTypes.ReasoningDelta, new ReasoningDeltaEvent("Ich prüfe ", 1)));
+        child = child.Apply(Event(child, 2, RunEventTypes.ReasoningDelta, new ReasoningDeltaEvent("die Annahme.", 1)));
+        // Switched on, off and on again during the run: the same stored text appears, disappears and appears.
+        foreach (var visible in new[] { true, false, true })
+        {
+            var step = Assert.Single(child.ForDisplay(visible).AssistantMessage.ToolSteps!);
+            Assert.Equal(visible ? "Ich prüfe die Annahme." : null, step.Detail);
+            Assert.Equal(!visible, step.DetailsDeferred);
+            Assert.Null(step.OutputJson);
+            Assert.Equal(step.Detail, Assert.Single(child.GetToolStepPage(child.AssistantMessage.Id, showReasoning: visible)!.Steps).Detail);
+        }
+        Assert.Equal("running", child.AssistantMessage.ToolSteps![0].Status);
+        child = child.Apply(Event(child, 3, RunEventTypes.ModelGeneration, new ModelGenerationEvent("reasoningCompleted")));
+        Assert.Equal(("completed", "Ich prüfe die Annahme."), (child.AssistantMessage.ToolSteps![0].Status, child.AssistantMessage.ToolSteps[0].Detail));
+        Assert.NotNull(child.AssistantMessage.ToolSteps[0].CompletedAt);
+    }
+
+    [Fact]
+    public void HiddenReasoningOfASubagentReachesTheWindowOnlyAtItsStartAndEnd()
+    {
+        var filter = new SubagentReasoningUpdates();
+        var child = Child();
+        bool Skips(SubagentChatState state, bool reasoningVisible) => filter.Holds(state, reasoningVisible, out _);
+        SubagentChatState Next(long id, string type, object data) => child = child.Apply(Event(child, id, type, data));
+        Assert.False(Skips(Next(1, RunEventTypes.ReasoningDelta, new ReasoningDeltaEvent("A", 1)), reasoningVisible: false));
+        Assert.True(Skips(Next(2, RunEventTypes.ReasoningDelta, new ReasoningDeltaEvent("B", 1)), reasoningVisible: false));
+        // Other updates of the subagent pass, also in the middle of its reasoning.
+        Assert.False(Skips(Next(3, RunEventTypes.ModelGeneration, new ModelGenerationEvent("tokenProgress", GeneratedTokens: 12)), reasoningVisible: false));
+        // A tool that ends while the subagent reasons passes too.
+        child = child with { AssistantMessage = child.AssistantMessage with { ToolSteps =
+            [new("t", "coding.run", "completed", null), .. child.AssistantMessage.ToolSteps!] } };
+        Assert.False(Skips(child, reasoningVisible: false));
+        // Visible: the piece waits a moment and is then sent with everything written until then.
+        Assert.True(filter.Holds(Next(4, RunEventTypes.ReasoningDelta, new ReasoningDeltaEvent("C", 1)), true, out var delay));
+        Assert.InRange(delay!.Value.TotalMilliseconds, 1, 260);
+        Assert.Same(child, filter.Take(child.AgentId));
+        Assert.Null(filter.Take(child.AgentId));
+        Assert.True(Skips(Next(5, RunEventTypes.ReasoningDelta, new ReasoningDeltaEvent("D", 1)), reasoningVisible: false));
+        Assert.False(Skips(Next(6, RunEventTypes.ModelGeneration, new ModelGenerationEvent("reasoningCompleted")), reasoningVisible: false));
+        Assert.False(Skips(Next(7, RunEventTypes.ReasoningDelta, new ReasoningDeltaEvent("E", 2)), reasoningVisible: false));
+        Assert.Equal("ABCD", child.AssistantMessage.ToolSteps![1].Detail);
+        // A new attempt of the same round replaces the text of the one that failed.
+        Next(8, RunEventTypes.ReasoningDelta, new ReasoningDeltaEvent("Neu", 2, ReplaceFrom: 0));
+        Assert.Equal("Neu", child.AssistantMessage.ToolSteps![^1].Detail);
+        Assert.Equal(2_000, SubagentReasoningUpdates.PauseFor(Next(9, RunEventTypes.ReasoningDelta,
+            new ReasoningDeltaEvent(new string('x', 900_000), 2))));
+    }
+
+    [Fact]
     public async Task NestedTranscriptAndNativeSnapshotSurviveDatabaseAndCoordinatorReopen()
     {
         await using var environment = await TestEnvironment.CreateAsync();

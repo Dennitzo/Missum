@@ -1847,7 +1847,13 @@ public sealed partial class AssistantCoordinator(
                 requestId).ConfigureAwait(false);
         if (update.Kind == MissumAiAssistantUpdateKind.SubagentChanged && update.Subagent is { } subagent)
         {
-            await emit("subagent.snapshot", ToSubagentDto(subagent with { ParentMessageId = update.Message.Id }), requestId).ConfigureAwait(false);
+            subagent = subagent with { ParentMessageId = update.Message.Id };
+            if (_subagentReasoning.Holds(subagent, ReasoningVisible, out var sendAfter))
+            {
+                if (sendAfter is { } delay) _ = SendHeldSubagentAsync(subagent.AgentId, delay, emit, requestId);
+                return;
+            }
+            await emit("subagent.snapshot", ToSubagentDto(subagent), requestId).ConfigureAwait(false);
             await emit("chat.delta", ProjectStreamDelta(update), requestId).ConfigureAwait(false);
             return;
         }
@@ -2373,25 +2379,37 @@ public sealed partial class AssistantCoordinator(
         };
     }
 
-    /// <summary>"Denkprozess anzeigen" (applied at start and after every save): the main agent's reasoning text is displayed.</summary>
+    /// <summary>"Denkprozess anzeigen" (applied at start and after every save): the reasoning text of the main agent and its subagents is displayed.</summary>
     internal static bool ReasoningVisible { get; set; }
 
     internal static void ApplySettings(AppSettings settings) => ReasoningVisible = settings.IsReasoningVisible;
 
     private readonly HiddenReasoningUpdates _hiddenReasoning = new();
+    private readonly SubagentReasoningUpdates _subagentReasoning = new();
+
+    /// <summary>The reasoning gathered since the last snapshot. An older state arriving late is rejected by its revision.</summary>
+    private async Task SendHeldSubagentAsync(string agentId, TimeSpan delay, Func<string, object, string?, Task> emit, string requestId)
+    {
+        await Task.Delay(delay).ConfigureAwait(false);
+        if (_subagentReasoning.Take(agentId) is not { } child) return;
+        try { await emit("subagent.snapshot", ToSubagentDto(child), requestId).ConfigureAwait(false); }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Display only: the text is stored, and the next update carries it again.
+            System.Diagnostics.Debug.WriteLine(exception);
+        }
+    }
 
     private static bool ShowsReasoningText(AssistantToolStep step) =>
-        ReasoningVisible && step.Tool == "assistant.reasoning" && step.AgentId is null;
+        ReasoningVisible && step.Tool == "assistant.reasoning";
 
     private static AssistantToolStep DisplayToolStep(AssistantToolStep step) => step with
     {
         DisplayHeader = AssistantToolStepHeaders.Create(step),
-        // Reasoning bodies stay out of the display unless "Denkprozess anzeigen" is on (main agent only): they can be
-        // long (runs before 2026-10-22 stored them) and subagents keep theirs private.
+        // Reasoning bodies stay out of the display unless "Denkprozess anzeigen" is on: they can be long.
         Detail = step.Tool is "assistant.narration" or "assistant.progress" or "assistant.steering" || ShowsReasoningText(step) ? step.Detail : null,
         InputJson = null, PreviewHtml = null,
-        OutputJson = step.Tool is "assistant.continuation" or "subagent" or "subagent.completed"
-            && step.OutputJson?.Length <= 32768 ? step.OutputJson : null,
+        OutputJson = Missum.Infrastructure.Repositories.ConversationToolStepStorage.CompactReceipt(step),
         Explanation = step.Explanation is { Length: > 400 } explanation ? explanation[..400] : step.Explanation,
         DetailsDeferred = step.Tool is not ("assistant.narration" or "assistant.progress" or "assistant.steering") && !ShowsReasoningText(step),
     };

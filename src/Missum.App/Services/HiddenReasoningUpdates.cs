@@ -4,7 +4,7 @@ using Missum.Core.Models;
 namespace Missum.App.Services;
 
 /// <summary>
-/// Every run of the main agent receives its reasoning, but while "Denkprozess anzeigen" is off the window needs only
+/// Every run receives its reasoning, but while "Denkprozess anzeigen" is off the window needs only
 /// the start and the end of a reasoning step, not one update per piece the model writes: its text is not sent anyway.
 /// Switched on, every update passes again and carries the whole text written so far.
 /// </summary>

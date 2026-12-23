@@ -1291,6 +1291,7 @@ public sealed partial class RunProcessor : BackgroundService
             var reasoningActivity = new ReasoningActivityTransport();
             var interruptedContent = new StringBuilder();
             var interruptedReasoning = new StringBuilder();
+            var reasoningTextStarted = false;
             var exactNativeTailRecovered = false;
             // A pause stops this round at once only before the model writes anything (waiting for the model,
             // loading it, reading the prompt); generated text and a running summary are never thrown away.
@@ -1330,10 +1331,12 @@ public sealed partial class RunProcessor : BackgroundService
                         if (!string.IsNullOrEmpty(progress.ReasoningDelta))
                         {
                             interruptedReasoning.Append(progress.ReasoningDelta);
-                            // "Denkprozess anzeigen": the client asked to see the reasoning text itself.
-                            if (request.IncludeReasoningText == true && request.Subagent is null)
-                                await _repository.TryAppendProgressEventAsync(runId, RunEventTypes.ReasoningDelta,
-                                    new ReasoningDeltaEvent(progress.ReasoningDelta, (int)roundCount), token).ConfigureAwait(false);
+                            // "Denkprozess anzeigen": the client asked to see the reasoning text itself, also that of its subagents.
+                            // The first piece replaces what an attempt of this round that failed on the way has left behind.
+                            if (request.IncludeReasoningText == true)
+                                reasoningTextStarted |= await _repository.TryAppendProgressEventAsync(runId, RunEventTypes.ReasoningDelta,
+                                    new ReasoningDeltaEvent(progress.ReasoningDelta, (int)roundCount,
+                                        ReplaceFrom: reasoningTextStarted ? null : 0), token).ConfigureAwait(false) is not null;
                         }
                         return;
                     }
@@ -1353,7 +1356,7 @@ public sealed partial class RunProcessor : BackgroundService
                     if (progress.State == "generationRetry")
                     {
                         // A new attempt replaces the reasoning text the client shows for this round.
-                        if (request.IncludeReasoningText == true && request.Subagent is null && interruptedReasoning.Length > 0)
+                        if (request.IncludeReasoningText == true && interruptedReasoning.Length > 0)
                             await _repository.AppendEventAsync(runId, RunEventTypes.ReasoningDelta,
                                 new ReasoningDeltaEvent("", (int)roundCount, ReplaceFrom: 0), token).ConfigureAwait(false);
                         liveTextGate = new IncrementalVisibleTextGate(enabled: !suppressRequiredToolTurn);

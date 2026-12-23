@@ -384,9 +384,18 @@ public sealed partial class RunProcessor
         // Wake on the child's committed events instead of reading the database every 100 ms; the
         // one-second timeout only covers changes that do not append an event.
         using var events = _repository.SubscribeEvents(childRunId);
+        // The place is read once: a child that stays silent for long would otherwise search all events of the others
+        // every second.
+        long? cursor = null;
         while (true)
         {
-            await DrainSubagentEventsAsync(childRunId, relation, cancellationToken).ConfigureAwait(false);
+            try { cursor = await DrainSubagentEventsAsync(childRunId, relation, cancellationToken, cursor).ConfigureAwait(false); }
+            catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
+            {
+                // The relay must outlive a locked database: without it the app sees neither progress nor tool calls.
+                _runtime.WriteLog("Warning", "subagent.relay_failed", $"Ereignisse von {relation.AgentId} werden erneut weitergegeben: {exception.Message}");
+                cursor = null;
+            }
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             wait.CancelAfter(TimeSpan.FromSeconds(1));
             try { _ = await events.Reader.WaitToReadAsync(wait.Token).ConfigureAwait(false); }
@@ -395,9 +404,13 @@ public sealed partial class RunProcessor
         }
     }
 
-    private async Task DrainSubagentEventsAsync(string childRunId, SubagentRunContext relation, CancellationToken cancellationToken)
+    /// <summary>Returns the last event that has been forwarded.</summary>
+#pragma warning disable CA1068 // The known place is optional.
+    private async Task<long> DrainSubagentEventsAsync(string childRunId, SubagentRunContext relation, CancellationToken cancellationToken,
+        long? known = null)
+#pragma warning restore CA1068
     {
-        var cursor = await _repository.GetSubagentForwardCursorAsync(relation.ParentRunId, childRunId, cancellationToken).ConfigureAwait(false);
+        var cursor = known ?? await _repository.GetSubagentForwardCursorAsync(relation.ParentRunId, childRunId, cancellationToken).ConfigureAwait(false);
         while (true)
         {
             var page = await _repository.GetEventsPageAfterAsync(childRunId, cursor, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -406,7 +419,7 @@ public sealed partial class RunProcessor
                 _ = await _repository.ForwardSubagentEventAsync(new(relation.AgentId, relation.ParentRunId, childRunId, item), cancellationToken).ConfigureAwait(false);
                 cursor = item.Id;
             }
-            if (page.Count < 256) break;
+            if (page.Count < 256) return cursor;
         }
     }
 

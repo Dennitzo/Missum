@@ -36,7 +36,7 @@ public sealed partial class NativeAssistantPage
     /// <summary>Every message is presented anew, with a single render.</summary>
     private void InvalidateAllMessagePresentations()
     {
-        foreach (var id in _messages.Keys.ToArray())
+        foreach (var id in _messages.Keys.Concat(_subagents.Values.SelectMany(static child => child.Messages.Keys)).ToArray())
         {
             _renderedMessageSources.Remove(id);
             _renderedMessageVersions.Remove(id);

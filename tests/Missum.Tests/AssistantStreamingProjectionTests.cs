@@ -328,14 +328,14 @@ public sealed class AssistantStreamingProjectionTests
 
         child = child.Apply(Event(3, Missum.Ai.Contracts.RunEventTypes.ReasoningDelta,
             new Missum.Ai.Contracts.ReasoningDeltaEvent(" Eine Einschränkung wird verglichen.", 1)));
-        var appended = await Publish();
-        AssertCompactReasoning(appended);
+        // Hidden reasoning: a further piece is stored, but the window gets no update for it.
+        Assert.Equal(JsonValueKind.Undefined, (await Publish()).ValueKind);
         Assert.Equal(firstText + " Eine Einschränkung wird verglichen.", child.AssistantMessage.ToolSteps![0].Detail);
-        Assert.True(appended.GetProperty("transcriptRevision").GetInt64() > first.GetProperty("transcriptRevision").GetInt64());
 
         child = child.Apply(Event(4, Missum.Ai.Contracts.RunEventTypes.RunCompleted, new { }));
         var complete = await Publish();
         AssertCompactReasoning(complete);
+        Assert.True(complete.GetProperty("transcriptRevision").GetInt64() > first.GetProperty("transcriptRevision").GetInt64());
         var stored = await SubagentChatState.ReadAsync(parent, child.AgentId, settings.DataDirectory);
         Assert.Equal(child.AssistantMessage.ToolSteps![0].Detail, stored!.AssistantMessage.ToolSteps![0].Detail);
 
@@ -357,9 +357,12 @@ public sealed class AssistantStreamingProjectionTests
             await coordinator.EmitMissumAiUpdateAsync(new(MissumAiAssistantUpdateKind.SubagentChanged, parent,
                 ToolStep: receipt, Subagent: child), (type, payload, _) =>
             {
+                // Hidden reasoning leaves neither with the transcript nor with the parent's receipt.
+                Assert.DoesNotContain("Die Originalquelle", JsonSerializer.Serialize(payload, JsonSerializerOptions.Web), StringComparison.Ordinal);
                 if (type == "subagent.snapshot") result = JsonSerializer.SerializeToElement(payload, JsonSerializerOptions.Web);
                 return Task.CompletedTask;
             }, "child-reasoning");
+            if (result.ValueKind == JsonValueKind.Undefined) return result;
             Assert.False(result.GetProperty("transcriptDeferred").GetBoolean());
             Assert.Equal(parent.Id, result.GetProperty("parentMessageId").GetGuid());
             return result;

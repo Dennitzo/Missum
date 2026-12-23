@@ -23,6 +23,17 @@ public sealed partial class NativeAssistantPage
         DispatcherQueue.TryEnqueue(async () =>
         {
             if (_disposed) return;
+            if (e.Current.IsReasoningVisible && !IsMessageFooterSmoke)
+            {
+                // Subagent transcripts were loaded without the text too. The open tab gets it before it is drawn again,
+                // so that it appears as it is; the other tabs load it when they are opened.
+                // A load that is still under way began without the text: wait for it, then load again.
+                var active = ActiveSubagent;
+                if (active?.HydrationTask is { } loading) await loading;
+                foreach (var child in _subagents.Values.Where(child => child.Messages.Count > 0)) child.TranscriptDeferred = true;
+                if (active is not null) await EnsureSubagentTranscriptAsync(active);
+                if (_disposed) return;
+            }
             // One render for all messages: one per message rendered a long conversation once per message in a
             // single step. The reasoning that is already there then appears as it is (PublishMessageSections).
             InvalidateAllMessagePresentations();

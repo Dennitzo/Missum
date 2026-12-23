@@ -163,7 +163,7 @@ public sealed partial class MissumAiAssistantService(
     public bool IsRunning => _gate.CurrentCount == 0;
 
     private AppSettings CurrentSettings => AssistantClientExecutionScope.Resolve(settings.Current);
-    // "Denkprozess anzeigen" is only a display preference: every run of the main agent receives its reasoning text
+    // "Denkprozess anzeigen" is only a display preference: every run receives its reasoning text
     // and stores it, so the switch can show or hide it at any time, also while the model is still reasoning.
     // While it is off the text is neither sent to the window nor drawn (AssistantCoordinator.DisplayToolStep).
     private string _activeRunClientId = "desktop";

@@ -83,9 +83,10 @@ public sealed partial class RunRepository
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT COALESCE(MAX(CAST(json_extract(data_json, '$.event.id') AS INTEGER)), 0)
-            FROM run_events WHERE run_id = $parent AND event_type = $type
-              AND json_extract(data_json, '$.runId') = $child;
+            SELECT COALESCE((SELECT CAST(json_extract(data_json, '$.event.id') AS INTEGER)
+                FROM run_events INDEXED BY ix_run_events_run_type_id WHERE run_id = $parent AND event_type = $type
+                  AND json_extract(data_json, '$.runId') = $child
+                ORDER BY id DESC LIMIT 1), 0);
             """;
         command.Parameters.AddWithValue("$parent", parentRunId);
         command.Parameters.AddWithValue("$child", childRunId);
@@ -93,18 +94,35 @@ public sealed partial class RunRepository
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Replay-safe parent relay preserves the child's original event and run identity.</summary>
+    /// <summary>
+    /// Replay-safe parent relay preserves the child's original event and run identity. A child's events are forwarded
+    /// in their order, so its newest forwarded event decides what is still missing. Searching all of them for every
+    /// event would slow down with each piece of reasoning text a long child run writes.
+    /// </summary>
     internal async Task<bool> ForwardSubagentEventAsync(SubagentForwardedEvent forwarded,
         CancellationToken cancellationToken = default)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return await ForwardSubagentEventOnceAsync(forwarded, cancellationToken).ConfigureAwait(false); }
+            catch (SqliteException exception) when (IsTransientLock(exception) && attempt < LockAttempts)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<bool> ForwardSubagentEventOnceAsync(SubagentForwardedEvent forwarded, CancellationToken cancellationToken)
     {
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = """
             INSERT INTO run_events(run_id, event_type, data_json, created_at)
-            SELECT $parent, $type, $data, $now WHERE NOT EXISTS (
-                SELECT 1 FROM run_events WHERE run_id = $parent AND event_type = $type
+            SELECT $parent, $type, $data, $now WHERE $eventId > COALESCE((
+                SELECT CAST(json_extract(data_json, '$.event.id') AS INTEGER)
+                FROM run_events INDEXED BY ix_run_events_run_type_id WHERE run_id = $parent AND event_type = $type
                   AND json_extract(data_json, '$.runId') = $child
-                  AND json_extract(data_json, '$.event.id') = $eventId);
+                ORDER BY id DESC LIMIT 1), 0);
             """;
         command.Parameters.AddWithValue("$parent", forwarded.ParentRunId);
         command.Parameters.AddWithValue("$child", forwarded.RunId);

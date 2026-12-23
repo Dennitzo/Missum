@@ -268,21 +268,23 @@ public sealed partial record SubagentChatState(
         (PreviousMessages ?? []).Concat([UserMessage, AssistantMessage]).FirstOrDefault(message => message.Id == messageId)
             ?.ToolSteps?.FirstOrDefault(step => step.Id == stepId);
 
-    internal SubagentChatState ForDisplay() => ToolStepWindows is not null ? this : this with
+    /// <param name="showReasoning">"Denkprozess anzeigen"; by default the current setting.</param>
+    internal SubagentChatState ForDisplay(bool? showReasoning = null) => ToolStepWindows is not null ? this : this with
     {
         WorkingPlan = WorkingPlanForDisplay(),
         ToolStepWindows = (PreviousMessages ?? []).Concat([UserMessage, AssistantMessage])
             .Where(message => message.ToolSteps is { Count: > 0 }).ToDictionary(message => message.Id, message =>
                 new ConversationToolStepWindow(message.ToolSteps!.Count, message.ToolSteps.Count > 64,
                     message.ToolSteps.Count > 64 ? message.ToolSteps.Count - 64 : null)),
-        PreviousMessages = PreviousMessages?.Select(ProjectMessage).ToArray(),
-        UserMessage = ProjectMessage(UserMessage), AssistantMessage = ProjectMessage(AssistantMessage),
+        PreviousMessages = PreviousMessages?.Select(message => ProjectMessage(message, showReasoning)).ToArray(),
+        UserMessage = ProjectMessage(UserMessage, showReasoning), AssistantMessage = ProjectMessage(AssistantMessage, showReasoning),
     };
 
-    private static ChatMessage ProjectMessage(ChatMessage message)
+    private static ChatMessage ProjectMessage(ChatMessage message, bool? showReasoning)
     {
+        var reasoning = showReasoning ?? AssistantCoordinator.ReasoningVisible;
         // Only compact activity metadata reaches the display. Stored transcripts
-        // retain their original reasoning without copying it on every UI update.
+        // retain their original reasoning; its text is copied only while "Denkprozess anzeigen" is on.
         return message with
         {
             ToolExecution = null, ContextSummary = null,
@@ -290,21 +292,24 @@ public sealed partial record SubagentChatState(
                 ? step : step with
             {
                 DisplayHeader = AssistantToolStepHeaders.Create(step),
-                Detail = null, InputJson = null, OutputJson = null, PreviewHtml = null,
+                Detail = ShowsReasoning(step) ? step.Detail : null,
+                InputJson = null, OutputJson = null, PreviewHtml = null,
                 Explanation = step.Explanation is { Length: > 400 } explanation ? explanation[..400] : step.Explanation,
-                DetailsDeferred = true,
+                DetailsDeferred = !ShowsReasoning(step),
             }).ToArray(),
         };
+
+        bool ShowsReasoning(AssistantToolStep step) => reasoning && step.Tool == MissumAiAssistantService.ReasoningStepTool;
     }
 
-    internal ConversationToolStepPage? GetToolStepPage(Guid messageId, int pageSize = 64, long? beforeOrdinal = null)
+    internal ConversationToolStepPage? GetToolStepPage(Guid messageId, int pageSize = 64, long? beforeOrdinal = null, bool? showReasoning = null)
     {
         var message = (PreviousMessages ?? []).Concat([UserMessage, AssistantMessage]).FirstOrDefault(item => item.Id == messageId);
         if (message is null) return null;
         var steps = message.ToolSteps ?? [];
         var end = (int)Math.Clamp(beforeOrdinal ?? steps.Count, 0, steps.Count);
         var start = Math.Max(0, end - Math.Clamp(pageSize, 1, 64));
-        var display = ProjectMessage(message with { ToolSteps = steps.Skip(start).Take(end - start).ToArray() });
+        var display = ProjectMessage(message with { ToolSteps = steps.Skip(start).Take(end - start).ToArray() }, showReasoning);
         return new(messageId, display.ToolSteps ?? [], new(steps.Count, start > 0, start));
     }
 
@@ -413,6 +418,10 @@ public sealed partial record SubagentChatState(
                 if (generation?.State == "codingCompacting" && message.ToolSteps?.Any(step => step.Tool == "context.compact" && step.Status == "running") != true)
                     message = AddStep(message, new($"context-compaction:{RunId}:{item.Id}", "context.compact", "running",
                         "Der Arbeitskontext wird verdichtet.", ContentOffset: message.Content.Length, StartedAt: item.CreatedAt, UpdatedAt: item.CreatedAt));
+                // The model left its reasoning: seal the text, so the thinking row returns while a tool call is written.
+                if (generation?.State == "reasoningCompleted" && message.ToolSteps?.Any(IsOpenReasoning) == true)
+                    message = message with { ToolSteps = message.ToolSteps.Select(step => IsOpenReasoning(step)
+                        ? step with { Status = "completed", CompletedAt = item.CreatedAt, UpdatedAt = item.CreatedAt } : step).ToArray() };
                 next = next with { GeneratedTokens = generation?.GeneratedTokens ?? GeneratedTokens, GenerationState = generation?.State,
                     GenerationUpdatedAt = item.CreatedAt, RunStatus = generation?.State == "promptProcessing" ? "Kontext wird verarbeitet" : "Modell generiert",
                     ContextUsed = generation?.CurrentTokens ?? ContextUsed,
@@ -463,6 +472,9 @@ public sealed partial record SubagentChatState(
             AssistantMessage = message with { UpdatedAt = item.CreatedAt, Revision = AssistantMessage.Revision + 1 },
         };
     }
+
+    private static bool IsOpenReasoning(AssistantToolStep step) =>
+        step is { Tool: MissumAiAssistantService.ReasoningStepTool, Status: "running" };
 
     internal static ChatMessage AddStep(ChatMessage message, AssistantToolStep incoming)
     {

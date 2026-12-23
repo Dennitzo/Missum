@@ -23,6 +23,9 @@ public sealed partial class NativeAssistantPage
             var joined = await RunReasoningToggleAsync(original, replay: false);
             runs.Add(joined.Report);
             failures.AddRange(joined.Failures);
+            var subagent = await RunSubagentReasoningToggleAsync(original);
+            runs.Add(subagent.Report);
+            failures.AddRange(subagent.Failures);
             if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_REASONING_BASELINE") == "1")
                 runs.Add((await RunReasoningToggleAsync(original, replay: true)).Report);
         }
@@ -35,6 +38,64 @@ public sealed partial class NativeAssistantPage
         await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-reasoning-toggle-validation.json"),
             JsonSerializer.Serialize(new { passed = failures.Count == 0, failures, runs, modelRequests = 0, userDataModified = false }), _lifetime.Token);
         if (failures.Count > 0) throw new InvalidOperationException("Denkprozess umschalten: " + string.Join(" | ", failures));
+    }
+
+    /// <summary>The same switch while the tab of a running subagent is open.</summary>
+    private async Task<(object Report, List<string> Failures)> RunSubagentReasoningToggleAsync(JsonElement original)
+    {
+        await _settings.UpdateAsync(current => current with { IsReasoningVisible = true });
+        Guid session = Guid.NewGuid(), run = Guid.NewGuid(), childRun = Guid.NewGuid();
+        string parent = Guid.NewGuid().ToString(), id = Guid.NewGuid().ToString(), agentId = "reasoning-toggle:" + Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        var snapshot = original.Deserialize<Dictionary<string, JsonElement>>(JsonOptions)!;
+        snapshot["activeSessionId"] = snapshot["activeRunSessionId"] = JsonSerializer.SerializeToElement(session);
+        snapshot["isRunning"] = JsonSerializer.SerializeToElement(true);
+        snapshot["runId"] = JsonSerializer.SerializeToElement(run);
+        snapshot["runMessageId"] = JsonSerializer.SerializeToElement(parent);
+        snapshot["subagents"] = JsonSerializer.SerializeToElement(Array.Empty<object>());
+        snapshot["messages"] = JsonSerializer.SerializeToElement(new[] { new { id = parent, sessionId = session, role = "assistant",
+            content = "Ich delegiere die Prüfung.", status = "streaming", createdAt = now, updatedAt = now } });
+        ApplyEvent("state.snapshot", JsonSerializer.SerializeToElement(snapshot));
+        var revision = 0;
+        void Child(string status, string detail) => ApplyEvent("subagent.snapshot", JsonSerializer.SerializeToElement(new
+        {
+            sessionId = session, agentId, runId = childRun, parentRunId = run, title = "Annahme prüfen", status = "running", isRunning = true,
+            parentMessageId = parent, runMessageId = id, projectionRevision = ++revision, transcriptRevision = revision,
+            generationState = "generating", generationUpdatedAt = DateTimeOffset.UtcNow,
+            messages = new object[]
+            {
+                new { id = "ffffffff-ffff-ffff-ffff-ffffffffffff", sessionId = session, role = "user", status = "completed",
+                    content = "Prüfe die Annahme.", createdAt = now, updatedAt = now },
+                new { id, sessionId = session, role = "assistant", status = "streaming", content = "", createdAt = now,
+                    updatedAt = DateTimeOffset.UtcNow, toolSteps = new[] { new { id = "child-reasoning", tool = "assistant.reasoning", agentId,
+                        status, contentOffset = 0, detail } } },
+            },
+        }, JsonOptions));
+        const string first = "Ich vergleiche die Annahme mit der Messreihe.";
+        Child("running", first);
+        await ActivateSubagentTabAsync(_subagents[agentId]);
+        int Blocks() => _messageViews.TryGetValue(id, out var entry) ? Descendants(entry.View).OfType<NativeStreamingMarkdown>().Count() : 0;
+        async Task<int> SettleAsync(bool visible)
+        {
+            for (var wait = 0; wait < 60 && Blocks() > 0 != visible; wait++) await Task.Delay(50, _lifetime.Token);
+            await Task.Delay(200, _lifetime.Token);
+            return Blocks();
+        }
+        var on = await SettleAsync(true);
+        await _settings.UpdateAsync(current => current with { IsReasoningVisible = false });
+        var off = await SettleAsync(false);
+        // The model reasons on while the text is hidden.
+        Child("running", first + " Danach rechne ich die Steigung nach.");
+        var stillOff = await SettleAsync(false);
+        await _settings.UpdateAsync(current => current with { IsReasoningVisible = true });
+        var again = await SettleAsync(true);
+        var failures = new List<string>();
+        if (ActiveSubagent?.AgentId != agentId) failures.Add("Subagent: Tab ist nicht geöffnet");
+        if (on == 0) failures.Add("Subagent an: kein Denkprozess sichtbar");
+        if (off != 0 || stillOff != 0) failures.Add("Subagent aus: Denkprozess ist noch sichtbar");
+        if (again == 0) failures.Add("Subagent wieder an: kein Denkprozess sichtbar");
+        ShowParentConversation();
+        return (new { subagent = true, on, off, stillOff, again }, failures);
     }
 
     private async Task<(object Report, List<string> Failures)> RunReasoningToggleAsync(JsonElement original, bool replay)

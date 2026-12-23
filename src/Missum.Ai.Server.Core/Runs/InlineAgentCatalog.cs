@@ -123,7 +123,6 @@ public static class InlineAgentCatalog
         WorkflowProfile = null,
         UserProfile = null,
         ContextProfileVersion = null,
-        IncludeReasoningText = null,
         Subagent = new(parentRunId, agentId, task, parent.SessionId, Specialization: agent.Id,
             OriginToolStepId: operationId),
     };
