@@ -41,11 +41,11 @@ public sealed class ScientificResearchToolExecutor(
         _ = Identifier(arguments, "projectId");
         if (toolName == ClientToolNames.MathSymbolic)
         {
-            _ = RequiredString(arguments, "expression", 16_000);
+            _ = RequiredString(arguments, "expression");
             if (RequiredString(arguments, "operation", 32) is not ("simplify" or "factor" or "expand" or "solve" or "differentiate" or "integrate"))
                 throw new ArgumentException("operation ist ungültig.");
         }
-        else if (toolName == ClientToolNames.MathNumeric) _ = RequiredString(arguments, "expression", 16_000);
+        else if (toolName == ClientToolNames.MathNumeric) _ = RequiredString(arguments, "expression");
         else if (toolName == ClientToolNames.MathFormalProof)
         {
             var operation = OptionalString(arguments, "operation") ?? "check";
@@ -78,7 +78,7 @@ public sealed class ScientificResearchToolExecutor(
             else
             {
                 if (hasSource == hasPath && operation == "check") throw new ArgumentException("check benötigt genau source oder path.");
-                if (hasSource) LeanProofSourceContract.Validate(RequiredString(arguments, "source", 64_000));
+                if (hasSource) LeanProofSourceContract.Validate(RequiredString(arguments, "source"));
                 else
                 {
                     var path = RequiredString(arguments, "path", 1_024);
@@ -88,10 +88,10 @@ public sealed class ScientificResearchToolExecutor(
                 }
             }
         }
-        else if (toolName == ClientToolNames.MathSmt) _ = RequiredString(arguments, "source", 64_000);
+        else if (toolName == ClientToolNames.MathSmt) _ = RequiredString(arguments, "source");
         else if (toolName == ClientToolNames.ResearchCodeWrite)
         {
-            _ = RequiredString(arguments, "path", 1_024); _ = RequiredString(arguments, "content", 64_000, allowEmpty: true);
+            _ = RequiredString(arguments, "path", 1_024); _ = RequiredString(arguments, "content", allowEmpty: true);
         }
         else if (toolName == ClientToolNames.ResearchCodeRestore) _ = Identifier(arguments, "changeSetId");
         else
@@ -124,7 +124,7 @@ public sealed class ScientificResearchToolExecutor(
             ClientToolNames.MathNumeric => await RunGeneratedMathAsync(toolName, projectId, projectRelative, projectRoot,
                 arguments, NumericHarness(arguments), ".py", "python", cancellationToken).ConfigureAwait(false),
             ClientToolNames.MathSmt => await RunGeneratedMathAsync(toolName, projectId, projectRelative, projectRoot,
-                arguments, RequiredString(arguments, "source", 64_000), ".py", "python", cancellationToken).ConfigureAwait(false),
+                arguments, RequiredString(arguments, "source"), ".py", "python", cancellationToken).ConfigureAwait(false),
             ClientToolNames.MathFormalProof => await RunLeanAsync(projectId, projectRelative, projectRoot,
                 arguments, cancellationToken).ConfigureAwait(false),
             _ => throw new ArgumentException($"Unbekanntes wissenschaftliches Werkzeug: {toolName}.")
@@ -138,7 +138,6 @@ public sealed class ScientificResearchToolExecutor(
         {
             var sourcePath = WorkspaceFilePath.Resolve(projectRoot, path.GetString()!);
             var source = await File.ReadAllTextAsync(sourcePath, cancellationToken).ConfigureAwait(false);
-            if (source.Length > 64_000) throw new InvalidDataException("Die Lean-Quelle überschreitet 64.000 Zeichen.");
             LeanProofSourceContract.Validate(source);
         }
         var generatedDirectory = Path.Combine(projectRoot, "generated");
@@ -219,7 +218,7 @@ public sealed class ScientificResearchToolExecutor(
         if (relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0].Equals(".state", StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Der interne Forschungsstatus ist kein Dateischreibziel.");
         var target = WorkspaceFilePath.Resolve(projectRoot, relative);
-        var content = RequiredString(args, "content", 64_000, allowEmpty: true);
+        var content = RequiredString(args, "content", allowEmpty: true);
         var before = File.Exists(target) ? await File.ReadAllBytesAsync(target, cancellationToken).ConfigureAwait(false) : null;
         var bytes = Encoding.UTF8.GetBytes(content);
         var changeSetId = $"cs-{Guid.NewGuid():N}";
@@ -349,7 +348,7 @@ public sealed class ScientificResearchToolExecutor(
 
     private static string SymbolicHarness(JsonElement args)
     {
-        var expression = JsonSerializer.Serialize(RequiredString(args, "expression", 16_000));
+        var expression = JsonSerializer.Serialize(RequiredString(args, "expression"));
         var operation = JsonSerializer.Serialize(RequiredString(args, "operation", 32));
         var symbol = JsonSerializer.Serialize(OptionalString(args, "symbol") ?? "x");
         return $$$"""
@@ -377,7 +376,7 @@ public sealed class ScientificResearchToolExecutor(
 
     private static string NumericHarness(JsonElement args)
     {
-        var expression = JsonSerializer.Serialize(RequiredString(args, "expression", 16_000));
+        var expression = JsonSerializer.Serialize(RequiredString(args, "expression"));
         var precision = Integer(args, "precision", 80, 15, 1000);
         return $$$"""
             import json
@@ -448,7 +447,7 @@ public sealed class ScientificResearchToolExecutor(
         if (value is "." or "..") throw new ArgumentException($"{name} ist ungültig.");
         return value;
     }
-    private static string RequiredString(JsonElement args, string name, int maximum, bool allowEmpty = false)
+    private static string RequiredString(JsonElement args, string name, int maximum = int.MaxValue, bool allowEmpty = false)
     {
         if (!args.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String
             || (!allowEmpty && string.IsNullOrWhiteSpace(value.GetString())) || value.GetString()!.Length > maximum)

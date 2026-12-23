@@ -993,7 +993,7 @@ public sealed class ModelRuntimeClientTests
         var repair = JsonSerializer.Serialize(messages[^1]);
 
         Assert.Contains("fs.proposeCreate", repair, StringComparison.Ordinal);
-        Assert.Contains("12.000", repair, StringComparison.Ordinal);
+        Assert.DoesNotContain("12.000", repair, StringComparison.Ordinal);
         Assert.Equal("coder-instance", repaired["model"]);
         Assert.Equal(2, Assert.IsType<object[]>(body["messages"]).Length);
     }

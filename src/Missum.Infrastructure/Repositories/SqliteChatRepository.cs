@@ -411,7 +411,7 @@ public sealed partial class SqliteChatRepository(SqliteDatabase database) : ICha
     {
         ArgumentNullException.ThrowIfNull(toolStep);
         if (string.IsNullOrWhiteSpace(toolStep.Id) || toolStep.Id.Length > 200 || string.IsNullOrWhiteSpace(toolStep.Tool)
-            || toolStep.Tool.Length > 128 || toolStep.Detail?.Length > AssistantToolStep.MaximumDetailCharacters || toolStep.PreviewHtml?.Length > 16_000
+            || toolStep.Tool.Length > 128 || toolStep.Detail?.Length > AssistantToolStep.MaximumDetailCharacters
             || toolStep.InputJson?.Length > AssistantToolStep.MaximumStructuredJsonCharacters
             || toolStep.OutputJson?.Length > AssistantToolStep.MaximumStructuredJsonCharacters
             || toolStep.Explanation?.Length > AssistantToolStep.MaximumExplanationCharacters || toolStep.ContentOffset < 0

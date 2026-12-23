@@ -92,7 +92,7 @@ public sealed class CompactToolProjectionTests
         Assert.True(spec.Schema.TryGetProperty("oneOf", out _));
         Assert.Equal(spec.Schema.GetProperty("required").GetRawText(), parameters.GetProperty("required").GetRawText());
         Assert.Equal(spec.Schema.GetProperty("properties").GetRawText(), parameters.GetProperty("properties").GetRawText());
-        Assert.Equal(100, parameters.GetProperty("properties").GetProperty("edits").GetProperty("maxItems").GetInt32());
+        Assert.False(parameters.GetProperty("properties").GetProperty("edits").TryGetProperty("maxItems", out _));
         Assert.False(parameters.GetProperty("additionalProperties").GetBoolean());
         Assert.True(transport[0].GetProperty("function").GetProperty("description").GetString()!.Length < spec.Description.Length);
     }

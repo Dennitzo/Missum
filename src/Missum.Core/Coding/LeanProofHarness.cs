@@ -77,8 +77,8 @@ public static class LeanProofHarness
                     "stdout": completed.stdout, "stderr": completed.stderr}
 
         def validate(source):
-            if not source.strip() or len(source) > 64000:
-                raise ValueError("Lean source must contain 1 to 64000 characters.")
+            if not source.strip():
+                raise ValueError("Lean source must not be empty.")
             for number, text in enumerate(source.splitlines(), 1):
                 column = next((i for i, c in enumerate(text) if c in "#«»"), -1)
                 if column >= 0:

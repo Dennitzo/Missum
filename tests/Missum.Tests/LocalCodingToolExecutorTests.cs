@@ -617,7 +617,7 @@ public sealed class LocalCodingToolExecutorTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task BatchShapeAndCombinedTextLimitsRejectWithoutMutation()
+    public async Task InvalidBatchShapesRejectWithoutMutation()
     {
         var path = Path.Combine(_root, "batch-limits.txt");
         var original = Encoding.UTF8.GetBytes(new string('a', 16_000) + new string('b', 16_000));
@@ -627,17 +627,10 @@ public sealed class LocalCodingToolExecutorTests : IAsyncLifetime
         object[] invalidArguments =
         [
             new { path = "batch-limits.txt", edits = Array.Empty<object>() },
-            new { path = "batch-limits.txt", edits = Enumerable.Repeat(validEdit, 101).ToArray() },
             new { path = "batch-limits.txt", edits = new[] { validEdit }, oldText = "ab", newText = "updated" },
             new { path = "batch-limits.txt", edits = new[] { validEdit }, oldText = (string?)null },
             new { path = "batch-limits.txt", edits = new[] { new { oldText = "", newText = "updated" } } },
-            new { path = "batch-limits.txt", edits = new[] { new { oldText = "ab", newText = new string('x', 16_001) } } },
             new { path = "batch-limits.txt", edits = new[] { new { oldText = "ab", newText = "updated", extra = true } } },
-            new { path = "batch-limits.txt", edits = new[]
-            {
-                new { oldText = new string('a', 16_000), newText = "x" },
-                new { oldText = new string('b', 16_000), newText = "y" },
-            } },
         ];
         foreach (var arguments in invalidArguments)
         {

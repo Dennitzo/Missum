@@ -3200,7 +3200,7 @@ public sealed partial class MissumAiAssistantService(
     }
 
     internal static string? GetToolPreviewHtml(ToolProposal proposal) => proposal.Name == "coding.renderHtml"
-        && StringProperty(proposal.Arguments, "code") is { Length: > 0 and <= 16_000 } html ? html : null;
+        && StringProperty(proposal.Arguments, "code") is { Length: > 0 } html ? html : null;
 
     internal static string GetToolResultStatus(ClientToolResult result) => result.Status == "rejected" ? "denied"
         : result.Status != "completed" || (result.Result.ValueKind == JsonValueKind.Object

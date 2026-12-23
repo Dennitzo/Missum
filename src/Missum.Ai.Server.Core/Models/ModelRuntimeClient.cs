@@ -959,8 +959,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
         LogLevel.Information, new EventId(4110, "NativeSessionCache"), "Native session cache {Operation}: {Status}.");
 
     /// <summary>
-    /// Upper bound for the argument JSON of one streamed tool call. The largest string argument any tool declares
-    /// is 65,536 characters; with JSON escaping and the remaining fields a valid call stays well below twice that.
+    /// Upper bound for the argument JSON of one streamed tool call. File, code
+    /// and proof text has no limit of its own, so this is the only bound on the text of a call.
     /// Without this bound a grammar or sampling glitch lets a single call grow until the remaining context
     /// (hundreds of thousands of tokens on long-context models) is spent, and the run appears to hang.
     /// </summary>
@@ -1174,13 +1174,13 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 $"Der vorherige Toolaufruf für '{toolName}' wurde abgebrochen, weil seine Argumente mehr als "
                 + $"{MaximumToolArgumentCharactersText} Zeichen erreichten, ohne abzuschließen. Wiederhole genau einen "
                 + "vollständigen und kompakten Toolaufruf: nur die Parameter, die das Werkzeug beschreibt, keine "
-                + "wiederholten Schlüssel oder Einträge, große Textargumente höchstens 12.000 Unicode-Zeichen. Verteile "
+                + "wiederholten Schlüssel oder Einträge. Verteile "
                 + "große Inhalte auf mehrere aufeinanderfolgende Aufrufe.",
             "tool_call_count_limit" =>
                 $"Der vorherige Modellturn lieferte mehr als {allowedCalls} Toolaufrufe und wurde abgebrochen. Liefere "
                 + $"höchstens {allowedCalls} vollständige Toolaufrufe und setze weitere Schritte im nächsten Turn fort.",
             _ =>
-                $"Der vorherige Toolaufruf für '{toolName}' endete vor einem vollständigen JSON-Objekt. Wiederhole genau einen vollständigen und kompakten Toolaufruf. Begrenze große Textargumente auf höchstens 12.000 Unicode-Zeichen und schließe alle JSON-Felder sowie den Toolaufruf vollständig; eine kleinere lauffähige Arbeitsversion ist besser als abgeschnittene Ausgabe.",
+                $"Der vorherige Toolaufruf für '{toolName}' endete vor einem vollständigen JSON-Objekt. Wiederhole genau einen vollständigen und kompakten Toolaufruf. Schließe alle JSON-Felder sowie den Toolaufruf vollständig; eine kleinere lauffähige Arbeitsversion ist besser als abgeschnittene Ausgabe.",
         };
 
         var messages = new List<object>();

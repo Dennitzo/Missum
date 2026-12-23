@@ -51,7 +51,7 @@ public sealed class CodingContextToolTests
         var tool = catalog.Resolve(ClientToolNames.CodingRenderHtml, catalog.GetAvailableTools(Request()));
         catalog.Validate(tool, JsonSerializer.SerializeToElement(new { code = "<h1>Vorschau</h1>", title = "Beispiel" }));
         Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(new { code = "" })));
-        Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(new { code = new string('x', 16_001) })));
+        catalog.Validate(tool, JsonSerializer.SerializeToElement(new { code = new string('x', 100_000) }));
         Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(new { code = "<p>ok</p>", title = new string('x', 101) })));
         Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(new { code = "<p>ok</p>", path = "output.html" })));
         Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(new { code = "<p>ok</p>", allowNetwork = true })));

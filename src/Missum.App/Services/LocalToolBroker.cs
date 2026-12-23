@@ -372,7 +372,7 @@ public sealed partial class LocalToolBroker(
             // Historical receipts used work-relative paths; new requests use normal project-relative paths.
             if (!File.Exists(sourcePath)) sourcePath = WorkspaceFilePath.Resolve(Path.Combine(workspaceRoot, "work"), requestedPath.GetString()!);
             if (!File.Exists(sourcePath)) throw new FileNotFoundException("Die Lean-Datei wurde nicht gefunden.", sourcePath);
-            if (new FileInfo(sourcePath).Length > 262_144) throw new InvalidDataException("Die Lean-Datei ist zu groß.");
+            if (new FileInfo(sourcePath).Length > 2 * 1024 * 1024) throw new InvalidDataException("Die Lean-Datei ist zu groß.");
             var projectRelative = Path.GetRelativePath(workspaceRoot, sourcePath);
             if (proposal.Arguments.TryGetProperty("operation", out var requestedOperation) && requestedOperation.GetString() == "counterCheck")
             {
@@ -600,7 +600,7 @@ public sealed partial class LocalToolBroker(
                 break;
             case "coding.renderHtml":
                 ValidateProperties(arguments, ["code"], ["code", "title"]);
-                ValidateString(arguments, "code", 1, 16_000);
+                ValidateString(arguments, "code", 1, int.MaxValue);
                 ValidateOptionalString(arguments, "title", 1, 100);
                 break;
             case ClientToolNames.DocumentRead:

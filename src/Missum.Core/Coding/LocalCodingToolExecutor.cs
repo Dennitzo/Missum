@@ -10,7 +10,6 @@ namespace Missum.Core.Coding;
 public sealed class LocalCodingToolExecutor
 {
     public const int MaximumOutputCharacters = 12_000;
-    public const int MaximumWriteContentCharacters = 64_000;
     private const int MaximumFileBytes = 2 * 1024 * 1024;
     private const int MaximumReadFileBytes = 8 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -211,7 +210,7 @@ public sealed class LocalCodingToolExecutor
         var original = exists ? await ReadTextFileAsync(path, cancellationToken).ConfigureAwait(false) : null;
         if (!exists && edit)
             throw new FileNotFoundException("Die erwartete vorhandene Datei existiert nicht.", path);
-        var text = edit ? ApplyEdits(Decode(original!), args) : RequiredString(args, "content", 0, MaximumWriteContentCharacters);
+        var text = edit ? ApplyEdits(Decode(original!), args) : RequiredString(args, "content", 0);
         var bytes = Encode(text, original);
         if (bytes.Length > MaximumFileBytes) throw new InvalidDataException("Die Änderung überschreitet das Dateigrößenlimit.");
         var relative = Relative(path);
@@ -267,11 +266,10 @@ public sealed class LocalCodingToolExecutor
         var hasBatch = args.TryGetProperty("edits", out var batch);
         if (hasBatch && (args.TryGetProperty("oldText", out _) || args.TryGetProperty("newText", out _)))
             throw new ArgumentException("Verwende entweder edits oder oldText/newText, niemals beide Formen.");
-        if (hasBatch && (batch.ValueKind != JsonValueKind.Array || batch.GetArrayLength() is < 1 or > 100))
-            throw new ArgumentException("edits muss ein Array mit 1 bis 100 Ersetzungen sein.");
+        if (hasBatch && (batch.ValueKind != JsonValueKind.Array || batch.GetArrayLength() < 1))
+            throw new ArgumentException("edits muss ein Array mit mindestens einer Ersetzung sein.");
         JsonElement[] operations = hasBatch ? batch.EnumerateArray().ToArray() : [args];
         var replacements = new List<(int Start, int Length, string NewText)>(operations.Length);
-        var totalCharacters = 0;
         // Match LF/CRLF equivalently even in mixed
         // files, then map back to original offsets without rewriting untouched bytes.
         var normalized = original.Replace("\r\n", "\n", StringComparison.Ordinal);
@@ -288,11 +286,8 @@ public sealed class LocalCodingToolExecutor
                 || (hasBatch && (operation.EnumerateObject().Count() != 2
                     || operation.EnumerateObject().Any(property => property.Name is not ("oldText" or "newText")))))
                 throw new ArgumentException("Jede Ersetzung muss ausschließlich oldText und newText enthalten.");
-            var oldText = RequiredString(operation, "oldText", 1, 16_000);
-            var newText = RequiredString(operation, "newText", 0, 16_000);
-            totalCharacters += oldText.Length + newText.Length;
-            if (totalCharacters > 32_000)
-                throw new ArgumentException("Alle oldText/newText-Werte dürfen zusammen höchstens 32000 Zeichen enthalten.");
+            var oldText = RequiredString(operation, "oldText", 1);
+            var newText = RequiredString(operation, "newText", 0);
             oldText = NormalizeNewlines(oldText, "\n");
             var index = normalized.IndexOf(oldText, StringComparison.Ordinal);
             if (index < 0)
@@ -746,9 +741,11 @@ public sealed class LocalCodingToolExecutor
         ? Path.GetRelativePath(_root, path).Replace(Path.DirectorySeparatorChar, '/')
         : path.Replace(Path.DirectorySeparatorChar, '/');
     private static string? OptionalString(JsonElement args, string name) => args.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-    private static string RequiredString(JsonElement args, string name, int minimum, int maximum) =>
+    private static string RequiredString(JsonElement args, string name, int minimum, int maximum = int.MaxValue) =>
         OptionalString(args, name) is { } text && text.Length >= minimum && text.Length <= maximum
-            ? text : throw new ArgumentException($"{name} muss zwischen {minimum} und {maximum} Zeichen enthalten.");
+            ? text : throw new ArgumentException(maximum == int.MaxValue
+                ? $"{name} muss ein Text sein{(minimum > 0 ? " und darf nicht leer sein" : "")}."
+                : $"{name} muss zwischen {minimum} und {maximum} Zeichen enthalten.");
     private static int Integer(JsonElement args, string name, int fallback, int minimum, int maximum) =>
         !args.TryGetProperty(name, out var value) ? fallback
             : value.TryGetInt32(out var number) && number >= minimum && number <= maximum ? number

@@ -57,7 +57,7 @@ public sealed class CodingSessionToolTests
         var saved = await environment.Get<IConversationSnapshotRepository>().GetAsync(session.Id);
         Assert.Equal(html, Assert.Single(Assert.Single(saved!.Messages).ToolSteps!).PreviewHtml);
         Assert.Null(MissumAiAssistantService.GetToolPreviewHtml(Proposal("coding.read", new { code = html })));
-        Assert.Throws<InvalidDataException>(() => LocalToolBroker.ValidateProposal(Proposal("coding.renderHtml", new { code = new string('x', 16_001) })));
+        LocalToolBroker.ValidateProposal(Proposal("coding.renderHtml", new { code = new string('x', 100_000) }));
     }
 
     [Fact]

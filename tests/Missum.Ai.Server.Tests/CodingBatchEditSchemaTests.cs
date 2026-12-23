@@ -15,7 +15,7 @@ public sealed class CodingBatchEditSchemaTests
     {
         Assert.Equal(2, Edit.Schema.GetProperty("oneOf").GetArrayLength());
         Assert.False(Edit.Schema.GetProperty("properties").TryGetProperty("expectedSha256", out _));
-        Assert.Equal(100, Edit.Schema.GetProperty("properties").GetProperty("edits").GetProperty("maxItems").GetInt32());
+        Assert.False(Edit.Schema.GetProperty("properties").GetProperty("edits").TryGetProperty("maxItems", out _));
         _catalog.Validate(Edit, Arguments(new { oldText = "original", newText = "changed" }));
         _catalog.Validate(Edit, Arguments(new { edits = new[] { new { oldText = "original", newText = "" }, new { oldText = "second", newText = "new" } } }));
         Assert.Throws<ArgumentException>(() => _catalog.Validate(Edit, Arguments(new { oldText = "a", newText = "b", edits = new[] { new { oldText = "c", newText = "d" } } })));
@@ -25,13 +25,11 @@ public sealed class CodingBatchEditSchemaTests
     }
 
     [Fact]
-    public void BatchRequiresBoundedStrictReplacementsAndCombinedCharacterBudget()
+    public void BatchRequiresStrictReplacementsWithoutCountOrCharacterLimit()
     {
-        _catalog.Validate(Edit, Arguments(new { edits = Enumerable.Range(0, 100).Select(static index => new { oldText = index.ToString(System.Globalization.CultureInfo.InvariantCulture), newText = "" }).ToArray() }));
-        _catalog.Validate(Edit, Arguments(new { edits = new[] { new { oldText = new string('a', 16_000), newText = new string('b', 16_000) } } }));
+        _catalog.Validate(Edit, Arguments(new { edits = Enumerable.Range(0, 500).Select(static index => new { oldText = index.ToString(System.Globalization.CultureInfo.InvariantCulture), newText = "" }).ToArray() }));
+        _catalog.Validate(Edit, Arguments(new { edits = new[] { new { oldText = new string('a', 60_000), newText = new string('b', 60_000) } } }));
         Assert.Throws<ArgumentException>(() => _catalog.Validate(Edit, Arguments(new { edits = Array.Empty<object>() })));
-        Assert.Throws<ArgumentException>(() => _catalog.Validate(Edit, Arguments(new { edits = Enumerable.Range(0, 101).Select(static index => new { oldText = index.ToString(System.Globalization.CultureInfo.InvariantCulture), newText = "" }).ToArray() })));
-        Assert.Throws<ArgumentException>(() => _catalog.Validate(Edit, Arguments(new { edits = new[] { new { oldText = new string('a', 16_000), newText = new string('b', 16_000) }, new { oldText = "c", newText = "" } } })));
         Assert.Throws<ArgumentException>(() => _catalog.Validate(Edit, Arguments(new { edits = new[] { new { oldText = "", newText = "b" } } })));
         Assert.Throws<ArgumentException>(() => _catalog.Validate(Edit, Arguments(new { edits = new[] { new { oldText = "a", newText = "b", replaceAll = true } } })));
         Assert.Throws<ArgumentException>(() => _catalog.Validate(Edit, Arguments(new { edits = new[] { new { oldText = "a" } } })));

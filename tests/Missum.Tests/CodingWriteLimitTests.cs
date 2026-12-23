@@ -9,8 +9,8 @@ public sealed class CodingWriteLimitTests
 {
     [Theory]
     [InlineData(17_440)]
-    [InlineData(64_000)]
-    public async Task CompleteScriptsWithinExpandedBoundAreSavedWithExactContentAndHash(int characters)
+    [InlineData(500_000)]
+    public async Task CompleteScriptsAreSavedWithExactContent(int characters)
     {
         await using var environment = await TestEnvironment.CreateAsync();
         var content = new string('ä', characters);
@@ -23,12 +23,12 @@ public sealed class CodingWriteLimitTests
     }
 
     [Fact]
-    public async Task ContentBeyondExpandedBoundIsRejectedBeforeWriting()
+    public async Task ContentBeyondTheFileSizeIsRejectedBeforeWriting()
     {
         await using var environment = await TestEnvironment.CreateAsync();
         var executor = new LocalCodingToolExecutor(environment.Directory);
-        await Assert.ThrowsAsync<ArgumentException>(() => executor.ExecuteAsync("coding.write",
-            JsonSerializer.SerializeToElement(new { path = "too-large.py", content = new string('x', 64_001) })));
+        await Assert.ThrowsAsync<InvalidDataException>(() => executor.ExecuteAsync("coding.write",
+            JsonSerializer.SerializeToElement(new { path = "too-large.py", content = new string('x', 2 * 1024 * 1024 + 1) })));
         Assert.False(File.Exists(Path.Combine(environment.Directory, "too-large.py")));
     }
 
@@ -59,18 +59,17 @@ public sealed class CodingWriteLimitTests
     }
 
     [Fact]
-    public async Task ExpandedWritesDoNotExpandEditReplacementBounds()
+    public async Task EditsHaveNoLengthOrCountLimit()
     {
         await using var environment = await TestEnvironment.CreateAsync();
         var path = Path.Combine(environment.Directory, "scene.py");
-        const string original = "unchanged";
-        await File.WriteAllTextAsync(path, original);
-        var executor = new LocalCodingToolExecutor(environment.Directory);
-        var read = await executor.ExecuteAsync("coding.read", JsonSerializer.SerializeToElement(new { path = "scene.py" }));
-        await Assert.ThrowsAsync<ArgumentException>(() => executor.ExecuteAsync("coding.edit", JsonSerializer.SerializeToElement(new
-        {
-            path = "scene.py", oldText = original, newText = new string('x', 16_001),
-        })));
-        Assert.Equal(original, await File.ReadAllTextAsync(path));
+        var large = new string('x', 100_000);
+        await File.WriteAllTextAsync(path, large + "\n" + string.Concat(Enumerable.Range(0, 300).Select(static index => $"<{index}>\n")));
+        var edits = Enumerable.Range(0, 300).Select(static index => new { oldText = $"<{index}>", newText = $"[{index}]" })
+            .Append(new { oldText = large, newText = new string('y', 120_000) }).ToArray();
+        await new LocalCodingToolExecutor(environment.Directory).ExecuteAsync("coding.edit",
+            JsonSerializer.SerializeToElement(new { path = "scene.py", edits }));
+        Assert.Equal(new string('y', 120_000) + "\n" + string.Concat(Enumerable.Range(0, 300).Select(static index => $"[{index}]\n")),
+            await File.ReadAllTextAsync(path));
     }
 }

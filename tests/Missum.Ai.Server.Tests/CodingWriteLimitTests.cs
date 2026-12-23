@@ -5,42 +5,27 @@ using Missum.Ai.Server.Core.Runs;
 
 namespace Missum.Ai.Server.Tests;
 
+/// <summary>File, code and proof text has no limit of its own; only the streamed call and the file size are bounded.</summary>
 public sealed class CodingWriteLimitTests
 {
-    [Theory]
-    [InlineData(17_440)]
-    [InlineData(64_000)]
-    public void CompleteScriptsWithinExpandedBoundPassAdvertisedSchemaAndValidation(int characters)
-    {
-        var tool = CodingToolCatalog.CreateTools().Single(item => item.Name == ClientToolNames.CodingWrite);
-        Assert.Equal(64_000, tool.Schema.GetProperty("properties").GetProperty("content").GetProperty("maxLength").GetInt32());
-        Assert.Contains("64000", tool.Description, StringComparison.Ordinal);
-        Assert.Contains("Module", tool.Description, StringComparison.Ordinal);
-        new AgentToolCatalog().Validate(tool, JsonSerializer.SerializeToElement(new { path = "scene.py", content = new string('ä', characters) }));
-    }
-
     [Fact]
-    public void ContentBeyondExpandedWriteBoundIsRejected()
+    public void FileCodeAndProofTextHasNoLengthLimit()
     {
-        var tool = CodingToolCatalog.CreateTools().Single(item => item.Name == ClientToolNames.CodingWrite);
-        Assert.Throws<ArgumentException>(() => new AgentToolCatalog().Validate(tool,
-            JsonSerializer.SerializeToElement(new { path = "scene.py", content = new string('x', 64_001) })));
-    }
-
-    [Fact]
-    public void ExpandedWriteBoundDoesNotExpandEditReplacementBounds()
-    {
-        var tool = CodingToolCatalog.CreateTools().Single(item => item.Name == ClientToolNames.CodingEdit);
-        var catalog = new AgentToolCatalog();
-        Assert.Equal(16_000, tool.Schema.GetProperty("properties").GetProperty("newText").GetProperty("maxLength").GetInt32());
-        Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(new
+        var text = new string('ä', 100_000);
+        foreach (var (name, arguments) in new (string, object)[]
         {
-            path = "scene.py", oldText = "old", newText = new string('x', 16_001),
-        })));
-        Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(new
+            (ClientToolNames.CodingWrite, new { path = "scene.py", content = text }),
+            (ClientToolNames.CodingEdit, new { path = "scene.py", oldText = text, newText = text }),
+            (ClientToolNames.CodingEdit, new { path = "scene.py", edits = new[] { new { oldText = text, newText = text }, new { oldText = "x", newText = "y" } } }),
+            (ClientToolNames.MathFormalProof, new { projectId = "p", source = text }),
+            (ClientToolNames.MathSmt, new { projectId = "p", source = text }),
+            (ClientToolNames.MathNumeric, new { projectId = "p", expression = text }),
+        })
         {
-            path = "scene.py",
-            edits = new[] { new { oldText = new string('a', 16_000), newText = new string('b', 16_000) }, new { oldText = "x", newText = "y" } },
-        })));
+            var tool = CodingToolCatalog.CreateTools().Single(item => item.Name == name);
+            new AgentToolCatalog().Validate(tool, JsonSerializer.SerializeToElement(arguments));
+            foreach (var number in new[] { "16000", "32000", "64000" })
+                Assert.DoesNotContain(number, tool.Description + tool.Schema.GetRawText(), StringComparison.Ordinal);
+        }
     }
 }
