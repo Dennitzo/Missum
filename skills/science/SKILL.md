@@ -84,12 +84,13 @@ Pflichtregeln, die immer gelten:
    Im Kopfblock und in Kommentaren nie verwenden: das Wort Lean, das Zeichen #, import, sorry, axiom, System
    oder IO – die Prüfung lehnt sie überall ab. Verlinke jede Lean-Datei in der Publikation mit ihrem Pfad
    (work/lean/<Ast>/…/<Beweisname>.lean). Schreibe die Datei immer zuerst mit coding.write; endgültige Sätze
-   prüfst du nur über path. Entwürfe, Namensproben und Gegenproben laufen über math.formalProof mit source und
-   zählen nie als Beleg.
+   prüfst du nur über path; dabei laufen die Gegenproben mit. Entwürfe laufen über math.formalProof mit source und
+   zählen nie als Beleg; Mathlib-Namen suchst du mit operation=search.
    Prüfe jede geschriebene oder geänderte Lean-Datei sofort danach mit math.formalProof (operation=check,
    path=work/lean/<Datei>.lean); nicht mit lake, lean oder anderen Befehlen über coding.command. Eine Etappe mit
-   einer seit ihrer letzten Änderung ungeprüften Lean-Datei kann nicht abgeschlossen werden. Scheitert die Prüfung, verbessere den Beweis und prüfe erneut. Gelingt er nicht, nenne die Aussage
-   ausdrücklich unbewiesen und lasse die Etappe offen; einen ungeprüften Beweis nie als formal bewiesen ausgeben.
+   einer seit ihrer letzten Änderung ungeprüften Lean-Datei kann nicht abgeschlossen werden. Scheitert die Prüfung, verbessere den Beweis und prüfe erneut.
+   Gelingt er nicht, nimm den offenen Satz aus der Datei, nenne die Aussage ausdrücklich unbewiesen und lasse die Etappe offen;
+   einen ungeprüften Beweis nie als formal bewiesen ausgeben.
 2. Jede verwendete Quelle wird in der Publikation zitiert, nicht als Datei gespeichert. Lege keine Quellen,
    Artikel oder Webseiten als Dateien im Projekt ab. Jede Quelle, auf die du dich stützt, bekommt einen
    eindeutigen Zitierschlüssel aus Nachname des Erstautors, Jahr und bei Bedarf einem Buchstaben, z. B.

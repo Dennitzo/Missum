@@ -9,14 +9,15 @@ Mathlib-Namen.
 
 | Datei | Zweck |
 |---|---|
-| `SKILL.md` | Kern: Ablauf je Satz, verbotene Muster, Werkzeugkasten, Regeln der Prüfumgebung, Abschlussliste. Wird bei jedem Lauf mit Lean-Werkzeug geladen. |
-| `referenzen/fehlerkatalog.md` | zehn echte Fehlerfälle mit Ursache, richtiger Form und Erkennung |
-| `referenzen/gegenproben.md` | Gegenproben A (Schluss verschoben) und B (Hypothese entwertet), Durchführung, Grenzen |
-| `referenzen/taktiken-und-namen.md` | Meldungen und ihre Behebung, Rezepte, 103 geprüfte Mathlib-Namen, Lean-4-Fallen |
+| `SKILL.md` | Kern: sechs Schritte, Taktik nach Zielform, Meldung und Abhilfe, Regeln der Prüfumgebung, Abschlussliste. Wird bei jedem Lauf mit Lean-Werkzeug geladen. |
+| `referenzen/fehlerkatalog.md` | 16 echte Fehlerfälle mit Ursache, richtiger Form und Erkennung |
+| `referenzen/gegenproben.md` | die vier Gegenproben, Umgang mit Befunden, Grenzen |
+| `referenzen/taktiken-und-namen.md` | geprüfte Vorlagen für Analysis, Reihen, Matrizen und Logik, alte und neue Mathlib-Namen |
 | `scripts/lean_ehrlichkeit.py` | statische Prüfung ohne Lean: Regeln K1–K3, T1–T9, P1 (siehe Kopf des Skripts) |
-| `scripts/lean_gegenprobe.py` | erzeugt die Gegenproben und prüft sie mit einem Lean-Befehl oder schreibt sie für ein Prüfwerkzeug |
+| `scripts/lean_gegenprobe.py` | prüft alle Gegenproben einer Datei in einem Lean-Lauf |
+| `scripts/lean_suche.py` | sucht Mathlib-Namen mit Signatur |
 | `scripts/selbsttest.py` | Selbsttest der Skripte an den Beispielen, ohne Lean |
-| `beispiele/` | zwei fehlerhafte Beispieldateien und eine berichtigte |
+| `beispiele/` | drei fehlerhafte Beispieldateien und zwei berichtigte |
 | `INTEGRATION-PROMPT.md` | Beschreibung, wie der Skill gedacht ist, als Vorlage für die Einbindung |
 
 ## Schnellstart
@@ -24,8 +25,8 @@ Mathlib-Namen.
 ```
 python scripts/selbsttest.py
 python scripts/lean_ehrlichkeit.py PFAD/ZU/lean --publikation Publikation.md --wurzel work
-python scripts/lean_gegenprobe.py DATEI.lean --satz NAME --pruefbefehl "lake env lean -DwarningAsError=true {datei}" --arbeitsordner LEAN_PROJEKT --parallel 3
-python scripts/lean_gegenprobe.py DATEI.lean --satz NAME --nur-erzeugen gegenproben/
+python scripts/lean_gegenprobe.py DATEI.lean --pruefbefehl "lake env lean --json {datei}" --arbeitsordner LEAN_PROJEKT
+python scripts/lean_suche.py div_le_iff "cos two mul" --pruefbefehl "lake env lean --json {datei}" --arbeitsordner LEAN_PROJEKT
 ```
 Python 3.9 oder neuer, keine weiteren Pakete.
 
@@ -41,10 +42,9 @@ Ohne die Missum-Regeln (Kopfblock, Wortverbote) prüfen: `lean_ehrlichkeit.py --
 - Abgleich mit `Publikation.md` (Regel P1): 9 Warnungen, bei denen der Text einen Satz einer anderen Datei
   zuordnet als der, in der er steht (zum Teil echte Zuordnungsfehler, zum Teil Aufzählungen mehrerer Dateien),
   und 4 Hinweise auf Mathlib-Namen.
-- Gegenproben mit Lean 4.30.0 und Mathlib `c5ea0035` (Warnungen als Fehler): Beim alten Satz
-  `tor_ist_theta_bilanz` überlebt die Variante ohne Bohmsche Gleichung (Befund). Beim berichtigten Satz scheitern
-  alle sechs Varianten.
-- Alle 103 Namen in `taktiken-und-namen.md` in derselben Umgebung bestätigt.
+- Gegenproben mit Lean 4.30.0 und Mathlib `c5ea0035`: Beim alten Satz `tor_ist_theta_bilanz` wird die Bohmsche
+  Gleichung nicht gebraucht (Befund). Im berichtigten Satz wird sie gebraucht.
+- Alle Lean-Blöcke und Namen in `SKILL.md` und `taktiken-und-namen.md` in derselben Umgebung bestätigt.
 
 ## Einbindung
 

@@ -42,8 +42,8 @@ public static class CodingToolCatalog
             """{"projectId":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,128}$"},"expression":{"type":"string","minLength":1,"maxLength":16000},"precision":{"type":"integer","minimum":15,"maximum":1000,"default":80},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":3600,"default":120}}""", ["projectId","expression"]),
         Create(ClientToolNames.MathSmt, "Prüfe ein workspace-lokales Z3-Python-Skript. Das Skript muss ein JSON-Ergebnis ausgeben; Toolchain und Belege werden protokolliert.", ToolRiskClass.Process,
             """{"projectId":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,128}$"},"source":{"type":"string","minLength":1,"maxLength":64000},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":3600,"default":120}}""", ["projectId","source"]),
-        Create(ClientToolNames.MathFormalProof, "Lean 4 mit Mathlib: initialisiere die projektlokale Umgebung (operation=initialize), prüfe einen vollständigen Beweis (operation=check, Standard) oder führe die Gegenproben einer Datei aus (operation=counterCheck mit path und theorems: ORIGINAL muss bestehen, jede Variante scheitern). Für check gib source (Entwurf, Namensprobe, Gegenprobe; nie ein Beleg) oder den relativen path einer bestehenden .lean-Datei (endgültiger Satz) an. Annahmen als Theoremparameter ausdrücken. Compilerdiagnosen gezielt beheben; nur KernelAccepted mit geprüften Axiomen belegt die formalisierte Aussage, keine physikalischen Annahmen oder Messdaten.", ToolRiskClass.Process,
-            """{"projectId":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,128}$"},"operation":{"type":"string","enum":["initialize","check","counterCheck"],"default":"check"},"source":{"type":"string","minLength":1,"maxLength":64000},"path":{"type":"string","minLength":1,"maxLength":1024},"theorems":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"string","minLength":1,"maxLength":200},"description":"Nur für counterCheck: Namen der Hauptsätze."},"useMathlib":{"type":"boolean","default":true},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":7200,"default":300}}""", ["projectId"]),
+        Create(ClientToolNames.MathFormalProof, "Lean 4 mit Mathlib: initialisiere die projektlokale Umgebung (operation=initialize), prüfe einen Beweis (operation=check, Standard), suche Mathlib-Namen mit Signatur (operation=search mit query) oder wiederhole die Gegenproben einer Datei (operation=counterCheck mit path, optional theorems). Für check gib source (Entwurf; nie ein Beleg) oder den relativen path einer bestehenden .lean-Datei (endgültiger Satz; die Gegenproben laufen mit) an. Annahmen als Theoremparameter ausdrücken. Compilerdiagnosen gezielt beheben; nur KernelAccepted mit geprüften Axiomen belegt die formalisierte Aussage, keine physikalischen Annahmen oder Messdaten.", ToolRiskClass.Process,
+            """{"projectId":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,128}$"},"operation":{"type":"string","enum":["initialize","check","search","counterCheck"],"default":"check"},"source":{"type":"string","minLength":1,"maxLength":64000},"path":{"type":"string","minLength":1,"maxLength":1024},"query":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":200},"description":"Nur für search: vermutete Namen oder englische Stichworte, z. B. div_le_iff oder cos two mul."},"theorems":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"string","minLength":1,"maxLength":200},"description":"Nur für counterCheck: Namen der Hauptsätze."},"useMathlib":{"type":"boolean","default":true},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":7200,"default":300}}""", ["projectId"]),
     ];
 
     public static void Validate(string name, JsonElement arguments)
@@ -53,6 +53,11 @@ public static class CodingToolCatalog
             switch (property.Name)
             {
                 case "path": case "workingDirectory": Text(property.Value, property.Name, 0, 1_024); break;
+                case "query" when name == ClientToolNames.MathFormalProof:
+                    if (property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() is < 1 or > 8)
+                        throw new ArgumentException("query must list 1 to 8 names or keywords.");
+                    foreach (var item in property.Value.EnumerateArray()) Text(item, "query", 1, 200);
+                    break;
                 case "query": Text(property.Value, property.Name, 1, 512); break;
                 case "code": Text(property.Value, property.Name, 1, 16_000); break;
                 case "title": Text(property.Value, property.Name, 1, 100); break;
@@ -109,9 +114,10 @@ public static class CodingToolCatalog
             var source = arguments.TryGetProperty("source", out _);
             var path = arguments.TryGetProperty("path", out _);
             var theorems = arguments.TryGetProperty("theorems", out _);
-            if (operation is not ("initialize" or "check" or "counterCheck")) throw new ArgumentException("operation must be initialize, check or counterCheck.");
-            if (operation == "initialize" ? source || path : operation == "counterCheck" ? source || !path : source == path)
-                throw new ArgumentException("initialize accepts no source/path; check requires exactly source or path; counterCheck requires path.");
+            if (operation is not ("initialize" or "check" or "search" or "counterCheck")) throw new ArgumentException("operation must be initialize, check, search or counterCheck.");
+            if (arguments.TryGetProperty("query", out _) != (operation == "search")) throw new ArgumentException("search requires query; query belongs to operation=search.");
+            if (operation is "initialize" or "search" ? source || path : operation == "counterCheck" ? source || !path : source == path)
+                throw new ArgumentException("initialize and search accept no source/path; check requires exactly source or path; counterCheck requires path.");
             if (theorems && operation != "counterCheck") throw new ArgumentException("theorems belongs to operation=counterCheck.");
         }
         if (name == ClientToolNames.CodingEdit)

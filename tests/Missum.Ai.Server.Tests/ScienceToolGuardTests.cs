@@ -155,6 +155,28 @@ public sealed class ScienceToolGuardTests
     }
 
     [Fact]
+    public void AnAcceptedCheckBringsItsCounterChecksAndAnUnprovedFileGetsTheWayOut()
+    {
+        const string file = "work/lean/GowdyAlgebra.lean";
+        // The accepted check carries its counter checks; findings are hints and never keep the stage open.
+        var probed = (new LmToolCall("p1", ClientToolNames.MathFormalProof, JsonSerializer.SerializeToElement(new { projectId = "research-x", operation = "check", path = file })),
+            JsonSerializer.Serialize(new { status = "completed", result = new { success = true, formalVerification = "KernelAccepted", lean = new { formalVerification = "KernelAccepted",
+                axiomAudit = "passed", source = "lean/GowdyAlgebra.lean", gegenproben = new { anzahlBefunde = 1, fazit = "1 Befund(e)." } } } }));
+        var (before, completed) = CompleteAfter(Write("w1", file), probed);
+        ScienceStagePolicy.ThrowIfUncheckedLean(before, completed);
+        // A later change needs a new check.
+        (before, completed) = CompleteAfter(Write("w1", file), probed, Write("w2", file));
+        Assert.Throws<PlanValidationException>(() => ScienceStagePolicy.ThrowIfUncheckedLean(before, completed));
+
+        // The last check failed: a counter check would have to fail, too. The rejection names the way out.
+        (before, completed) = CompleteAfter(Write("w1", file), Check("p1", file, false));
+        var unproved = Assert.Throws<PlanValidationException>(() => ScienceStagePolicy.ThrowIfUncheckedLean(before, completed));
+        Assert.Equal("lean_unproved", Assert.Single(unproved.Issues).Code);
+        Assert.Contains("nimm den offenen Satz aus der Datei", unproved.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("counterCheck", unproved.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ATheoremNameErrorInThePublicationBlocksThePublicationStage()
     {
         static (LmToolCall, string) Publication(string id, int errors) =>

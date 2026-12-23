@@ -10,19 +10,11 @@ namespace Missum.App.Services;
 /// runner, which has Python, Lean 4 and Mathlib but no network:
 /// lean_ehrlichkeit.py after every write of a .lean file and before every check of a final file (FEHLER withholds
 /// KernelAccepted), with --publikation when Publikation.md is written, and lean_gegenprobe.py for
-/// math.formalProof operation=counterCheck. The scripts are copied into work/generated/skills/lean-beweis/.
+/// math.formalProof operation=counterCheck and lean_suche.py for operation=search. The scripts are copied into work/generated/skills/lean-beweis/.
 /// </summary>
 internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
 {
     internal const string SkillId = "lean-beweis";
-
-    /// <summary>The style linters whose warnings are hints, never errors (as in the check harness). Not configurable.</summary>
-    internal static readonly string[] StyleLinters = ["linter.unusedSimpArgs", "linter.unnecessarySeqFocus", "linter.unusedTactic",
-        "linter.unreachableTactic", "linter.unnecessarySimpa", "linter.deprecated"];
-
-    /// <summary>Counter checks compile with the same strictness as the check: a file accepted with style hints must pass as the original.</summary>
-    internal static string CheckCommand => "lean -DwarningAsError=true"
-        + string.Concat(StyleLinters.Select(static linter => " -Dweak." + linter + "=false"));
 
     internal const string ScriptFolder = "generated/skills/lean-beweis/scripts";
     private const string CopyFolder = "generated/skills/lean-beweis/pruefung";
@@ -64,7 +56,14 @@ internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
         return findings;
     }
 
-    /// <summary>lean_gegenprobe.py with the Lean of the runner (warnings as errors) for the named theorems of a file.</summary>
+    /// <summary>Copies the skill scripts into work/. The check harness runs the counter checks and the name search from there.</summary>
+    public async Task<string> EnsureScriptsAsync(string projectId, CancellationToken cancellationToken)
+    {
+        await PrepareAsync(projectId, cancellationToken).ConfigureAwait(false);
+        return ScriptFolder;
+    }
+
+    /// <summary>lean_gegenprobe.py for the named theorems of a file, or for all of them.</summary>
     public async Task<JsonObject> CounterCheckAsync(string projectId, string workspaceRoot, string leanFile, IReadOnlyList<string> theorems,
         int timeoutSeconds, CancellationToken cancellationToken)
     {
@@ -74,7 +73,7 @@ internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
         // A requested name that the file does not declare gets a clear answer before any Lean run.
         var declared = DeclaredTheorems(await File.ReadAllTextAsync(Path.GetFullPath(Path.Combine(workspaceRoot, leanFile)), cancellationToken).ConfigureAwait(false));
         var unknown = theorems.Where(name => !declared.Contains(LastSegment(name), StringComparer.Ordinal)).ToArray();
-        if (unknown.Length > 0)
+        if (unknown.Length > 0 || declared.Count == 0)
             return new JsonObject
             {
                 ["success"] = false,
@@ -83,61 +82,81 @@ internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
                 ["path"] = leanFile,
                 ["unknownTheorems"] = new JsonArray([.. unknown.Select(static name => (JsonNode)JsonValue.Create(name)!)]),
                 ["declaredTheorems"] = new JsonArray([.. declared.Select(static name => (JsonNode)JsonValue.Create(name)!)]),
-                ["message"] = (unknown.Length == 1 ? "Den Satz „" + unknown[0] + "“ gibt es" : "Die Sätze „" + string.Join("“, „", unknown) + "“ gibt es")
-                    + " in " + leanFile + " nicht. "
+                ["message"] = (unknown.Length == 0 ? string.Empty
+                    : (unknown.Length == 1 ? "Den Satz „" + unknown[0] + "“ gibt es" : "Die Sätze „" + string.Join("“, „", unknown) + "“ gibt es")
+                        + " in " + leanFile + " nicht. ")
                     + (declared.Count == 0 ? "Die Datei deklariert kein theorem oder lemma." : "Deklariert sind: " + string.Join(", ", declared) + ".")
                     + " Nenne nur Satznamen, die in der Datei stehen.",
             };
         var target = await TargetAsync(projectId, layout, workspaceRoot, leanFile, cancellationToken).ConfigureAwait(false);
-        string[] arguments = [target, "--pruefbefehl", CheckCommand + " {datei}", "--parallel", "3",
-            "--zeitlimit", Math.Clamp(timeoutSeconds, 60, 1800).ToString(System.Globalization.CultureInfo.InvariantCulture), "--json",
-            "--satz", .. theorems];
-        var run = await sandbox.RunPythonAsync(projectId, ScriptFolder + "/lean_gegenprobe.py", arguments,
-            Math.Clamp(timeoutSeconds * 4, 300, 7200), ".", ResearchExecutionProfile.LeanProof, cancellationToken).ConfigureAwait(false);
+        var limit = Math.Clamp(timeoutSeconds, 60, 7000);
+        string[] arguments = [target, "--zeitlimit", limit.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json",
+            .. theorems.Count == 0 ? Array.Empty<string>() : ["--satz", .. theorems.Select(LastSegment)]];
+        var run = await sandbox.RunPythonAsync(projectId, ScriptFolder + "/lean_gegenprobe.py", arguments, limit + 60, ".",
+            ResearchExecutionProfile.LeanProof, cancellationToken).ConfigureAwait(false);
         return Interpret(run, leanFile);
     }
 
+    /// <summary>lean_suche.py: the Mathlib names closest to a guessed name or to keywords, with their signatures.</summary>
+    public async Task<JsonObject> SearchAsync(string projectId, IReadOnlyList<string> queries, CancellationToken cancellationToken)
+    {
+        if (!await ReadyAsync(cancellationToken).ConfigureAwait(false))
+            throw new InvalidOperationException("Die Mathlib-Suche braucht den isolierten Lean-Runner (Docker); er ist derzeit nicht verfügbar.");
+        await PrepareAsync(projectId, cancellationToken).ConfigureAwait(false);
+        var run = await sandbox.RunPythonAsync(projectId, ScriptFolder + "/lean_suche.py", [.. queries], 360, ".",
+            ResearchExecutionProfile.LeanProof, cancellationToken).ConfigureAwait(false);
+        JsonObject? parsed = null;
+        try { parsed = JsonNode.Parse(run.StandardOutput.Trim()) as JsonObject; }
+        catch (JsonException) { }
+        parsed ??= new JsonObject { ["treffer"] = new JsonArray(), ["fehler"] = run.StandardError[..Math.Min(run.StandardError.Length, 1500)] };
+        parsed["operation"] = "search";
+        // Keywords without a hit are an answer, too; only a broken search is a failure.
+        parsed["success"] = parsed["fehler"] is null;
+        return parsed;
+    }
+
     /// <summary>
-    /// The result of lean_gegenprobe.py. A variant that survives is a finding about the theorem. An ORIGINAL that
-    /// does not pass is not a finding: the counter check of that theorem is invalid and reported separately.
+    /// The result of lean_gegenprobe.py. A finding is a statement about the theorem, not a failure. A theorem that
+    /// does not pass itself is no finding: its counter checks are invalid and reported separately.
     /// </summary>
     internal static JsonObject Interpret(ResearchSandboxRunResult run, string leanFile)
     {
-        var output = run.StandardOutput.Trim();
         JsonObject? parsed = null;
-        try { parsed = JsonNode.Parse(output) as JsonObject; }
+        try { parsed = JsonNode.Parse(run.StandardOutput.Trim()) as JsonObject; }
         catch (JsonException) { }
-        var findings = parsed?["befunde"] as JsonArray ?? [];
+        var entries = parsed?["befunde"] as JsonArray ?? [];
         string Field(JsonNode? item, string name) => item?[name]?.GetValue<string>() ?? string.Empty;
-        var survived = findings.Where(item => Field(item, "ergebnis") == "ueberlebt").ToList();
-        var invalid = findings.Where(item => Field(item, "ergebnis") == "besteht nicht").Select(item => Field(item, "satz")).ToList();
+        var found = entries.Where(item => Field(item, "ergebnis") == "befund").ToList();
+        var unclear = entries.Where(item => Field(item, "ergebnis") == "nicht geprüft").ToList();
+        var invalid = entries.Where(item => Field(item, "ergebnis") == "besteht nicht").Select(item => Field(item, "satz")).ToList();
+        var timedOut = run.TimedOut || parsed?["zeitlimit"]?.GetValue<bool>() == true;
         var verdicts = new List<string>();
         if (parsed is null)
-            verdicts.Add(output.Length > 0 ? output[..Math.Min(output.Length, 600)] : "Die Gegenprobe lieferte kein Ergebnis.");
+            verdicts.Add("Die Gegenproben lieferten kein Ergebnis." + (run.StandardError.Length > 0 ? " " + run.StandardError[..Math.Min(run.StandardError.Length, 600)] : string.Empty));
+        else if (timedOut) verdicts.Add("Die Gegenproben brauchten zu lange. Nenne weniger Sätze oder setze timeoutSeconds höher.");
         if (invalid.Count > 0)
-            verdicts.Add("Gegenprobe ungültig für " + string.Join(", ", invalid) + ": Schon der unveränderte Satz (ORIGINAL) besteht die Prüfung "
-                + "mit Warnungen als Fehler nicht. Das ist kein Befund über den Satz; erst den Satz mit operation=check zum Bestehen bringen, "
-                + "dann die Gegenprobe wiederholen.");
-        if (survived.Count > 0)
-            verdicts.Add("Befund: " + string.Join("; ", survived.Select(item => Field(item, "satz") + " " + Field(item, "variante") + " überlebt"))
+            verdicts.Add("Gegenprobe ungültig für " + string.Join(", ", invalid) + ": Schon der Satz selbst besteht die Prüfung nicht. "
+                + "Das ist kein Befund über den Satz; bringe ihn erst mit operation=check zum Bestehen.");
+        if (found.Count > 0)
+            verdicts.Add("Befund: " + string.Join("; ", found.Select(item => (Field(item, "satz") + " " + Field(item, "probe") + " " + Field(item, "hypothese")).TrimEnd()))
                 + ". Beheben oder ausdrücklich melden.");
-        if (parsed is not null && invalid.Count == 0 && survived.Count == 0)
-            verdicts.Add("ORIGINAL besteht, alle Varianten gescheitert: Gegenproben ohne Befund.");
+        if (unclear.Count > 0 && !timedOut)
+            verdicts.Add("Nicht geprüft: " + string.Join("; ", unclear.Select(item => (Field(item, "satz") + " " + Field(item, "probe") + " " + Field(item, "hypothese")).TrimEnd())) + ".");
+        if (parsed is not null && !timedOut && invalid.Count == 0 && found.Count == 0 && unclear.Count == 0)
+            verdicts.Add("Gegenproben ohne Befund.");
         var result = new JsonObject
         {
-            // Valid only when every requested theorem got a counter check; survivors are a result, not a failure.
-            ["success"] = parsed is not null && !run.TimedOut && invalid.Count == 0,
+            // Valid only when every requested theorem got a counter check; findings are a result, not a failure.
+            ["success"] = parsed is not null && !timedOut && invalid.Count == 0,
             ["operation"] = "counterCheck",
             ["path"] = leanFile,
             ["script"] = "skills/lean-beweis/scripts/lean_gegenprobe.py",
-            ["command"] = CheckCommand + " (Lean 4.30.0, Mathlib im Forschungsrunner)",
-            ["counterChecks"] = findings.DeepClone(),
-            ["survivors"] = survived.Count,
+            ["counterChecks"] = entries.DeepClone(),
+            ["survivors"] = found.Count,
             ["invalidCounterChecks"] = new JsonArray([.. invalid.Select(static name => (JsonNode)JsonValue.Create(name)!)]),
             ["verdict"] = string.Join(" ", verdicts),
         };
-        if (parsed is null && run.StandardError.Length > 0) result["stderr"] = run.StandardError[..Math.Min(run.StandardError.Length, 1500)];
-        if (run.TimedOut) result["timedOut"] = true;
+        if (timedOut) result["timedOut"] = true;
         return result;
     }
 
@@ -215,6 +234,6 @@ internal sealed partial class LeanSkillRunner(IResearchSandboxService sandbox)
         result["hinweise"] = Count("HINWEIS");
         result["bedeutung"] = Count("FEHLER") > 0
             ? "FEHLER zählen wie Compilerfehler: beheben, bevor die Datei als Beleg gilt."
-            : Count("WARNUNG") > 0 ? "WARNUNG verlangt eine Gegenprobe (math.formalProof operation=counterCheck)." : "Ohne Fehler und Warnungen.";
+            : Count("WARNUNG") > 0 ? "WARNUNG: die genannte Stelle ansehen und berichtigen oder im Bericht erklären." : "Ohne Fehler und Warnungen.";
     }
 }

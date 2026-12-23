@@ -1,4 +1,5 @@
 ﻿using Missum.Ai.Contracts;
+using Missum.Ai.Server.Core.Coding;
 using Missum.Ai.Server.Core.Models;
 using Missum.Ai.Server.Core.Policies;
 using System.Text.Json;
@@ -142,7 +143,7 @@ public sealed partial class RunProcessor
             && calls.Skip(checkpoint.NextToolIndex).Any(call => call.Id == pendingCall && call.Name == ownedProposal.Name
                 && call.Arguments.GetRawText() == ownedProposal.Arguments.GetRawText())
             && await _repository.GetClientToolResultAsync(proposal, token).ConfigureAwait(false) is { } clientResult)
-            recovered[pendingCall] = SerializeClientToolResult(clientResult);
+            recovered[pendingCall] = LeanResultProjection.Apply(SerializeClientToolResult(clientResult), ownedProposal.Name);
         var completed = await _repository.GetServerToolCompletedEventsAsync(sourceRunId, cancellationToken: token).ConfigureAwait(false);
         for (var index = checkpoint.NextToolIndex; index < calls.Count; index++)
         {

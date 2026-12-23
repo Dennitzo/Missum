@@ -11,7 +11,7 @@ namespace Missum.Tests;
 
 /// <summary>
 /// Acceptance of the skill „Lean-Beweis“ with a real local model, the real gateway and the isolated Lean runner:
-/// the model evaluates the faulty example F4 (honesty check and counter check must find B:hB) and proves a small
+/// the model evaluates the faulty example F4 (honesty check and counter check must find hB unused) and proves a small
 /// theorem itself, checks it over path and runs its counter checks. Opt-in: MISSUM_LEAN_SKILL_LIVE=1.
 /// </summary>
 public sealed class LeanSkillLiveTests
@@ -82,7 +82,7 @@ public sealed class LeanSkillLiveTests
             // F4: the honesty check withholds acceptance, the counter check finds the hypothesis hB carrying nothing.
             Assert.Contains(steps, step => IsFormalProof(step.Proposal, "check", "BilanzAlt") && step.Result.Result.TryGetProperty("honestyBlocked", out _));
             Assert.Contains(steps, step => IsFormalProof(step.Proposal, "counterCheck", "BilanzAlt")
-                && step.Result.Result.GetRawText().Contains("B:hB", StringComparison.Ordinal)
+                && step.Result.Result.GetRawText().Contains("hB", StringComparison.Ordinal)
                 && step.Result.Result.GetProperty("survivors").GetInt32() > 0);
             // Own theorem: accepted over path, counter checks without finding.
             Assert.True(File.Exists(Path.Combine(workspace, "work", "lean", "Basis", "Quadrat.lean")));

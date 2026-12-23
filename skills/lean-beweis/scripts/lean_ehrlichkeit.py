@@ -16,7 +16,7 @@ Aufruf:
 PFAD ist eine .lean-Datei oder ein Ordner (rekursiv; Ordner, die mit "." oder "_" beginnen, werden
 uebersprungen). Exitcode 1, wenn ein FEHLER gefunden wurde; mit --streng auch bei WARNUNG.
 Die Pruefung ist heuristisch: Ein FEHLER ist fast immer echt, eine WARNUNG verlangt einen Blick
-(am besten mit lean_gegenprobe.py), ein HINWEIS ist eine Frage an den Autor.
+auf die Stelle, ein HINWEIS ist eine Frage an den Autor.
 """
 import argparse
 import difflib
@@ -34,6 +34,8 @@ VERBOTEN = {"sorry", "sorryAx", "admit", "axiom", "constant", "set_option", "imp
             "ofReduceNat", "export", "notation", "infix", "infixl", "infixr", "prefix", "postfix"}
 # auch ausserhalb von Missum nie in einem fertigen Beweis
 IMMER_VERBOTEN = {"sorry", "sorryAx", "admit", "native_decide", "ofReduceBool", "ofReduceNat"}
+# Diese Taktiken benutzen Hypothesen, ohne sie zu nennen.
+KONTEXTTAKTIK = re.compile(r"\b(?:linarith|nlinarith|positivity|simp_all|omega|assumption|field_simp|tauto|aesop|gcongr|grind|norm_num\s+at\s+\*|simp\s+at\s+\*)")
 PRAEDIKATE = ("HasDerivAt", "HasFDerivAt", "HasStrictDerivAt", "HasDerivWithinAt", "Continuous", "ContinuousOn",
               "ContinuousAt", "Differentiable", "DifferentiableAt", "DifferentiableOn", "Summable", "HasSum",
               "IntervalIntegrable", "Integrable", "Measurable", "Tendsto", "Function.Injective",
@@ -168,7 +170,8 @@ def deklarationen(roh):
         teil = code[start:ende]
         art, name = m.group(1), m.group(2)
         nach_name = m.end() - start
-        zuw = [p for p in oben(teil, ":=") if p >= nach_name]
+        # Das := eines `let x := …` in der Aussage beginnt nicht den Beweis.
+        zuw = [p for p in oben(teil, ":=") if p >= nach_name and not re.search(r"\b(?:let|have)\s[^\n;]*$", teil[nach_name:p])]
         sig_ende = zuw[0] if zuw else len(teil)
         sig = teil[nach_name:sig_ende]
         dp = [p for p in oben(sig, ":") if not sig.startswith(":=", p)]
@@ -219,8 +222,8 @@ def existenz_variablen(schluss):
 
 
 def zeugen(beweis):
-    """Die im Beweis zuerst angegebenen Zeugen: refine/exact ⟨a, b, …⟩ oder use a, b."""
-    m = re.search(r"\b(?:refine|exact)\s*⟨", beweis)
+    """Die im Beweis zuerst angegebenen Zeugen: ⟨a, b, …⟩ als Term, refine/exact ⟨a, b, …⟩ oder use a, b."""
+    m = re.match(r"\s*(?::=)?\s*⟨", beweis) or re.search(r"\b(?:refine|exact)\s*⟨", beweis)
     if m:
         ende = passende_klammer(beweis, m.end() - 1)
         return oben_teile(beweis[m.end():ende]) if ende > 0 else []
@@ -252,11 +255,11 @@ def pruefe_datei(pfad, bericht, missum=True):
     if missum:
         kopf = re.match(r"\s*/-(.*?)-/", roh, re.S)
         if not kopf or not all(k in kopf.group(1) for k in ("Beweis:", "Kapitel:", "Baut auf:", "Aussage:")):
-            bericht.add(pfad, 1, "WARNUNG", "K1", "Kopfblock mit Beweis, Kapitel, Baut auf, Aussage fehlt oder ist unvollständig.")
+            bericht.add(pfad, 1, "HINWEIS", "K1", "Kopfblock mit Beweis, Kapitel, Baut auf, Aussage fehlt oder ist unvollständig (Pflicht in Forschungsprojekten).")
         else:
             kap = re.search(r"^Kapitel:\s*(.*)$", kopf.group(1), re.M)
             if kap and not re.fullmatch(r"\d+|[IVX]+", kap.group(1).strip()):
-                bericht.add(pfad, 1, "WARNUNG", "K1", f"Kapitel ist keine Nummer: „{kap.group(1).strip()}“.")
+                bericht.add(pfad, 1, "HINWEIS", "K1", f"Kapitel ist keine Nummer: „{kap.group(1).strip()}“.")
         for m in re.finditer(r"^[ \t]*import[ \t]+(\S+)", code, re.M):
             if not re.fullmatch(r"(?:Mathlib|Std|Init)(?:\.[A-Za-z0-9_]+)*", m.group(1)):
                 bericht.add(pfad, zeile(roh, m.start()), "FEHLER", "K2", f"Import {m.group(1)}: nur Mathlib, Std, Init erlaubt.")
@@ -300,7 +303,8 @@ def pruefe_datei(pfad, bericht, missum=True):
             if alt not in hyps and alt not in binder_namen:
                 continue
             spaeter = beweis[m.end():]
-            if neu.startswith("_") or not re.search(r"(?<![\w.'])" + re.escape(neu) + r"(?![\w'])", spaeter):
+            genannt = re.search(r"(?<![\w.'])" + re.escape(neu) + r"(?![\w'])", spaeter)
+            if neu.startswith("_") or not genannt and not KONTEXTTAKTIK.search(spaeter):
                 bericht.add(pfad, zeile(roh, d["beweis_start"] + m.start()), "FEHLER", "T3",
                             f"{name}: „{norm(m.group(0))}“ bindet die Hypothese an einen Namen, der nie benutzt wird "
                             "(Linter-Umgehung). Hypothese wirklich verwenden oder aus der Aussage streichen.")
@@ -370,7 +374,8 @@ def pruefe_datei(pfad, bericht, missum=True):
             bezug = set(BEZEICHNER.findall(kern)) - set(gebunden) - {n for n, _ in variablen}
             angegeben = zeugen(beweis)[:len(gebunden)]
             if not bezug and len(angegeben) == len(gebunden) and all(re.fullmatch(ZAHL, a.strip()) for a in angegeben):
-                bericht.add(pfad, z, "FEHLER", "T9", f"{name}: Existenzsatz mit frei wählbaren Zeugen ohne Bezug zu einem definierten Objekt (F12).")
+                bericht.add(pfad, z, "HINWEIS", "T9", f"{name}: Existenzsatz mit frei gewählten Zahlen. Als Erfüllbarkeits- oder Gegenbeispiel richtig, "
+                            "aber kein Beleg für dein Modell (F12).")
         # T7 reine Zahlenrechnung
         if not d["binder"] and schluss and not re.search(r"[A-Za-z_][\w'.]*", re.sub(r"\(\s*[-\d.]+\s*:\s*[ℝℕℤℚℂ]\s*\)", "0", schluss)):
             bericht.add(pfad, z, "HINWEIS", "T7", f"{name}: reine Zahlenrechnung ohne Bezug zu definierten Objekten – als Beispiel kennzeichnen, nicht als Satz über das Modell.")

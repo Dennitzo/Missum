@@ -29,20 +29,19 @@ absichtlich falsche Varianten eines Satzes prüfen.
    über ein Lesewerkzeug für Skill-Dateien). Nicht bei jedem Lauf voll einfügen; der Kontext lokaler Modelle ist knapp.
 3. **`scripts/`** soll die AI ausführen können, oder Missum ruft sie selbst auf:
    - `lean_ehrlichkeit.py` (statisch, ohne Lean, Sekundenbruchteile je Datei) bei jedem Schreiben einer Lean-Datei.
-     FEHLER gehen wie Compilerfehler an die AI zurück und verhindern den Abschluss der Etappe; WARNUNG verlangt
-     eine Gegenprobe; HINWEIS wird nur angezeigt. Bei Arbeiten an einer Publikation zusätzlich
+     FEHLER gehen wie Compilerfehler an die AI zurück und verhindern den Abschluss der Etappe; bei WARNUNG sieht
+     sie die Stelle an; HINWEIS wird nur angezeigt. Bei Arbeiten an einer Publikation zusätzlich
      `--publikation Publikation.md --wurzel work` (Abgleich der im Text genannten Satznamen, Regel P1).
-   - `lean_gegenprobe.py` für jeden Hauptsatz: entweder mit einem Lean-Befehl in der Missum-Lean-Umgebung
-     (`--pruefbefehl`, Warnungen als Fehler) oder mit `--nur-erzeugen`, dann prüft die AI jede Variante selbst als
-     Entwurf. Erwartet: ORIGINAL besteht, alle anderen Varianten scheitern. Eine überlebende Variante ist ein
-     Befund, den die AI beheben oder ausdrücklich melden muss.
+   - `lean_gegenprobe.py` neben jeder Prüfung einer Datei, für alle Sätze in einem Lean-Lauf. Ein Befund ist ein
+     Hinweis, den die AI behebt oder ausdrücklich nennt.
+   - `lean_suche.py`, wenn die AI einen Mathlib-Namen braucht.
 
 ## Was Missum dafür erlauben oder anpassen muss
 
 - **Entwürfe über `source`:** Namensproben (`theorem namensprobe : True := by have _h := @Name; trivial`), Suchen
-  mit `exact?`/`apply?` und Gegenproben laufen als Entwurf über `math.formalProof` mit `source`. Sie dürfen nie als
+  mit `exact?`/`apply?` laufen als Entwurf über `math.formalProof` mit `source`. Sie dürfen nie als
   Beleg zählen. Der Satz im Science-Skill „prüfe sie über path, nie über math.formalProof mit source“ muss
-  entsprechend lauten: endgültige Sätze nur über `path`, Entwürfe, Proben und Gegenproben über `source`.
+  entsprechend lauten: endgültige Sätze nur über `path`, Entwürfe und Proben über `source`; Gegenproben laufen bei `path` mit.
 - **Ausgabe zurückgeben:** Bei Entwürfen muss die Compilerausgabe auch bei Erfolg an die AI gehen, damit sie
   `Try this: …` von `exact?` sieht. Bei Fehlern braucht sie die Meldungen mit Zeilennummer und Zielzustand.
 - **Unverändert lassen:** Warnungen als Fehler, die Wortverbote (`#`, `sorry`, `axiom`, `Lean`, `System`, `IO` …),
@@ -54,8 +53,8 @@ absichtlich falsche Varianten eines Satzes prüfen.
 - `python scripts/selbsttest.py` meldet „Selbsttest bestanden.“
 - `python scripts/lean_ehrlichkeit.py beispiele` findet in `F1_F2_F5_inhaltsleer.lean` die Regeln T1, T2, T5, T7
   und in `F4_ergebnis_in_definition.lean` T3 und T6; `OK_berichtigt_GowdyBianchiBilanz.lean` bleibt ohne Befund.
-- `lean_gegenprobe.py beispiele/F4_ergebnis_in_definition.lean --satz tor_ist_theta_bilanz` mit Lean: Die Variante
-  B:hB überlebt (Befund). Für `beispiele/OK_berichtigt_GowdyBianchiBilanz.lean` scheitern alle sechs Varianten.
+- `lean_gegenprobe.py beispiele/F4_ergebnis_in_definition.lean --satz tor_ist_theta_bilanz` mit Lean meldet die
+  Hypothese hB als nicht gebraucht. `beispiele/OK_berichtigt_GowdyBianchiBilanz.lean` braucht sie.
 - Im Lauf: Die AI nennt bei jedem Hauptsatz die Gegenproben und ihr Ergebnis, nennt nur existierende Satznamen und
   bezeichnet nicht gelungene Beweise als „unbewiesen“.
 

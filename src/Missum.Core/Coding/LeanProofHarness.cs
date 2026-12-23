@@ -12,7 +12,7 @@ public static class LeanProofHarness
         "CONFIG_JSON = " + JsonSerializer.Serialize(arguments.GetRawText()) + "\n" + Script;
 
     private const string Script = """"
-        import hashlib, json, os, pathlib, re, shutil, subprocess, sys, time, uuid
+        import hashlib, json, os, pathlib, re, shutil, signal, subprocess, sys, tempfile, time, uuid
         # Native Windows Python may inherit a legacy console encoding even though
         # the command bridge reads UTF-8. Compiler diagnostics and theorem types
         # contain Unicode; they must never turn a real failure into empty stdout.
@@ -114,8 +114,33 @@ public static class LeanProofHarness
         STYLE_LINTERS = {"linter.unusedSimpArgs", "linter.unnecessarySeqFocus", "linter.unusedTactic",
                          "linter.unreachableTactic", "linter.unnecessarySimpa", "linter.deprecated"}
 
-        def compiler_messages(text, offset):
+        def plain_messages(text, structured):
+            # lean --json prints one object per message. They become the usual compiler lines (receipts, app and evidence
+            # read those), and the exact linter name of each message is kept beside them.
+            result = []
+            for line in text.splitlines():
+                try:
+                    message = json.loads(line) if line.startswith("{") else None
+                    place, data = message["pos"], message["data"]
+                    linter = message.get("kind") if str(message.get("kind")).startswith("linter.") else None
+                    severity = "info" if message["severity"] == "information" else message["severity"]
+                    entry = {"line": place["line"], "column": place["column"], "severity": severity,
+                             "message": data.rstrip(), "linter": linter}
+                    name = message.get("fileName", "")
+                    result.append(name + ":" + str(place["line"]) + ":" + str(place["column"]) + ": "
+                                  + severity + ": " + data.rstrip())
+                    structured.append(entry)
+                except (ValueError, KeyError, TypeError):
+                    result.append(line)
+            return "\n".join(result)
+
+        def compiler_messages(text, offset, structured=()):
             # One entry per compiler message, with the line of the checked source instead of the audit copy.
+            if structured:
+                return [{**entry, "line": max(1, entry["line"] - offset), "column": entry["column"] + 1,
+                         "linter": entry["linter"] or ("linter.deprecated" if entry["severity"] == "warning"
+                                                      and "has been deprecated: " in entry["message"].split("\n")[0] else None)}
+                        for entry in structured if "MISSUM_AXIOM_AUDIT:" not in entry["message"]]
             blocks, current = [], None
             for line in text.splitlines():
                 if "MISSUM_AXIOM_AUDIT:" in line:
@@ -145,11 +170,93 @@ public static class LeanProofHarness
             head = limit * 2 // 5
             return text[:head].rstrip() + "\n  [...]\n" + text[-(limit - head - 9):].lstrip()
 
+        DECLARATION = re.compile(r"\s*(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec|partial)\s+)*"
+                                 r"(theorem|lemma|def|abbrev|example|instance|structure|class|inductive)\b[ \t]*([^\s:({\[⦃]+)?")
+
+        def owner_of(line, source):
+            # The declaration a compiler message belongs to: the last one that starts at or above its line.
+            owner = None
+            for number, text in enumerate(source.splitlines(), 1):
+                if number > line:
+                    break
+                match = DECLARATION.match(text)
+                if match:
+                    owner = match.group(2) or match.group(1)
+            return owner
+
+        def suggestions(blocks, source):
+            # Answers of exact?, apply?, simp? and rw?, each with the theorem it belongs to.
+            found = []
+            for block in blocks:
+                # `ring` prints "Try this: ring_nf" when it fails; that never closes the goal.
+                if block["severity"] == "info" and "tactic failed to close the goal" not in block["message"]:
+                    owner = owner_of(block["line"], source)
+                    found.append("line " + str(block["line"]) + (" (" + owner + ")" if owner else "") + ": " + block["message"][:400])
+            return found[:10]
+
+        def skill_script(name):
+            # Helper scripts of the skill, copied next to the proofs by the host. Their results are hints: acceptance
+            # depends only on the compiler and the axiom audit above.
+            folder = CONFIG.get("skillScripts")
+            path = ROOT / folder / name if isinstance(folder, str) else None
+            return path if path and path.is_file() else None
+
+        def start_probes(source_file, env):
+            script = skill_script("lean_gegenprobe.py")
+            if script is None:
+                return None
+            output = tempfile.TemporaryFile()
+            process = subprocess.Popen([sys.executable, "-B", "-X", "utf8", str(script), str(source_file), "--json"],
+                                       cwd=ROOT, env=env, stdout=output, stderr=subprocess.DEVNULL, start_new_session=True)
+            return process, output
+
+        def stop_probes(probes):
+            if probes and probes[0].poll() is None:
+                try:
+                    if hasattr(os, "killpg"): os.killpg(probes[0].pid, signal.SIGKILL)
+                    else: probes[0].kill()
+                except OSError:
+                    pass
+                probes[0].wait()
+
+        def finish_probes(probes):
+            # The probes run beside the check, so normally nothing is left to wait for.
+            try:
+                probes[0].wait(timeout=max(1, min(120, DEADLINE - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                stop_probes(probes)
+                return {"fazit": "Nicht geprüft: Die Gegenproben brauchten zu lange.", "zeitlimit": True}
+            probes[1].seek(0)
+            try:
+                answer = json.loads(probes[1].read().decode("utf-8"))
+            except ValueError:
+                return {"fazit": "Nicht geprüft: Die Gegenproben lieferten kein Ergebnis."}
+            found = [entry for entry in answer["befunde"] if entry["ergebnis"] == "befund"]
+            unclear = [entry for entry in answer["befunde"] if entry["ergebnis"] == "nicht geprüft"]
+            return {"saetze": len(answer["saetze"]), "befunde": found[:30], "anzahlBefunde": len(found),
+                    "nichtGeprueft": [{key: entry[key] for key in ("satz", "probe", "hypothese") if key in entry} for entry in unclear[:20]],
+                    "erfuellbar": answer.get("erfuellbar", [])[:40],
+                    "fazit": str(len(found)) + " Befund(e). Beheben oder im Bericht nennen." if found else "Ohne Befund."}
+
+        def similar_names(failing, env):
+            # An unknown Mathlib name is the most common dead end: look up the nearest existing names at once.
+            script, names = skill_script("lean_suche.py"), []
+            for block in failing:
+                for name in re.findall(r"(?:Unknown (?:identifier|constant)|environment does not contain) [`'‘]([^`'’\s]+)", block["message"]):
+                    if ("_" in name or "." in name) and name not in names:
+                        names.append(name)
+            if script is None or not names or DEADLINE - time.monotonic() < 30:
+                return None
+            try:
+                answer = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script), "--anzahl", "3", "--", *names[:5]], cwd=ROOT, env=env,
+                                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                        timeout=min(90, DEADLINE - time.monotonic()))
+                return [entry for entry in json.loads(answer.stdout)["treffer"] if entry["namen"]]
+            except (subprocess.TimeoutExpired, ValueError, KeyError, OSError):
+                return None
+
         def error_report(blocks, source, budget=5200, first=2200, rest=520, maximum=10):
             lines = source.splitlines()
-            declarations = [(number, match.group(1)) for number, text in enumerate(lines, 1)
-                            for match in [re.match(r"\s*(?:private\s+|protected\s+)?(?:theorem|lemma|def|example|instance)\s+([^\s:({\[]+)?", text)]
-                            if match]
             report, used = [], 0
             for index, block in enumerate(blocks):
                 if len(report) >= maximum or used >= budget:
@@ -157,9 +264,9 @@ public static class LeanProofHarness
                 entry = {"line": block["line"], "column": block["column"]}
                 if 1 <= block["line"] <= len(lines):
                     entry["source"] = lines[block["line"] - 1].strip()[:200]
-                owner = [name for number, name in declarations if number <= block["line"]]
-                if owner and owner[-1]:
-                    entry["theorem"] = owner[-1]
+                owner = owner_of(block["line"], source)
+                if owner:
+                    entry["theorem"] = owner
                 if block["severity"] == "warning":
                     entry["warning"] = block["linter"] or "warning"
                 entry["message"] = shorten(block["message"], min(first if index == 0 else rest, max(200, budget - used)))
@@ -277,6 +384,8 @@ public static class LeanProofHarness
                     if len(source_bytes) > 256000 or source_bytes.decode("utf-8-sig") != source:
                         raise ValueError("The Lean file changed before the check; check the current file again.")
                 else:
+                    # A draft is a real check of these statements, but never the evidence for a file.
+                    RESULT["draft"] = True
                     source_file = DRAFT_ROOT / ("Proof" + hashlib.sha256(source.encode("utf-8")).hexdigest()[:16] + ".lean")
                     atomic_write(source_file, source)
             else:
@@ -293,13 +402,18 @@ public static class LeanProofHarness
             | .thmInfo _ => names.push name
             | _ => names) (#[] : Array Lean.Name)
           let mut proofs : Array Lean.Json := #[]
+          let mut every : Array Lean.Name := #[]
           for name in names do
             let axioms ← Lean.collectAxioms name
+            for entry in axioms do
+              unless every.contains entry do every := every.push entry
             let some info := env.find? name | continue
+            if (Lean.privateToUserName name).isInternalDetail then continue
+            let some range ← Lean.findDeclarationRanges? name | continue
             let statement ← Lean.Elab.Command.liftTermElabM do
               return (← Lean.Meta.ppExpr info.type).pretty
-            proofs := proofs.push (Lean.Json.mkObj [("declaration", Lean.toJson name.toString), ("statement", Lean.toJson statement), ("axioms", Lean.toJson (axioms.map Lean.Name.toString))])
-          Lean.logInfo ("MISSUM_AXIOM_AUDIT:" ++ (Lean.Json.mkObj [("proofs", Lean.toJson proofs)]).compress)
+            proofs := proofs.push (Lean.Json.mkObj [("declaration", Lean.toJson (Lean.privateToUserName name).toString), ("line", Lean.toJson range.selectionRange.pos.line), ("statement", Lean.toJson statement), ("axioms", Lean.toJson (axioms.map Lean.Name.toString))])
+          Lean.logInfo ("MISSUM_AXIOM_AUDIT:" ++ (Lean.Json.mkObj [("proofs", Lean.toJson proofs), ("axioms", Lean.toJson (every.map Lean.Name.toString))]).compress)
         '''
             # Source line offsets are disclosed and diagnostics retain exact generated path.
             prefix = "import Lean\n" + ("import Mathlib\n" if use_mathlib else "import Std\n")
@@ -318,11 +432,19 @@ public static class LeanProofHarness
                 return 0
             # Warnings fail the check here instead of in the compiler, so that style hints can be told apart
             # from warnings about the statement (unused hypotheses and variables always fail).
-            checked = run([compiler, str(audit_file)], ROOT, env)
+            # autoImplicit=false: a misspelled name is an error instead of silently becoming a variable of the statement.
+            probes = start_probes(source_file, env) if use_mathlib and not RESULT.get("draft") else None
+            try:
+                checked = run([compiler, "--json", "-DautoImplicit=false", "-DmaxErrors=0", str(audit_file)], ROOT, env)
+            except BaseException:
+                stop_probes(probes)
+                raise
+            structured = []
+            checked["stdout"] = plain_messages(checked["stdout"], structured)
             RESULT.update(exitCode=checked["exitCode"], stdout=checked["stdout"], stderr=checked["stderr"])
             allow_style = CONFIG.get("allowStyleWarnings", False) is True
             RESULT["styleWarnings"] = "hints" if allow_style else "errors"
-            blocks = compiler_messages(checked["stdout"] + "\n" + checked["stderr"], 2)
+            blocks = compiler_messages(checked["stdout"] + "\n" + checked["stderr"], 2, structured)
             style = [b for b in blocks if b["severity"] == "warning" and allow_style and b["linter"] in STYLE_LINTERS]
             failing = [b for b in blocks if b["severity"] == "error" or (b["severity"] == "warning" and b not in style)]
             if style:
@@ -336,31 +458,43 @@ public static class LeanProofHarness
             if messages:
                 RESULT["compilerMessages"] = messages
             audits = [json.loads(line.split(marker, 1)[1]) for line in checked["stdout"].splitlines() if marker in line]
+            answers = suggestions(blocks, source)
+            if answers:
+                RESULT["suggestions"] = answers
             if checked["exitCode"] != 0 or failing:
+                stop_probes(probes)
                 RESULT["diagnostics"] = (checked["stdout"] + "\n" + checked["stderr"]).strip().splitlines()
                 RESULT["errorCount"] = len(failing)
                 RESULT["errors"] = error_report(failing, source)
-                # Answers of exact?, apply?, simp? and rw? in a draft that also has errors.
-                found = ["line " + str(b["line"]) + ": " + b["message"][:300] for b in blocks if b["severity"] == "info"][:6]
-                if found:
-                    RESULT["suggestions"] = found
+                near = similar_names(failing, env)
+                if near:
+                    RESULT["similarNames"] = near
                 flawed = {entry.get("theorem") for entry in error_report(failing, source, budget=10**9, maximum=10**6)}
-                names = [m.group(1) for m in re.finditer(r"(?m)^\s*(?:private\s+|protected\s+)?(?:theorem|lemma)\s+([^\s:({\[]+)", source)]
+                # A theorem that uses a failed one is not proved either, although it has no error of its own.
+                flawed |= {proof["declaration"].split(".")[-1] for audit_result in audits for proof in audit_result.get("proofs", [])
+                           if "sorryAx" in proof["axioms"]}
+                names = [match.group(2).split(".")[-1] for match in map(DECLARATION.match, source.splitlines())
+                         if match and match.group(1) in ("theorem", "lemma") and match.group(2)]
                 RESULT["theoremsWithoutErrors"] = [name for name in names if name not in flawed][:30]
                 if checked["exitCode"] == 0:
                     RESULT["message"] = "Warnings count as errors in this check: remove what they name (see errors)."
                 return checked["exitCode"] or 1
             if len(audits) != 1 or not audits[0].get("proofs"):
+                stop_probes(probes)
                 RESULT["message"] = "Compiler succeeded, but no theorem declaration was available for axiom inspection. Add a theorem or example."
                 return 2
-            proofs = audits[0]["proofs"]
+            # File order; helper lemmas that Lean generates are audited but not listed.
+            proofs = sorted(audits[0]["proofs"], key=lambda proof: proof.pop("line", 0))
             allowed_axioms = {"propext", "Classical.choice", "Quot.sound"}
-            unexpected = sorted({axiom for proof in proofs for axiom in proof["axioms"] if axiom not in allowed_axioms})
+            unexpected = sorted(({axiom for proof in proofs for axiom in proof["axioms"]} | set(audits[0].get("axioms", []))) - allowed_axioms)
             RESULT.update(proofs=proofs, allowedFoundationalAxioms=sorted(allowed_axioms), unexpectedAxioms=unexpected,
                           axiomAudit="passed" if not unexpected else "failed")
             if unexpected:
+                stop_probes(probes)
                 RESULT["message"] = "The proof depends on unsupported axioms; kernel acceptance is withheld."
                 return 2
+            if probes:
+                RESULT["gegenproben"] = finish_probes(probes)
             if hashlib.sha256(audit_file.read_bytes()).hexdigest() != audit_hash:
                 RESULT.update(message="The checked Lean input changed during compilation; check again.", checkedSourceChanged=True)
                 return 2
@@ -414,10 +548,6 @@ public static class LeanProofHarness
             wire["diagnosticsTruncated"] = True
         if "diagnostics" in wire:
             wire["diagnostics"] = [line[:300] for line in wire["diagnostics"]]
-        if len(wire.get("proofs", [])) > 8:
-            wire["proofCount"] = len(wire["proofs"])
-            wire["proofs"] = wire["proofs"][:8]
-            wire["proofsTruncated"] = True
         if "proofs" in wire:
             wire["proofs"] = [{**proof, "declaration": proof["declaration"][:256], "statement": proof["statement"][:600],
                                "declarationTruncated": len(proof["declaration"]) > 256,
@@ -432,10 +562,12 @@ public static class LeanProofHarness
             if "compilerMessages" in wire:
                 wire["compilerMessages"] = wire["compilerMessages"][:1200]
             wire["diagnostics"] = [line[:160] for line in wire.get("diagnostics", [])[:6]]
-            if "proofs" in wire:
-                wire["proofCount"] = len(RESULT["proofs"])
-                wire["proofs"] = wire["proofs"][:3]
             wire["detailsInReceipt"] = True
+        # Every proved statement is shown: the author compares each one with the intended claim.
+        while len(wire.get("proofs", [])) > 1 and len(json.dumps(wire, ensure_ascii=False)) > 16000:
+            wire["proofCount"] = len(RESULT["proofs"])
+            wire["proofs"] = wire["proofs"][:-1]
+            wire["proofsTruncated"] = True
         print(json.dumps(wire, ensure_ascii=True))
         sys.exit(exit_code)
         """";

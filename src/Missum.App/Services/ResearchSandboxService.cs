@@ -203,7 +203,7 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
         var script = ResolveWorkFile(layout.WorkPath, relativeScriptPath);
         if (!File.Exists(script)) throw new FileNotFoundException("Das Python-Skript liegt nicht im Forschungsbereich work.", script);
         var workingDirectory = ResolveWorkDirectory(layout.WorkPath, relativeWorkingDirectory);
-        await ValidateExecutionCapacityAsync(layout, MaximumProjectBytes, cancellationToken).ConfigureAwait(false);
+        await ValidateExecutionCapacityAsync(layout, MaximumProjectBytes, cancellationToken, executionProfile).ConfigureAwait(false);
         await EnsureRunnerImageAsync(cancellationToken).ConfigureAwait(false);
 
         var runId = Guid.NewGuid().ToString("N");
@@ -213,7 +213,7 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
         snapshot = await CaptureExecutionSnapshotAsync(layout, runId, script, executionProfile: executionProfile,
             token: cancellationToken).ConfigureAwait(false);
         var scriptContainerPath = "/sandbox/work/" + Path.GetRelativePath(layout.WorkPath, script).Replace('\\', '/');
-        var startInfo = new ProcessStartInfo("docker") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var startInfo = DockerStartInfo();
         Add(startInfo, "run"); Add(startInfo, "--rm"); Add(startInfo, "--init"); Add(startInfo, "--name"); Add(startInfo, containerName);
         Add(startInfo, "--label"); Add(startInfo, "com.missum.runtime.profile=" + profile.Name);
         Add(startInfo, "--label"); Add(startInfo, "com.missum.runtime.stack-data-root=" + Path.GetFullPath(profile.StackDataRoot));
@@ -258,7 +258,7 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
         using var capacityMonitoring = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
-        var capacityViolation = WaitForCapacityViolationAsync(layout, token: capacityMonitoring.Token);
+        var capacityViolation = WaitForCapacityViolationAsync(layout, token: capacityMonitoring.Token, executionProfile: executionProfile);
         var timedOut = false;
         string? resourceFailure = null;
         try
@@ -427,9 +427,20 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
         catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or IOException or OperationCanceledException) { }
     }
 
+    // The container writes UTF-8. Without an explicit encoding .NET reads it with the console code page of the PC.
+    private static ProcessStartInfo DockerStartInfo() => new("docker")
+    {
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        StandardOutputEncoding = System.Text.Encoding.UTF8,
+        StandardErrorEncoding = System.Text.Encoding.UTF8,
+    };
+
     private static async Task<(int ExitCode, string StandardOutput, string StandardError)> RunDockerCaptureAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo("docker") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var start = DockerStartInfo();
         foreach (var argument in arguments) Add(start, argument);
         using var process = new Process { StartInfo = start };
         if (!process.Start()) throw new InvalidOperationException("Docker CLI konnte nicht gestartet werden.");
@@ -522,7 +533,7 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
         if (!Enum.IsDefined(executionProfile)) throw new ArgumentOutOfRangeException(nameof(executionProfile));
         ValidateProjectId(runId);
         EnsureBelowRoot(script, layout.WorkPath);
-        await ValidateExecutionCapacityAsync(layout, maximumBytes, token).ConfigureAwait(false);
+        await ValidateExecutionCapacityAsync(layout, maximumBytes, token, executionProfile).ConfigureAwait(false);
         EnsureFreeSpace(layout.RootPath);
         var inputs = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var sourceHashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -593,7 +604,7 @@ public sealed partial class ResearchSandboxService(AssistantRuntimeProfile profi
                     changed.Add(pair.Key, pair.Value);
         if (changed.Count > 4096) throw new IOException("Der vollständige Ausführungsbeleg besitzt mehr als 4096 Ergebnisdateien.");
         ValidateHashBudget(changed);
-        await ValidateExecutionCapacityAsync(layout, MaximumProjectBytes, token).ConfigureAwait(false);
+        await ValidateExecutionCapacityAsync(layout, MaximumProjectBytes, token, snapshot.ExecutionProfile).ConfigureAwait(false);
         return changed;
     }
 

@@ -33,7 +33,7 @@ public sealed class SkillCatalogTests
         Assert.Equal(["*.blend"], SkillCatalog.Get("blender").Detect);
         // The integration brief in the skill folder is not part of the skill.
         Assert.DoesNotContain("INTEGRATION-PROMPT.md", SkillCatalog.Get("lean-beweis").Files);
-        Assert.Contains("(h : (P) ∨ True)", SkillCatalog.ReadFile("lean-beweis", "scripts/lean_gegenprobe.py"), StringComparison.Ordinal);
+        Assert.Contains("(P) ∨ True", SkillCatalog.ReadFile("lean-beweis", "scripts/lean_gegenprobe.py"), StringComparison.Ordinal);
         // The vendored Blender specialist skills are listed with the Blender skill.
         Assert.Equal(28, SkillCatalog.Get("blender").Files.Count(static path => path.StartsWith("fach-skills/", StringComparison.Ordinal)));
     }
@@ -109,7 +109,7 @@ public sealed class SkillCatalogTests
         Assert.Equal("system", index.Role);
         Assert.Contains("- Blender (blender.*): ", index.Content, StringComparison.Ordinal);
         Assert.Contains("- Lean-Beweis (math.formalProof): ", index.Content, StringComparison.Ordinal);
-        Assert.DoesNotContain(messages, static message => message.Content?.Contains("MISSUM_LEAN_BEWEIS_SKILL_V4\n", StringComparison.Ordinal) == true);
+        Assert.DoesNotContain(messages, static message => message.Content?.Contains("MISSUM_LEAN_BEWEIS_SKILL_V5\n", StringComparison.Ordinal) == true);
         Assert.DoesNotContain(messages, static message => message.Content?.Contains("MISSUM_BLENDER_SKILL_V2\n", StringComparison.Ordinal) == true);
         // A run without skill tools has no index at all.
         Assert.DoesNotContain(RunProcessor.CreateInitialMessages(request, "coding", ["coding.write"]),
@@ -121,13 +121,13 @@ public sealed class SkillCatalogTests
         string[] offered = [ClientToolNames.MathFormalProof, "blender.status", "blender.scene.edit", "coding.write"];
         SkillInjection.AppendCalled(messages, offered);
         SkillInjection.AppendCalled(messages, offered);
-        var skill = Assert.Single(messages, static message => message.Content?.Contains("MISSUM_LEAN_BEWEIS_SKILL_V4\n", StringComparison.Ordinal) == true);
+        var skill = Assert.Single(messages, static message => message.Content?.Contains("MISSUM_LEAN_BEWEIS_SKILL_V5\n", StringComparison.Ordinal) == true);
         Assert.Equal("system", skill.Role);
         Assert.Same(skill, messages[^1]);
         Assert.DoesNotContain("description: Lean-4-Beweise", skill.Content, StringComparison.Ordinal);
         Assert.Contains(SkillCatalog.Body("lean-beweis").Trim().Replace("\r\n", "\n", StringComparison.Ordinal),
             skill.Content!.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-        foreach (var phrase in new[] { "Gegenproben A und B", "skill.read", "operation=counterCheck", "lean_ehrlichkeit.py" })
+        foreach (var phrase in new[] { "| Meldung | Tu das |", "operation=search", "skill.read", "operation=counterCheck", "lean_ehrlichkeit.py" })
             Assert.Contains(phrase, skill.Content, StringComparison.Ordinal);
         Assert.DoesNotContain(messages, static message => message.Content?.Contains("MISSUM_BLENDER_SKILL_V2\n", StringComparison.Ordinal) == true);
 

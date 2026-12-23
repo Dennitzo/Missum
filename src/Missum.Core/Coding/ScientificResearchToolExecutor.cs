@@ -28,7 +28,7 @@ public sealed class ScientificResearchToolExecutor(
             ClientToolNames.MathSymbolic => new[] { "projectId", "expression", "operation", "symbol", "timeoutSeconds" },
             ClientToolNames.MathNumeric => new[] { "projectId", "expression", "precision", "timeoutSeconds" },
             ClientToolNames.MathSmt => new[] { "projectId", "source", "timeoutSeconds" },
-            ClientToolNames.MathFormalProof => new[] { "projectId", "operation", "source", "path", "theorems", "useMathlib", "timeoutSeconds" },
+            ClientToolNames.MathFormalProof => new[] { "projectId", "operation", "source", "path", "query", "theorems", "useMathlib", "timeoutSeconds" },
             ClientToolNames.ResearchCodeWrite => new[] { "projectId", "path", "content" },
             ClientToolNames.ResearchCodeExecute => new[] { "projectId", "experimentId", "executable", "arguments", "workingDirectory", "randomSeed", "timeoutSeconds" },
             ClientToolNames.ResearchCodeTest => new[] { "projectId", "experimentId", "executable", "arguments", "workingDirectory", "timeoutSeconds" },
@@ -49,7 +49,12 @@ public sealed class ScientificResearchToolExecutor(
         else if (toolName == ClientToolNames.MathFormalProof)
         {
             var operation = OptionalString(arguments, "operation") ?? "check";
-            if (operation is not ("initialize" or "check" or "counterCheck")) throw new ArgumentException("operation muss initialize, check oder counterCheck sein.");
+            if (operation is not ("initialize" or "check" or "search" or "counterCheck")) throw new ArgumentException("operation muss initialize, check, search oder counterCheck sein.");
+            if (arguments.TryGetProperty("query", out var query) != (operation == "search")) throw new ArgumentException("search benötigt query; query gehört nur zu operation=search.");
+            if (operation == "search" && (query.ValueKind != JsonValueKind.Array || query.GetArrayLength() is < 1 or > 8
+                || query.EnumerateArray().Any(static item => item.ValueKind != JsonValueKind.String
+                    || item.GetString() is not { Length: > 0 and <= 200 } text || string.IsNullOrWhiteSpace(text) || text.StartsWith('-') || text.Any(char.IsControl))))
+                throw new ArgumentException("query nennt 1 bis 8 Namen oder Stichworte.");
             if (arguments.TryGetProperty("useMathlib", out var mathlib) && mathlib.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw new ArgumentException("useMathlib muss ein Wahrheitswert sein.");
             _ = Integer(arguments, "timeoutSeconds", 300, 1, 7200);
@@ -66,9 +71,9 @@ public sealed class ScientificResearchToolExecutor(
             }
             if (operation == "counterCheck" && (hasSource || !hasPath))
                 throw new ArgumentException("counterCheck benötigt path einer bestehenden .lean-Datei, kein source.");
-            if (operation == "initialize")
+            if (operation is "initialize" or "search")
             {
-                if (hasSource || hasPath) throw new ArgumentException("initialize akzeptiert weder source noch path; zum Beweisen check verwenden.");
+                if (hasSource || hasPath) throw new ArgumentException(operation + " akzeptiert weder source noch path; zum Beweisen check verwenden.");
             }
             else
             {

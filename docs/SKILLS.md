@@ -10,7 +10,7 @@ Agent-Skills-Format (`SKILL.md` mit `name`/`description` im YAML-Kopf, dazu opti
   "title": "Lean-Beweis",
   "description": "Eine Zeile für die Karte in den Einstellungen und für den Skill-Index.",
   "icon": "lean",
-  "marker": "MISSUM_LEAN_BEWEIS_SKILL_V4",
+  "marker": "MISSUM_LEAN_BEWEIS_SKILL_V5",
   "entry": "SKILL.md",
   "tools": ["math.formalProof"],
   "modes": ["codex", "claude-science"],
@@ -57,19 +57,22 @@ startet (klein arbeiten, selbst bauen und gefiltert testen, erst dann `selfimpro
 
 ## Lean-Beweis
 
-`skills/lean-beweis/` stammt aus dem Projekt De-Broglie-Bohm; geändert ist nur der Hilfetext von
-`scripts/lean_gegenprobe.py` (Variante B: `(h : (P) ∨ True)`, Marker V2). Missum ergänzt:
+`skills/lean-beweis/` stammt aus dem Projekt De-Broglie-Bohm und ist seit V5 auf lokale Modelle und auf Missum
+zugeschnitten: feste Reihenfolge, Taktik nach Zielform, eine Tabelle „Meldung | Tu das“.
 
+- **Eine Quelle:** Das Gateway liest die Tabelle „Meldung | Tu das“ aus `SKILL.md` und schreibt die passende Zeile zu
+  jedem Fehler (`LeanResultProjection`). Der Kopf der Tabelle darf nicht umbenannt werden; der Text in Backticks ist
+  der Suchtext.
+- **Ergebnis für das Modell:** Urteil, Fehler mit Ziel, bewiesene Aussagen und Gegenproben als Text. Der vollständige
+  Beleg (Hashes, Läufe, Vorbereitung) bleibt in der Datenbank, in der App und in den Nachweisen.
+- `math.formalProof`: `check` mit `source` ist ein Entwurf und nie ein Beleg; `check` mit `path` prüft die endgültige
+  Datei; `search` nennt Mathlib-Namen mit Signatur (`scripts/lean_suche.py`); `counterCheck` wiederholt Gegenproben.
 - `scripts/lean_ehrlichkeit.py` läuft im isolierten Lean-Runner nach jedem Schreiben einer `.lean`-Datei
   (Ergebnis unter `leanEhrlichkeit`) und vor jeder Prüfung über `path`. FEHLER verhindern KernelAccepted und
   halten die Etappe offen. Beim Schreiben von `Publikation.md` läuft der Abgleich der Satznamen (Regel P1).
-- `scripts/lean_gegenprobe.py` läuft über `math.formalProof` mit `operation=counterCheck`, `path` und `theorems`
-  (Lean 4.30.0 mit Mathlib, Warnungen als Fehler).
-- Ein ORIGINAL, das schon nicht besteht, macht die Gegenprobe ungültig (`invalidCounterChecks`, kein Befund);
-  ein Satzname in `theorems`, den die Datei nicht deklariert, wird vor dem Lauf mit den deklarierten Namen abgelehnt.
-- Etappenregeln: Eine von der Ehrlichkeitsprüfung gesperrte Datei bleibt ungeprüft. Mit dem Schalter „Gegenprobe
-  für jede Lean-Datei verlangen“ (Einstellungen → Skills, standardmäßig an) braucht jede seit ihrer letzten
-  Gegenprobe geschriebene oder geänderte Lean-Datei eine gültige Gegenprobe. Ein FEHLER im Satznamen-Abgleich
-  (P1) sperrt Etappen mit Publikationsprüfung.
-- Die Compilerausgabe kommt auch bei Erfolg zurück (`compilerMessages`, etwa „Try this“ von `exact?`).
-- Im Science-Skill gilt: endgültige Sätze nur über `path`; Entwürfe, Namensproben und Gegenproben über `source`.
+- `scripts/lean_gegenprobe.py` läuft neben jeder Prüfung über `path` mit (`lean.gegenproben`). Befunde sind Hinweise,
+  sie verhindern KernelAccepted nicht.
+- Etappenregeln: Eine gesperrte oder seit ihrer letzten Änderung nicht angenommene Lean-Datei hält die Etappe offen.
+  Bleibt ein Satz unbewiesen, nennt die Ablehnung den Ausweg: offenen Satz aus der Datei nehmen und „unbewiesen“ nennen.
+- Der Skill lädt mit dem ersten Aufruf von `math.formalProof` und schon vor dem ersten Schreiben einer `.lean`-Datei.
+- `LeanSkillLiveTests` schicken die Lean-Blöcke aus `SKILL.md` und `referenzen/taktiken-und-namen.md` durch Lean.

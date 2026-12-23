@@ -171,7 +171,7 @@ public sealed partial class ModelRuntimeClient
         "math.symbolic" => "SymPy symbolisch in workspace-lokaler Forschungsumgebung ausführen; reale reproduzierbare Belege zurückgeben.",
         "math.numeric" => "Numerische Rechnung in der lokalen Forschungsumgebung mit Experimentbelegen ausführen.",
         "math.smt" => "Z3-Python-Skript lokal prüfen; Skript gibt JSON-Ergebnis aus. Tatsächlichen Solverbeleg und fehlende Toolchain unterscheiden.",
-        "math.formalProof" => "Lean4/Mathlib projektlokal: operation initialize|check; source oder path prüfen. Keine sorry/admit/erfundenen Axiome. Nur KernelAccepted belegt die Aussage unter ihren expliziten Annahmen. Compilerdiagnosen korrigieren, erneut prüfen.",
+        "math.formalProof" => "Lean4/Mathlib projektlokal: operation check (source=Entwurf, path=endgültige Datei mit Gegenproben), search (query: Mathlib-Namen suchen), counterCheck (path, theorems), initialize. Keine sorry/admit/erfundenen Axiome. Nur KernelAccepted belegt die Aussage unter ihren expliziten Annahmen. Compilerdiagnosen korrigieren, erneut prüfen.",
         "document.read" => "Sitzungsdokument erst list/outline, dann relevante Abschnitte/Suche/continuation lesen.",
         "document.create" => "Dokument mit stabilen sectionIds direkt abschnittsweise erstellen/bearbeiten; nur Abschnittsdelta. Missum rendert PDF deterministisch.",
         "documents.list" => "Aufbereitete Sitzungsdokumente mit Dateiname/Seitenzahl auflisten.",

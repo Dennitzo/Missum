@@ -75,20 +75,24 @@ public sealed class LeanSkillRunnerTests
     [Fact]
     public void AFailingOriginalMakesTheCounterCheckInvalidInsteadOfAFinding()
     {
-        var invalid = LeanSkillRunner.Interpret(Run("""{"datei":"x","befunde":[{"satz":"leer","variante":"ORIGINAL","ergebnis":"besteht nicht"}]}"""), "work/lean/X.lean");
+        var invalid = LeanSkillRunner.Interpret(Run("""{"datei":"x","befunde":[{"satz":"leer","probe":"ORIGINAL","ergebnis":"besteht nicht","grund":"unsolved goals"}]}"""), "work/lean/X.lean");
         Assert.False(invalid["success"]!.GetValue<bool>());
         Assert.Equal(0, invalid["survivors"]!.GetValue<int>());
         Assert.Equal("leer", Assert.Single(invalid["invalidCounterChecks"]!.AsArray())!.GetValue<string>());
         Assert.Contains("Gegenprobe ungültig", invalid["verdict"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.DoesNotContain("Befund:", invalid["verdict"]!.GetValue<string>(), StringComparison.Ordinal);
 
-        // A surviving variant is a finding about a valid counter check; none is a clean result.
-        var finding = LeanSkillRunner.Interpret(Run("""{"befunde":[{"satz":"t","variante":"A","ergebnis":"gescheitert"},{"satz":"t","variante":"B:hB","ergebnis":"ueberlebt"}]}"""), "f");
+        // A finding belongs to a valid counter check; no finding is a clean result; an undecided probe is named.
+        var finding = LeanSkillRunner.Interpret(Run("""{"befunde":[{"satz":"t","probe":"Widerspruch","ergebnis":"ohne Befund"},{"satz":"t","probe":"Hypothese","hypothese":"hB","ergebnis":"befund"}]}"""), "f");
         Assert.True(finding["success"]!.GetValue<bool>());
         Assert.Equal(1, finding["survivors"]!.GetValue<int>());
-        Assert.Contains("Befund: t B:hB überlebt", finding["verdict"]!.GetValue<string>(), StringComparison.Ordinal);
-        var clean = LeanSkillRunner.Interpret(Run("""{"befunde":[{"satz":"t","variante":"A","ergebnis":"gescheitert"}]}"""), "f");
+        Assert.Contains("Befund: t Hypothese hB", finding["verdict"]!.GetValue<string>(), StringComparison.Ordinal);
+        var clean = LeanSkillRunner.Interpret(Run("""{"befunde":[{"satz":"t","probe":"Widerspruch","ergebnis":"ohne Befund"}]}"""), "f");
         Assert.Contains("ohne Befund", clean["verdict"]!.GetValue<string>(), StringComparison.Ordinal);
+        var unclear = LeanSkillRunner.Interpret(Run("""{"befunde":[{"satz":"t","probe":"Definition","ergebnis":"nicht geprüft"}]}"""), "f");
+        Assert.True(unclear["success"]!.GetValue<bool>());
+        Assert.Contains("Nicht geprüft: t Definition", unclear["verdict"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.DoesNotContain("ohne Befund", unclear["verdict"]!.GetValue<string>(), StringComparison.Ordinal);
         // Output that is not the script's JSON is no result.
         Assert.False(LeanSkillRunner.Interpret(Run("Kein passender Satz gefunden."), "f")["success"]!.GetValue<bool>());
     }
@@ -112,6 +116,27 @@ public sealed class LeanSkillRunnerTests
             Assert.Equal(0, sandbox.Runs);
         }
         finally { Directory.Delete(project, recursive: true); }
+    }
+
+    /// <summary>The scripts test themselves against the example files of the skill (no Lean needed).</summary>
+    [Fact]
+    public async Task TheSkillScriptsPassTheirOwnSelfTest()
+    {
+        if (LocalPython() is not { } python) return;
+        var folder = Directory.CreateTempSubdirectory("missum-lean-selftest-").FullName;
+        try
+        {
+            foreach (var file in Missum.Skills.SkillCatalog.Get("lean-beweis").Files.Where(static file => file.StartsWith("scripts/", StringComparison.Ordinal)
+                         || file.StartsWith("beispiele/", StringComparison.Ordinal)))
+            {
+                var target = Path.Combine(folder, "work", file.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                await File.WriteAllTextAsync(target, Missum.Skills.SkillCatalog.ReadFile("lean-beweis", file));
+            }
+            var run = await new LocalSandbox(folder, python).RunPythonAsync("research-test", "scripts/selbsttest.py");
+            Assert.True(run.ExitCode == 0, run.StandardOutput + run.StandardError);
+        }
+        finally { Directory.Delete(folder, recursive: true); }
     }
 
     private static ResearchSandboxRunResult Run(string output) =>

@@ -3,7 +3,7 @@
   "title": "Lean-Beweis",
   "description": "Lean 4 mit Mathlib selbstständig für formal ausdrückbare Teilbehauptungen nutzen: treu formulieren, schrittweise beweisen, mit Gegenproben absichern.",
   "icon": "lean",
-  "marker": "MISSUM_LEAN_BEWEIS_SKILL_V4",
+  "marker": "MISSUM_LEAN_BEWEIS_SKILL_V5",
   "entry": "SKILL.md",
   "tools": ["math.formalProof"],
   "modes": ["codex", "claude-science"],

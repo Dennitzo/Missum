@@ -74,6 +74,28 @@ public sealed class LeanCheckFeedbackTests
         Assert.DoesNotContain(blocks, static block => block.Text.Contains("MissumAudit1", StringComparison.Ordinal));
     }
 
+    /// <summary>A search or a counter check is no failed proof, and a compiled draft is no accepted one.</summary>
+    [Fact]
+    public void TheAppNamesSearchCounterChecksAndDraftsAsWhatTheyAre()
+    {
+        static NativeToolResultFormatter.Block[] Show(string input, string output) => [.. NativeToolResultFormatter.Receipt(ClientToolNames.MathFormalProof,
+            JsonSerializer.Deserialize<JsonElement>(input), JsonSerializer.Deserialize<JsonElement>(output), "completed")];
+        var search = Show("""{"operation":"search","query":["div_le_iff"]}""",
+            """{"success":true,"operation":"search","treffer":[{"frage":"div_le_iff","namen":[{"name":"div_le_iff₀","signatur":"div_le_iff₀ (hc : 0 < c) : b / c ≤ a"}]}]}""");
+        Assert.Contains(search, static block => block.Title == "Mathlib-Suche");
+        Assert.Contains(search, static block => block.Title == "Treffer" && block.Text.Contains("div_le_iff₀ (hc : 0 < c)", StringComparison.Ordinal));
+        var probes = Show("""{"operation":"counterCheck","path":"work/lean/T.lean"}""",
+            """{"success":true,"operation":"counterCheck","counterCheck":true,"verdict":"Befund: t Hypothese hB","counterChecks":[{"satz":"t","probe":"Hypothese","hypothese":"hB","ergebnis":"befund"}]}""");
+        Assert.Contains(probes, static block => block.Title == "Befunde" && block.Text == "t: Hypothese hB");
+        Assert.DoesNotContain(search.Concat(probes), static block => block.Title.Contains("nicht bestätigt", StringComparison.Ordinal));
+
+        const string accepted = """{"success":true,"formalVerification":"KernelAccepted","lean":{"operation":"check","formalVerification":"KernelAccepted",""";
+        Assert.Contains(Show("""{"source":"theorem v1 : 1 = 1 := rfl"}""", accepted + "\"draft\":true}}"), static block => block.Title == "Lean-Beweis · Entwurf kompiliert");
+        var file = Show("""{"path":"work/lean/T.lean"}""", accepted + "\"gegenproben\":{\"befunde\":[],\"fazit\":\"Ohne Befund.\"}}}");
+        Assert.Contains(file, static block => block.Title == "Lean-Beweis · Erfolgreich");
+        Assert.Contains(file, static block => block.Title == "Gegenproben" && block.Text == "Ohne Befund.");
+    }
+
     /// <summary>The check harness itself, with a stand-in compiler that prints real Lean 4.30 messages.</summary>
     [Theory]
     [InlineData(true)]

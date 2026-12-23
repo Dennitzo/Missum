@@ -1,173 +1,292 @@
 ---
 name: lean-beweis
-description: Lean-4-Beweise mit Mathlib treu formulieren, schrittweise beweisen und mit Gegenproben absichern. Verwenden, sobald eine Lean-Datei geschrieben oder geändert, eine mathematische Aussage formalisiert, ein Lean-Prüfergebnis (z. B. KernelAccepted) bewertet oder ein Lean-Satz in einem Text als Beleg genannt wird.
+description: Lean-4-Beweise mit Mathlib treu formulieren, in kleinen Schritten beweisen und mit Gegenproben absichern. Verwenden, sobald eine Lean-Datei geschrieben oder geändert, eine mathematische Aussage formalisiert, ein Lean-Prüfergebnis (z. B. KernelAccepted) bewertet oder ein Lean-Satz in einem Text als Beleg genannt wird.
 ---
 
-# Lean-Beweise: treu, schrittweise, gegengeprüft
+# Lean-Beweise: treu formulieren, in kleinen Schritten beweisen, ehrlich berichten
 
-Ein angenommener Beweis (KernelAccepted, nur die Axiome `propext`, `Classical.choice`, `Quot.sound`) zeigt
-nur eines: **Der geschriebene Schluss folgt aus den geschriebenen Voraussetzungen.** Ob der Satz das ausdrückt, was
-im Text behauptet wird, prüft der Kernel nicht. Die gefährlichsten Fehler sind deshalb Sätze, die kompilieren, aber
-nichts oder weniger aussagen als behauptet. Dieser Skill verhindert das.
+Diese Fassung ersetzt frühere Fassungen dieses Skills im Verlauf.
 
-## Lean im Lauf
+KernelAccepted mit bestandenem axiomAudit heißt: **Der geschriebene Schluss folgt aus den geschriebenen
+Voraussetzungen.** Ob der Satz das sagt, was du behaupten willst, prüft Lean nicht. Das prüfst du.
 
-- **Selbstständig nutzen:** math.formalProof (Lean 4 mit vorinstalliertem Mathlib) ist für formal ausdrückbare
-  mathematische Teilbehauptungen, Identitäten und Folgerungen aus klaren Voraussetzungen gedacht. Lean ist empfohlen,
-  aber keine allgemeine Abschlussvoraussetzung. Hoher Aufwand ist ausdrücklich erwünscht und kein Grund, einen
-  fachlich sinnvollen Beweis nicht anzufangen; es gibt keinen künstlichen Zeitdruck. Aufwand allein ist keine Blockade.
-- **Operationen:** operation=initialize bereitet nur die Umgebung vor; operation=check prüft source (Entwurf, nie
-  Beleg) oder einen relativen .lean-path (endgültiger Satz); operation=counterCheck führt die Gegenproben einer Datei
-  aus. Die Compilerausgabe kommt auch bei Erfolg zurück (compilerMessages, etwa „Try this“ von exact?).
-- **Fehler lesen:** Die Fehlerliste nennt Zeile, Quellzeile, Satz und Meldung mit Zielzustand. Korrigiere gezielt
-  den ersten Fehler zuerst; wiederhole keinen unveränderten Fehler. Bei wiederholt gleicher Blockade Strategie,
-  Zerlegung oder Hilfslemma wechseln, statt denselben Gedankengang zu wiederholen.
-- **Keine Abkürzungen:** Annahmen als Parameter oder Hypothesen; keine neuen Axiome, keine sorry/admit-Lücken, keine
-  Metaprogramme.
-- **Bleibt Lean blockiert:** die genaue offene Formalisierung dokumentieren und mit unabhängigen analytischen
-  Herleitungen, Quellenvergleich oder passenden numerischen Prüfungen weiterarbeiten. Diese nie einen Lean-Beweis
-  nennen; ohne Kernel-Beleg keine formale Verifikation behaupten.
-- **Beleg:** Nur formalVerification=KernelAccepted mit bestandenem axiomAudit ist ein formaler Beleg. Speichere seine
-  Quellen- und Prüfbindung bei der erläuterten Aussage in der Projektdatei. Der Kernel bestätigt den geschriebenen Satz
-  unter seinen Voraussetzungen; physikalische Modellannahmen und empirische Übereinstimmung brauchen eigene Belege.
-- **In Texten und Publikationen:** geprüfte Beweise wie in einer Mathematikvorlesung ausarbeiten: Voraussetzungen und
-  Satz, ein nachvollziehbarer Beweis mit erläuterten Gleichungen und Zwischenschritten, dann die Folgerung.
-  Mathematischer Fließtext mit LaTeX, keine Lean-Syntax, Taktiken oder umformatierter Quellcode. Knapp auf die
-  separate Lean-Datei und das tatsächliche Prüfergebnis verweisen. Die Darstellung gibt genau die geprüfte Aussage
-  und ihre Voraussetzungen wieder; ihr Geltungsbereich wird nicht erweitert.
+**Arbeite immer in dieser Reihenfolge:**
+1. Aussage in Worten → 2. Signatur prüfen → 3. Gerüst → 4. Schritte füllen → 5. Datei prüfen →
+6. zurückübersetzen und berichten.
 
-## Ablauf je Satz
+**Vier Grundsätze:**
+- Schreibe nie einen langen Beweis am Stück. Erst das Gerüst, dann einen Schritt nach dem anderen.
+- Lies nach jeder Prüfung das Ziel hinter `⊢`. Die nächste Taktik richtet sich danach, nicht nach dem alten Plan.
+- Hast du mehrere Ideen, prüfe sie zusammen in einem Entwurf (Sätze `v1`, `v2`, `v3`), nicht nacheinander.
+- Rate keine Mathlib-Namen. Suche sie (`operation=search` oder `exact?`).
 
-1. **Aussage zuerst, Lean danach.** Schreibe in einem Satz auf, was gezeigt wird: Objekte, Voraussetzungen, Schluss.
-   Bilde die Größen im Schluss aus Definitionen oder Formeln, die unabhängig vom Ergebnis feststehen (etwa eine
-   allgemeine Bilanzformel, in die man einsetzt). Führe nie eine neue Definition ein, die das Ergebnis schon enthält.
-   **Variablen-Legende:** Schreibe für jede Variable der Signatur auf, wofür sie steht. Steht eine Variable für eine
-   abgeleitete Größe (Operatorbild `A q`, Ableitung, Integral, Funktionalableitung), dann ist die Beziehung zu ihren
-   Ausgangsgrößen entweder Hypothese oder steht in der Aussagezeile als nicht formalisiert – und die eingesetzte
-   Formel für sie ist vorher unabhängig nachgerechnet. Ist die Beziehung der Kern der Behauptung, formalisiere sie
-   in einem kleinen endlichen Modell, statt sie als freie Zahl einzusetzen.
-2. **Signatur einfrieren.** Steht die Signatur, ändere sie nicht, nur damit ein Beweis gelingt: keine Hypothese
-   hinzufügen, die den Schluss enthält; den Schluss nicht abschwächen; einen verlangten Satz nicht still durch einen
-   leichteren ersetzen. Ist eine Änderung nötig, sag es und begründe es.
-3. **Namen prüfen statt raten.** Prüfe einen Mathlib-Namen, den du nicht aus der geprüften Liste
-   (`referenzen/taktiken-und-namen.md`) kennst, vor dem Gebrauch mit einer Namensprobe oder lass `exact?`, `apply?`,
-   `rw?` in einem Entwurf suchen und übernimm den gefundenen Ausdruck wörtlich (siehe Werkzeugkasten).
-4. **Schrittweise beweisen.** Schreibe ein bis zwei Taktiken, dann prüfen – als Entwurf, bevor der Satz in die Datei
-   kommt. Schreibe nie eine Taktik „auf Verdacht“ hinter eine andere: Ob nach `field_simp`, `simp` oder `norm_num`
-   noch ein Ziel offen ist, zeigt nur die Prüfung. Hänge nach einem Fehler keine weiteren Taktiken an.
-   Wiederhole keinen unveränderten Versuch; nach drei erfolglosen Anläufen zerlege in Hilfslemmata.
-5. **Gegenproben – Pflicht für jeden Hauptsatz.** Prüfe als Entwurf, dass falsche Varianten scheitern:
-   - **A – Schluss verschoben:** `lhs = rhs` wird zu `lhs = (rhs) + 1`. Wird das bewiesen, sind die Voraussetzungen
-     widersprüchlich oder der Schluss ist leer.
-   - **B – Hypothese entwertet:** Ersetze eine Hypothese `(h : P)` durch `(h : (P) ∨ True)`, der Name bleibt. So
-     bleiben die Variablen von `P` benutzt (der Linter bricht nicht ab), aber `P` ist aus `h` nicht mehr zu gewinnen.
-     Wird das bewiesen, trägt `h` nichts: streichen oder die Aussage überdenken. Für jede Hypothese einzeln.
-   - Bei vielen Hypothesen zusätzlich ein **Erfüllbarkeitsbeispiel**: konkrete Werte, für die alle gelten.
-   Ergebnis im Bericht nennen: „Gegenproben A und B gescheitert“ oder der Befund.
-6. **Ehrlich abschließen.** Prüfe die endgültige Datei mit dem Prüfwerkzeug. Erst KernelAccepted mit bestandenem
-   Axiomenaudit nach der letzten Änderung ist ein formaler Beleg. Aussagezeile und Text nennen genau das Bewiesene:
-   die exakten Satznamen, ihre Hypothesen und was nicht formalisiert ist (zum Beispiel Asymptotik, Herleitung aus
-   der Metrik, Numerik). Nenne nur Satznamen, die in der Datei stehen. Ein nicht gelungener Beweis heißt „unbewiesen“;
-   Hilfssätze (reine Umformungen wie `Im(i z) = Re z`) heißen Hilfssätze, nicht Hauptsätze.
+## Werkzeugaufrufe
 
-## Fehler lesen und beheben
+Alle Aufrufe gehen an `math.formalProof`. Für `projectId` übernimmst du den Wert `research-…` aus dem Werkzeugschema.
 
-Eine gescheiterte Prüfung liefert `errors`: je Fehler `line` (Zeile in deiner Datei), `source` (die Zeile selbst),
-`theorem` (der betroffene Satz) und `message` (Compilermeldung; bei offenen Zielen steht am Ende der Zielzustand nach
-`⊢`). `errorCount` nennt die Gesamtzahl, `theoremsWithoutErrors` die Sätze ohne Fehler.
+| Zweck | Argumente |
+|---|---|
+| Entwurf prüfen (nie ein Beleg) | `{"projectId":"research-…","operation":"check","source":"import Mathlib\n\ntheorem v1 (a b : ℝ) : a + b = b + a := by\n  ring\n"}` |
+| Datei prüfen (endgültiger Satz) | `{"projectId":"research-…","operation":"check","path":"work/lean/Basis/Name.lean"}` |
+| Mathlib-Namen suchen | `{"projectId":"research-…","operation":"search","query":["div_le_iff","cos two mul"]}` |
 
-- Behebe **den ersten Fehler zuerst** und prüfe erneut; spätere Fehler sind oft Folgefehler.
-- Ändere nur den betroffenen Satz. Sätze in `theoremsWithoutErrors` bleiben, wie sie sind.
-- Lies den Zielzustand, bevor du etwas änderst: Die nächste Taktik richtet sich nach dem Ziel hinter `⊢`, nicht nach
-  dem Plan von vorher.
-- Derselbe Fehler zum zweiten Mal heißt: andere Taktik oder Zwischenschritt mit `have`, nicht dieselbe Zeile nochmal.
+- Die Datei schreibst du vorher mit coding.write. operation=initialize bereitet nur die Umgebung vor.
+- Kommt nur „läuft noch“ zurück, warte mit `process.wait`. Das Ergebnis folgt als spätere Nachricht. Starte dieselbe
+  Prüfung nicht noch einmal.
+- operation=counterCheck wiederholt die Gegenproben einer Datei (`path`, `theorems`). Nötig ist das selten: Jede
+  Dateiprüfung bringt sie schon mit.
 
-**Die häufigsten Fehler** (Auswertung von 431 gescheiterten Prüfungen eines Forschungsprojekts) und ihr Rezept:
+## Schritt 1 – Aussage in Worten
 
-| Meldung | Anteil | Ursache | Rezept |
-|---|---|---|---|
-| `unsolved goals`, `ring failed` | 42 % | `ring` kann keine Hypothesen und keine Nenner; nach `field_simp` bleibt eine Gleichung, die erst mit einer Hypothese stimmt | Ziel lesen. Mit Gleichungshypothese: `field_simp` und dann `linear_combination h` (statt `ring`). Fehlt `≠ 0`: `have ht : t ≠ 0 := …` vor `field_simp`. Sonst Zwischenschritt mit `have` |
-| `No goals to be solved` | 27 % | eine Taktik steht hinter einem schon geschlossenen Ziel, meist `ring` nach `field_simp`, `simp` oder `norm_num` | die genannte Zeile löschen, nichts anderes ändern |
-| `rewrite failed: Did not find an occurrence of the pattern` | 22 % | das Ziel enthält das Muster nicht wörtlich: nicht ausgewertetes `(fun u => …) x`, Kastung `↑n`, andere Klammerung, Muster unter `∑`/`∫`/`fun` | Muster mit dem `target expression` der Meldung vergleichen. `(fun …) x`: erst `beta_reduce` oder `show <ausgewertetes Ziel>`. Kastung: `push_cast`. Unter Bindern: `simp_rw [h]` oder `simp only [h]` statt `rw`. Andere Form: `rw [show a = b from by ring]` |
-| `This simp argument is unused` | 20 % | Lemma in `simp [...]` wird nicht gebraucht | das genannte Argument streichen; besser: im Entwurf `simp?` und das gemeldete `simp only [...]` übernehmen |
-| `Type mismatch`, `Application type mismatch` | 19 % | Lemma hat eine andere Form oder andere Argumente als angenommen | Signatur per Namensprobe ansehen; `.symm`, `.le`, `.ne'`; Zahlentyp `(2 : ℝ)`; Kastung `exact_mod_cast` |
-| `Unknown identifier`, `Unknown constant` | 9 % | Name erfunden, veraltet oder aus einer anderen Projektdatei | Namensprobe oder `exact?`. Sätze anderer Projektdateien gibt es hier nicht: Jede Datei importiert nur Mathlib und beweist, was sie braucht, selbst |
+Schreibe drei Zeilen: **Gegeben** (Objekte und Voraussetzungen), **Gezeigt** (der Schluss), **Nicht gezeigt** (was
+offen bleibt). Dazu eine Legende: wofür steht jede Variable?
 
-Weitere Meldungen: `referenzen/taktiken-und-namen.md`.
+- Steht eine Variable für etwas Abgeleitetes (Ableitung, Integral, Operatorbild), gehört diese Beziehung als
+  Hypothese in den Satz oder unter „Nicht gezeigt“.
+- Der Schluss darf nicht in einer Definition oder Hypothese stecken, die du selbst dafür angelegt hast.
 
-## Verbotene Muster (alle schon vorgekommen)
+**Von der Formel zu Lean:**
 
-| Muster | Warum falsch | Stattdessen |
+| Mathematik | Lean | Achtung |
 |---|---|---|
-| `theorem foo : True := trivial` | Satz ohne Inhalt | die eigentliche Aussage formalisieren |
-| Ergebnis in eine `def` schreiben und per `unfold`, `rfl` oder `field_simp` „beweisen“ | Satz sagt nur „Definition = Definition“ | Schluss aus der unabhängigen allgemeinen Formel herleiten |
-| Hypothese, die den Schluss enthält oder voraussetzt | Zirkelschluss | Voraussetzungen und Schluss trennen |
-| `have _ := h`, `have h_use : P := h` ohne spätere Verwendung, `(_h : P)` | Hypothese nur zum Schein benutzt, Linter umgangen | Hypothese wirklich verwenden oder streichen |
-| `X = X := rfl` oder reine Zahlenrechnung als „Gegenbeispiel“ | kein Bezug zu den Objekten, Voraussetzungen fehlen | Gegenbeispiel als Satz über die Objekte mit allen Voraussetzungen |
-| Aussagezeile oder Text behauptet mehr als bewiesen | falscher Beleg | Bewiesenes nennen, Rest als „nicht formalisiert“ |
-| verlangten Satz still trivialisieren oder weglassen | Leser glaubt an einen Beweis, den es nicht gibt | Abweichung ausdrücklich melden |
-| Begleitprüfungen, die immer bestehen (`or True`, feste Wahrheitswerte, dieselbe Gleichung zweimal) oder die die angenommene Formel auf beiden Seiten einsetzen; numerische Effekte ohne Nullkontrolle; Toleranz größer als der Effekt (F15) | Scheinprüfung | jede Prüfung rechnet, jede Gruppe hat eine Gegenprobe |
-| Abgeleitete Größe als freie Variable, wenn ihre Abhängigkeit der Kern der Behauptung ist | Satz beweist Algebra über eine Größe, die es so nicht gibt (F11) | Beziehung als Hypothese oder endliches Modell mit ausdrücklichem Operator |
-| `∃`-Satz, dessen Zeugen frei wählbare Zahlen ohne Bezug zu einer Definition sind | sagt nur „es gibt Zahlen ungleich null“ (F12) | Wert oder geschlossene Formel eines definierten Objekts |
-| Ergebnis gegen eine Vorgabe oder gegen ein früheres Projektergebnis ohne zweite unabhängige Rechnung | der Fehler steckt meist in der eigenen Annahme (F13, F14) | zweiten Rechenweg ohne die strittige Formel; Widerspruch melden, nicht überschreiben |
+| x reell, y > 0 | `(x y : ℝ) (hy : 0 < y)` | jede Größe deklarieren |
+| x², √x, x^a | `x ^ 2`, `Real.sqrt x`, `x ^ (a : ℝ)` | `x ^ (1 / 2)` bedeutet `x ^ 0` |
+| eˣ, ln x, sin x, π | `Real.exp x`, `Real.log x`, `Real.sin x`, `Real.pi` | nie `π` allein schreiben |
+| i, z̄, Betrag von z, Re z | `Complex.I`, `(starRingEnd ℂ) z`, `‖z‖`, `z.re` | `conj` nur nach `open ComplexConjugate` |
+| a · b | `a * b` | `a b` und `a (b + c)` sind kein Produkt |
+| Σ von k = 0 bis n | `∑ k ∈ Finset.range (n + 1), a k` | `range n` endet bei n − 1 |
+| Σ über drei Moden | `∑ j : Fin 3, a j` | in `Fin 3` ist `2 + 1 = 0` |
+| unendliche Reihe | `∑' k : ℕ, a k` und `Summable a` | ohne Konvergenz ist der Wert 0 |
+| ∫ von a bis b | `∫ x in a..b, f x` | nicht integrierbar: Wert 0 |
+| f′(x) = y | `HasDerivAt f y x` | `deriv f x = 0` gilt auch ohne Ableitung |
+| ∂u/∂t an (t, x) | `HasDerivAt (fun s => u s x) y t` | |
+| aₙ → L | `Filter.Tendsto a Filter.atTop (nhds L)` | |
+| für alle x > 0 | `∀ x : ℝ, 0 < x → …` | |
+| es gibt x > 0 mit | `∃ x : ℝ, 0 < x ∧ …` | nach `∃` immer `∧`, nie `→` |
+| Matrix | `(!![a, b; c, d] : Matrix (Fin 2) (Fin 2) ℝ)` | |
+| eigene Größe | `noncomputable def dichte (a x : ℝ) : ℝ := …` | |
 
-## Werkzeugkasten
+Lean gibt jedem Ausdruck einen Wert: `x / 0 = 0`, `Real.sqrt (-4) = 0`, `Real.log 0 = 0`, in ℕ `2 - 3 = 0` und
+`7 / 2 = 3`. Deshalb gehören Definitionsbereiche als Hypothesen in den Satz (`t ≠ 0`, `0 < a`), und du rechnest in ℝ.
 
-**Namensprobe** – nur als Entwurf, nie als Projektdatei:
+## Schritt 2 – Signatur prüfen
+
+Schreibe die Aussage mit `:= by skip`. Kommen nur `+ - * /`, feste Potenzen wie `^ 2` und Vergleiche vor, hänge
+dieselbe Aussage mit `ℚ` statt `ℝ` als Zahlenprobe an. Beides geht in einem Entwurf:
+```lean signatur
+theorem geschwindigkeitAusEnergie (E V m v : ℝ) (hE : E = m * v ^ 2 / 2 + V) :
+    v ^ 2 = 2 * (E - V) / m := by skip
+
+theorem probe (E V m v : ℚ) (hE : E = m * v ^ 2 / 2 + V) : v ^ 2 = 2 * (E - V) / m := by
+  subst_vars
+  plausible
+```
+- **Signatur:** Richtig ist genau eine Meldung, `unsolved goals` mit deinem Ziel. Jede andere Meldung betrifft die
+  Aussage selbst; behebe sie zuerst. Lies das Ziel: Steht dort, was du in Schritt 1 geschrieben hast?
+- **Zahlenprobe:** `Found a counter-example!` heißt: Die Aussage ist falsch. Hier nennt Lean `m := 0`; es fehlt
+  `(hm : m ≠ 0)`. Berichtige die Aussage und prüfe noch einmal. `Unable to find a counter-example` heißt: weiter, aber
+  bewiesen ist nichts. Bei `Gave up`, `timeout` oder `Failed to create a testable instance` lass die Probe weg.
+- Mit ∀, ∃, √, sin, Ableitung oder Integral geht die Zahlenprobe nicht. Rechne dann ein Beispiel mit math.numeric.
+
+**Ab jetzt bleibt die Signatur fest.** Füge keine Hypothese hinzu, nur damit der Beweis gelingt, und schwäche den
+Schluss nicht ab. Muss sie doch geändert werden, sage im Bericht, was und warum.
+
+## Schritt 3 – Gerüst
+
+Teile den Beweis in Zwischenschritte. Jeder noch offene Schritt bekommt `by skip`:
+```lean offen
+theorem geschwindigkeitAusEnergie (E V m v : ℝ) (hm : m ≠ 0) (hE : E = m * v ^ 2 / 2 + V) :
+    v ^ 2 = 2 * (E - V) / m := by
+  have h1 : 2 * (E - V) = m * v ^ 2 := by skip
+  rw [h1]
+  field_simp
+```
+Meldet die Prüfung nur noch die `by skip`-Zeilen, trägt der Plan. Meldet sie etwas anderes, stimmt der Plan nicht:
+erst das Gerüst ändern, dann füllen.
+
+## Schritt 4 – Schritte füllen
+
+Fülle einen Schritt nach dem anderen. Wähle die Taktik nach dem Ziel hinter `⊢`:
+
+| Ziel | Schreibe |
+|---|---|
+| Gleichung aus `+ - * ^`, ohne Hypothese | `ring` |
+| Gleichung, die aus `h : a = b` folgt | `linear_combination c * h`; c so, dass links − rechts = c · (a − b) |
+| Gleichung mit Brüchen (`≠ 0` im Kontext) | `field_simp <;> ring`, mit Hypothese `field_simp <;> linear_combination h` |
+| `a / b = c` | `rw [div_eq_iff hb]` |
+| `a / c ≤ b` mit `hc : 0 < c` | `rw [div_le_iff₀ hc]` |
+| lineare Ungleichung | `linarith` |
+| Ungleichung mit Quadraten oder Produkten | `nlinarith [sq_nonneg (a - b), mul_pos ha hb]` |
+| `0 < …`, `0 ≤ …`, `… ≠ 0` aus positiven Teilen | `positivity` |
+| beide Seiten gleich gebaut (`a ^ 3 ≤ b ^ 3`) | `gcongr` |
+| nur Zahlen | `norm_num` |
+| ganze Zahlen, linear | `omega` |
+| `↑(n + 1)` (Kastung) | `push_cast`, danach `ring`; ganze Aussage: `exact_mod_cast h` |
+| `A ∧ B`, `A ↔ B` | `constructor`, dann je Teil ein Punkt `·` |
+| `∀ x, …`, `A → B` | `intro x` |
+| `∃ x, …` | `exact ⟨Wert, Beweis⟩` |
+| Funktionen `f = g` | `funext x` |
+| `∑ j : Fin 3, …` | `simp only [Fin.sum_univ_three]`, danach `ring` |
+| `∑ k ∈ Finset.range (n + 1), …` | Induktion, Vorlage unten |
+| `HasDerivAt …` | Bausteine, Vorlage unten |
+| `Continuous …` | `fun_prop` |
+| Hypothese `h : ∃ x, P x ∧ Q x` / `h : A ∨ B` | `obtain ⟨x, hp, hq⟩ := h` / `rcases h with ha \| hb` |
+| nichts davon passt | `hint` oder `exact?` in einem eigenen Entwurf |
+
+`t1 <;> t2` ist erlaubt und sicher: `t2` läuft nur, wenn nach `t1` noch ein Ziel offen ist.
+
+**Vorlagen:**
 ```lean
+theorem ableitung (w t : ℝ) : HasDerivAt (fun s => Real.sin (w * s)) (w * Real.cos (w * t)) t := by
+  have h := ((hasDerivAt_id' t).const_mul w).sin
+  convert h using 1
+  ring
+
+theorem summe (n : ℕ) : ∑ k ∈ Finset.range (n + 1), (k : ℝ) = n * (n + 1) / 2 := by
+  induction n with
+  | zero => simp
+  | succ k ih =>
+    rw [Finset.sum_range_succ, ih]
+    push_cast
+    ring
+
+theorem widerspruch (k f : ℝ) (hk : 0 < k) (h : 0 ≤ -k * f) : f ≤ 0 := by
+  by_contra hf
+  push Not at hf
+  nlinarith [mul_pos hk hf]
+```
+
+**Suchen:** Setze `exact?` oder `hint` in einen eigenen kleinen Satz mit nur den nötigen Hypothesen, vor allen anderen
+Versuchen mit derselben Aussage (sonst findet es deinen eigenen Satz). Übernimm nur den Taktiktext, ohne `[apply]` und
+ohne Bildzeichen davor. In die Datei kommt der gefundene Ausdruck, nie der Suchbefehl. Die Signatur eines Namens
+zeigt `theorem s1 : False := by exact @Real.cos_sub` in der Fehlermeldung.
+
+## Fehler beheben
+
+Behebe den ersten Fehler zuerst; spätere sind oft Folgefehler. Ändere nur den betroffenen Schritt.
+
+| Meldung | Tu das |
+|---|---|
+| `unsolved goals` | Ziel hinter `⊢` lesen, Taktik aus der Tabelle in Schritt 4 wählen. Steht dort `⊢ False` oder eine falsche Zahlengleichung, stimmen Zahlen oder Voraussetzungen nicht |
+| `ring failed`, `Try this: ring_nf` | Restziel lesen (nächste Tabelle). `ring_nf` nicht übernehmen, es schließt das Ziel nicht |
+| `linarith failed` | fehlende Tatsache mit `have` bereitstellen; bei Produkten `nlinarith [...]`. Das `⊢ False` in dieser Meldung ist normal |
+| `No goals to be solved`, `made no progress` | die genannte Zeile streichen |
+| `rewrite failed` | Muster mit dem Ziel vergleichen. Unter `∑`, `∫`, `fun`: `simp only [h]`. Bei `(fun x => …) a`: vorher `beta_reduce`. Sonst `rw [show alt = neu by ring]` |
+| `type mismatch` | Signatur ansehen; Argumente mit Namen übergeben (`(x := a)`); `.symm`, `.le`, `.ne'`; Zahl als `(2 : ℝ)` |
+| `Unknown identifier`, `Unknown constant`, `Invalid field` | Name suchen; ist es eine Variable, in der Signatur deklarieren; `π` heißt `Real.pi` |
+| `deprecated` | den neuen Namen aus der Meldung nehmen |
+| `Function expected` | Malzeichen fehlt (`a * (b + c)`), oder der Name davor ist unbekannt |
+| `failed to synthesize`, `instance problem is stuck`, `know how to synthesize` | Typ oder fehlendes Argument angeben: `(2 : ℝ)`, `((n : ℕ) : ℝ)`, `(x := a)` |
+| `unexpected token`, `unexpected identifier`, `expected token` | Schreibfehler an dieser Stelle oder in der Zeile davor. `λ`, `Π`, `Σ`, `∂` sind keine Namen (`lam`, `Pi`, `Sig`, `dt`); `fun x => …`; `∑ i ∈ s, …` |
+| `noncomputable` | `noncomputable def …` schreiben |
+| `unused variable` | Variable oder Hypothese aus der Aussage streichen, nicht mit `have _ := h` verstecken |
+| `simp argument is unused` | nur ein Stilhinweis; das genannte Argument streichen |
+| `timeout` | den Schritt teilen; `simp only [...]` statt `simp` |
+| `declaration uses` | im Beweis steht noch ein Suchbefehl; ersetze ihn durch den gefundenen Ausdruck |
+
+| Im Restziel steht noch | Schreibe |
+|---|---|
+| `Complex.I ^ 2` | `linear_combination (Faktor) * Complex.I_sq` |
+| `√a ^ 2` | vorher `rw [Real.sq_sqrt ha.le]` mit `ha : 0 < a` |
+| `Real.sin x ^ 2` und `Real.cos x ^ 2` | `linear_combination (Faktor) * Real.sin_sq_add_cos_sq x` |
+| `Real.cos (x - y)` und `Real.cos (y - x)` | `rw [show y - x = -(x - y) by ring, Real.cos_neg]` |
+| `Real.cos 0` | `simp only [sub_self, Real.cos_zero]` |
+| `Real.exp (a + b)` | `rw [Real.exp_add]` |
+| `(starRingEnd ℂ) (…)` | `simp only [map_mul, map_pow, Complex.conj_ofReal, Complex.conj_I]`, danach `ring` |
+| `m * m⁻¹`, `a / a` | `≠ 0` im Kontext, dann `field_simp` |
+| eine Seite einer Hypothese `h` | `linear_combination c * h` |
+
+**So liest du eine Meldung.** `theorem t (a : ℝ) (ha : 0 < a) : Real.sqrt a ^ 2 + 1 = a + 1 := by ring` ergibt
+`unsolved goals … ⊢ 1 + √a ^ 2 = 1 + a`. Rechts und links unterscheiden sich nur in `√a ^ 2` und `a`. `ring` kennt keine
+Wurzeln. Die Tabelle nennt den Handgriff: `rw [Real.sq_sqrt ha.le]`. Danach ist kein Ziel mehr offen, also folgt
+auch kein `ring`.
+
+**Wenn es hängt:**
+1. Derselbe Fehler zum zweiten Mal: anderer Weg, nicht dieselbe Zeile noch einmal.
+2. Löse den Schritt heraus: eigener kleiner Satz, nur mit den nötigen Hypothesen; lange Teilterme durch Variablen ersetzen.
+3. Prüfe diesen Satz mit der Zahlenprobe. Stimmt er, prüfe drei bis fünf Beweisideen nebeneinander, dazu `exact?` und `hint`.
+4. Bleibt er offen, zerlege ihn in Hilfssätze. Behalte, was bewiesen ist.
+5. Kommst du nicht weiter: Nimm den offenen Satz aus der Datei, damit die bewiesenen Sätze gültig bleiben. Schreibe die
+   offene Aussage genau auf, nenne sie „unbewiesen“ und arbeite mit einer unabhängigen Herleitung, einer Quelle oder
+   Zahlen weiter. Nenne das nie einen Lean-Beweis. Eine Etappe, die diesen Beweis verlangt, bleibt offen.
+
+Hoher Aufwand ist erwünscht, es gibt keinen Zeitdruck. Aufwand allein ist keine Blockade.
+
+## Schritt 5 – Datei prüfen
+
+Schreibe die Datei mit Kopfblock und prüfe sie über `path`:
+```lean
+/-
+Beweis: Geschwindigkeit aus der Energie
+Kapitel: 1
+Baut auf: keine
+Aussage: Aus E = m v²/2 + V und m ≠ 0 folgt v² = 2 (E - V)/m.
+-/
 import Mathlib
 
-theorem namensprobe : True := by
-  have _h1 := @Real.cos_sub
-  trivial
+theorem geschwindigkeitAusEnergie (E V m v : ℝ) (hm : m ≠ 0) (hE : E = m * v ^ 2 / 2 + V) :
+    v ^ 2 = 2 * (E - V) / m := by
+  have h1 : 2 * (E - V) = m * v ^ 2 := by linear_combination 2 * hE
+  rw [h1]
+  field_simp
+
+theorem voraussetzungen_erfuellbar : ∃ E V m v : ℝ, m ≠ 0 ∧ E = m * v ^ 2 / 2 + V :=
+  ⟨1, 0, 2, 1, by norm_num, by norm_num⟩
 ```
-`unknown identifier` oder `unknown constant` heißt: Den Namen gibt es nicht. Jede andere Meldung bestätigt ihn und
-druckt meist seine Signatur, auch `failed to infer universe levels` bei universumspolymorphen Sätzen.
+Nur formalVerification=KernelAccepted mit bestandenem axiomAudit, geprüft nach der letzten Änderung, ist ein Beleg.
+Missum prüft dabei auch die Aussage. Lies die Zeilen unter „Gegenproben“ im Ergebnis. Es sind Hinweise, keine Fehler:
 
-**Suche:** In einem Entwurf `exact?`, `apply?`, `rw?` oder `simp?` an die offene Stelle setzen. Die Ausgabe
-`Try this: …` nennt den Ausdruck. In die endgültige Datei kommt der Ausdruck, nicht der Suchbefehl.
+| Befund | Bedeutung | Tu das |
+|---|---|---|
+| Widerspruch | Die Voraussetzungen gelten nie zugleich, der Satz sagt nichts | Voraussetzungen berichtigen |
+| Umstellung | Der Schluss folgt schon aus einer einzigen Voraussetzung | nenne ihn Hilfssatz; ist er dein Hauptsatz, fehlt der eigentliche Beweis |
+| Definition | Der Satz gilt allein durch eine Definition | nenne ihn nicht Ergebnis; leite die Formel aus einer unabhängigen her |
+| Hypothese h nicht gebraucht | Der Beweis geht auch ohne h | h streichen oder erklären, warum sie nicht eingeht |
+| nicht geprüft | Missum konnte es nicht entscheiden | Erfüllbarkeitsbeispiel mit Zahlen in die Datei schreiben, wie oben |
 
-**Rezepte:**
-- Polynomidentität: `ring`. Mit Nennern: `field_simp` (die `≠ 0`-Hypothesen müssen im Kontext stehen), danach `ring`
-  nur, wenn noch ein Ziel offen ist.
-- Unter Gleichungshypothesen: `linear_combination c₁ * h₁ + c₂ * h₂` mit vorher (etwa mit SymPy) bestimmten
-  Koeffizienten. Ungleichungen: `linarith`, `nlinarith [sq_nonneg (a - b)]`, `positivity`.
-- Ableitungen: `HasDerivAt`-Bausteine verketten, am Ende `convert … using 1` und `ring`.
-- Mehr: `referenzen/taktiken-und-namen.md`; Fehlerbeispiele: `referenzen/fehlerkatalog.md`; Gegenproben im
-  Einzelnen: `referenzen/gegenproben.md`.
+„Ohne Befund“ heißt nur: Diese Proben haben nichts gefunden. Ob die Formel die richtige ist, zeigen nur Herleitung
+und Schritt 6.
 
-**Lean-4-Fallen:** keine Lean-3-Syntax (`begin … end`, `λ x,`, `∑ i in s` – jetzt `∑ i ∈ s`); `λ`, `Π`, `Σ`, `π`
-sind Syntax oder vergeben: als Namen `lam`, `Pi`, `Sig`, `p` verwenden, die Kreiszahl ist `Real.pi`; `mut` ist
-reserviert. `push_neg` ist veraltet: `push Not at h`. Mehrere Taktiken auf demselben Ziel trennt `;` oder eine
-neue Zeile – `<;>` nur, wenn die linke Taktik mehrere Ziele erzeugt. In Lean ist `x / 0 = 0` – Sätze mit Division brauchen `≠ 0`-Hypothesen, sonst sind sie aus dem falschen
-Grund wahr. In ℕ ist `2 - 3 = 0` – in ℝ oder ℤ rechnen. Zahlentypen angeben: `(2 : ℝ)`, `((n : ℕ) : ℝ)`.
+## Schritt 6 – Zurückübersetzen und berichten
 
-**Skripte (falls verfügbar):** `scripts/lean_ehrlichkeit.py DATEI` findet die verbotenen Muster statisch;
-`scripts/lean_gegenprobe.py DATEI --satz NAME` erzeugt und prüft die Gegenproben A und B.
+Lies im Ergebnis, was unter „Bewiesen ist genau das“ steht, und übersetze den Satz Wort für Wort zurück. Vergleiche mit Schritt 1:
+gleiche Voraussetzungen, gleicher Schluss, gleicher Zahlbereich, gleiche Quantoren? Schreibe die Aussagezeile danach.
 
-## Regeln der Prüfumgebung (Missum)
+- Behaupte nur, was der Satz sagt. Nenne nur Satznamen, die in der Datei stehen. Der Rest heißt „nicht formalisiert“.
+- Fehlt ein verlangter Satz oder ist er leichter als verlangt, sage es ausdrücklich.
+- Widerspricht das Ergebnis dem Auftrag oder einem früheren Ergebnis, rechne auf einem zweiten, unabhängigen Weg nach
+  und melde den Widerspruch.
+- Lean belegt Mathematik; physikalische Modellannahmen und Messdaten brauchen eigene Belege.
+- In Texten und Publikationen: Beweis wie in einer Mathematikvorlesung mit LaTeX, erläuterten Gleichungen und
+  Zwischenschritten; keine Lean-Syntax, keine Taktiken. Verweise knapp auf die Lean-Datei.
+  Der Geltungsbereich wird nicht erweitert.
 
-- Prüfen ausschließlich mit dem Prüfwerkzeug (`math.formalProof`, `operation=check`). Endgültige Sätze als Datei
-  über `path`; Entwürfe, Namensproben und Gegenproben über `source`. Entwürfe zählen nie als Beleg.
-- Unbenutzte Variablen und Hypothesen sind immer Fehler, ebenso jede Taktik nach geschlossenem Ziel. Reine
-  Stilwarnungen (unbenutztes `simp`-Argument, `<;>` statt `;`, wirkungsloses `try`, veralteter Satzname) kommen je
-  nach Einstellung als `styleHints` zurück, ohne die Annahme zu verhindern, oder zählen als Fehler (`styleWarnings`
-  im Ergebnis sagt, was gilt). Behebe sie in beiden Fällen, wenn du die Datei ohnehin änderst.
-- Verboten überall, auch in Kommentaren und Namen: die Zeichen `#`, `«`, `»` (schreibe „Nr. 3“, keine
-  Markdown-Überschriften), `sorry`, `admit`, `axiom`, `set_option`, `macro`, `notation` und weitere Metabefehle
-  sowie die Wörter `Lean`, `System`, `IO`, `constant`, `attribute`, `export`, `prefix`. Die Prüfung nennt Zeile und
-  Spalte des Verstoßes. Nur `import Mathlib` – keine Importe anderer Projektdateien.
-- Jede Datei beginnt mit dem Kopfblock `Beweis`, `Kapitel` (Nummer), `Baut auf`, `Aussage`. Die Aussagezeile ist
-  ein Satz, der genau das Bewiesene nennt.
+## Was nichts beweist
+
+| Nicht so | Sondern |
+|---|---|
+| `theorem foo : True`, `X = X`, reine Zahlenrechnung ohne deine Objekte | die Aussage über die definierten Größen |
+| Ergebnis in eine `def` schreiben und mit `rfl` oder `unfold` „beweisen“ | aus der allgemeinen Formel herleiten |
+| Hypothese, die den Schluss schon enthält | Voraussetzung und Schluss trennen |
+| `∃`-Satz mit frei gewählten Zahlen als Beleg für dein Modell | Wert oder Formel eines definierten Objekts (als Erfüllbarkeitsbeispiel ist der `∃`-Satz richtig) |
+| Prüfskript mit `or True`, festen Wahrheitswerten oder derselben Formel auf beiden Seiten | jede Prüfung rechnet selbst und hat eine Variante, die scheitern muss |
+
+## Regeln der Prüfumgebung
+
+- Nur `import Mathlib`. Sätze aus anderen Projektdateien gibt es hier nicht; beweise, was du brauchst, in derselben Datei.
+- Verboten, auch in Kommentaren und Namen: die Zeichen `#`, `«`, `»` und unter anderem die Wörter `sorry`, `admit`,
+  `axiom`, `constant`, `set_option`, `macro`, `elab`, `notation`, `syntax`, `attribute`, `prefix`, `export`, `unsafe`,
+  `native_decide`, `run_cmd`, `Lean`, `System`, `IO`.
+- Unbenutzte Variablen und Hypothesen sind Fehler. Stilhinweise (`styleHints`) verhindern nichts.
+- Der Kopfblock (Beweis, Kapitel als Nummer, Baut auf, Aussage) gehört in jede Datei eines Forschungsprojekts.
 
 ## Vor „fertig“
 
-- [ ] Signatur entspricht der in Schritt 1 festgelegten Aussage, oder die Änderung ist gemeldet.
-- [ ] Kein verbotenes Muster; `lean_ehrlichkeit.py` meldet keinen Fehler.
-- [ ] Gegenproben A und B für jeden Hauptsatz gescheitert.
-- [ ] KernelAccepted mit bestandenem Axiomenaudit, geprüft nach der letzten Änderung.
-- [ ] Aussagezeile und Text nennen genau das Bewiesene; jeder genannte Satzname existiert.
-- [ ] Jede Variable, die für eine abgeleitete Größe steht, ist in der Aussagezeile erklärt; ihre Formel ist
-      unabhängig nachgerechnet.
-- [ ] Kein Widerspruch zu einem früheren Ergebnis des Projekts oder zur Vorgabe des Auftrags; falls doch: zweiter
-      Rechenweg liegt vor und die Abweichung ist gemeldet.
+- [ ] Die Signatur ist die aus Schritt 2, oder die Änderung steht im Bericht.
+- [ ] KernelAccepted und axiomAudit bestanden, geprüft nach der letzten Änderung.
+- [ ] Jeder Befund der Gegenproben ist behoben oder im Bericht genannt.
+- [ ] Aussagezeile und Text sagen genau das, was im Ergebnis als bewiesen steht.
+- [ ] Offene Sätze heißen „unbewiesen“.
+
+Mehr bei Bedarf mit skill.read: `referenzen/taktiken-und-namen.md` (Analysis, Integrale, Reihen, Matrizen, alte und
+neue Namen), `referenzen/fehlerkatalog.md` (echte Fälle leerer Sätze).

@@ -29,7 +29,8 @@ public sealed partial class RunProcessor
         if (workingState is not null)
             workingState = CodingWorkingStateReducer.ObserveToolResult(workingState,
                 WithOperationIdentity(runId, "main", process.Round, process.Ordinal, call), rawResult);
-        var projected = isCoding ? CodingLoopGuard.BoundToolResult(rawResult, call.Name) : rawResult;
+        var projected = LeanResultProjection.Apply(rawResult, call.Name);
+        if (isCoding) projected = CodingLoopGuard.BoundToolResult(projected, call.Name);
         if (isCoding) projected = CodingReadDeduplicator.Apply(messages, call, projected);
         return (CommandMonitoringPolicy.DeferredResult(call, projected), workingState);
     }
@@ -201,7 +202,7 @@ public sealed partial class RunProcessor
             stderr = Text(final, "stderr");
             partial = false;
             // Structured process tools (Lean, numerics, builds) report their output as data.
-            if (stdout is null && stderr is null) finalResult = SerializeClientToolResult(result);
+            if (stdout is null && stderr is null) finalResult = LeanResultProjection.Apply(SerializeClientToolResult(result), process.Call.Name);
         }
         var stdoutCut = Cut(stream is "stdout" or "both" ? stdout : null, maximum, out var stdoutTruncated);
         var stderrCut = Cut(stream is "stderr" or "both" ? stderr : null, maximum, out var stderrTruncated);

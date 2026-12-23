@@ -35,6 +35,54 @@ internal static partial class NativeToolResultFormatter
         return text.ToString();
     }
 
+    /// <summary>The findings of the counter checks (skill „Lean-Beweis“) of a checked file or of operation=counterCheck.</summary>
+    private static string LeanProbeReport(JsonElement findings)
+    {
+        if (findings.ValueKind != JsonValueKind.Array) return "";
+        var text = new StringBuilder();
+        foreach (var finding in findings.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.Object))
+        {
+            var outcome = Text(finding, "ergebnis");
+            if (outcome == "ohne Befund") continue;
+            if (text.Length > 0) text.Append('\n');
+            text.Append(Text(finding, "satz")).Append(": ").Append(Text(finding, "probe"));
+            if (Text(finding, "hypothese") is { Length: > 0 } hypothesis) text.Append(' ').Append(hypothesis);
+            if (outcome.Length > 0 && outcome != "befund") text.Append(" – ").Append(outcome);
+            if (First(Text(finding, "bedeutung"), Text(finding, "grund")) is { Length: > 0 } meaning) text.Append(" – ").Append(meaning);
+        }
+        return text.ToString();
+    }
+
+    /// <summary>The Mathlib names found by operation=search, each with its signature.</summary>
+    private static string LeanSearchReport(JsonElement hits)
+    {
+        if (hits.ValueKind != JsonValueKind.Array) return "";
+        var text = new StringBuilder();
+        foreach (var hit in hits.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.Object))
+        {
+            if (text.Length > 0) text.Append("\n\n");
+            text.Append(Text(hit, "frage"));
+            var names = Property(hit, "namen") is { ValueKind: JsonValueKind.Array } array ? array.EnumerateArray().ToArray() : [];
+            foreach (var name in names) text.Append("\n  ").Append(Text(name, "signatur"));
+            if (names.Length == 0) text.Append("\n  nichts gefunden");
+        }
+        return text.ToString();
+    }
+
+    private static IEnumerable<Block> LeanHelperReceipt(string operation, JsonElement input, JsonElement output, bool running, bool failed)
+    {
+        var search = operation == "search";
+        yield return new((search ? "Mathlib-Suche" : "Gegenproben") + (running ? " · läuft" : failed ? " · ohne Ergebnis" : ""),
+            search ? string.Join("\n", Property(input, "query") is { ValueKind: JsonValueKind.Array } query ? query.EnumerateArray().Select(static item => item.ToString()) : [])
+                : First(Text(output, "path"), Text(input, "path")), "text");
+        if (running) yield break;
+        var report = search ? LeanSearchReport(Property(output, "treffer")) : LeanProbeReport(Property(output, "counterChecks"));
+        var message = First(Text(output, "verdict"), Text(output, "message"), Text(output, "fehler"));
+        if (message.Length > 0) yield return new("Ergebnis", message, "text");
+        if (report.Length > 0) yield return new(search ? "Treffer" : "Befunde", report, "text");
+        else if (message.Length == 0) yield return new("Ergebnis", NoOutputText, "text");
+    }
+
     private static IEnumerable<Block> ProcessReceipt(string tool, JsonElement input, JsonElement output, string status, bool failed, string path)
     {
         var running = status is "running" or "pending";
@@ -42,11 +90,17 @@ internal static partial class NativeToolResultFormatter
         var runs = ProcessRuns(output);
         var lean = Property(output, "lean");
         if (lean.ValueKind != JsonValueKind.Object) lean = output;
+        if (tool == ClientToolNames.MathFormalProof && Text(input, "operation") is "search" or "counterCheck")
+        {
+            foreach (var block in LeanHelperReceipt(Text(input, "operation"), input, output, running, failed)) yield return block;
+            yield break;
+        }
         var accepted = !failed && First(Text(output, "formalVerification"), Text(lean, "formalVerification")) == "KernelAccepted";
         if (tool == ClientToolNames.MathFormalProof)
         {
             // The checked proof (with its file) is the subject of this process.
-            var state = accepted ? "Erfolgreich" : running ? "Prüfung läuft" : failed || status == "completed" ? "Fehlgeschlagen / nicht bestätigt" : "Prüfung läuft";
+            var draft = Property(lean, "draft").ValueKind == JsonValueKind.True;
+            var state = accepted ? draft ? "Entwurf kompiliert" : "Erfolgreich" : running ? "Prüfung läuft" : failed || status == "completed" ? "Fehlgeschlagen / nicht bestätigt" : "Prüfung läuft";
             var source = First(Text(input, "source"), Text(lean, "sourceText"));
             yield return new("Lean-Beweis · " + state, source.Length > 0 ? source : "Beweisquelltext ist in diesem Beleg nicht enthalten.", "lean",
                 First(path, Text(input, "path"), Text(lean, "source")));
@@ -57,6 +111,11 @@ internal static partial class NativeToolResultFormatter
         if (ProcessFacts(tool, input, output, runs, status, failed, accepted) is { Length: > 0 } facts)
             yield return new("Status", facts, "text");
 
+        if (tool == ClientToolNames.MathFormalProof && accepted && Property(lean, "gegenproben") is { ValueKind: JsonValueKind.Object } probes)
+        {
+            var report = LeanProbeReport(Property(probes, "befunde"));
+            yield return new("Gegenproben", report.Length > 0 ? report : First(Text(probes, "fazit"), NoOutputText), "text");
+        }
         if (tool == ClientToolNames.MathFormalProof && !accepted && !running)
         {
             // The error report (line, source line, theorem, message with goal) replaces the raw compiler lines.

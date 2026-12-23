@@ -41,9 +41,11 @@ internal static class SkillInjection
     {
         ArgumentNullException.ThrowIfNull(messages);
         ArgumentNullException.ThrowIfNull(toolNames);
+        toolNames = [.. toolNames];
         var skills = SkillCatalog.ForTools(toolNames.ToList()).Where(static skill => !skill.Preload).ToList();
         if (skills.Count == 0) return;
-        var called = messages.SelectMany(static message => message.ToolCalls ?? []).Select(static call => call.Name)
+        var offered = toolNames.ToHashSet(StringComparer.Ordinal);
+        var called = messages.SelectMany(static message => message.ToolCalls ?? []).SelectMany(call => ToolsOf(call, offered))
             .ToHashSet(StringComparer.Ordinal);
         if (called.Count == 0) return;
         foreach (var skill in skills.Where(skill => skill.AppliesTo(called))) Ensure(messages, skill.Id);
@@ -59,11 +61,26 @@ internal static class SkillInjection
         ArgumentNullException.ThrowIfNull(messages);
         ArgumentNullException.ThrowIfNull(calls);
         ArgumentNullException.ThrowIfNull(tools);
-        var changing = calls.Select(call => tools.FirstOrDefault(tool => string.Equals(tool.Name, call.Name, StringComparison.Ordinal)))
+        var offered = tools.Select(static tool => tool.Name).ToHashSet(StringComparer.Ordinal);
+        var changing = calls.SelectMany(call => ToolsOf(call, offered))
+            .Select(name => tools.FirstOrDefault(tool => string.Equals(tool.Name, name, StringComparison.Ordinal)))
             .Where(static tool => tool is not null && tool.RiskClass != ToolRiskClass.ReadOnly)
             .Select(static tool => tool!.Name).ToList();
         return changing.Count == 0 ? []
             : [.. SkillCatalog.ForTools(changing).Where(skill => !skill.Preload && !IsLoaded(messages, skill.Id))];
+    }
+
+    /// <summary>
+    /// The tools whose skills a call needs. Writing a .lean file is Lean work: the rules have to be there before the
+    /// first file, not with its first check (in 4 of 14 runs the file was already written by then).
+    /// </summary>
+    private static IEnumerable<string> ToolsOf(LmToolCall call, HashSet<string> offered)
+    {
+        yield return call.Name;
+        if (call.Name is ClientToolNames.CodingWrite or ClientToolNames.CodingEdit && offered.Contains(ClientToolNames.MathFormalProof)
+            && call.Arguments.ValueKind == JsonValueKind.Object && call.Arguments.TryGetProperty("path", out var path)
+            && path.ValueKind == JsonValueKind.String && path.GetString()!.EndsWith(".lean", StringComparison.OrdinalIgnoreCase))
+            yield return ClientToolNames.MathFormalProof;
     }
 
     /// <summary>The tool result of a call that waits for the text of its skill.</summary>

@@ -2,7 +2,7 @@
 
 Alle Fälle stammen aus einem echten Forschungsprojekt (De-Broglie-Bohm, Dezember 2026) und bestanden die
 Kernprüfung (KernelAccepted, Axiomenaudit bestanden). Die Spalte „Erkennung“ nennt die Regel von
-`scripts/lean_ehrlichkeit.py` (T…, K…, P…) oder die Gegenprobe von `scripts/lean_gegenprobe.py` (A, B).
+`scripts/lean_ehrlichkeit.py` (T…, K…, P…) oder die Gegenprobe (Widerspruch, Umstellung, Definition, Hypothese).
 Nachgebildete Beispiele liegen in `beispiele/`.
 
 ## F1 – Satz mit Schluss `True`
@@ -18,7 +18,7 @@ Drehung. **Erkennung:** T1.
 Die Strukturfunktion einer Constraint-Klammer wurde definiert und dann `klammer = definition := rfl` „bewiesen“.
 Behauptet war, dass die Klammer zweier Constraints diese Strukturfunktion **hat**. **Richtig:** die Klammer aus den
 Constraintdichten berechnen (Produktregel, Ableitungsanteile) und zeigen, dass sie gleich Strukturfunktion mal
-Impulsconstraint ist. **Erkennung:** T2 (Hinweis), Gegenprobe A.
+Impulsconstraint ist. **Erkennung:** T2 (Hinweis), Gegenprobe Definition.
 
 ## F3 – Voraussetzung nimmt das Ergebnis vorweg
 `bianchi_reduction` setzte alle Gradienten als Hypothese null und folgerte nur, dass ihre Quadratsumme null ist.
@@ -41,7 +41,7 @@ Behauptet war: Die θ-Komponente der Bianchi-Bilanz von Skalarfeld plus Quantens
 Gleichung `f Φ_θ + X_θ`. Bewiesen war nur, dass `t/E · (E/t)·y = y` ist. **Richtig:** die allgemeine Bilanzformel
 (eine eigene `def`, die in mehreren Sätzen benutzt wird) mit den Komponenten von Skalarfeld und Quantenspannung
 füllen und die Bohmsche Gleichung im Beweis wirklich verwenden (`subst`, `rw`, `linear_combination`).
-**Erkennung:** T3, T6, Gegenprobe B (`hB` durch `True` ersetzt: der Beweis geht trotzdem durch).
+**Erkennung:** T3, T6, Gegenprobe Hypothese (der Beweis geht auch ohne `hB`).
 
 ## F5 – Gegenbeispiel als Zahlenrechnung oder `X = X`
 ```lean
@@ -104,7 +104,7 @@ Behauptet war: Die Algebra der lokalisierten Hamiltondichten schließt ohne Anom
 einem nichtlokalen Fourier-Multiplikator `A`; im Satz ist `F` eine freie reelle Zahl, und die eingesetzte
 Funktionalableitung `-(ħ²/t) f F` war falsch (richtig: `-(ħ²/t) A(f F)`). Der Satz ist als Polynomidentität wahr,
 formalisiert aber die falsche Rechnung; die wirkliche Anomalie `-(ħ²/t²)∮ p (g[A,f] − f[A,g]) F` ist nicht null.
-Die Gegenproben A und B scheitern korrekt und helfen nicht. **Richtig:** den Operator im kleinsten endlichen Modell
+Die Gegenproben finden hier nichts. **Richtig:** den Operator im kleinsten endlichen Modell
 ausdrücklich machen (hier zwei Moden, `A = diag(a1, a2)`, Multiplikation als symmetrische Matrix) und die
 eingesetzte Ableitung selbst beweisen (exakte quadratische Entwicklung `Q(q+s) = Q(q) + grad·s + Q(s)`), siehe
 `beispiele/OK_berichtigt_EinzeitLokalisierung.lean`. **Erkennung:** nur durch die Variablen-Legende (Schritt 1 des
@@ -121,7 +121,8 @@ Im Text als „formal gesicherte Existenzaussage“ für das Nichtverschwinden e
 Ein Produkt von Einsen ist nicht null. Alle Größen sind existenzquantifiziert, keine ist an ein definiertes Objekt
 gebunden (verwandt mit F5). **Richtig:** „nicht identisch null“ als Wert eines definierten Objekts beweisen
 (`anomalie 1 1 1 2 … = -2` mit `unfold` und `norm_num`) oder als geschlossene Formel mit sichtbarem Faktor
-(`… = -(h²/t²) * g12 * (a2 - a1) * …`). **Erkennung:** T9, Gegenprobe C.
+(`… = -(h²/t²) * g12 * (a2 - a1) * …`). Als Erfüllbarkeits- oder Gegenbeispiel ist ein solcher Satz richtig.
+**Erkennung:** T9 (Hinweis).
 
 ## F13 – Formal belegtes Ergebnis widerspricht einem früheren Ergebnis desselben Projekts
 Das neue Modul „bewies“ das Schließen der Algebra; ein früherer Abschnitt derselben Publikation (mit eigenem

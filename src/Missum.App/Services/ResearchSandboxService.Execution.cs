@@ -92,9 +92,13 @@ public sealed partial class ResearchSandboxService
         return bytes;
     }
 
-    private static async Task ValidateExecutionCapacityAsync(ResearchSandboxLayout layout, long maximumBytes, CancellationToken token)
+    private static async Task ValidateExecutionCapacityAsync(ResearchSandboxLayout layout, long maximumBytes, CancellationToken token,
+        ResearchExecutionProfile executionProfile = ResearchExecutionProfile.General)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBytes);
+        // A Lean run writes one source copy and one receipt. Measuring a tree with a local Mathlib build took 9 to 22
+        // seconds, several times per run (median 204 s per check, 40 s of it Lean). The free-space check still applies.
+        if (executionProfile == ResearchExecutionProfile.LeanProof) return;
         if (await ActiveProjectBytesAsync(layout, token).ConfigureAwait(false) > maximumBytes)
             throw new IOException("Das 100-GiB-Kontingent des aktuellen Projektbaums ist ausgeschöpft. "
                 + "Es wurden keine Dateikopien erstellt; entferne entbehrliche Ergebnisse oder wähle einen anderen Projektordner, bevor dieselbe Berechnung erneut gestartet wird.");
@@ -111,7 +115,8 @@ public sealed partial class ResearchSandboxService
     }
 
     internal static async Task<string> WaitForCapacityViolationAsync(ResearchSandboxLayout layout,
-        long maximumBytes = MaximumProjectBytes, TimeSpan? pollingInterval = null, CancellationToken token = default)
+        long maximumBytes = MaximumProjectBytes, TimeSpan? pollingInterval = null,
+        ResearchExecutionProfile executionProfile = ResearchExecutionProfile.General, CancellationToken token = default)
     {
         var interval = pollingInterval ?? TimeSpan.FromSeconds(5);
         ArgumentOutOfRangeException.ThrowIfLessThan(interval, TimeSpan.Zero, nameof(pollingInterval));
@@ -120,7 +125,7 @@ public sealed partial class ResearchSandboxService
             token.ThrowIfCancellationRequested();
             try
             {
-                await ValidateExecutionCapacityAsync(layout, maximumBytes, token).ConfigureAwait(false);
+                await ValidateExecutionCapacityAsync(layout, maximumBytes, token, executionProfile).ConfigureAwait(false);
                 EnsureFreeSpace(layout.RootPath);
             }
             catch (FileNotFoundException) when (Directory.Exists(layout.RootPath))

@@ -297,6 +297,8 @@ public sealed partial class LocalToolBroker(
             foreach (var name in new[] { "message", "verdict" })
                 if (result.TryGetProperty(name, out var text) && text.ValueKind == JsonValueKind.String && text.GetString() is { Length: > 0 } explanation)
                     return explanation;
+        if (result.TryGetProperty("fehler", out var searchError) && searchError.ValueKind == JsonValueKind.String)
+            return "Die Mathlib-Suche ist fehlgeschlagen: " + searchError.GetString();
         if (result.TryGetProperty("lean", out var lean) && lean.ValueKind == JsonValueKind.Object)
         {
             if (LeanErrorSummary(lean) is { } summary) return summary;
@@ -356,6 +358,10 @@ public sealed partial class LocalToolBroker(
         var arguments = Array.Empty<string>();
         const string workingDirectory = ".";
         const int repetitions = 1;
+        var skillRunner = new LeanSkillRunner(sandbox);
+        if (proposal.Arguments.TryGetProperty("operation", out var searchOperation) && searchOperation.GetString() == "search")
+            return await skillRunner.SearchAsync(projectId, [.. proposal.Arguments.GetProperty("query").EnumerateArray().Select(static item => item.GetString()!.Trim())],
+                cancellationToken).ConfigureAwait(false);
         var leanArguments = proposal.Arguments;
         System.Text.Json.Nodes.JsonObject? honesty = null;
         if (proposal.Arguments.TryGetProperty("path", out var requestedPath))
@@ -367,7 +373,6 @@ public sealed partial class LocalToolBroker(
             if (!File.Exists(sourcePath)) sourcePath = WorkspaceFilePath.Resolve(Path.Combine(workspaceRoot, "work"), requestedPath.GetString()!);
             if (!File.Exists(sourcePath)) throw new FileNotFoundException("Die Lean-Datei wurde nicht gefunden.", sourcePath);
             if (new FileInfo(sourcePath).Length > 262_144) throw new InvalidDataException("Die Lean-Datei ist zu groß.");
-            var skillRunner = new LeanSkillRunner(sandbox);
             var projectRelative = Path.GetRelativePath(workspaceRoot, sourcePath);
             if (proposal.Arguments.TryGetProperty("operation", out var requestedOperation) && requestedOperation.GetString() == "counterCheck")
             {
@@ -419,6 +424,7 @@ public sealed partial class LocalToolBroker(
             // Set by the host, never by the model: pure style warnings are always hints, and the skill version for the receipt.
             var configured = JsonNode.Parse(leanArguments.GetRawText())!.AsObject();
             configured["allowStyleWarnings"] = true;
+            configured["skillScripts"] = await skillRunner.EnsureScriptsAsync(projectId, cancellationToken).ConfigureAwait(false);
             configured["skill"] = Missum.Skills.SkillCatalog.Get(LeanSkillRunner.SkillId).Marker;
             leanArguments = JsonSerializer.SerializeToElement(configured, JsonOptions);
         }
@@ -489,7 +495,7 @@ public sealed partial class LocalToolBroker(
         if (JsonSerializer.SerializeToUtf8Bytes(receipt, JsonOptions).Length >= AssistantToolStep.MaximumStructuredJsonCharacters - 1024)
             throw new InvalidOperationException("Der vollständige Python-Ausführungsbeleg überschreitet das gespeicherte Toolergebnislimit; es wird kein gekürzter Beleg als Erfolg übernommen.");
         if (honesty is null) return receipt;
-        // Warnings and hints of the honesty check travel with the receipt (a WARNUNG asks for a counter check).
+        // Warnings and hints of the honesty check travel with the receipt.
         var withHonesty = JsonSerializer.SerializeToNode(receipt, JsonOptions)!.AsObject();
         withHonesty["leanEhrlichkeit"] = honesty;
         return withHonesty;

@@ -13,7 +13,7 @@ namespace BeispielF1
 theorem killing_preserved : True := trivial
 
 -- F2: die Klammer ist nur ihre Definition (frueher H_bracket_structure per rfl)
-def strukturfunktion (a : ℝ) : ℝ := Real.exp (-2 * a)
+noncomputable def strukturfunktion (a : ℝ) : ℝ := Real.exp (-2 * a)
 
 theorem klammer_struktur (a : ℝ) : strukturfunktion a = Real.exp (-2 * a) := rfl
 

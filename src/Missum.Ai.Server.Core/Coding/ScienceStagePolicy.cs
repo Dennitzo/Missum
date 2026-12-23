@@ -144,7 +144,7 @@ internal static class ScienceStagePolicy
         var openFiles = UncheckedLeanFiles(updated);
         if (openFiles.Count == 0)
         {
-            ThrowIfMissingCounterChecks(updated, completing);
+            ThrowIfMissingCounterChecks(updated, completing, runningChecks);
             return;
         }
         var issues = completing.Select(id => new PlanValidationIssue("lean_unchecked", "steps.status", id, Kind: "lean", Paths: openFiles)).ToArray();
@@ -154,23 +154,38 @@ internal static class ScienceStagePolicy
         Reject($"Lean-Datei(en) {string.Join(", ", openFiles)} wurden geschrieben oder geändert, aber seitdem nicht mit math.formalProof geprüft. "
             + "Prüfe jede Datei jetzt mit math.formalProof (operation=check, path=<Datei>) und behebe Compilerdiagnosen. "
             + "Ein FEHLER der Ehrlichkeitsprüfung (lean_ehrlichkeit.py) und eine Gegenprobe zählen nicht als Prüfung. "
-            + "Gelingt der Beweis nicht, nenne die Aussage ausdrücklich unbewiesen und halte die zugehörige Etappe offen.", issues);
+            + WayOut, issues);
     }
 
     /// <summary>
     /// Skill „Lean-Beweis“ (always on, no switch): every Lean file written
     /// or changed in this working state needs a valid counter check after its last change before a stage completes.
+    /// An accepted check brings the counter checks along. A file whose last check failed cannot get a valid one:
+    /// the rejection then names the way out instead of asking for a counter check that must fail.
     /// </summary>
-    private static void ThrowIfMissingCounterChecks(CodingWorkingState state, string[] completing)
+    private static void ThrowIfMissingCounterChecks(CodingWorkingState state, string[] completing, IReadOnlyCollection<string>? runningChecks)
     {
-        var missing = LeanWrites(state).Where(write => !state.Evidence.Any(check => check.CounterCheck && check.Sequence > write.Sequence
-                && SamePath(check.Path, write.Path))).Select(static write => write.Path).ToArray();
-        if (missing.Length == 0) return;
+        var open = LeanWrites(state).Where(write => !state.Evidence.Any(check => (check.CounterCheck || check.Probed) && check.Sequence > write.Sequence
+                && (SamePath(check.Path, write.Path) || SamePath(check.VerificationPath, write.Path)))).ToArray();
+        if (open.Length == 0) return;
+        var missing = open.Select(static write => write.Path).ToArray();
+        PlanValidationIssue[] Issues(string code, string[] paths) =>
+            completing.Select(id => new PlanValidationIssue(code, "steps.status", id, Kind: "lean", Paths: paths)).ToArray();
+        if (runningChecks is { Count: > 0 } && missing.All(path => runningChecks.Any(running => SamePath(running, path))))
+            Reject($"Die Lean-Prüfung von {string.Join(", ", missing)} läuft noch im Hintergrund. Warte mit process.wait auf ihr Ergebnis "
+                + "und schließe die Etappe erst danach ab; starte die Prüfung nicht erneut.", Issues("lean_counter_check_missing", missing));
+        var unproved = open.Where(write => state.Evidence.Where(check => check.Tool == "math.formalProof" && !check.CounterCheck
+                && check.Sequence > write.Sequence && SamePath(check.Path, write.Path))
+            .OrderByDescending(static check => check.Sequence).FirstOrDefault() is { FormalVerified: false }).Select(static write => write.Path).ToArray();
+        if (unproved.Length > 0)
+            Reject($"{string.Join(", ", unproved)} ist nicht bewiesen: Die letzte Prüfung ist gescheitert. " + WayOut, Issues("lean_unproved", unproved));
         Reject($"Für {string.Join(", ", missing)} fehlt seit der letzten Änderung eine gültige Gegenprobe. Führe math.formalProof mit "
-            + "operation=counterCheck, path=<Datei> und theorems=<Hauptsätze> aus und nenne das Ergebnis; eine überlebende Variante ist ein Befund, "
-            + "den du behebst oder ausdrücklich meldest.",
-            completing.Select(id => new PlanValidationIssue("lean_counter_check_missing", "steps.status", id, Kind: "lean", Paths: missing)).ToArray());
+            + "operation=check und path=<Datei> aus; die Gegenproben laufen dabei mit (einzeln: operation=counterCheck). Einen Befund behebst du oder nennst ihn ausdrücklich.",
+            Issues("lean_counter_check_missing", missing));
     }
+
+    private const string WayOut = "Gelingt der Beweis nicht, nimm den offenen Satz aus der Datei, prüfe sie erneut und nenne die Aussage ausdrücklich "
+        + "unbewiesen. Verlangt die Etappe genau diesen Beweis, bleibt sie offen.";
 
     /// <summary>
     /// Skill „Lean-Beweis“: a stage with a publication check cannot complete while the last write of Publikation.md
@@ -243,11 +258,17 @@ internal static class ScienceStagePolicy
             // Skill „Lean-Beweis“: a check withheld by a FEHLER of lean_ehrlichkeit.py leaves the file unchecked, so the
             // stage stays open until the finding is fixed. A counter check is recorded as such, never as a check; an
             // invalid one (ORIGINAL fails, unknown theorem name) reports success=false and counts as none.
-            Path = receipt.Tool == "math.formalProof" && HasFlag(result, "honestyBlocked") ? null : receipt.Path,
+            Path = receipt.Tool == "math.formalProof" && (HasFlag(result, "honestyBlocked")
+                || HasFlag(result, "counterCheck") && !(receipt.Success && !IsFailed(result))) ? null : receipt.Path,
+            Probed = receipt.Tool == "math.formalProof" && verified && (HasFlag(result, LeanResultProjection.ProbedField)
+                || proof.TryGetProperty("gegenproben", out var probes) && probes.ValueKind == JsonValueKind.Object),
             CounterCheck = receipt.Tool == "math.formalProof" && HasFlag(result, "counterCheck") && receipt.Success
-                && !(result.ValueKind == JsonValueKind.Object && CodingWorkingStateReducer.IsFailedResult(CodingWorkingStateReducer.Unwrap(result))),
+                && !IsFailed(result),
             PublicationNameErrors = receipt.Tool is "coding.write" or "coding.edit" ? PublicationErrors(result) : 0 };
     }
+
+    private static bool IsFailed(JsonElement result) => result.ValueKind == JsonValueKind.Object
+        && CodingWorkingStateReducer.IsFailedResult(CodingWorkingStateReducer.Unwrap(result));
 
     /// <summary>FEHLER of rule P1 that Missum reported after a write of Publikation.md (publikationsabgleich.fehler).</summary>
     private static int PublicationErrors(JsonElement value, int depth = 0)

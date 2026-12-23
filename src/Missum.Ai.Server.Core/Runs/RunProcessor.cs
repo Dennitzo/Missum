@@ -904,7 +904,8 @@ public sealed partial class RunProcessor : BackgroundService
                         // rapidly fills the model context and makes stale frames look current.
                         if (workingState is not null && call.Name is not ("computer.observe" or "computer.act"))
                             workingState = CodingWorkingStateReducer.ObserveToolResult(workingState, observedCall, rawResult);
-                        var projectedResult = isCoding ? CodingLoopGuard.BoundToolResult(rawResult, call.Name) : rawResult;
+                        var projectedResult = LeanResultProjection.Apply(rawResult, call.Name);
+                        if (isCoding) projectedResult = CodingLoopGuard.BoundToolResult(projectedResult, call.Name);
                         // An identical repeat of a read still in context costs a full prefill for nothing.
                         if (isCoding) projectedResult = CodingReadDeduplicator.Apply(messages, call, projectedResult);
                         // The action result itself asks for the next observation. A separate
@@ -3234,7 +3235,7 @@ public sealed partial class RunProcessor : BackgroundService
             result.ErrorCode,
             result.Message,
         };
-        return JsonSerializer.Serialize(payload, MissumAiProtocol.CreateJsonOptions());
+        return ToolResultJson.Serialize(payload);
     }
 
     // Runs whose model broke down on a picture; it gets text only for the rest of the run.
