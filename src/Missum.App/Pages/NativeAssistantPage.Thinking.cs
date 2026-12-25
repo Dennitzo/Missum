@@ -25,8 +25,9 @@ public sealed partial class NativeAssistantPage
     private bool WaitingForModel(string id, JsonElement message)
     {
         if (!_chatActivityStates.TryGetValue(id, out var state)) _chatActivityStates[id] = state = new();
+        // A subagent that ends is no output of the main agent, which may be thinking on.
         var visible = MessageSteps(message).LastOrDefault(step => S(step, "tool") is not
-            ("assistant.reasoning" or "assistant.progress"));
+            ("assistant.reasoning" or "assistant.progress" or SubagentChatState.CompletionTool));
         state.ObserveOutput(MessageContent(message), S(visible, "id") + ":" + S(visible, "status")
             + (S(visible, "tool") == "assistant.narration" ? S(visible, "detail") : ""),
             S(message, "status") is "streaming" or "pending");

@@ -378,23 +378,33 @@ public sealed class SubagentChatStateTests
     }
 
     [Theory]
-    [InlineData("running", "hat die Arbeit begonnen")]
-    [InlineData("completed", "hat die Arbeit beendet")]
-    [InlineData("Completed", "hat die Arbeit beendet")]
-    [InlineData("failed", "konnte die Arbeit nicht beenden")]
-    [InlineData("cancelled", "hat die Arbeit abgebrochen")]
-    [InlineData("interrupted", "hat die Arbeit unterbrochen")]
-    [InlineData("queued", "hat die Arbeit begonnen")]
-    [InlineData("waitingForClient", "hat die Arbeit begonnen")]
-    [InlineData("awaitingDelivery", "hat die Arbeit begonnen")]
-    [InlineData("unavailable", "ist derzeit nicht verfügbar")]
-    public void LifecycleStateShowsTheActualTerminalOrRunningOutcome(string status, string expected)
+    [InlineData("completed", "hat die Arbeit beendet", "has finished")]
+    [InlineData("Completed", "hat die Arbeit beendet", "has finished")]
+    [InlineData("failed", "konnte die Arbeit nicht beenden", "could not finish")]
+    [InlineData("cancelled", "wurde abgebrochen", "was cancelled")]
+    [InlineData("interrupted", "wurde unterbrochen", "was interrupted")]
+    public void TheEndRowSaysHowTheWorkEnded(string status, string german, string english)
     {
-        Assert.Equal(expected, SubagentChatState.LifecycleDescription(status));
+        Assert.Equal((german, english), SubagentPresentation.EndText(status));
+        var receipt = (Child() with { Status = status.ToLowerInvariant() }).CompletionReceipt(12, Start)!;
+        Assert.Equal((status.ToLowerInvariant(), "Analysiere die Datei " + german, 12), (receipt.Status, receipt.Detail, receipt.ContentOffset));
+        // The compact form the chat page gets names the outcome as well.
+        using var compact = JsonDocument.Parse(Missum.Infrastructure.Repositories.ConversationToolStepStorage.CompactReceipt(receipt)!);
+        Assert.Equal(receipt.Status, compact.RootElement.GetProperty("status").GetString());
+    }
+
+    [Theory]
+    [InlineData("queued")]
+    [InlineData("running")]
+    [InlineData("waitingForClient")]
+    public void AWorkingSubagentAndDeepResearchHaveNoEndRow(string status)
+    {
+        Assert.Null((Child() with { Status = status }).CompletionReceipt(0, Start));
+        Assert.Null((Child() with { Status = "completed", Kind = SubagentChatState.DeepResearchKind }).CompletionReceipt(0, Start));
     }
 
     [Fact]
-    public void LifecycleEndsOnlyAfterTheCompletedResultWasAuthenticatedAndDeliveredToItsParent()
+    public void TheLifecycleEndsWithTheWorkAndTheDeliveryOfTheResultKeepsItsRow()
     {
         var child = Child();
         Assert.False(child.ResultDelivered);
@@ -410,9 +420,9 @@ public sealed class SubagentChatStateTests
         Assert.True(delivered.ResultDelivered);
         Assert.Equal(child.LifecycleText, delivered.LifecycleText);
         Assert.Null(child.CompletionReceipt(30, Start));
-        Assert.Null(completed.CompletionReceipt(30, Start));
-        var completion = delivered.CompletionReceipt(30, receipt.CreatedAt);
+        var completion = completed.CompletionReceipt(30, receipt.CreatedAt);
         Assert.NotNull(completion);
+        Assert.Equal(completion.Id, delivered.CompletionReceipt(30, receipt.CreatedAt)!.Id);
         Assert.Equal(SubagentChatState.CompletionTool, completion.Tool);
         Assert.Equal(child.Title + " hat die Arbeit beendet", completion.Detail);
         Assert.Equal(30, completion.ContentOffset);
@@ -568,7 +578,7 @@ public sealed class SubagentChatStateTests
         Assert.Equal(actual, adopted.GenerationState);
         Assert.Equal(child.GeneratedTokens, adopted.GeneratedTokens);
         Assert.False(adopted.ResultDelivered);
-        Assert.Null(adopted.CompletionReceipt(20, confirmation.CreatedAt));
+        Assert.Equal(actual, adopted.CompletionReceipt(20, confirmation.CreatedAt)!.Status);
         Assert.Same(adopted, adopted.AdoptConsumer(confirmation, consumer, child.SessionId));
         var delivered = adopted.MarkResultDelivered(new RunEvent(11, consumer, "subagent.resultConsumed", Start.AddMinutes(2),
             JsonSerializer.SerializeToElement(new { agentId = child.AgentId, runId = child.RunId, state = actual }, ProtocolJson)));

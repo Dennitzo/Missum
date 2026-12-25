@@ -325,28 +325,34 @@ public sealed partial class NativeAssistantPage
                 throw new InvalidOperationException("Child completion replaced the cached lifecycle row.");
             VerifyLifecycle(lifecycle, childState, "hat die Arbeit begonnen");
             if (MessageBlockContents(parentMessage).OfType<SubagentLifecycleView>().Count() != 1)
-                throw new InvalidOperationException("A completed child must not post an end notification before result delivery.");
+                throw new InvalidOperationException("The child's own state must not invent an end row: the main run records it as a step.");
             completed["resultDelivered"] = JsonSerializer.SerializeToElement(true);
             ApplyEvent("subagent.snapshot", JsonSerializer.SerializeToElement(completed));
             if (!ReferenceEquals(lifecycle, MessageBlock(parentMessage, "tool:parent-delegate")!))
                 throw new InvalidOperationException("Result delivery replaced the cached lifecycle row.");
             VerifyLifecycle(lifecycle, childState, "hat die Arbeit begonnen");
-            var parentWithCompletion = _messages[parentMessage].Deserialize<Dictionary<string, JsonElement>>(JsonOptions)!;
-            var continuedParentText = MessageContent(_messages[parentMessage]) + "\n\nIch habe meinen eigenen Forschungsstrang weiterbearbeitet.";
-            parentWithCompletion["content"] = JsonSerializer.SerializeToElement(continuedParentText);
-            var completionStep = JsonSerializer.SerializeToElement(new
+            // The end arrives like in a real run: one event with its own step, which the open chat shows at once.
+            ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new { sessionId = session, messageId = parentMessage,
+                contentAppend = "\n\nIch habe meinen eigenen Forschungsstrang weiterbearbeitet." }));
+            var endOffset = MessageContent(_messages[parentMessage]).Length;
+            SubagentLifecycleView? completionLifecycle = null;
+            foreach (var (outcome, text) in new[] { ("failed", "konnte die Arbeit nicht beenden"), ("cancelled", "wurde abgebrochen"),
+                ("interrupted", "wurde unterbrochen"), ("completed", "hat die Arbeit beendet") })
             {
-                id = "parent-delegate-completed", tool = "subagent.completed", agentId, status = "completed",
-                contentOffset = continuedParentText.Length,
-                outputJson = JsonSerializer.Serialize(new { agentId, runId = childRun, title = "Datei analysieren", status = "completed", resultDelivered = true }),
-            });
-            parentWithCompletion["toolSteps"] = JsonSerializer.SerializeToElement(MessageSteps(_messages[parentMessage]).Append(completionStep));
-            _messages[parentMessage] = JsonSerializer.SerializeToElement(parentWithCompletion, JsonOptions);
-            RenderMessagesNow(); UpdateLayout();
-            var completionLifecycle = MessageBlock(parentMessage, "tool:parent-delegate-completed") as SubagentLifecycleView
-                ?? throw new InvalidOperationException("Successful delivery did not create its separate clickable end notification.");
-            VerifyLifecycle(lifecycle, childState, "hat die Arbeit begonnen");
-            VerifyLifecycle(completionLifecycle, childState, "hat die Arbeit beendet");
+                ApplyEvent("chat.delta", JsonSerializer.SerializeToElement(new { sessionId = session, messageId = parentMessage, toolStep = new
+                {
+                    id = "parent-delegate-completed", tool = "subagent.completed", agentId, status = outcome, contentOffset = endOffset,
+                    outputJson = JsonSerializer.Serialize(new { agentId, runId = childRun, title = "Datei analysieren", status = outcome, resultDelivered = outcome == "completed" }),
+                } }));
+                RenderMessagesNow(); UpdateLayout();
+                var row = MessageBlock(parentMessage, "tool:parent-delegate-completed") as SubagentLifecycleView
+                    ?? throw new InvalidOperationException("The end of the child did not create its separate clickable row in the open chat.");
+                if (completionLifecycle is not null && !ReferenceEquals(row, completionLifecycle))
+                    throw new InvalidOperationException("Another outcome must correct the existing end row instead of replacing it.");
+                completionLifecycle = row;
+                VerifyLifecycle(lifecycle, childState, "hat die Arbeit begonnen");
+                VerifyLifecycle(completionLifecycle, childState, text);
+            }
             RenderMessagesNow();
             if (!ReferenceEquals(lifecycle, MessageBlock(parentMessage, "tool:parent-delegate")!)
                 || !ReferenceEquals(completionLifecycle, MessageBlock(parentMessage, "tool:parent-delegate-completed")!)
@@ -354,11 +360,15 @@ public sealed partial class NativeAssistantPage
                 || MessageBlockIndex(parentMessage, "tool:parent-delegate") >= MessageBlockIndex(parentMessage, "tool:parent-delegate-completed"))
                 throw new InvalidOperationException("Start/end notifications must stay ordered, separate and idempotent across rendering replays.");
             Inspector.Visibility = Visibility.Collapsed; UpdateLayout();
+            // The picture shows both rows, so the text between them has to be written out first.
+            for (var wait = 0; wait < 100 && Descendants(MessageBody(parentBubble)).OfType<NativeStreamingMarkdown>().Any(block => block.IsRevealing); wait++)
+                await Task.Delay(50, _lifetime.Token);
+            await Task.Delay(500, _lifetime.Token);
             await SaveMathPreviewAsync(LayoutRoot, "native-subagent-lifecycle-preview.png");
             if (!ReferenceEquals(parentBubble, _messageViews[parentMessage].View) || ActiveSubagent is not null)
                 throw new InvalidOperationException("A background child completion altered the visible parent chat.");
             VerifyParentStillStreaming();
-            await InvokeLifecycleAsync(completionLifecycle, agentId); RenderMessagesNow();
+            await InvokeLifecycleAsync(completionLifecycle!, agentId); RenderMessagesNow();
             VerifyOwnerTabInfrastructure(childState);
             VerifyChildModel("");
             if (!ReferenceEquals(childBubble, _messageViews[childMessage].View)
@@ -466,7 +476,7 @@ public sealed partial class NativeAssistantPage
                     childModelIdentityPreserved = true,
                     compactLifecycleRow = true, lifecycleStartEntryPreserved = true, lifecycleCompletionPostedOnce = true, lifecycleClickOpensChild = true,
                     lifecycleKeyboardAccessible = true, acceptedManagerStepsCoalesced = true,
-                    lifecycleCompletionWaitsForDelivery = true,
+                    lifecycleCompletionNamesItsOutcome = true,
                     compactSubagentSummary = true, activeInactiveCountsCorrect = true, summaryControlsStable = true,
                     uniquePlanetIcons = true, planetIdentityConsistent = true,
                     historicalTabsStayClosed = true, closedRunningTabSurvivesRehydration = true,

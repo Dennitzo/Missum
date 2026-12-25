@@ -2051,6 +2051,26 @@ public sealed partial class MissumAiAssistantService(
             await update(new(MissumAiAssistantUpdateKind.SubagentChanged, assistant, ToolStep: step, Subagent: child)).ConfigureAwait(false);
         }
 
+        // The end of a subagent gets its own row in the main chat, like its start. The row belongs to the subagent's
+        // run: a replayed event or the later pickup of the result adds no second one, and it keeps its place. Only
+        // another outcome, which a stopped main run learns when it continues, still corrects it.
+        async Task RecordSubagentEndAsync(SubagentChatState child, DateTimeOffset at, int? offset = null)
+        {
+            var previous = stream.ToolSteps.Find(child.CompletionReceiptId);
+            if (previous?.Status == child.Status
+                || child.CompletionReceipt(previous?.ContentOffset ?? offset ?? assistant.Content.Length, at) is not { } end) return;
+            end = end with { UpdatedAt = NextToolStepUpdate(previous) };
+            assistant = assistant with { ToolSteps = await SaveToolStepAsync(assistant.Id, end, CancellationToken.None).ConfigureAwait(false) };
+            await update(new(MissumAiAssistantUpdateKind.Delta, assistant, ToolStep: end)).ConfigureAwait(false);
+        }
+
+        // Text arrives several times a second while the main agent writes. A subagent that ends meanwhile gets its row
+        // above that text, so that no sentence, table or code block is split; otherwise the row follows the text.
+        var lastTextAt = (DateTimeOffset?)null;
+        int SubagentEndOffset(DateTimeOffset at) => lastTextAt is { } written && at - written < TimeSpan.FromSeconds(2)
+            ? Math.Min((assistant.ToolSteps ?? []).Max(static step => step.ContentOffset) ?? 0, assistant.Content.Length)
+            : assistant.Content.Length;
+
         async Task RecordSubagentToolResultAsync(string agentId, ToolProposal proposal, ClientToolResult result, CodingCommandProgress? progress = null)
         {
             var child = subagentStates[agentId];
@@ -2183,17 +2203,15 @@ public sealed partial class MissumAiAssistantService(
 
         async Task FinishOpenToolStepsAsync(string status)
         {
-            if (status is "completed" or "failed" || Volatile.Read(ref _explicitCancellation) != 0
-                || subagentStates.Values.Any(child => child.IsLegacyDeepResearch && child.IsRunning))
-                foreach (var child in subagentStates.Values.Where(child => child.IsRunning
-                    && (child.IsLegacyDeepResearch || status is "completed" or "failed"
-                        || Volatile.Read(ref _explicitCancellation) != 0)).ToArray())
-                    await SaveSubagentAsync(child with { Status = status,
-                        TranscriptRevision = child.TranscriptRevision + 1,
-                        AssistantMessage = SubagentChatState.Finish(child.AssistantMessage,
-                        status == "completed" ? MessageStatus.Completed : status == "failed" ? MessageStatus.Failed
-                            : status == "interrupted" ? MessageStatus.Interrupted : MessageStatus.Cancelled,
-                        DateTimeOffset.UtcNow) }).ConfigureAwait(false);
+            // A failed or stopped main run ends its subagents too, also an interrupted one that could have continued.
+            var endsSubagents = status != "interrupted" || Volatile.Read(ref _explicitCancellation) != 0;
+            foreach (var child in subagentStates.Values.ToArray())
+            {
+                if (child.IsRunning && (endsSubagents || child.IsLegacyDeepResearch))
+                    await SaveSubagentAsync(child.EndWith(status, DateTimeOffset.UtcNow)).ConfigureAwait(false);
+                if (endsSubagents && (child.IsRunning || child.Status == "interrupted" && child.ParentRunId == localRun.ServerRunId))
+                    await RecordSubagentEndAsync(subagentStates[child.AgentId], DateTimeOffset.UtcNow).ConfigureAwait(false);
+            }
             foreach (var step in (assistant.ToolSteps ?? []).Where(step => step.Status == "running").ToArray())
             {
                 commandProgressByStep.Remove(step.Id, out var progress);
@@ -2422,6 +2440,10 @@ public sealed partial class MissumAiAssistantService(
                         var observedChild = lifecycleChild.ObserveLifecycle(childInfo, item.Id, item.CreatedAt,
                             item.Type == RunEventTypes.SubagentStarted);
                         if (!ReferenceEquals(observedChild, lifecycleChild)) await SaveSubagentAsync(observedChild).ConfigureAwait(false);
+                        // Interrupted is no end yet: after a restart of the gateway the subagent continues in the same run.
+                        if (item.Type == RunEventTypes.SubagentCompleted && childInfo.State != RunState.Interrupted
+                            && observedChild.RunId == childInfo.RunId)
+                            await RecordSubagentEndAsync(observedChild, item.CreatedAt, SubagentEndOffset(item.CreatedAt)).ConfigureAwait(false);
                         if (item.Type == RunEventTypes.SubagentStarted && InlineAgents.IsInline(observedChild.Kind))
                             toolBroker.ShowComputerRun(localRun.SessionId, childInfo.RunId);
                         if (item.Type == RunEventTypes.SubagentCompleted && InlineAgents.IsInline(observedChild.Kind))
@@ -2434,6 +2456,9 @@ public sealed partial class MissumAiAssistantService(
                         {
                             var adoptedChild = priorChild.AdoptConsumer(item, localRun.ServerRunId!, assistant.SessionId);
                             if (!ReferenceEquals(adoptedChild, priorChild)) await SaveSubagentAsync(adoptedChild).ConfigureAwait(false);
+                            // The outcome of a subagent whose end never arrived here.
+                            if (adoptedChild.Status != priorChild.Status)
+                                await RecordSubagentEndAsync(adoptedChild, item.CreatedAt).ConfigureAwait(false);
                         }
                         break;
                     case "subagent.resultConsumed":
@@ -2450,12 +2475,8 @@ public sealed partial class MissumAiAssistantService(
                             throw new InvalidDataException("Das Subagent-Ergebnis gehört nicht zum delegierten Lauf.");
                         var consumedChild = deliveredChild.MarkResultDelivered(item);
                         if (!ReferenceEquals(consumedChild, deliveredChild)) await SaveSubagentAsync(consumedChild).ConfigureAwait(false);
-                        if (consumedChild.CompletionReceipt(assistant.Content.Length, item.CreatedAt) is { } completionReceipt
-                            && !(assistant.ToolSteps ?? []).Any(step => step.Id == completionReceipt.Id))
-                        {
-                            assistant = assistant with { ToolSteps = await SaveToolStepAsync(assistant.Id, completionReceipt, CancellationToken.None).ConfigureAwait(false) };
-                            await update(new(MissumAiAssistantUpdateKind.Delta, assistant)).ConfigureAwait(false);
-                        }
+                        // Normally the row is there since the subagent ended. The pickup is certainly its end.
+                        await RecordSubagentEndAsync(consumedChild, item.CreatedAt).ConfigureAwait(false);
                         break;
                     case RunEventTypes.SubagentEvent:
                         var childEvent = item.Data.Deserialize<SubagentForwardedEvent>(JsonOptions)
@@ -2786,6 +2807,7 @@ public sealed partial class MissumAiAssistantService(
                         break;
                     case RunEventTypes.TextDelta:
                         var textDelta = item.Data.Deserialize<TextDeltaEvent>(JsonOptions);
+                        lastTextAt = item.CreatedAt;
                         content = ApplyContinuationTextDelta(content, textDelta, continuationPrefix);
                         if (textDelta?.ReplaceFrom == 0 && UsesCodingAgent(localRun.Action))
                         {

@@ -55,7 +55,9 @@ internal static class NativeActivityProjection
                 continue;
             }
             AnswerUntil(offset);
-            if (tool == "assistant.steering")
+            // A prompt sent meanwhile and the end of a subagent come in beside the main agent's own work: their row
+            // leaves the thinking placeholder as it is.
+            if (tool is "assistant.steering" or SubagentChatState.CompletionTool)
             {
                 result.Add(new("tool:" + id, step, offset));
                 continue;
@@ -70,20 +72,20 @@ internal static class NativeActivityProjection
         var thinkingAtTail = thinking && thinkingOffset >= contentLength;
         var completedAtTail = completedTool && cursor >= contentLength;
         AnswerUntil(contentLength);
+        // What the main agent does right now stands in its own last row, also when a subagent has ended since.
+        var last = result.LastOrDefault(entry => Text(entry.Step, "tool") != SubagentChatState.CompletionTool);
         // A durable running compaction already describes the current work.
         // Do not append a second transient thinking row for its model phase.
-        var compactingAtTail = result.LastOrDefault() is { } last
-            && Text(last.Step, "tool") == "context.compact"
+        var compactingAtTail = last is not null && Text(last.Step, "tool") == "context.compact"
             && Text(last.Step, "status") is "running" or "pending";
         // Visible reasoning that still streams at the tail is the model's current output: no "Denke nach" row
         // beside it. Once it is sealed (the model prepares a tool call or its answer) the row returns.
-        var visibleReasoningAtTail = showReasoning && result.LastOrDefault() is { } tail
-            && tail.Key.StartsWith("reasoning:", StringComparison.Ordinal);
-        var reasoningStreaming = visibleReasoningAtTail && Text(result[^1].Step, "status") is "running" or "pending" or "";
+        var visibleReasoningAtTail = showReasoning && last?.Key.StartsWith("reasoning:", StringComparison.Ordinal) == true;
+        var reasoningStreaming = visibleReasoningAtTail && Text(last!.Step, "status") is "running" or "pending" or "";
         var reasoningSealedAtTail = visibleReasoningAtTail && !reasoningStreaming;
         // No completed/historical thinking rows, and never a placeholder before an answer.
         if (active && !compactingAtTail && !reasoningStreaming
-            && (waitingForModel || thinkingAtTail || completedAtTail || reasoningSealedAtTail || result.Count == 0))
+            && (waitingForModel || thinkingAtTail || completedAtTail || reasoningSealedAtTail || last is null))
             result.Add(new(slot, Active, cursor));
         return result;
     }

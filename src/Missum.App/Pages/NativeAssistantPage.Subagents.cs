@@ -269,9 +269,9 @@ public sealed partial class NativeAssistantPage
 
     private static bool IsAcceptedSubagentManagementStep(JsonElement step, IReadOnlyList<JsonElement> receipts)
     {
-        // A call that started an agent: the agent's lifecycle row and tab stand for it, also while the call still
-        // runs because the main agent waits for the result. The row does not tell a failure, so the failed call of an
-        // ordinary subagent stays visible with its result, like a failed subagent.wait.
+        // A call that started an agent: the agent's lifecycle rows and tab stand for it, also while the call still
+        // runs because the main agent waits for the result. The end row tells a failure but not its reason, so the
+        // failed call of an ordinary subagent stays visible with its result, like a failed subagent.wait.
         if (S(step, "tool") is Missum.Ai.Contracts.InlineAgents.SpawnTool or Missum.Ai.Contracts.InlineAgents.RunTool
             && !(S(step, "tool") == Missum.Ai.Contracts.InlineAgents.SpawnTool && S(step, "status") == "failed"
                 && !Missum.Ai.Contracts.InlineAgents.IsInline(StartedAgent(step)))
@@ -328,6 +328,7 @@ public sealed partial class NativeAssistantPage
         internal NativeSubagentAvatar Icon { get; } = SubagentIcon("", 14);
         private string _task = "";
         private bool _completion;
+        private string _outcome = "";
         private bool _appearanceChosen;
         private bool _legacyCompletion;
         private bool _deepResearch;
@@ -366,6 +367,8 @@ public sealed partial class NativeAssistantPage
             var input = ToolStepView.ReadMetadata(S(step, "inputJson"));
             _deepResearch = child?.IsDeepResearch == true || S(output, "kind") == "deepResearch" || S(step, "kind") == "deepResearch";
             _completion = S(step, "tool") == SubagentChatState.CompletionTool;
+            // The end row keeps how its own run ended, also when the subagent works again in a new one.
+            _outcome = _completion ? S(output, "status", S(step, "status")) : "completed";
             if (!_appearanceChosen)
             {
                 var snapshot = child?.Snapshot ?? output;
@@ -402,8 +405,8 @@ public sealed partial class NativeAssistantPage
         {
             if (_displayTitle.Length == 0) _displayTitle = SubagentChatState.TaskTitle(title);
             TaskLabel.Text = ResearchTaskLabel(_displayTitle, _deepResearch);
-            StateLabel.Text = _completion || _legacyCompletion
-                ? NativeText.Select("hat die Arbeit beendet", "has finished") : NativeText.Select("hat die Arbeit begonnen", "has started");
+            var (german, english) = _completion || _legacyCompletion ? SubagentPresentation.EndText(_outcome) : ("hat die Arbeit begonnen", "has started");
+            StateLabel.Text = NativeText.Select(german, english);
             Icon.SetAgentId(AgentId, AgentId.Length == 0 ? null : _planetIndexFor(AgentId, _runId.Length > 0 ? _runId : _currentRunId));
             IsEnabled = canOpen;
             var label = TaskLabel.Text + " " + StateLabel.Text;

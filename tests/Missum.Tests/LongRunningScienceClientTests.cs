@@ -113,7 +113,7 @@ public sealed class LongRunningScienceClientTests
             // command, e.g. running the PDF build while planning.
             const string visibleButRejected = "Schreibende Werkzeuge, coding.command und coding.updatePlan sind sichtbar";
             Assert.Contains(visibleButRejected, planPrompt, StringComparison.Ordinal);
-            Assert.Contains("im Planmodus werden sie abgelehnt. Rufe sie nicht auf", planPrompt, StringComparison.Ordinal);
+            Assert.Contains("im Planmodus führt Missum sie nicht aus und speichert keinen Arbeitsplan. Rufe sie nicht auf", planPrompt, StringComparison.Ordinal);
             Assert.DoesNotContain("coding.command", planPrompt!.Replace(visibleButRejected, "", StringComparison.Ordinal), StringComparison.Ordinal);
             Assert.Empty(Directory.EnumerateFileSystemEntries(workspace));
         }

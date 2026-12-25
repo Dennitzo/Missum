@@ -24,6 +24,15 @@ internal static class SubagentPresentation
         _ => null,
     };
 
+    /// <summary>How a subagent's work ended. The row in the main chat says it behind the title of the task.</summary>
+    internal static (string German, string English) EndText(string? status) => status?.ToLowerInvariant() switch
+    {
+        "failed" => ("konnte die Arbeit nicht beenden", "could not finish"),
+        "cancelled" => ("wurde abgebrochen", "was cancelled"),
+        "interrupted" => ("wurde unterbrochen", "was interrupted"),
+        _ => ("hat die Arbeit beendet", "has finished"),
+    };
+
     /// <summary>The name of an agent-starting tool step: the agent it starts.</summary>
     internal static string StepLabel(string tool, string? agent) => InlineAgents.DisplayName(agent)
         ?? (tool == InlineAgents.RunTool ? "Agent" : "Subagent");

@@ -50,6 +50,29 @@ public sealed class ConversationStreamBufferTests
     }
 
     [Fact]
+    public async Task StepsThatArriveTogetherAreStoredInTheirOrderAlsoAfterEarlierOnesWereStored()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var runs = environment.Get<IMissumAiRunRepository>();
+        var session = await chats.CreateSessionAsync("Step order");
+        var message = await chats.AddMessageAsync(session.Id, ChatRole.Assistant, "", MessageStatus.Streaming);
+        var now = DateTimeOffset.UtcNow;
+        var run = await runs.CreateAsync(new(Guid.NewGuid(), session.Id, message.Id,
+            null, "step-order", "run-step-order", 0, "running", null, null, now, now));
+        await using var buffer = new ConversationStreamBuffer(chats, runs, message, run);
+        string[] arrived = ["b", "a", "f", "e", "d", "c", "h", "g"];
+        var eventId = 0;
+        foreach (var together in arrived.Chunk(2))
+        {
+            foreach (var id in together) await buffer.UpsertAsync(new(id, "coding.read", "completed", ContentOffset: 0));
+            await buffer.AcknowledgeAsync(run.ServerRunId!, ++eventId, "running", null, force: true);
+        }
+        Assert.Equal(arrived, (await chats.GetMessageAsync(message.Id))!.ToolSteps!.Select(step => step.Id));
+        Assert.Equal(arrived, buffer.ToolSteps.Select(step => step.Id));
+    }
+
+    [Fact]
     public async Task DetachmentFlushesOnlyTheLastAppliedEventAndResumeDoesNotDuplicateThePartialNextEvent()
     {
         await using var environment = await TestEnvironment.CreateAsync();

@@ -93,7 +93,9 @@ internal sealed class ConversationStreamBuffer(IChatRepository chats, IMissumAiR
         lock (_sync)
         {
             _serverRunId = serverRunId; _eventId = eventId; _state = state; _model = model;
-            _ready = new(message.Id, _content, _status, _pending.Values.ToArray(), run.Id,
+            // New steps are stored in the order of this batch. The dictionary loses the order in which they arrived
+            // as soon as it reuses the place of a stored step, so it comes from the list of steps.
+            _ready = new(message.Id, _content, _status, _pending.Values.OrderBy(step => ToolSteps.Ordinal(step.Id)).ToArray(), run.Id,
                 _serverRunId, _eventId, _state, _model, SourceUpdatedAt: _sourceUpdatedAt);
         }
         if (force || Stopwatch.GetElapsedTime(_lastFlush) >= TimeSpan.FromMilliseconds(250))

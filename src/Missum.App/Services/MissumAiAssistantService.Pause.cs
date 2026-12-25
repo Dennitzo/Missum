@@ -77,8 +77,23 @@ public sealed partial class MissumAiAssistantService
             _pausedRuns.TryRemove(id, out _);
             if (await chats.GetMessageAsync(run.AssistantMessageId, cancellationToken: CancellationToken.None).ConfigureAwait(false) is not { } message)
                 continue;
+            var subagents = SubagentChatState.Read([message], settings.DataDirectory).Where(static child => child.IsRunning)
+                .ToDictionary(static child => child.ReceiptId, StringComparer.Ordinal);
             foreach (var step in (message.ToolSteps ?? []).Where(static step => step.Status == "running"))
-                await chats.SaveToolStepAsync(message.Id, CompleteOpenToolStep(step, "cancelled", null), CancellationToken.None).ConfigureAwait(false);
+            {
+                if (!subagents.TryGetValue(step.Id, out var child))
+                {
+                    await chats.SaveToolStepAsync(message.Id, CompleteOpenToolStep(step, "cancelled", null), CancellationToken.None).ConfigureAwait(false);
+                    continue;
+                }
+                // A subagent ends with its run and says so in the chat, like in a run that is stopped while it works.
+                var ended = child.EndWith("cancelled", DateTimeOffset.UtcNow) with { ProjectionRevision = child.ProjectionRevision + 1 };
+                var at = ended.AssistantMessage.UpdatedAt;
+                await chats.SaveToolStepAsync(message.Id, step with { Status = ended.Status, CompletedAt = at, UpdatedAt = NextToolStepUpdate(step),
+                    OutputJson = await ended.PersistAsync(settings.DataDirectory).ConfigureAwait(false) }, CancellationToken.None).ConfigureAwait(false);
+                if (ended.CompletionReceipt(message.Content.Length, at) is { } end)
+                    await chats.SaveToolStepAsync(message.Id, end, CancellationToken.None).ConfigureAwait(false);
+            }
             await chats.UpdateMessageAsync(message.Id, message.Content, MessageStatus.Cancelled,
                 cancellationToken: CancellationToken.None).ConfigureAwait(false);
             var cancelled = await chats.GetMessageAsync(message.Id, cancellationToken: CancellationToken.None).ConfigureAwait(false) ?? message;

@@ -121,16 +121,6 @@ public sealed partial record SubagentChatState(
         return line[..end].TrimEnd() + "…";
     }
 
-    internal static string LifecycleDescription(string? status, bool? resultDelivered = null) => status?.ToLowerInvariant() switch
-    {
-        "completed" when resultDelivered is not false => "hat die Arbeit beendet",
-        "failed" => "konnte die Arbeit nicht beenden",
-        "cancelled" => "hat die Arbeit abgebrochen",
-        "interrupted" => "hat die Arbeit unterbrochen",
-        "disabled" or "unavailable" => "ist derzeit nicht verfügbar",
-        _ => "hat die Arbeit begonnen",
-    };
-
     internal bool IsAuthorizedConsumer(string parentRunId) => parentRunId == ParentRunId
         || (AuthorizedConsumerRunIds ?? []).Contains(parentRunId, StringComparer.Ordinal);
 
@@ -178,13 +168,28 @@ public sealed partial record SubagentChatState(
         return this with { ResultDelivered = true };
     }
 
+    /// <summary>
+    /// The row that says in the main chat how the work ended, the counterpart of the start row. It exists as soon as the
+    /// subagent has ended, not only once the main agent picks up the result. Deep Research shows its end in its own row.
+    /// </summary>
     internal AssistantToolStep? CompletionReceipt(int contentOffset, DateTimeOffset at) =>
-        !IsDeepResearch && ResultDelivered is true && Status == "completed" && AssistantMessage.Status == MessageStatus.Completed
-            ? new(CompletionReceiptId, CompletionTool, "completed", TaskTitle(Title) + " hat die Arbeit beendet",
+        !IsDeepResearch && !IsLegacyDeepResearch && Status is "completed" or "failed" or "cancelled" or "interrupted"
+            ? new(CompletionReceiptId, CompletionTool, Status, TaskTitle(Title) + " " + SubagentPresentation.EndText(Status).German,
                 OutputJson: JsonSerializer.Serialize(new { AgentId, RunId, ParentRunId, SessionId, Title, Kind, OriginToolStepId,
-                    OriginMessageId, GpuIndex, Access, Mode, status = "completed", resultDelivered = true }, JsonOptions),
+                    OriginMessageId, GpuIndex, Access, Mode, Status, ResultDelivered }, JsonOptions),
                 ContentOffset: contentOffset, StartedAt: at, CompletedAt: at, UpdatedAt: at, AgentId: AgentId)
             : null;
+
+    /// <summary>The end that a failed or stopped main run brings to a subagent that is still working.</summary>
+    internal SubagentChatState EndWith(string status, DateTimeOffset at) => this with
+    {
+        Status = status, TranscriptRevision = TranscriptRevision + 1,
+        AssistantMessage = Finish(AssistantMessage, status switch
+        {
+            "completed" => MessageStatus.Completed, "failed" => MessageStatus.Failed,
+            "interrupted" => MessageStatus.Interrupted, _ => MessageStatus.Cancelled,
+        }, at),
+    };
 
     internal static IReadOnlyList<SubagentChatState> Read(IEnumerable<ChatMessage> messages, string? dataDirectory = null) => messages
         .SelectMany(message => message.ToolSteps ?? [])

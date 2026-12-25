@@ -44,6 +44,29 @@ public sealed class NativeActivityProjectionTests
     }
 
     [Fact]
+    public void TheEndOfASubagentLeavesTheMainAgentsOwnWorkAsItIs()
+    {
+        var end = Step("end", "subagent.completed");
+        // The main agent thinks on: the same placeholder stays below the new row.
+        var thinking = Step("r", "assistant.reasoning", "running");
+        var before = Assert.Single(NativeActivityProjection.Build([thinking], true, 0));
+        var after = NativeActivityProjection.Build([thinking, end], true, 0);
+        Assert.Equal(["subagent.completed", "assistant.activity"], after.Select(Tool));
+        Assert.Equal((before.Key, (string?)null), (after[1].Key, after[0].ReplacesKey));
+        // Its visible reasoning or a running compaction is its present work: no second row says so.
+        Assert.Equal(["assistant.reasoning", "subagent.completed"], NativeActivityProjection.Build([thinking, end], true, 0, showReasoning: true).Select(Tool));
+        Assert.Equal(["context.compact", "subagent.completed"],
+            NativeActivityProjection.Build([Step("c", "context.compact", "running"), end], true, 0, waitingForModel: true).Select(Tool));
+        // It waits for another subagent, which still works.
+        Assert.Equal(["subagent", "subagent", "subagent.completed"],
+            NativeActivityProjection.Build([Step("a", "subagent"), Step("b", "subagent", "running"), end], true, 0).Select(Tool));
+        // It is writing: the row stands above the section, whose key and thus whose shown text stay the same.
+        var writing = NativeActivityProjection.Build([Step("tool", "coding.read", offset: 10), Step("end", "subagent.completed", offset: 10)], true, 60);
+        Assert.Equal(["source:0", "tool:tool", "tool:end", "source:10"], writing.Select(entry => entry.Key));
+        Assert.Equal(60, writing[^1].EndOffset);
+    }
+
+    [Fact]
     public void AnswerStreamingConsumesThePlaceholderAndKeepsItsSourceKey()
     {
         var steps = new[] { Step("r", "assistant.reasoning", "running") };
