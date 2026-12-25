@@ -131,6 +131,19 @@ public sealed partial class NativeAssistantPage
         checks["sourcesZero"] = SourcesPanel.Visibility == Visibility.Visible && SourcesSummaryCount.Text == "0";
         report["empty"] = await CaptureWindowAsync("processes-4-empty.png");
 
+        // A process that ends within five seconds never appears; one that runs on appears without any further event.
+        AssistantToolStep Fresh(string id) => Step(id, "coding.command", new { command = "git status" }, "", "running") with { StartedAt = DateTimeOffset.UtcNow };
+        var brief = Fresh("smoke-brief");
+        Show([brief]);
+        checks["briefHidden"] = BackgroundProcessesSummaryCount.Text == "0" && _processRows.Count == 0;
+        await Task.Delay(500);
+        Finish(brief);
+        Show([Fresh("smoke-long")]);
+        await Task.Delay(4000);
+        checks["hiddenBeforeFiveSeconds"] = BackgroundProcessesSummaryCount.Text == "0" && _processRows.Count == 0;
+        await Task.Delay(1500);
+        checks["shownAfterFiveSeconds"] = BackgroundProcessesSummaryCount.Text == "1" && _processRows.Keys.SequenceEqual(["smoke-long"]);
+
         report["checks"] = checks;
         await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-processes-validation.json"),
             JsonSerializer.Serialize(report, SmokeJsonIndented));

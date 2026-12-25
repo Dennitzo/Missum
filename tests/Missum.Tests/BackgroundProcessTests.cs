@@ -433,6 +433,17 @@ public sealed class BackgroundProcessTests : IDisposable
     }
 
     [Fact]
+    public void AProcessIsShownOnceItHasRunForFiveSeconds()
+    {
+        var start = DateTimeOffset.UtcNow;
+        var entry = new BackgroundProcessEntry(Guid.NewGuid(), "message", "step", ClientToolNames.CodingCommand, "git status", start, start.AddSeconds(3), null);
+        Assert.Equal(TimeSpan.FromSeconds(4), entry.TimeUntilShown(start.AddSeconds(1)));
+        Assert.Equal(TimeSpan.Zero, entry.TimeUntilShown(start.AddSeconds(5)));
+        // Without a start time the last sign of life counts.
+        Assert.Equal(TimeSpan.FromSeconds(5), (entry with { StartedAt = null }).TimeUntilShown(start.AddSeconds(3)));
+    }
+
+    [Fact]
     public void AStoppedImageIsNotAFailureAndTheEndOfTheRunDoesNotCompleteIt()
     {
         static string Status(object data) => MissumAiAssistantService.ServerToolStatus(JsonSerializer.SerializeToElement(data));

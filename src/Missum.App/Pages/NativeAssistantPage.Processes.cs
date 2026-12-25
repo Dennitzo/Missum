@@ -20,6 +20,8 @@ public sealed partial class NativeAssistantPage
     private readonly Dictionary<string, ProcessRowView> _processRows = new(StringComparer.Ordinal);
     private readonly HashSet<string> _stoppingProcesses = new(StringComparer.Ordinal);
 
+    private DispatcherTimer? _processesDue;
+
     private sealed class ProcessRowView(BackgroundProcessEntry entry, Grid root, TextBlock title, Button open, Button stop)
     {
         internal BackgroundProcessEntry Entry { get; set; } = entry;
@@ -82,10 +84,13 @@ public sealed partial class NativeAssistantPage
     private void RenderBackgroundProcesses()
     {
         if (_disposed) return;
-        var processes = CurrentBackgroundProcesses();
+        var now = DateTimeOffset.UtcNow;
+        var current = CurrentBackgroundProcesses();
+        var processes = current.Where(entry => entry.TimeUntilShown(now) <= TimeSpan.Zero).ToArray();
+        ShowNextProcessWhenDue(current.Select(entry => entry.TimeUntilShown(now)).Where(static wait => wait > TimeSpan.Zero).DefaultIfEmpty().Min());
         // The entry is always shown, also with 0 running processes.
         BackgroundProcessesPanel.Visibility = Visibility.Visible;
-        var count = processes.Count.ToString("N0", CultureInfo.CurrentCulture);
+        var count = processes.Length.ToString("N0", CultureInfo.CurrentCulture);
         if (BackgroundProcessesSummaryCount.Text != count) BackgroundProcessesSummaryCount.Text = count;
         // Rows are kept while their process runs, so one that ends never takes the button away under the pointer.
         var running = processes.Select(static entry => entry.StepId).ToHashSet(StringComparer.Ordinal);
@@ -95,7 +100,7 @@ public sealed partial class NativeAssistantPage
             _processRows.Remove(stepId);
             _stoppingProcesses.Remove(stepId);
         }
-        for (var index = 0; index < processes.Count; index++)
+        for (var index = 0; index < processes.Length; index++)
         {
             var entry = processes[index];
             if (_processRows.TryGetValue(entry.StepId, out var row))
@@ -111,7 +116,21 @@ public sealed partial class NativeAssistantPage
             }
             ShowProcessRow(row);
         }
-        BackgroundProcessesList.Visibility = processes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        BackgroundProcessesList.Visibility = processes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>A quiet process sends no further event, so the list looks again when the next one has run long enough.</summary>
+    private void ShowNextProcessWhenDue(TimeSpan wait)
+    {
+        if (wait <= TimeSpan.Zero) { _processesDue?.Stop(); return; }
+        if (_processesDue is null)
+        {
+            _processesDue = new DispatcherTimer();
+            _processesDue.Tick += (_, _) => { _processesDue.Stop(); RunUiCallback("BackgroundProcesses.Due", RenderBackgroundProcesses); };
+        }
+        _processesDue.Stop();
+        _processesDue.Interval = wait + TimeSpan.FromMilliseconds(20);
+        _processesDue.Start();
     }
 
     /// <summary>One line in the size of the plan entries: the process, cut off at the edge, and its stop button.</summary>

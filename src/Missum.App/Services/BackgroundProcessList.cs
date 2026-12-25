@@ -8,6 +8,12 @@ namespace Missum.App.Services;
 internal sealed record BackgroundProcessEntry(Guid SessionId, string MessageId, string StepId, string Tool,
     string Summary, DateTimeOffset? StartedAt, DateTimeOffset UpdatedAt, string? AgentId, string Progress = "")
 {
+    /// <summary>Processes that end sooner never enter the sidebar; its content would only jump for them.</summary>
+    public static readonly TimeSpan ShownAfter = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long this process still stays out of the sidebar; zero or less once it is shown.</summary>
+    public TimeSpan TimeUntilShown(DateTimeOffset now) => (StartedAt ?? UpdatedAt) + ShownAfter - now;
+
     /// <summary>An image that waits for an earlier one is not running yet.</summary>
     public bool IsWaiting => Progress.StartsWith("wartet", StringComparison.Ordinal);
 

@@ -1296,7 +1296,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         _hostSubscription.Dispose();
         _reasoningFlyout?.Hide(); _modelSelectionFlyout?.Hide();
         HideWorkingPlanView();
-        _disposed = true; _computerApprovals.Changed -= OnComputerApprovalsChanged; _settings.Changed -= OnReasoningVisibilityChanged; _draftTimer.Stop(); _renderTimer.Stop(); _microphone.TurnChanged -= OnTranscript; _lifetime.Cancel(); _lifetime.Dispose();
+        _disposed = true; _computerApprovals.Changed -= OnComputerApprovalsChanged; _settings.Changed -= OnReasoningVisibilityChanged; _draftTimer.Stop(); _renderTimer.Stop(); _processesDue?.Stop(); _microphone.TurnChanged -= OnTranscript; _lifetime.Cancel(); _lifetime.Dispose();
     }
 }
 
