@@ -106,14 +106,13 @@ public sealed partial class RunProcessor
             ? GpuLeaseMode.CodingSecondary : GpuLeaseMode.Shared;
 
     internal async Task<AgentToolExecutionResult> ExecuteSubagentToolAsync(string toolName, JsonElement arguments,
-        string parentRunId, string operationId, RunRequest parentRequest, ModelSelection selection,
-        SubagentToolset toolset, CancellationToken cancellationToken)
+        string parentRunId, string operationId, RunRequest parentRequest, ModelSelection selection, CancellationToken cancellationToken)
     {
         if (parentRequest.Subagent is not null)
             return SubagentFailure("subagent.recursion_denied", "Ein Subagent bearbeitet seinen Auftrag selbst und kann keine weiteren Subagenten starten.");
         if (toolName == SubagentToolNames.Wait)
             return await WaitForSubagentAsync(parentRunId, arguments.GetProperty("runId").GetString()!, cancellationToken).ConfigureAwait(false);
-        return await StartSubagentAsync(arguments, parentRunId, operationId, parentRequest, selection, toolset,
+        return await StartSubagentAsync(arguments, parentRunId, operationId, parentRequest, selection,
             alwaysWait: false, cancellationToken).ConfigureAwait(false);
     }
 
@@ -122,7 +121,7 @@ public sealed partial class RunProcessor
     /// once; with one instance (and for agent.run) the main agent waits here, which is what lets the child work.
     /// </summary>
     private async Task<AgentToolExecutionResult> StartSubagentAsync(JsonElement arguments, string parentRunId, string operationId,
-        RunRequest parentRequest, ModelSelection selection, SubagentToolset toolset, bool alwaysWait, CancellationToken cancellationToken)
+        RunRequest parentRequest, ModelSelection selection, bool alwaysWait, CancellationToken cancellationToken)
     {
         var requestedAgent = AgentToolCatalog.RequestedAgent(arguments);
         var inlineAgent = InlineAgentCatalog.Find(requestedAgent);
@@ -152,7 +151,7 @@ public sealed partial class RunProcessor
             else
             {
                 var (agentId, childSessionId) = SubagentSession.Identify(operationId);
-                var childRequest = SubagentSession.CreateRequest(parentRequest, task, AgentToolCatalog.GrantedAccess(parentRequest, arguments, toolset),
+                var childRequest = SubagentSession.CreateRequest(parentRequest, task, AgentToolCatalog.GrantedAccess(parentRequest, arguments),
                     parentRunId, agentId, childSessionId, selection.ModelId, operationId);
                 start = new(await _repository.CreateSubagentAsync(childRequest, SubagentSession.CreateCheckpoint(childRequest, selection, _toolCatalog),
                     operationId, cancellationToken).ConfigureAwait(false), childRequest);
@@ -513,7 +512,7 @@ public sealed partial class RunProcessor
             isRunning = false,
             instruction = child.State == RunState.Completed
                 ? ScienceSkill.Enabled(request)
-                    ? "Der Teilauftrag ist technisch beendet. Übernimm seine tatsächlichen Belege ohne unnötige Wiederholung, prüfe die fachliche Zuordnung und beachte scientificOutcome sowie offene Punkte. Ein technischer Abschluss beweist keine fachliche Vollständigkeit."
+                    ? "Der Teilauftrag ist technisch beendet. Übernimm seine tatsächlichen Belege ohne unnötige Wiederholung, prüfe die fachliche Zuordnung und beachte scientificOutcome sowie offene Punkte. Prüfbefunde bewertest du kritisch, bevor du sie umsetzt. Ein technischer Abschluss beweist keine fachliche Vollständigkeit."
                     : SubagentAgentPolicy.ResultInstruction(relation.Access)
                 : child.ErrorCode == SubagentModelSwitchCode ? SubagentModelSwitchInstruction
                 : child.ErrorCode == SubagentStoppedByUserCode ? SubagentStoppedByUserInstruction

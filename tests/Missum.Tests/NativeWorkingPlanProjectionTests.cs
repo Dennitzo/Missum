@@ -42,6 +42,18 @@ public sealed class NativeWorkingPlanProjectionTests
     }
 
     [Fact]
+    public void AReceiptThatStoredNothingNeverShowsItsRequestAsThePlan()
+    {
+        // Plan mode accepts the call but keeps the plan in the answer.
+        var step = new AssistantToolStep("plan-mode", "coding.updatePlan", "completed",
+            InputJson: """{"steps":[{"id":"a","title":"Nicht gespeichert","status":"in_progress"}]}""",
+            OutputJson: """{"success":true,"changed":false,"stored":false,"message":"Der Plan steht in der Antwort."}""");
+        Assert.Equal("receipt", AssistantToolStepHeaders.Create(step).PlanReceiptKind);
+        Assert.False(NativeWorkingPlanProjection.IsSuccessfulUpdate(step));
+        Assert.Empty(NativeWorkingPlanProjection.FromToolStep(step).Steps);
+    }
+
+    [Fact]
     public void FailedPlanDetailsShowStructuralReasonAndStoredPlanWithoutInventingSuccess()
     {
         var output = JsonSerializer.Deserialize<JsonElement>("""

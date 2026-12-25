@@ -214,11 +214,14 @@ public sealed class ComputerUseModelTests
     public void SelectingTheDesktopStageKeepsTheSessionToolList()
     {
         var schema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { }, additionalProperties = false });
-        var previous = new RunRequest("1", RunMode.General, [], ClientCapabilities: ["documents"],
+        var previous = new RunRequest("1", RunMode.Coding, [], ClientCapabilities: ["coding", "documents"],
             ClientTools: [new("computer.observe", "Observe", ToolRiskClass.ReadOnly, schema, 300, 10000),
                 new("computer.act", "Act", ToolRiskClass.LocalMutation, schema, 300, 10000)]);
-        Assert.True(SessionToolCatalog.SameExplicitSelection(previous, previous with { ClientCapabilities = ["documents", InlineAgents.DesktopCapability] }));
-        Assert.False(SessionToolCatalog.SameExplicitSelection(previous, previous with { ClientCapabilities = ["documents", "coding"] }));
+        Assert.Equal(Signature(previous), Signature(previous with { ClientCapabilities = ["coding", "documents", InlineAgents.DesktopCapability] }));
+        Assert.NotEqual(Signature(previous), Signature(previous with { ClientTools = [] }));
+
+        static string Signature(RunRequest request) => SessionPrompt.Signature(request, "coding", new AgentToolCatalog().GetAvailableTools(request),
+            contextProfileVersion: null);
     }
 
     [Fact]

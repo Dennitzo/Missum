@@ -168,26 +168,33 @@ public static class ScienceSkill
         messages.Add(new("system", ResearchStandardInstructions));
     }
 
+    /// <summary>What the plan tool additionally does in Science; the same text in every tool profile.</summary>
+    internal const string PlanToolDetails = " Science: Für den Anfang genügen steps. scienceStages ergänzt je steps-ID Leitfrage (question), Prüfstrategie (strategy), "
+        + "checks, dependsOn, openQuestions, blockers und outcome; ausgelassene Felder bleiben erhalten, nichts wird erfunden. "
+        + "Eine Etappe ist abgeschlossen, sobald completed gemeldet ist, question, strategy und outcome=clarified oder refuted vorliegen, ihre Voraussetzungen abgeschlossen sind und keine Blockade offen ist. "
+        + "Fehlt etwas davon, bleibt sie in_progress und notes nennt es; nach dem Nachsenden ist sie abgeschlossen. Blockierte Etappen bleiben pending. "
+        + "Beurteile den fachlichen Abschluss anhand der tatsächlich ausgeführten Arbeit.";
+
     internal static AgentToolSpec DescribePlanTool(AgentToolSpec tool)
     {
         var schema = JsonNode.Parse(tool.Schema.GetRawText())!.AsObject();
         schema["properties"]!["scienceStages"] = JsonNode.Parse("""
-            {"type":"array","minItems":1,"maxItems":16,"description":"Optionale wissenschaftliche Details zu steps-IDs. Ein schlichter Anfangsplan und partielle Details werden gespeichert; fehlende question/strategy bleiben ausdrücklich offen. Vor einem fachlichen Abschluss beide Details ausdrücklich festlegen. Bestehende ausgelassene Felder bleiben erhalten.","items":{"type":"object","additionalProperties":false,"properties":{
+            {"type":"array","minItems":1,"maxItems":64,"description":"Wissenschaftliche Angaben zu steps-IDs; ausgelassene Felder bleiben erhalten.","items":{"type":"object","additionalProperties":false,"properties":{
             "id":{"type":"string","minLength":1,"maxLength":80},"question":{"type":"string","minLength":1,"maxLength":800},"strategy":{"type":"string","minLength":1,"maxLength":1200},
-            "dependsOn":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":80}},
-            "outcome":{"type":"string","enum":["open","clarified","refuted"],"description":"Für completed derselben steps-ID ausdrücklich clarified oder refuted senden. open erlaubt keinen Abschluss."},
+            "dependsOn":{"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":80}},
+            "outcome":{"type":"string","enum":["open","clarified","refuted"],"description":"clarified oder refuted, sobald das Ergebnis feststeht; mit open bleibt die Etappe offen."},
             "openQuestions":{"type":"array","maxItems":12,"items":{"type":"string","minLength":1,"maxLength":600}},
-            "blockers":{"type":"array","maxItems":12,"items":{"type":"string","minLength":1,"maxLength":600}},
-            "checks":{"type":"array","maxItems":8,"items":{"type":"object","additionalProperties":false,"properties":{
+            "blockers":{"type":"array","maxItems":12,"items":{"type":"string","minLength":1,"maxLength":600},"description":"Offene Blockaden; [] sobald sie gelöst sind."},
+            "checks":{"type":"array","maxItems":24,"items":{"type":"object","additionalProperties":false,"properties":{
             "id":{"type":"string","minLength":1,"maxLength":80},"kind":{"type":"string","enum":["source","analytic","lean","numeric","plot","publication"],"description":"Gewählte fachliche Prüfstrategie: Quellen, analytische Herleitung, Lean, Numerik, Plot oder Publikation."},"required":{"type":"boolean"},
-            "paths":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":1024}}},"required":["id","kind","required"]}}
+            "paths":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":1024}}},"required":["id","kind","required"]}}
             },"required":["id"]}}
             """);
         return tool with
         {
             Schema = JsonSerializer.SerializeToElement(schema),
             AllowedProperties = tool.AllowedProperties.Append("scienceStages").ToHashSet(StringComparer.Ordinal),
-            Description = tool.Description + " Science-Skill: Ein schlichter Anfangsplan mit steps ist sofort speicherbar. scienceStages ergänzt Leitfrage, Prüfstrategie, Abhängigkeiten, Checks, offene Fragen, Blockaden und outcome. Fehlende Leitfrage/Prüfstrategie bleiben als DetailsPending offen und werden nicht erfunden; vor fachlichem completed beide ausdrücklich festlegen. Offene Science-Pläne bleiben bei Fortsetzen derselben Sitzung gespeichert. Ein abgeschlossener Schritt benötigt clarified/refuted; blockierte/offene Schritte bleiben pending. Beurteile den fachlichen Abschluss anhand der tatsächlich ausgeführten Arbeit. Für Rücksprünge explanation mitsenden.",
+            Description = tool.Description + PlanToolDetails,
         };
     }
 
@@ -201,6 +208,8 @@ public static class ScienceSkill
 public sealed record ScienceCheck(string Id, string Kind, bool Required, IReadOnlyList<string> Paths);
 public sealed record ScienceStage(string Id, string Question, string Strategy, IReadOnlyList<string> DependsOn,
     IReadOnlyList<ScienceCheck> Checks, IReadOnlyList<string> OpenQuestions, IReadOnlyList<string> Blockers, string Outcome = "open",
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool DetailsPending = false);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool DetailsPending = false,
+    // The model reported the stage as completed, but something it needs is still missing.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool CompletionPending = false);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Skip)]
 public sealed record ScienceState(string Profile, IReadOnlyList<ScienceStage> Stages);

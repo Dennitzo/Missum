@@ -14,15 +14,15 @@ not reset session caches or reintroduce an introductory model turn.
 `coding.updatePlan` accepts `scienceStages` only in this profile. Each stage uses
 the same ID as its ordinary plan step, plus question, strategy, dependencies,
 checks, open questions, blockers and outcome (`open`, `clarified`, `refuted`).
-Updates are atomic, omitted fields remain unchanged, checks merge by ID, and
-required checks cannot be silently weakened. A completed stage needs a classified
-outcome and genuine successful work evidence. A counterexample/refutation can be
-a valid result. An unresolved question remains open, independent tasks may proceed.
-Assigning a receipt already validates its tool kind and success, even for an open
-stage. A rejected assignment names the field to replace and up to three actual
-matching receipt IDs; it cannot receive a misleading successful review acknowledgement.
-Changing a completed question/strategy requires a justified reopen. Reopening or
-changed bound input hashes invalidates dependent stages and their old receipts.
+No update is refused: everything usable is stored, omitted fields remain unchanged,
+checks merge by ID, required checks cannot be weakened, and `notes` names what was
+adjusted or is still missing (see `WORKING-STATE-CONTRACT.md`). Only the completion of
+a stage has conditions: question, strategy and a settled outcome, completed
+prerequisites, no open blocker and checked Lean files. While one is missing, the
+reported stage stays in progress and is completed by the update that brings it.
+A counterexample/refutation can be a valid result. An unresolved question remains
+open, independent tasks may proceed. A completed stage keeps its question/strategy
+until it is reopened; reopening sets dependent completed stages back to pending.
 
 Methods are selected for the claim: sources, analytic checks, Lean, numerical
 validation, plots or publication. There is no mandatory universal sequence.
@@ -43,7 +43,7 @@ readonly client operations (one displayed line plus the actual whole-file SHA).
 Before the final stage closes, all checked paths are refreshed. These operations
 use durable deterministic proposal IDs and a checkpoint flag, survive restart,
 do not require extra model turns, and never scan the project tree. File observations
-may persist even when a plan update is rejected; the plan update itself stays atomic.
+persist independently of plan updates.
 Subsequent uncertain file activity prevents a false final success. Source changes
 after the final snapshot remain ordinary concurrent filesystem changes, not an
 atomic workspace lock.

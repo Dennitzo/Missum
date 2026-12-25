@@ -62,7 +62,10 @@ public sealed class CodingPlanSchemaTests
         Assert.Equal("in_progress", changed.Plan[0].Status);
         Assert.Equal("in_progress", changed.AcceptanceCriteria[0].Status);
 
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(
-            CodingWorkingState.Create("New run"), legacy));
+        // In a new run the same call starts a plan with plain names; the notes ask for the titles.
+        var fresh = CodingWorkingStateReducer.UpdatePlan(CodingWorkingState.Create("New run"), legacy);
+        Assert.Equal("Phase 1", Assert.Single(fresh.State.Plan).Title);
+        Assert.Equal("Kriterium 1", Assert.Single(fresh.State.AcceptanceCriteria).Title);
+        Assert.Equal(2, fresh.Notes.Count);
     }
 }

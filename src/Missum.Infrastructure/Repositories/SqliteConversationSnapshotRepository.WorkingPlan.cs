@@ -96,6 +96,7 @@ public sealed partial class SqliteConversationSnapshotRepository
         )
         WHERE CASE WHEN json_valid(json_extract(payload,'$.outputJson'))
             THEN COALESCE(json_extract(json_extract(payload,'$.outputJson'),'$.success'),1)
+                AND COALESCE(json_extract(json_extract(payload,'$.outputJson'),'$.stored'),1)
                 AND (
                     json_type(json_extract(payload,'$.outputJson'),'$.storedSteps')='array'
                     OR json_type(json_extract(payload,'$.outputJson'),'$.storedAcceptanceCriteria')='array'

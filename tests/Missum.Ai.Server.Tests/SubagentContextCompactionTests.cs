@@ -65,7 +65,8 @@ public sealed class SubagentContextCompactionTests
         var checkpoint = new AgentRunCheckpoint(childMessages, 0, 0, 0, 0,
             WorkingState: mode == RunMode.Coding ? CodingWorkingState.Create(task) : null,
             SelectedModelId: Model, ContextTools: childTools, UseStableSubagentToolCatalog: true, PreserveSessionPromptPrefix: true,
-            SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion);
+            PromptSignature: SessionPrompt.Signature(childRequest, mode == RunMode.Coding ? "coding" : "general",
+                new AgentToolCatalog().GetAvailableTools(childRequest), childRequest.ContextProfileVersion, researchManagedByAgent: true));
         var child = await repository.CreateSubagentAsync(childRequest, checkpoint, "stored-child-attempt");
         var before = ContextPlanner.EstimateTokens(childMessages);
         Assert.Equal(!exactOverflow, before >= ContextCompactionPolicy.InputTokenBudget(Context));
@@ -75,11 +76,11 @@ public sealed class SubagentContextCompactionTests
         // reconnect; its ordinary runner also forwards the compaction events.
         var started = await processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
             JsonSerializer.SerializeToElement(new { task }), parent.RunId, "stored-child-attempt", request,
-            new(Model, mode == RunMode.Coding ? "coding" : "general", Context), SubagentToolset.Current, timeout.Token);
+            new(Model, mode == RunMode.Coding ? "coding" : "general", Context), timeout.Token);
         Assert.True(started.Succeeded, started.ErrorMessage);
         var result = await processor.ExecuteSubagentToolAsync(SubagentToolNames.Wait,
             JsonSerializer.SerializeToElement(new { runId = child.RunId }), parent.RunId, "wait-child",
-            request, new(Model, mode == RunMode.Coding ? "coding" : "general", Context), SubagentToolset.Current, timeout.Token);
+            request, new(Model, mode == RunMode.Coding ? "coding" : "general", Context), timeout.Token);
 
         Assert.True(result.Succeeded, result.ErrorMessage);
         Assert.Equal(RunState.Completed, (await repository.GetAsync(child.RunId))!.State);

@@ -23,10 +23,10 @@ public sealed partial class AgentToolCatalog
     private readonly Dictionary<string, AgentToolSpec> _tools = CreateTools();
 
     /// <summary>
-    /// The complete tool list of a run. It depends only on the request and, for a session from before the independent
-    /// subagents, on the definitions that session was evaluated with; never on the state of the GPUs.
+    /// The complete tool list of a run. It depends only on the request, never on the age of the chat or the state of the
+    /// GPUs.
     /// </summary>
-    public IReadOnlyList<AgentToolSpec> GetAvailableTools(RunRequest request, SubagentToolset subagentToolset = SubagentToolset.Current)
+    public IReadOnlyList<AgentToolSpec> GetAvailableTools(RunRequest request)
     {
         var requestedServerTools = request.AllowedServerTools ?? (request.Mode == RunMode.Coding ? [] : DefaultServerTools);
         if (requestedServerTools.Contains(CodingDeepResearchPipeline.ToolName, StringComparer.Ordinal)
@@ -97,7 +97,7 @@ public sealed partial class AgentToolCatalog
                 throw new ArgumentException($"Dynamic client tool collides with a reserved tool: {descriptor.Name}");
             result.Add(CreateDynamicClientTool(descriptor));
         }
-        result.AddRange(AgentTools(request, subagentToolset, inlineAgents));
+        result.AddRange(AgentTools(request, inlineAgents));
         // A subagent gets a fixed list for its access level; the skills below follow from the tools that are left.
         if (subagent is not null)
             result.RemoveAll(tool => !SubagentAccess.AllowsTool(subagent.Access, tool.Name, tool.RiskClass));
@@ -133,8 +133,8 @@ public sealed partial class AgentToolCatalog
     }
 
     /// <summary>
-    /// Plan mode only inspects: no writes, processes, plan commits or generated media. Subagents may inspect as well;
-    /// <see cref="GrantedAccess"/> keeps them reading.
+    /// Plan mode only inspects: no writes, processes or generated media. Subagents may inspect as well;
+    /// <see cref="GrantedAccess"/> keeps them reading. coding.updatePlan is accepted without storing anything.
     /// </summary>
     public static bool PlanModeAllowsTool(RunRequest request, AgentToolSpec tool) =>
         request.ConversationProfile != ConversationProfile.PlanMode
@@ -142,7 +142,7 @@ public sealed partial class AgentToolCatalog
         // that does it keeps plan mode. Notes go to the memory, never to the project.
         || tool.Name is "computer.act" or InlineAgentCatalog.RunTool or MemoryNoteToolContract.Name
         || (tool.RiskClass == ToolRiskClass.ReadOnly
-            && tool.Name is not (CodingWorkingStateTools.PlanTool or "image.generate" or "speech.synthesize" or "context.embed"));
+            && tool.Name is not ("image.generate" or "speech.synthesize" or "context.embed"));
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Resolution intentionally stays on the catalog service API.")]
     public AgentToolSpec Resolve(string name, IReadOnlyList<AgentToolSpec> available)
@@ -210,6 +210,7 @@ public sealed partial class AgentToolCatalog
     public void Validate(AgentToolSpec tool, JsonElement arguments)
     {
         _ = _tools; // Validation belongs to the same catalog instance as discovery and resolution.
+        if (tool.Name == CodingWorkingStateTools.PlanTool) return; // The plan accepts every call (CodingPlanInput).
         if (arguments.ValueKind != JsonValueKind.Object)
         {
             throw new ArgumentException($"Tool {tool.Name} requires an object argument.");
@@ -258,11 +259,6 @@ public sealed partial class AgentToolCatalog
     private static void ValidateToolSpecific(string name, JsonElement value)
     {
         if (WorkspaceTools.IsLocal(name)) { WorkspaceTools.Validate(name, value); return; }
-        if (name == CodingWorkingStateTools.PlanTool)
-        {
-            CodingWorkingStateTools.Validate(value);
-            return;
-        }
         if (name.StartsWith("coding.", StringComparison.Ordinal))
         {
             CodingToolCatalog.Validate(name, value);

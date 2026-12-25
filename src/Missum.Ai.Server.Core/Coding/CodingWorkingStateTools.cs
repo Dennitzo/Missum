@@ -10,191 +10,96 @@ internal static class CodingWorkingStateTools
     internal const string PlanTool = "coding.updatePlan";
     internal static IReadOnlyList<AgentToolSpec> CreateTools() =>
     [
-        Tool(PlanTool, "Speichere einen knappen Arbeitsstand für den aktuellen Lauf. Für Codex- und Science-Hauptläufe ist ein nichtleerer Plan der erste Werkzeugschritt. Neue Etappen fortlaufend ab eins als Phase 1: Inhalt, Phase 2: Inhalt benennen; bestehende gespeicherte Originaltitel unverändert übernehmen. Aktualisiere zeitnah nach jeder Phase oder jedem Meilenstein. Mehrere bereits erledigte Etappen dürfen im selben Aufruf abgeschlossen werden. Aktiviere höchstens eine nächste Etappe. steps und acceptanceCriteria sind getrennte Listen mit jeweils höchstens 16 Einträgen und höchstens einem in_progress. Beide Listen dürfen im selben Aufruf gemeinsam angelegt oder geändert werden; das Update ist atomar. Sende nur neue oder tatsächlich geänderte Einträge: neue mit id und title, gespeicherte nur mit id und status (title weglassen, der Originaltitel bleibt erhalten); status ist optional und beginnt bei neuen Einträgen sicher mit pending. storedSteps und storedAcceptanceCriteria geben immer den vollständigen geordneten Plan einschließlich erledigter Etappen zurück; verwende diese vollständige Fassung für weitere Planung und Darstellungen. title hat 1–400 Zeichen; acceptanceCriteria niemals umdeuten. Der mitgelieferte aktuelle Arbeitsstand ist maßgeblich: Neue unabhängige Aufträge starten mit leeren Listen; offene Science-Pläne derselben Sitzung bleiben bei Fortsetzung erhalten. Nicht genannte Punkte/Felder bleiben innerhalb des Laufs erhalten. Aktualisiere den Status anhand des tatsächlichen Arbeitsstands. facts und rejectedHypotheses enthalten kurze fachliche Befunde als text; je Liste bleiben die letzten 12 Befunde aktiv, ältere im Journal. explanation wird nur im Aufrufjournal festgehalten. phase=final erklärt keine Arbeit für erledigt. Fehler lehnen das gesamte Update ab; korrigiere die genannten Felder und sende die gewünschten Änderungen beider Listen erneut gemeinsam. Planung ersetzt keine Ausführung.",
-            """{"steps":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","minLength":1,"maxLength":80},"title":{"type":"string","minLength":1,"maxLength":400,"description":"Nur für neue IDs erforderlich; bei gespeicherten IDs weglassen, der Originaltitel bleibt erhalten. Kriterien niemals umdeuten."},"status":{"type":"string","enum":["pending","in_progress","completed"],"description":"Optional: neue Einträge beginnen ohne status als pending; bei bestehenden Einträgen bleibt der gespeicherte Status erhalten."}},"required":["id"]}},"acceptanceCriteria":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","minLength":1,"maxLength":80},"title":{"type":"string","minLength":1,"maxLength":400,"description":"Nur für neue IDs erforderlich; bei gespeicherten IDs weglassen, der Originaltitel bleibt erhalten. Kriterien niemals umdeuten."},"status":{"type":"string","enum":["pending","in_progress","completed"],"description":"Optional: neue Einträge beginnen ohne status als pending; bei bestehenden Einträgen bleibt der gespeicherte Status erhalten."}},"required":["id"]}},"facts":{"type":"array","maxItems":12,"items":{"type":"object","additionalProperties":false,"properties":{"text":{"type":"string","minLength":1,"maxLength":600}},"required":["text"]}},"rejectedHypotheses":{"type":"array","maxItems":12,"items":{"type":"object","additionalProperties":false,"properties":{"text":{"type":"string","minLength":1,"maxLength":600}},"required":["text"]}},"explanation":{"type":"string","minLength":1,"maxLength":2000},"nextStep":{"type":"string","minLength":1,"maxLength":1000},"phase":{"type":"string","enum":["planning","exploration","editing","review","final","error_recovery","unknown"]}}""", []),
+        Tool(PlanTool, "Speichere den Arbeitsplan dieses Laufs: steps sind die Etappen, acceptanceCriteria die Abnahmekriterien. "
+            + "Codex- und Science-Hauptläufe beginnen damit; weitere Werkzeuge dürfen im selben Zug folgen. Beide Listen dürfen gemeinsam in einem Aufruf stehen. "
+            + "Sende nur neue oder geänderte Einträge: neue mit id und title, gespeicherte mit id und status; ihr Originaltitel bleibt. "
+            + "Ohne status beginnen neue Einträge als pending, gespeicherte behalten ihren. Nicht genannte Einträge und Felder bleiben erhalten. "
+            + "Jeder Aufruf wird angenommen und alles Verwertbare gespeichert; notes nennt, was angepasst wurde oder noch fehlt. Sende dann nur diese Angaben nach, nicht den ganzen Plan. "
+            + "storedSteps und storedAcceptanceCriteria zeigen immer den vollständigen geordneten Plan einschließlich erledigter Etappen; nutze diese Fassung für weitere Planung und Darstellung. "
+            + "Benenne neue Etappen fortlaufend ab eins als Phase 1: Inhalt, Phase 2: Inhalt. "
+            + "Aktualisiere nach jeder Phase oder jedem Meilenstein nach dem tatsächlichen Arbeitsstand; mehrere erledigte Etappen dürfen gemeinsam abgeschlossen werden. "
+            + "Üblich ist eine Etappe in_progress, mehrere nur bei tatsächlich paralleler Arbeit. Kriterien niemals umdeuten. "
+            + "facts und rejectedHypotheses enthalten kurze fachliche Befunde als text; die letzten zwölf je Liste bleiben aktiv. explanation nennt bei Bedarf den Grund eines Rücksprungs. "
+            + "Neue unabhängige Aufträge starten mit leeren Listen, offene Science-Pläne derselben Sitzung bleiben erhalten. "
+            + "Der Plan ersetzt keine Ausführung; phase=final erklärt nichts für erledigt.",
+            $$$"""{"steps":{{{Entries}}},"acceptanceCriteria":{{{Entries}}},"facts":{{{Findings}}},"rejectedHypotheses":{{{Findings}}},"explanation":{"type":"string","minLength":1,"maxLength":2000},"nextStep":{"type":"string","minLength":1,"maxLength":1000},"phase":{"type":"string","enum":["planning","exploration","editing","review","final","error_recovery","unknown"]}}""", []),
     ];
 
-    internal static void Validate(JsonElement args)
-    {
-        // New entries need an explicit title; an omitted status starts pending.
-        // Existing status-only deltas still retain their stored item headers.
-        if (args.ValueKind != JsonValueKind.Object || !args.EnumerateObject().Any()) throw new ArgumentException("updatePlan benötigt mindestens ein Arbeitsstand-Feld als Objekt.");
-        foreach (var field in args.EnumerateObject())
-            if (field.Name is not ("steps" or "acceptanceCriteria" or "facts" or "rejectedHypotheses"
-                or "explanation" or "nextStep" or "phase" or "scienceStages"))
-                throw new ArgumentException($"Unknown working state field: {field.Name}.");
-        if (args.TryGetProperty("steps", out var steps)) ValidatePlan(steps, "steps");
-        if (args.TryGetProperty("acceptanceCriteria", out var criteria)) ValidatePlan(criteria, "acceptanceCriteria");
-        if (args.TryGetProperty("facts", out var facts)) ValidateFacts(facts);
-        if (args.TryGetProperty("rejectedHypotheses", out var rejected)) ValidateFacts(rejected);
-        if (args.TryGetProperty("explanation", out var explanation)) Text(explanation, 1, 2000);
-        if (args.TryGetProperty("nextStep", out var next)) Text(next, 1, 1000);
-        if (args.TryGetProperty("phase", out var phase) && (phase.ValueKind != JsonValueKind.String
-            || phase.GetString() is not ("planning" or "exploration" or "editing" or "review" or "final" or "error_recovery" or "unknown")))
-            throw new ArgumentException("Unknown working phase.");
-    }
+    // The bounds only keep a model that repeats itself from writing an endless list; Missum accepts any length.
+    private const string Entries = """{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","minLength":1,"maxLength":80},"title":{"type":"string","minLength":1,"maxLength":400,"description":"Für neue Einträge; bei gespeicherten weglassen, der Originaltitel bleibt erhalten."},"status":{"type":"string","enum":["pending","in_progress","completed"],"description":"Ohne Angabe sind neue Einträge pending, gespeicherte behalten ihren Status."}},"required":["id"]}}""";
+    private const string Findings = """{"type":"array","maxItems":12,"items":{"type":"object","additionalProperties":false,"properties":{"text":{"type":"string","minLength":1,"maxLength":600}},"required":["text"]}}""";
 
-    /// <summary>
-    /// A rejected update still keeps the stage questions and strategies it carried, where none is stored yet. They
-    /// describe the stage and claim no result; without this every rejection (for an unrelated check) dropped them
-    /// and the next update, sent without them, failed again for the missing details.
-    /// </summary>
-    internal static CodingWorkingState KeepStageDetails(CodingWorkingState state, JsonElement arguments, out string[] kept)
-    {
-        kept = [];
-        if (state.Science is not { } science || arguments.ValueKind != JsonValueKind.Object
-            || !arguments.TryGetProperty("scienceStages", out var supplied) || supplied.ValueKind != JsonValueKind.Array) return state;
-        var stages = science.Stages.ToList();
-        var saved = new List<string>();
-        foreach (var item in supplied.EnumerateArray().Take(16))
-        {
-            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("id", out var idValue) || idValue.ValueKind != JsonValueKind.String) continue;
-            var index = stages.FindIndex(stage => stage.Id == idValue.GetString());
-            if (index < 0) continue;
-            var stage = stages[index];
-            string? Fill(string field, string stored, int maximum) => string.IsNullOrWhiteSpace(stored)
-                && item.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String
-                && value.GetString() is { } text && !string.IsNullOrWhiteSpace(text) && text.Length <= maximum ? text.Trim() : null;
-            var question = Fill("question", stage.Question, 800);
-            var strategy = Fill("strategy", stage.Strategy, 1200);
-            if (question is null && strategy is null) continue;
-            var next = stage with { Question = question ?? stage.Question, Strategy = strategy ?? stage.Strategy };
-            stages[index] = next with { DetailsPending = string.IsNullOrWhiteSpace(next.Question) || string.IsNullOrWhiteSpace(next.Strategy) };
-            if (question is not null) saved.Add(stage.Id + ".question");
-            if (strategy is not null) saved.Add(stage.Id + ".strategy");
-        }
-        if (saved.Count == 0) return state;
-        kept = [.. saved];
-        return state with { Science = science with { Stages = stages }, Sequence = state.Sequence + 1 };
-    }
-
-    internal static JsonElement RejectedPlan(CodingWorkingState state, JsonElement arguments, ArgumentException error, string[]? keptStageDetails = null)
-    {
-        var issues = error is PlanValidationException validation
-            ? validation.Issues
-            : [new PlanValidationIssue("invalid_update", "updatePlan")];
-        return JsonSerializer.SerializeToElement(new
-        {
-            success = false, changed = false, errorCode = "agent.invalid_state_action", error = error.Message,
-            stateRevision = state.Sequence, storedSteps = state.Plan, storedAcceptanceCriteria = state.AcceptanceCriteria,
-            scienceStages = state.Science?.Stages,
-            rejectedFields = arguments.ValueKind == JsonValueKind.Object ? arguments.EnumerateObject().Select(field => field.Name).ToArray() : [],
-            rejectedScienceChanges = arguments.ValueKind == JsonValueKind.Object
-                && arguments.TryGetProperty("scienceStages", out var stages) && stages.ValueKind == JsonValueKind.Array
-                ? stages.EnumerateArray().Where(stage => stage.ValueKind == JsonValueKind.Object).Take(16).Select(stage => new
-                {
-                    stageId = CodingWorkingStateReducer.Text(stage, "id"),
-                    fields = stage.EnumerateObject().Select(field => field.Name).Where(field => field != "id").ToArray(),
-                }) : null,
-            keptStageDetails = keptStageDetails is { Length: > 0 } ? keptStageDetails : null,
-            retry = keptStageDetails is { Length: > 0 }
-                ? "Das Update wurde abgelehnt. Gespeichert sind nur die unter keptStageDetails genannten Leitfragen und Prüfstrategien; sie brauchst du nicht erneut zu senden. Korrigiere die gemeldeten Punkte und sende alle übrigen gewünschten Änderungen im selben Aufruf erneut."
-                : "Das Update wurde vollständig abgelehnt. Korrigiere die gemeldeten Punkte und sende alle weiterhin gewünschten Änderungen im selben Aufruf erneut. Welche Leitfrage oder Prüfstrategie noch fehlt, zeigt scienceStages je Etappe (leere question oder strategy).",
-            validationIssues = issues.Select(issue => new
-            {
-                issue.Code, issue.Field, issue.StageId, issue.CheckId, issue.Kind, issue.Paths,
-                message = issue.Message ?? error.Message,
-            }),
-        }, MissumAiProtocol.CreateJsonOptions());
-    }
-
-    private static void ValidatePlan(JsonElement steps, string section)
-    {
-        if (steps.ValueKind != JsonValueKind.Array || steps.GetArrayLength() is < 1 or > 16) throw new ArgumentException("Plans must contain one to sixteen items.");
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        var active = 0;
-        foreach (var step in steps.EnumerateArray())
-        {
-            if (step.ValueKind != JsonValueKind.Object) throw new ArgumentException("Each plan step must be an object.");
-            foreach (var field in step.EnumerateObject())
-                if (field.Name is not ("id" or "title" or "status")) throw new ArgumentException("Unknown plan step field.");
-            var id = Required(step, "id"); Text(id, 1, 80);
-            if (step.TryGetProperty("title", out var title)
-                && (title.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(title.GetString()) || title.GetString()!.Length > 400))
-                throw new ArgumentException($"{section}, ID {id.GetRawText()}: title wurde mitgesendet, ist aber ungültig. "
-                    + "Verwende 1–400 Zeichen. Bei einer bereits gespeicherten ID darf title ganz entfallen; null oder leer bedeutet nicht ausgelassen. Das gesamte Update wurde abgelehnt.");
-            if (!ids.Add(id.GetString()!)) throw new ArgumentException("Plan IDs must be unique.");
-            if (step.TryGetProperty("status", out var status))
-            {
-                if (status.ValueKind != JsonValueKind.String || status.GetString() is not ("pending" or "in_progress" or "completed"))
-                    throw new ArgumentException("Unknown plan status.");
-                if (status.GetString() == "in_progress" && ++active > 1) throw new ArgumentException($"{section}: Höchstens ein Eintrag darf in_progress sein. Schließe den bisherigen Schritt im selben Update ab oder setze ihn auf pending.");
-            }
-            // The reducer checks new IDs, completed transitions and the merged plan.
-        }
-    }
-
-    internal static JsonElement CreatePlanReceipt(CodingWorkingState state, JsonElement arguments)
+    internal static JsonElement CreatePlanReceipt(CodingPlanUpdate update)
     {
         // A call can contain a single status delta. Its receipt must still carry
         // the complete ordered plan, so both the model and native clients can
         // render the canonical plan without replacing it with the last delta.
-        var options = MissumAiProtocol.CreateJsonOptions();
+        var (state, input) = (update.State, update.Input);
         var receipt = new Dictionary<string, object?>
         {
             ["success"] = true,
+            ["changed"] = update.Changed,
             ["phase"] = state.Phase,
             ["stateRevision"] = state.Sequence,
-            ["storedSteps"] = JsonSerializer.SerializeToElement(state.Plan, options),
-            ["storedAcceptanceCriteria"] = JsonSerializer.SerializeToElement(state.AcceptanceCriteria, options),
-            ["stageUpdatePolicy"] = "Nach jeder Phase oder jedem Meilenstein zeitnah aktualisieren. Mehrere bereits erledigte Etappen können gemeinsam abgeschlossen werden; höchstens eine Etappe bleibt in_progress.",
+            ["storedSteps"] = state.Plan,
+            ["storedAcceptanceCriteria"] = state.AcceptanceCriteria,
         };
-        if (arguments.TryGetProperty("steps", out _) || arguments.TryGetProperty("acceptanceCriteria", out _))
-        {
-            receipt["storedStepIds"] = state.Plan.Select(static item => item.Id).ToArray();
-            receipt["storedAcceptanceCriterionIds"] = state.AcceptanceCriteria.Select(static item => item.Id).ToArray();
-        }
-        if (arguments.TryGetProperty("nextStep", out _)) receipt["nextStep"] = state.NextStep;
+        if (update.Notes.Count > 0) receipt["notes"] = update.Notes;
+        if (input.HasNextStep) receipt["nextStep"] = state.NextStep;
+        var messages = new List<string>();
+        if (update.Initial) messages.Add("Arbeitsplan bestätigt. " + NextStage(state));
+        else if (!update.Changed) messages.Add(CodingPlanProgressGuard.UnchangedMessage(state));
         if (state.Science is not null)
         {
-            receipt["scienceStages"] = JsonSerializer.SerializeToElement(state.Science.Stages, options);
-            var pending = state.Science.Stages.Where(stage => stage.DetailsPending).Select(stage => new
+            receipt["scienceStages"] = state.Science.Stages;
+            var pending = state.Science.Stages.Where(static stage => stage.DetailsPending).Select(static stage => new
             {
                 stage.Id,
-                missingFields = new[] { string.IsNullOrWhiteSpace(stage.Question) ? "question" : null,
-                    string.IsNullOrWhiteSpace(stage.Strategy) ? "strategy" : null }.Where(field => field is not null).ToArray(),
+                missingFields = ScienceStagePolicy.MissingDetails(stage).Where(static field => field != "outcome").ToArray(),
             }).ToArray();
             if (pending.Length > 0)
             {
                 receipt["pendingScienceDetails"] = pending;
-                receipt["message"] = "Arbeitsplan gespeichert und anzeigbar. Die genannten wissenschaftlichen Details sind noch offen; "
-                    + "ergänze Leitfrage und Prüfstrategie für die jeweilige Etappe vor deren fachlichem Abschluss.";
+                messages.Add("Leitfrage oder Prüfstrategie der unter pendingScienceDetails genannten Etappen sind noch offen; "
+                    + "sende sie spätestens mit dem Abschluss der jeweiligen Etappe.");
             }
         }
-        AddChangedItems("steps", "updatedSteps", state.Plan);
-        AddChangedItems("acceptanceCriteria", "updatedAcceptanceCriteria", state.AcceptanceCriteria);
-        if (arguments.TryGetProperty("facts", out var facts)) receipt["factsReceived"] = facts.GetArrayLength();
-        if (arguments.TryGetProperty("rejectedHypotheses", out var rejected)) receipt["rejectedHypothesesReceived"] = rejected.GetArrayLength();
-        return JsonSerializer.SerializeToElement(receipt);
+        if (messages.Count > 0) receipt["message"] = string.Join(" ", messages);
+        if (update.StepIds.Count > 0) receipt["updatedSteps"] = Changes(state.Plan, update.StepIds);
+        if (update.CriterionIds.Count > 0) receipt["updatedAcceptanceCriteria"] = Changes(state.AcceptanceCriteria, update.CriterionIds);
+        if (input.Facts is { } facts) receipt["factsReceived"] = facts.Count;
+        if (input.RejectedHypotheses is { } rejected) receipt["rejectedHypothesesReceived"] = rejected.Count;
+        return Readable(receipt);
 
-        void AddChangedItems(string argument, string result, IReadOnlyList<CodingPlanItem> items)
-        {
-            if (!arguments.TryGetProperty(argument, out var changes)) return;
-            var ids = changes.EnumerateArray().Select(static item => item.GetProperty("id").GetString()).ToHashSet(StringComparer.Ordinal);
-            receipt[result] = items.Where(item => ids.Contains(item.Id)).Select(static item => new { id = item.Id, status = item.Status }).ToArray();
-        }
+        static object Changes(IReadOnlyList<CodingPlanItem> items, IReadOnlyCollection<string> ids) =>
+            items.Where(item => ids.Contains(item.Id)).Select(static item => new { id = item.Id, status = item.Status }).ToArray();
     }
 
-    private static void ValidateFacts(JsonElement facts)
+    /// <summary>
+    /// Plan mode writes its plan into the answer. The call is accepted without an effect; stored=false tells the app that
+    /// this receipt carries no plan to show.
+    /// </summary>
+    internal static JsonElement CreatePlanModeReceipt() => Readable(new
     {
-        if (facts.ValueKind != JsonValueKind.Array || facts.GetArrayLength() > 12) throw new ArgumentException("At most twelve facts are allowed.");
-        foreach (var fact in facts.EnumerateArray())
-        {
-            if (fact.ValueKind != JsonValueKind.Object) throw new ArgumentException("Each fact must be an object.");
-            foreach (var field in fact.EnumerateObject())
-                if (field.Name is not ("text")) throw new ArgumentException("Unknown fact field.");
-            Text(Required(fact, "text"), 1, 600);
-        }
-    }
+        success = true, changed = false, stored = false,
+        message = "Im Planmodus steht der Plan in deiner Antwort; ein Arbeitsplan wird hier nicht gespeichert. "
+            + "Untersuche weiter und halte die Etappen in der Antwort fest.",
+    });
 
-    private static JsonElement Required(JsonElement item, string field) => item.TryGetProperty(field, out var value)
-        ? value : throw new ArgumentException($"The required field {field} is missing.");
-
-    private static void Text(JsonElement value, int minimum, int maximum)
+    /// <summary>The stage to work on now, in words for the model.</summary>
+    internal static string NextStage(CodingWorkingState state)
     {
-        if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } text || string.IsNullOrWhiteSpace(text) || text.Length < minimum || text.Length > maximum)
-            throw new ArgumentException($"Expected text with {minimum} to {maximum} characters.");
+        if (state.Plan.Count == 0) return "Es ist noch keine Etappe gespeichert; lege sie in steps mit id und title an.";
+        var open = state.Plan.Where(static item => item.Status != "completed").ToArray();
+        if (open.Length == 0) return "Alle Etappen sind abgeschlossen.";
+        // Work that is reported as done only waits for what the notes name.
+        var next = open.Where(item => state.Science?.Stages.Any(stage => stage.Id == item.Id && stage.CompletionPending) != true)
+            .OrderBy(static item => item.Status != "in_progress").FirstOrDefault();
+        return next is null ? "Offen sind nur noch die unter notes genannten Punkte." : $"Arbeite jetzt an „{next.Id}“ weiter: {next.Title}";
     }
+
+    // The model reads the receipt as it is written: umlauts instead of \u codes.
+    private static JsonElement Readable<T>(T receipt) => JsonSerializer.Deserialize<JsonElement>(ToolResultJson.Serialize(receipt));
 
     private static AgentToolSpec Tool(string name, string description, string properties, string[] required)
     {

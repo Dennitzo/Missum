@@ -67,21 +67,21 @@ public sealed class CodingPlanValidationTests
     [Theory]
     [InlineData("steps")]
     [InlineData("acceptanceCriteria")]
-    public void MissingNewFieldsUseIndexedPathsWithoutBorrowingIdsFromTheOtherList(string section)
+    public void AnEntrySentInTheWrongListIsUpdatedWhereItIsStored(string section)
     {
         var otherSection = section == "steps" ? "acceptanceCriteria" : "steps";
         var state = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Task"),
             Args(new Dictionary<string, object> { [otherSection] = new[] { new { id = "a1", title = "Original", status = "pending" } } }));
-        var error = Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state,
-            Args(new Dictionary<string, object> { [section] = new[] { new { id = "a1" } } })));
-        Assert.Contains($"{section}[0].title", error.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain($"{section}[0].status", error.Message, StringComparison.Ordinal);
-        Assert.Contains($"{section}: []", error.Message, StringComparison.Ordinal);
-        Assert.Contains("anderen Liste", error.Message, StringComparison.Ordinal);
+        var update = CodingWorkingStateReducer.UpdatePlan(state,
+            Args(new Dictionary<string, object> { [section] = new[] { new { id = "a1", status = "completed" } } }));
+        var (own, other) = section == "steps" ? (update.State.Plan, update.State.AcceptanceCriteria) : (update.State.AcceptanceCriteria, update.State.Plan);
+        Assert.Empty(own);
+        Assert.Equal(new("a1", "Original", "completed"), Assert.Single(other));
+        Assert.Contains(otherSection, Assert.Single(update.Notes), StringComparison.Ordinal);
     }
 
     [Fact]
-    public void InvalidCombinedUpdateKeepsExistingPlanTitlesStatusesAndNavigation()
+    public void EveryUsablePartOfACombinedUpdateIsStoredAndCriteriaKeepTheirTitle()
     {
         var state = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Task"), Args(new
         {
@@ -90,13 +90,16 @@ public sealed class CodingPlanValidationTests
             phase = "planning", nextStep = "Original next step",
         }));
         var before = JsonSerializer.Serialize(state);
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, Args(new
+        var updated = CodingWorkingStateReducer.ApplyPlanUpdate(state, Args(new
         {
             steps = new[] { new { id = "s1", title = "Original step", status = "in_progress" } },
             acceptanceCriteria = new[] { new { id = "a1", title = "Weaker criterion", status = "done" } },
             phase = "review", nextStep = "Changed next step",
-        })));
+        }));
         Assert.Equal(before, JsonSerializer.Serialize(state));
+        Assert.Equal(new("s1", "Original step", "in_progress"), Assert.Single(updated.Plan));
+        Assert.Equal(new("a1", "Original criterion", "completed"), Assert.Single(updated.AcceptanceCriteria));
+        Assert.Equal(("review", "Changed next step"), (updated.Phase, updated.NextStep));
     }
 
     [Fact]
@@ -133,7 +136,7 @@ public sealed class CodingPlanValidationTests
         Assert.Equal(state.Evidence, continued.Evidence);
         var messages = CodingSessionContext.Continue(checkpoint, [new("system", "Policy"), new("user", "Continue")]);
         Assert.Contains(messages, message => message.Content is { } content
-            && content.Contains("pro übermitteltem Eintrag id und title", StringComparison.Ordinal)
+            && content.Contains("neue mit id und title, gespeicherte mit id und status", StringComparison.Ordinal)
             && content.Contains("pending", StringComparison.Ordinal));
         Assert.DoesNotContain(messages, message => message.Content?.Contains("genügen Updates per id", StringComparison.Ordinal) == true);
     }

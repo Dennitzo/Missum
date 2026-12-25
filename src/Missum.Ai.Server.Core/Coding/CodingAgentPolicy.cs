@@ -42,15 +42,16 @@ public static class CodingAgentPolicy
     public const string StagedExecutionAndNarrationPrompt = """
         Etappenplan: Teile größere Änderungsaufträge in wenige fachlich zusammenhängende, überprüfbare Etappen.
         Benenne neue Etappen fortlaufend ab eins als „Phase 1: Inhalt“, „Phase 2: Inhalt“ und so weiter;
-        übernimm Titel bereits gespeicherter Etappen bei Aktualisierungen unverändert.
-        Halte diese im Arbeitsstand fest, mit höchstens einer Etappe in_progress. Kündige die nächste Etappe kurz an,
+        gespeicherte Etappen behalten ihren Originaltitel.
+        Halte diese im Arbeitsstand fest. Üblich ist eine Etappe in_progress, mehrere nur bei tatsächlich paralleler
+        Arbeit. Kündige die nächste Etappe kurz an,
         lies ihre relevanten Zielstellen, ändere gezielt und prüfe das Ergebnis, bevor du die nächste Etappe beginnst.
         Bündele nicht Layout, Eingabeverhalten, Scrollverhalten und weitere unabhängige Änderungen in einem großen
         atomaren Edit. Zusammengehörige Anpassungen, die nur gemeinsam einen konsistenten Zustand ergeben, dürfen
         innerhalb einer Etappe zusammen erfolgen. Eine kleine Einzelkorrektur benötigt keinen künstlich langen Plan.
         Erkläre nach jeder Etappe den belegten Fortschritt. Speichere unmittelbar danach den Status über
         coding.updatePlan, bevor du Werkzeuge einer nächsten unabhängigen Etappe ausführst. Mehrere bereits erledigte
-        Etappen dürfen in einem Aufruf abgeschlossen werden. Aktiviere höchstens eine nächste Etappe.
+        Etappen dürfen in einem Aufruf abgeschlossen und die nächste aktiviert werden.
 
         Vorlesbare Begleittexte: Verfasse sichtbare Coding-Nachrichten und Abschlussantworten als kurze deutsche
         Fließtextabsätze mit vollständigen Sätzen. Beschreibe Bedeutung, Verhalten und Prüfergebnis verständlich.
@@ -83,17 +84,17 @@ public static class CodingAgentPolicy
 
     public const string WorkingStatePrompt = """
         Beginne jeden Codex- und Science-Hauptlauf verpflichtend mit coding.updatePlan für einen knappen Arbeitsplan und explizite Akzeptanzkriterien des
-        Nutzerauftrags; nur Läufe im Planmodus legen keinen an. Schritte und Kriterien dürfen gemeinsam in einem Aufruf angelegt und geändert werden.
-        Sende für jeden übermittelten Punkt id und title; bestehende Titel unverändert übernehmen.
+        Nutzerauftrags; weitere Werkzeuge dürfen im selben Zug folgen. Nur Läufe im Planmodus legen keinen Arbeitsplan an.
+        Schritte und Kriterien dürfen gemeinsam in einem Aufruf angelegt und geändert werden.
+        Sende nur neue oder tatsächlich geänderte Punkte: neue mit id und title, gespeicherte mit id und status; ihr Originaltitel bleibt.
         status ist optional: neue Einträge beginnen ohne Angabe als pending, bestehende behalten ihren Status.
-        Aktualisiere nur tatsächlich geänderte Punkte anhand des tatsächlichen Arbeitsstands.
+        Ausgelassene Punkte und Felder bleiben innerhalb eines Laufs erhalten.
+        coding.updatePlan nimmt jeden Aufruf an und speichert alles Verwertbare. notes in der Bestätigung nennt, was angepasst
+        wurde oder noch fehlt; sende dann nur diese Angaben nach, nicht den ganzen Plan.
         Jede Bestätigung enthält den vollständigen geordneten Plan als storedSteps und storedAcceptanceCriteria.
         Nutze diese Gesamtfassung einschließlich erledigter und noch unveränderter Etappen für weitere Planung und Darstellung.
-        Als vorhanden gelten ausschließlich erfolgreich
-        gespeicherte IDs derselben Liste im aktuellen Arbeitsstand, nicht bloße Erwähnungen im Chatverlauf.
         Neue unabhängige Aufträge starten mit leeren Planlisten; offene Science-Pläne derselben Sitzung bleiben
-        bei Fortsetzung erhalten. Orientiere dich am mitgelieferten gespeicherten Stand. Ein Fehler verwirft das gesamte Update.
-        Ausgelassene Punkte und Felder bleiben innerhalb eines Laufs erhalten; null/leer ist nicht ausgelassen.
+        bei Fortsetzung erhalten. Orientiere dich am mitgelieferten gespeicherten Stand, nicht an Erwähnungen im Chatverlauf.
         Aktualisiere den Plan sofort nach jeder Phase oder jedem Meilenstein, vor Werkzeugen der nächsten unabhängigen Etappe.
         Mehrere tatsächlich erledigte Etappen dürfen gemeinsam abgeschlossen und die nächste aktiviert werden.
         Wiederhole keine unveränderten Pläne,
@@ -127,21 +128,6 @@ public static class CodingAgentPolicy
         + "\n\n" + (science ? StagedExecutionAndNarrationPrompt[StagedExecutionAndNarrationPrompt.IndexOf("Vorlesbare Begleittexte:", StringComparison.Ordinal)..] : StagedExecutionAndNarrationPrompt)
         + "\n\n" + WorkspaceDependenciesPrompt
         + (science ? "" : "\n\n" + ScientificResearchPrompt) + "\n\n" + AgentNarrationPolicy.Instructions + "\n\n" + MathFormattingPolicy.Instructions;
-
-    internal static void EnsureCurrentInstructions(List<LmChatMessage> messages)
-    {
-        EnsureResponseLanguage(messages);
-        foreach (var instruction in new[] { StagedExecutionAndNarrationPrompt, WorkspaceDependenciesPrompt, ScientificResearchPrompt, MathFormattingPolicy.Instructions })
-        {
-            if (messages.Any(message => message.Role == "system"
-                && message.Content?.Contains(instruction, StringComparison.Ordinal) == true)) continue;
-            var systemIndex = messages.FindIndex(message => message.Role == "system");
-            messages[systemIndex] = messages[systemIndex] with
-            {
-                Content = messages[systemIndex].Content + "\n\n" + instruction,
-            };
-        }
-    }
 
     internal static void EnsureResponseLanguage(List<LmChatMessage> messages)
     {

@@ -115,6 +115,19 @@ public sealed class SkillCatalogTests
         Assert.DoesNotContain(RunProcessor.CreateInitialMessages(request, "coding", ["coding.write"]),
             static message => message.Content?.Contains(SkillCatalog.IndexMarker, StringComparison.Ordinal) == true);
 
+        // A continued run finds its index again, although all rules at the start are one message by then. Another selection
+        // brings its own.
+        string[] selection = [ClientToolNames.MathFormalProof, "blender.status", "blender.scene.edit", "coding.write"];
+        var stored = ModelRuntimeClient.PrepareLanguageBoundMessages([.. messages[..^1], new("system", "Eine weitere Regel."), messages[^1]]).ToList();
+        Assert.Single(stored, static message => message.Role == "system");
+        var storedCount = stored.Count;
+        SkillInjection.Ensure(stored, selection);
+        Assert.Equal(storedCount, stored.Count);
+        SkillInjection.Ensure(stored, selection[..1]);
+        SkillInjection.Ensure(stored, selection[..1]);
+        Assert.Equal(storedCount + 1, stored.Count);
+        Assert.DoesNotContain("Blender", stored[^1].Content, StringComparison.Ordinal);
+
         // The first call of a Lean tool brings the Lean skill (once, without its header); Blender stays in the index.
         messages.Add(new("assistant", ToolCalls: [new("call-1", ClientToolNames.MathFormalProof, Json(new { operation = "initialize" }))]));
         messages.Add(new("tool", "{}", ToolCallId: "call-1"));

@@ -3,225 +3,310 @@ using Missum.Ai.Server.Core.Models;
 
 namespace Missum.Ai.Server.Core.Coding;
 
-internal sealed record PlanValidationIssue(string Code, string Field, string? StageId = null, string? CheckId = null,
-    string? Kind = null, IReadOnlyList<string>? Paths = null, string? Message = null);
-
-internal sealed class PlanValidationException(string message, params PlanValidationIssue[] issues)
-    : ArgumentException(message)
-{
-    public IReadOnlyList<PlanValidationIssue> Issues { get; } = issues;
-}
-
+/// <summary>
+/// The scientific details of the plan. Everything a plan update brings along is stored; only the completion of a stage has
+/// conditions: question, strategy and a settled outcome, no documented blocker, completed prerequisites, and checked Lean
+/// files. While one of them is missing, the stage stays in progress and its completion waits
+/// (<see cref="ScienceStage.CompletionPending"/>) until a later update brings the missing part.
+/// </summary>
 internal static class ScienceStagePolicy
 {
-    internal static CodingWorkingState Apply(CodingWorkingState before, CodingWorkingState updated, JsonElement args)
+    /// <param name="runningLeanChecks">Lean files whose check still runs; null when the run has no Lean tool.</param>
+    internal static ScienceState? Apply(CodingWorkingState before, CodingPlanList steps, CodingPlanList criteria, CodingPlanInput input,
+        IReadOnlyCollection<string>? runningLeanChecks, List<string> notes)
     {
-        if (before.Science is null)
+        if (before.Science is not { } science)
         {
-            if (args.TryGetProperty("scienceStages", out _)) throw new ArgumentException("scienceStages steht ausschließlich mit aktiviertem Science-Skill zur Verfügung.");
-            return updated;
+            if (input.Stages is { Count: > 0 })
+                notes.Add("scienceStages ist nicht gespeichert: Diese Angaben gehören zum Science-Skill, der in diesem Lauf nicht aktiv ist.");
+            return null;
         }
-        var stages = before.Science.Stages.ToList();
-        if (args.TryGetProperty("scienceStages", out var supplied))
+        var stages = Keep(science, steps)!.Stages.ToList();
+        var touched = new HashSet<string>(StringComparer.Ordinal);
+        var linked = new HashSet<string>(StringComparer.Ordinal);
+        var outcomes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in input.Stages ?? [])
         {
-            if (supplied.ValueKind != JsonValueKind.Array || supplied.GetArrayLength() is < 1 or > 16) Fail("scienceStages benötigt 1–16 Änderungen.");
-            var ids = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var item in supplied.EnumerateArray())
-            {
-                Fields(item, ["id", "question", "strategy", "dependsOn", "checks", "openQuestions", "blockers", "outcome"]);
-                var id = Text(item, "id", 80);
-                if (!ids.Add(id) || !updated.Plan.Any(step => step.Id == id))
-                    Reject($"Science-Etappe {id}: eindeutige vorhandene steps-ID erforderlich; steps darf im selben Aufruf angelegt werden.",
-                        new PlanValidationIssue("invalid_stage_id", "scienceStages.id", id));
-                var prior = stages.FirstOrDefault(stage => stage.Id == id);
-                var question = item.TryGetProperty("question", out _) ? Text(item, "question", 800) : prior?.Question ?? "";
-                var strategy = item.TryGetProperty("strategy", out _) ? Text(item, "strategy", 1200) : prior?.Strategy ?? "";
-                if (prior is not null && updated.Plan.Single(step => step.Id == id).Status == "completed"
-                    && before.Plan.Any(step => step.Id == id && step.Status == "completed")
-                    && (prior.Question != question || prior.Strategy != strategy))
-                    Reject($"Etappe {id}: geänderte Leitfrage oder Prüfstrategie benötigt zuerst einen begründeten Rücksprung.",
-                        new PlanValidationIssue("stage_reopen_required", "steps.status", id));
-                var checks = prior?.Checks.ToList() ?? [];
-                if (item.TryGetProperty("checks", out var suppliedChecks))
-                {
-                    if (suppliedChecks.ValueKind != JsonValueKind.Array || suppliedChecks.GetArrayLength() > 8) Fail("checks benötigt höchstens acht Einträge.");
-                    var checkIds = new HashSet<string>();
-                    foreach (var check in suppliedChecks.EnumerateArray())
-                    {
-                        Fields(check, ["id", "kind", "required", "paths"]);
-                        var checkId = Text(check, "id", 80); var kind = Text(check, "kind", 20);
-                        if (!checkIds.Add(checkId) || kind is not ("source" or "analytic" or "lean" or "numeric" or "plot" or "publication")) Fail("Check benötigt eindeutige id und gültigen kind.");
-                        if (!check.TryGetProperty("required", out var required) || required.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) Fail("Check.required muss true oder false sein.");
-                        var old = checks.FirstOrDefault(value => value.Id == checkId);
-                        if (old is { Required: true } && (!required.GetBoolean() || old.Kind != kind)) Fail($"Pflichtprüfung {id}/{checkId} darf nicht stillschweigend abgeschwächt oder ersetzt werden.");
-                        var paths = Strings(check, "paths", 16, 1024, old?.Paths ?? []).Select(NormalizeProjectPath).ToArray();
-                        if (paths.Any(path => path is null))
-                            Reject("Prüfpfade müssen relative Projektpfade ohne .. oder .git sein.",
-                                new PlanValidationIssue("invalid_check_paths", "scienceStages.checks.paths", id, checkId, kind));
-                        var normalizedPaths = paths.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                        checks.RemoveAll(value => value.Id == checkId);
-                        checks.Add(new(checkId, kind, required.GetBoolean(), normalizedPaths));
-                    }
-                }
-                if (checks.Count > 8) Fail("Eine Etappe darf höchstens acht gespeicherte Prüfungen enthalten.");
-                var outcome = item.TryGetProperty("outcome", out _) ? Text(item, "outcome", 20) : prior?.Outcome ?? "open";
-                if (outcome is not ("open" or "clarified" or "refuted"))
-                    Reject("outcome muss open, clarified oder refuted sein.",
-                        new PlanValidationIssue("invalid_stage_outcome", "scienceStages.outcome", id));
-                if (checks.SelectMany(check => check.Paths).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 16) Fail("Eine Etappe darf höchstens 16 unterschiedliche Prüfdateien binden; in Teilaufgaben zerlegen.");
-                var stage = new ScienceStage(id, question, strategy, Strings(item, "dependsOn", 16, 80, prior?.DependsOn ?? []), checks,
-                    Strings(item, "openQuestions", 12, 600, prior?.OpenQuestions ?? []), Strings(item, "blockers", 12, 600, prior?.Blockers ?? []), outcome,
-                    DetailsPending: string.IsNullOrWhiteSpace(question) || string.IsNullOrWhiteSpace(strategy));
-                stages.RemoveAll(value => value.Id == id); stages.Add(stage);
-            }
+            if (ResolveStep(steps, criteria, item, notes) is not { } id) continue;
+            var index = stages.FindIndex(stage => stage.Id == id);
+            var stage = Merge(index < 0 ? new(id, "", "", [], [], [], []) : stages[index], item,
+                settled: IsCompleted(before, id) && steps.Status(id) == "completed", notes);
+            if (index < 0) stages.Add(stage);
+            else stages[index] = stage;
+            touched.Add(id);
+            if (item.DependsOn is not null) linked.Add(id);
+            if (item.Outcome is not null) outcomes.Add(id);
         }
         // Planning can precede investigation. Keep the complete user-facing plan
         // immediately, while explicitly recording which scientific details have
         // not yet been chosen. No question, strategy or required check is invented.
-        foreach (var step in updated.Plan.Where(step => !stages.Any(stage => stage.Id == step.Id)))
+        foreach (var step in steps.Items.Where(step => !stages.Any(stage => stage.Id == step.Id)))
             stages.Add(new(step.Id, "", "", [], [], [], [], DetailsPending: true));
-        foreach (var stage in stages)
-        {
-            if (stage.DependsOn.Any(id => id == stage.Id || !stages.Any(other => other.Id == id))) Fail($"Etappe {stage.Id}: ungültige Abhängigkeit.");
-            Visit(stage.Id, []);
-        }
-        void Visit(string id, HashSet<string> visited)
-        {
-            if (!visited.Add(id)) Fail("Etappenabhängigkeiten enthalten einen Zyklus.");
-            foreach (var parent in stages.Single(stage => stage.Id == id).DependsOn) Visit(parent, new(visited));
-        }
-        var reopened = before.Plan.Where(old => old.Status == "completed" && updated.Plan.Any(now => now.Id == old.Id && now.Status != "completed")).Select(step => step.Id).ToHashSet();
-        if (reopened.Count > 0 && !args.TryGetProperty("explanation", out _))
-            Reject("Rücksprung benötigt eine konkrete explanation.",
-                reopened.Select(id => new PlanValidationIssue("missing_reopen_explanation", "explanation", id)).ToArray());
-        var affected = new HashSet<string>(reopened);
-        bool grew;
-        do { grew = false; foreach (var stage in stages) if (stage.DependsOn.Any(affected.Contains)) grew |= affected.Add(stage.Id); } while (grew);
-        if (affected.Count > 0)
-        {
-            updated = updated with { Plan = updated.Plan.Select(step => affected.Contains(step.Id) && !reopened.Contains(step.Id) ? step with { Status = "pending" } : step).ToArray() };
-            stages = stages.Select(stage => affected.Contains(stage.Id) ? stage with { Outcome = "open" } : stage).ToList();
-        }
-        updated = updated with { Science = before.Science with { Stages = stages } };
-        var issues = new List<PlanValidationIssue>();
-        foreach (var stage in stages)
-        {
-            var step = updated.Plan.Single(step => step.Id == stage.Id);
-            if (step.Status is "in_progress" or "completed" && stage.DependsOn.Any(id => updated.Plan.Single(step => step.Id == id).Status != "completed"))
-                issues.Add(new("stage_dependencies_open", "scienceStages.dependsOn", stage.Id,
-                    Message: $"Etappe {stage.Id}: abhängige Etappe ist noch nicht freigegeben."));
-            if (step.Status != "completed") continue;
-            if (stage.DetailsPending || string.IsNullOrWhiteSpace(stage.Question) || string.IsNullOrWhiteSpace(stage.Strategy))
-                issues.AddRange(new[] { (Field: "question", Value: stage.Question), (Field: "strategy", Value: stage.Strategy) }
-                        .Where(item => string.IsNullOrWhiteSpace(item.Value))
-                        .Select(item => new PlanValidationIssue("missing_stage_details", "scienceStages." + item.Field, stage.Id,
-                            Message: $"Etappe {stage.Id}: {item.Field} fehlt ({(item.Field == "question" ? "Leitfrage" : "Prüfstrategie")}). Sende das Feld in scienceStages für diese Etappe mit.")));
-            if (stage.Outcome == "open" || stage.Blockers.Count > 0)
-                issues.Add(new("stage_outcome_open", stage.Blockers.Count > 0 ? "scienceStages.blockers" : "scienceStages.outcome", stage.Id,
-                    Message: stage.Blockers.Count > 0
-                        ? $"Etappe {stage.Id}: dokumentierte Blockaden verhindern completed. Halte die offene Etappe pending oder bearbeite die Blockaden."
-                        : $"Etappe {stage.Id}: Für completed ist scienceStages.outcome ausdrücklich clarified oder refuted erforderlich. Ist das Ergebnis offen, bleibt die Etappe pending."));
-        }
-        if (issues.Count > 0)
-            Reject(string.Join(" ", issues.Select(issue => issue.Message).Where(message => message is not null).Distinct()), issues.ToArray());
-        return updated;
-
+        Link(stages, linked, steps, notes);
+        // A stage that is worked on again has no settled outcome any more.
+        for (var index = 0; index < stages.Count; index++)
+            if (IsCompleted(before, stages[index].Id) && steps.Status(stages[index].Id) != "completed" && !outcomes.Contains(stages[index].Id))
+                stages[index] = stages[index] with { Outcome = "open" };
+        Settle(before, steps, stages, touched, runningLeanChecks, notes);
+        return science with { Stages = stages };
     }
 
-    /// <summary>
-    /// A Science stage cannot be completed while a Lean file written or edited in this session's working state
-    /// has not been submitted to math.formalProof since its last change. A failed check counts as attempted:
-    /// the skill then requires the statement to stay explicitly unproven, which is not enforced here.
-    /// </summary>
-    internal static void ThrowIfUncheckedLean(CodingWorkingState before, CodingWorkingState updated,
-        IReadOnlyCollection<string>? runningChecks = null)
+    /// <summary>The details of the steps that are in the plan; everything about removed ones goes with them.</summary>
+    internal static ScienceState? Keep(ScienceState? science, CodingPlanList steps) => science is null ? null : science with
     {
-        if (updated.Science is null) return;
-        var completing = updated.Plan.Where(step => step.Status == "completed"
-            && !before.Plan.Any(old => old.Id == step.Id && old.Status == "completed")).Select(static step => step.Id).ToArray();
-        if (completing.Length == 0) return;
-        ThrowIfPublicationNameErrors(updated, completing);
-        var openFiles = UncheckedLeanFiles(updated);
-        if (openFiles.Count == 0)
+        Stages = [.. science.Stages.Where(stage => steps.Status(stage.Id) is not null)
+            .Select(stage => stage with { DependsOn = [.. stage.DependsOn.Where(id => steps.Status(id) is not null)] })],
+    };
+
+    /// <summary>What a stage still needs before it can be completed: question, strategy or outcome.</summary>
+    internal static string[] MissingDetails(ScienceStage stage) => [.. new[]
+    {
+        string.IsNullOrWhiteSpace(stage.Question) ? "question" : null,
+        string.IsNullOrWhiteSpace(stage.Strategy) ? "strategy" : null,
+        stage.Outcome == "open" ? "outcome" : null,
+    }.OfType<string>()];
+
+    private static bool IsCompleted(CodingWorkingState state, string id) => state.Plan.Any(step => step.Id == id && step.Status == "completed");
+
+    private static string? ResolveStep(CodingPlanList steps, CodingPlanList criteria, PlanStageInput item, List<string> notes)
+    {
+        if (item.Id is not { } id)
         {
-            ThrowIfMissingCounterChecks(updated, completing, runningChecks);
-            return;
+            notes.Add("scienceStages: Eine Etappe ohne id ist nicht gespeichert.");
+            return null;
         }
-        var issues = completing.Select(id => new PlanValidationIssue("lean_unchecked", "steps.status", id, Kind: "lean", Paths: openFiles)).ToArray();
-        if (runningChecks is { Count: > 0 } && openFiles.All(path => runningChecks.Any(running => SamePath(running, path))))
-            Reject($"Die Lean-Prüfung von {string.Join(", ", openFiles)} läuft noch im Hintergrund. Warte mit process.wait auf ihr Ergebnis "
-                + "und schließe die Etappe erst danach ab; starte die Prüfung nicht erneut.", issues);
-        Reject($"Lean-Datei(en) {string.Join(", ", openFiles)} wurden geschrieben oder geändert, aber seitdem nicht mit math.formalProof geprüft. "
-            + "Prüfe jede Datei jetzt mit math.formalProof (operation=check, path=<Datei>) und behebe Compilerdiagnosen. "
-            + "Ein FEHLER der Ehrlichkeitsprüfung (lean_ehrlichkeit.py) und eine Gegenprobe zählen nicht als Prüfung. "
-            + WayOut, issues);
+        if (steps.Locate(id) is { } known) return known;
+        if (criteria.Locate(id) is { } criterion)
+        {
+            notes.Add($"„{criterion}“ ist ein Abnahmekriterium; scienceStages gehört zu den Etappen aus steps. Diese Angaben sind nicht gespeichert.");
+            return null;
+        }
+        if ((item.Question ?? item.Strategy) is not { } title)
+        {
+            notes.Add($"scienceStages: „{id}“ steht nicht in steps; diese Angaben sind nicht gespeichert.");
+            return null;
+        }
+        steps.Add(id, CodingPlanInput.Cut(title, CodingPlanInput.MaximumTitle), null);
+        notes.Add($"„{id}“ stand nicht in steps und ist jetzt mit der Leitfrage als Titel angelegt.");
+        return id;
     }
 
-    /// <summary>
-    /// Skill „Lean-Beweis“ (always on, no switch): every Lean file written
-    /// or changed in this working state needs a valid counter check after its last change before a stage completes.
-    /// An accepted check brings the counter checks along. A file whose last check failed cannot get a valid one:
-    /// the rejection then names the way out instead of asking for a counter check that must fail.
-    /// </summary>
-    private static void ThrowIfMissingCounterChecks(CodingWorkingState state, string[] completing, IReadOnlyCollection<string>? runningChecks)
+    private static ScienceStage Merge(ScienceStage stage, PlanStageInput item, bool settled, List<string> notes)
     {
-        var open = LeanWrites(state).Where(write => !state.Evidence.Any(check => (check.CounterCheck || check.Probed) && check.Sequence > write.Sequence
-                && (SamePath(check.Path, write.Path) || SamePath(check.VerificationPath, write.Path)))).ToArray();
-        if (open.Length == 0) return;
+        // The result of a completed stage answers its stored question; a new one needs the stage to be reopened.
+        var kept = false;
+        string Text(string? sent, string stored)
+        {
+            if (sent is null || sent == stored) return stored;
+            if (!settled || string.IsNullOrWhiteSpace(stored)) return sent;
+            kept = true;
+            return stored;
+        }
+        var question = Text(item.Question, stage.Question);
+        var strategy = Text(item.Strategy, stage.Strategy);
+        if (kept) notes.Add($"„{stage.Id}“ ist abgeschlossen; Leitfrage und Prüfstrategie bleiben wie gespeichert. Für eine neue Prüfung setze die Etappe zuerst auf in_progress.");
+        return stage with
+        {
+            Question = question, Strategy = strategy,
+            DetailsPending = string.IsNullOrWhiteSpace(question) || string.IsNullOrWhiteSpace(strategy),
+            DependsOn = item.DependsOn ?? stage.DependsOn, OpenQuestions = item.OpenQuestions ?? stage.OpenQuestions,
+            Blockers = item.Blockers ?? stage.Blockers, Outcome = item.Outcome ?? stage.Outcome,
+            Checks = item.Checks is null ? stage.Checks : MergeChecks(stage, item.Checks, notes),
+        };
+    }
+
+    private static List<ScienceCheck> MergeChecks(ScienceStage stage, IReadOnlyList<PlanCheckInput> sent, List<string> notes)
+    {
+        var checks = stage.Checks.ToList();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in sent)
+        {
+            var id = item.Id ?? item.Kind;
+            var index = checks.FindIndex(check => check.Id == id);
+            if (id is null || (item.Kind ?? (index < 0 ? null : checks[index].Kind)) is not { } kind)
+            {
+                notes.Add($"„{stage.Id}“: Eine Prüfung ohne gültigen kind ist nicht gespeichert; gültig sind source, analytic, lean, numeric, plot und publication.");
+                continue;
+            }
+            if (index >= 0 && seen.Contains(id) && checks[index].Kind != kind)
+            {
+                // One id for two kinds in the same call means two checks.
+                id += "-" + kind;
+                index = checks.FindIndex(check => check.Id == id);
+            }
+            var paths = Paths(stage.Id, item.Paths, notes);
+            if (index < 0) checks.Add(new(id, kind, item.Required ?? true, paths ?? []));
+            else
+            {
+                var stored = checks[index];
+                if (stored.Required && (item.Required == false || stored.Kind != kind))
+                    notes.Add($"„{stage.Id}“: Die Pflichtprüfung {id} ({stored.Kind}) bleibt unverändert Pflicht.");
+                checks[index] = stored with
+                {
+                    Kind = stored.Required ? stored.Kind : kind, Required = stored.Required || (item.Required ?? stored.Required),
+                    Paths = paths is null ? stored.Paths : seen.Contains(id) ? [.. stored.Paths.Union(paths, StringComparer.OrdinalIgnoreCase)] : paths,
+                };
+            }
+            seen.Add(id);
+        }
+        return checks;
+    }
+
+    private static string[]? Paths(string stageId, IReadOnlyList<string>? sent, List<string> notes)
+    {
+        if (sent is null) return null;
+        var outside = sent.Where(static path => NormalizeProjectPath(path) is null).ToArray();
+        if (outside.Length > 0)
+            notes.Add($"„{stageId}“: Prüfdateien sind relative Projektpfade; nicht gespeichert: {string.Join(", ", outside)}.");
+        return [.. sent.Select(NormalizeProjectPath).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)];
+    }
+
+    /// <summary>Keeps the prerequisites that exist and do not lead back to their own stage.</summary>
+    private static void Link(List<ScienceStage> stages, HashSet<string> linked, CodingPlanList steps, List<string> notes)
+    {
+        var parents = stages.Where(stage => !linked.Contains(stage.Id))
+            .ToDictionary(static stage => stage.Id, static stage => stage.DependsOn, StringComparer.Ordinal);
+        bool Reaches(string from, string to, HashSet<string> seen) => from == to
+            || seen.Add(from) && parents.TryGetValue(from, out var next) && next.Any(id => Reaches(id, to, seen));
+        foreach (var stage in stages.Where(stage => linked.Contains(stage.Id)))
+        {
+            var accepted = new List<string>();
+            var dropped = new List<string>();
+            foreach (var id in stage.DependsOn)
+                if (steps.Locate(id) is not { } parent || Reaches(parent, stage.Id, [])) dropped.Add(id);
+                else if (!accepted.Contains(parent)) accepted.Add(parent);
+            parents[stage.Id] = accepted;
+            if (dropped.Count > 0)
+                notes.Add($"„{stage.Id}“: Diese Voraussetzungen gibt es nicht oder sie bilden einen Kreis; nicht gespeichert: {string.Join(", ", dropped)}.");
+        }
+        for (var index = 0; index < stages.Count; index++) stages[index] = stages[index] with { DependsOn = parents[stages[index].Id] };
+    }
+
+    private static void Settle(CodingWorkingState before, CodingPlanList steps, List<ScienceStage> stages, HashSet<string> touched,
+        IReadOnlyCollection<string>? runningLeanChecks, List<string> notes)
+    {
+        // A completion that had to wait is taken up again unless this update gives the stage another status.
+        var resumed = stages.Where(stage => stage.CompletionPending && !steps.Statuses.ContainsKey(stage.Id)).Select(static stage => stage.Id).ToArray();
+        foreach (var id in resumed) steps.SetStatus(id, "completed");
+        var claimed = steps.Items.Where(step => step.Status == "completed" && (touched.Contains(step.Id) || !IsCompleted(before, step.Id)))
+            .Select(static step => step.Id).ToHashSet(StringComparer.Ordinal);
+        var lean = runningLeanChecks is null || claimed.Count == 0 ? null : LeanBlock(before, runningLeanChecks);
+        var publication = runningLeanChecks is null || claimed.Count == 0 ? null : PublicationBlock(before);
+        string? Block(ScienceStage stage) => IsCompleted(before, stage.Id) ? null
+            : lean ?? (stage.Checks.Any(static check => check.Kind == "publication") ? publication : null);
+        string[] Open(ScienceStage stage) => [.. stage.DependsOn.Where(id => steps.Status(id) != "completed")];
+
+        var held = new List<ScienceStage>();
+        var reset = new List<string>();
+        bool changed;
+        do
+        {
+            changed = false;
+            for (var index = 0; index < stages.Count; index++)
+            {
+                var stage = stages[index];
+                if (steps.Status(stage.Id) != "completed") continue;
+                var open = Open(stage);
+                if (!claimed.Contains(stage.Id)) open = [.. open.Where(id => IsCompleted(before, id))];
+                if (open.Length == 0 && (!claimed.Contains(stage.Id)
+                    || stage.Blockers.Count == 0 && MissingDetails(stage).Length == 0 && Block(stage) is null)) continue;
+                changed = true;
+                if (claimed.Contains(stage.Id) || open.All(id => held.Any(other => other.Id == id)))
+                {
+                    held.Add(stage);
+                    steps.SetStatus(stage.Id, "in_progress");
+                    continue;
+                }
+                // A result that builds on a reopened stage has to be confirmed again.
+                reset.Add(stage.Id);
+                steps.SetStatus(stage.Id, "pending");
+                stages[index] = stage with { Outcome = "open" };
+            }
+        } while (changed);
+
+        for (var index = 0; index < stages.Count; index++)
+            stages[index] = stages[index] with { CompletionPending = held.Any(stage => stage.Id == stages[index].Id) };
+        var finished = resumed.Where(id => steps.Status(id) == "completed").ToArray();
+        if (finished.Length > 0) notes.Add($"Jetzt abgeschlossen: {string.Join(", ", finished)}.");
+        if (reset.Count > 0) notes.Add($"Auf pending zurückgesetzt, weil eine Voraussetzung wieder offen ist: {string.Join(", ", reset)}.");
+        var incomplete = held.Where(static stage => MissingDetails(stage).Length > 0).ToArray();
+        if (incomplete.Length > 0)
+            notes.Add($"Noch nicht abgeschlossen, weil Angaben fehlen: {string.Join("; ", incomplete.Select(static stage => stage.Id + " (" + string.Join(", ", MissingDetails(stage)) + ")"))}. "
+                + $"Sende nur diese nach, dann gelten die Etappen als abgeschlossen: {CompletionExample(incomplete)}. "
+                + "outcome ist clarified oder refuted; ist das Ergebnis noch offen, setze die Etappe auf pending.");
+        foreach (var stage in held.Where(static stage => stage.Blockers.Count > 0))
+            notes.Add($"„{stage.Id}“ ist noch nicht abgeschlossen, weil eine Blockade dokumentiert ist („{CodingPlanInput.Cut(stage.Blockers[0], 160)}“). "
+                + "Ist sie gelöst, sende blockers: [] für diese Etappe; sonst setze sie auf pending.");
+        foreach (var group in held.Where(stage => Block(stage) is not null).GroupBy(stage => Block(stage)!, static stage => stage.Id))
+            notes.Add($"Noch nicht abgeschlossen: {string.Join(", ", group)}. {group.Key} Der nächste Planaufruf danach übernimmt den Abschluss.");
+        foreach (var stage in held.Where(stage => Open(stage).Length > 0))
+            notes.Add($"„{stage.Id}“ wird abgeschlossen, sobald ihre Voraussetzung abgeschlossen ist: {string.Join(", ", Open(stage))}.");
+        // Starting a stage early is allowed; the note only reminds of a prerequisite nobody has reported as done.
+        foreach (var stage in stages.Where(stage => !stage.CompletionPending && steps.Statuses.GetValueOrDefault(stage.Id) == "in_progress"
+            && !before.Plan.Any(step => step.Id == stage.Id && step.Status == "in_progress")))
+            if (Open(stage).Where(id => !held.Any(other => other.Id == id)).ToArray() is { Length: > 0 } open)
+                notes.Add($"„{stage.Id}“ baut auf einer noch offenen Etappe auf: {string.Join(", ", open)}.");
+    }
+
+    /// <summary>The call that brings the missing details, ready to be filled in.</summary>
+    private static string CompletionExample(IEnumerable<ScienceStage> stages) => ToolResultJson.Serialize(new
+    {
+        scienceStages = stages.Select(static stage => new Dictionary<string, string> { ["id"] = stage.Id }
+            .Concat(MissingDetails(stage).Select(static field => KeyValuePair.Create(field, field == "outcome" ? "clarified" : "…")))
+            .ToDictionary(static field => field.Key, static field => field.Value)),
+    });
+
+    /// <summary>
+    /// Why no stage can be completed at the moment: a Lean file written or edited in this working state has not been checked
+    /// since its last change, or lacks a valid counter check (skill „Lean-Beweis“). A failed check counts as attempted; the
+    /// way out is then named instead of asking for a counter check that must fail.
+    /// </summary>
+    private static string? LeanBlock(CodingWorkingState state, IReadOnlyCollection<string> runningChecks)
+    {
+        string? Running(string[] files) => files.All(path => runningChecks.Any(running => SamePath(running, path)))
+            ? $"Die Lean-Prüfung von {string.Join(", ", files)} läuft noch im Hintergrund. Warte mit process.wait auf ihr Ergebnis und starte sie nicht erneut." : null;
+        var writes = LeanWrites(state).ToArray();
+        var untested = writes.Where(write => !state.Evidence.Any(check => check.Tool == "math.formalProof" && !check.CounterCheck
+            && check.Sequence > write.Sequence && (SamePath(check.Path, write.Path) || SamePath(check.VerificationPath, write.Path))))
+            .Select(static write => write.Path).ToArray();
+        if (untested.Length > 0)
+            return Running(untested) ?? $"Lean-Datei(en) {string.Join(", ", untested)} wurden geschrieben oder geändert, aber seitdem nicht mit math.formalProof geprüft. "
+                + "Prüfe jede Datei jetzt mit math.formalProof (operation=check, path=<Datei>) und behebe Compilerdiagnosen. "
+                + "Ein FEHLER der Ehrlichkeitsprüfung (lean_ehrlichkeit.py) und eine Gegenprobe zählen nicht als Prüfung. " + WayOut;
+        // An accepted check brings the counter checks along.
+        var open = writes.Where(write => !state.Evidence.Any(check => (check.CounterCheck || check.Probed) && check.Sequence > write.Sequence
+            && (SamePath(check.Path, write.Path) || SamePath(check.VerificationPath, write.Path)))).ToArray();
+        if (open.Length == 0) return null;
         var missing = open.Select(static write => write.Path).ToArray();
-        PlanValidationIssue[] Issues(string code, string[] paths) =>
-            completing.Select(id => new PlanValidationIssue(code, "steps.status", id, Kind: "lean", Paths: paths)).ToArray();
-        if (runningChecks is { Count: > 0 } && missing.All(path => runningChecks.Any(running => SamePath(running, path))))
-            Reject($"Die Lean-Prüfung von {string.Join(", ", missing)} läuft noch im Hintergrund. Warte mit process.wait auf ihr Ergebnis "
-                + "und schließe die Etappe erst danach ab; starte die Prüfung nicht erneut.", Issues("lean_counter_check_missing", missing));
+        if (Running(missing) is { } running) return running;
         var unproved = open.Where(write => state.Evidence.Where(check => check.Tool == "math.formalProof" && !check.CounterCheck
                 && check.Sequence > write.Sequence && SamePath(check.Path, write.Path))
             .OrderByDescending(static check => check.Sequence).FirstOrDefault() is { FormalVerified: false }).Select(static write => write.Path).ToArray();
-        if (unproved.Length > 0)
-            Reject($"{string.Join(", ", unproved)} ist nicht bewiesen: Die letzte Prüfung ist gescheitert. " + WayOut, Issues("lean_unproved", unproved));
-        Reject($"Für {string.Join(", ", missing)} fehlt seit der letzten Änderung eine gültige Gegenprobe. Führe math.formalProof mit "
-            + "operation=check und path=<Datei> aus; die Gegenproben laufen dabei mit (einzeln: operation=counterCheck). Einen Befund behebst du oder nennst ihn ausdrücklich.",
-            Issues("lean_counter_check_missing", missing));
+        return unproved.Length > 0
+            ? $"{string.Join(", ", unproved)} ist nicht bewiesen: Die letzte Prüfung ist gescheitert. " + WayOut
+            : $"Für {string.Join(", ", missing)} fehlt seit der letzten Änderung eine gültige Gegenprobe. Führe math.formalProof mit "
+                + "operation=check und path=<Datei> aus; die Gegenproben laufen dabei mit (einzeln: operation=counterCheck). Einen Befund behebst du oder nennst ihn ausdrücklich.";
     }
 
     private const string WayOut = "Gelingt der Beweis nicht, nimm den offenen Satz aus der Datei, prüfe sie erneut und nenne die Aussage ausdrücklich "
         + "unbewiesen. Verlangt die Etappe genau diesen Beweis, bleibt sie offen.";
 
     /// <summary>
-    /// Skill „Lean-Beweis“: a stage with a publication check cannot complete while the last write of Publikation.md
-    /// reported a FEHLER of the theorem-name comparison (rule P1, e.g. a cited Lean file that does not exist).
+    /// Skill „Lean-Beweis“: a stage with a publication check stays open while the last write of Publikation.md reported a
+    /// FEHLER of the theorem-name comparison (rule P1, e.g. a cited Lean file that does not exist).
     /// </summary>
-    private static void ThrowIfPublicationNameErrors(CodingWorkingState state, string[] completing)
-    {
-        var publicationStages = completing.Where(id => state.Science!.Stages.FirstOrDefault(stage => stage.Id == id)?.Checks
-            .Any(static check => check.Kind == "publication") == true).ToArray();
-        if (publicationStages.Length == 0) return;
-        var last = state.Evidence.Where(static item => item.Success && item.Tool is "coding.write" or "coding.edit"
+    private static string? PublicationBlock(CodingWorkingState state) =>
+        state.Evidence.Where(static item => item.Success && item.Tool is "coding.write" or "coding.edit"
                 && item.Path is { } path && path.Replace('\\', '/').Split('/')[^1].Equals("Publikation.md", StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(static item => item.Sequence).FirstOrDefault();
-        if (last is not { PublicationNameErrors: > 0 }) return;
-        Reject($"Publikation.md nennt Lean-Belege, die es nicht gibt ({last.PublicationNameErrors} Satznamen-Fehler im Abgleich mit work/lean, Regel P1). "
-            + "Korrigiere die Verweise in Publikation.md; erst danach lässt sich die Publikationsetappe abschließen.",
-            publicationStages.Select(id => new PlanValidationIssue("publication_theorem_names", "steps.status", id, Kind: "publication")).ToArray());
-    }
+            .OrderByDescending(static item => item.Sequence).FirstOrDefault() is { PublicationNameErrors: > 0 and var errors }
+            ? $"Publikation.md nennt Lean-Belege, die es nicht gibt ({errors} Satznamen-Fehler im Abgleich mit work/lean, Regel P1). Korrigiere die Verweise in Publikation.md."
+            : null;
 
     private static IEnumerable<(string Path, long Sequence)> LeanWrites(CodingWorkingState state) => state.Evidence
         .Where(static item => item.Success && item.Tool is "coding.write" or "coding.edit"
             && item.Path is { } path && path.EndsWith(".lean", StringComparison.OrdinalIgnoreCase))
         .GroupBy(static item => item.Path!.Replace('\\', '/').TrimStart('.', '/'), StringComparer.OrdinalIgnoreCase)
         .Select(static group => (Path: group.Key, Sequence: group.Max(static item => item.Sequence)));
-
-    internal static IReadOnlyList<string> UncheckedLeanFiles(CodingWorkingState state)
-    {
-        var writes = state.Evidence
-            .Where(static item => item.Success && item.Tool is "coding.write" or "coding.edit"
-                && item.Path is { } path && path.EndsWith(".lean", StringComparison.OrdinalIgnoreCase))
-            .GroupBy(static item => item.Path!.Replace('\\', '/').TrimStart('.', '/'), StringComparer.OrdinalIgnoreCase)
-            .Select(static group => (Path: group.Key, Sequence: group.Max(static item => item.Sequence)));
-        return writes.Where(write => !state.Evidence.Any(check => check.Tool == "math.formalProof" && !check.CounterCheck && check.Sequence > write.Sequence
-                && (SamePath(check.Path, write.Path) || SamePath(check.VerificationPath, write.Path))))
-            .Select(static write => write.Path).ToArray();
-    }
 
     private static bool SamePath(string? candidate, string path)
     {
@@ -242,10 +327,6 @@ internal static class ScienceStagePolicy
         var relative = string.Join('/', parts.Where(part => part != "."));
         return relative.Length == 0 ? null : relative;
     }
-
-    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
-    private static void Reject(string message, params PlanValidationIssue[] issues) => throw new PlanValidationException(
-        message + " Das gesamte Planupdate wurde abgelehnt.", issues.Select(issue => issue with { Message = issue.Message ?? message }).ToArray());
 
     internal static CodingToolEvidence BindReceipt(CodingWorkingState state, CodingToolEvidence receipt, JsonElement result)
     {
@@ -348,19 +429,4 @@ internal static class ScienceStagePolicy
         return source;
     }
     private static string? TextOrNull(JsonElement item, string name) => item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-    private static string Text(JsonElement item, string name, int maximum) => TextOrNull(item, name) is { Length: > 0 } text && text.Length <= maximum && !string.IsNullOrWhiteSpace(text) ? text : throw new ArgumentException($"{name} benötigt 1–{maximum} Zeichen.");
-    private static IReadOnlyList<string> Strings(JsonElement item, string name, int count, int length, IReadOnlyList<string> fallback)
-    {
-        if (!item.TryGetProperty(name, out var array)) return fallback;
-        if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() > count) throw new ArgumentException($"{name} benötigt ein Array mit höchstens {count} Einträgen.");
-        var values = array.EnumerateArray().Select(value => value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text && text.Length <= length ? text : throw new ArgumentException($"{name} enthält ungültigen Text.")).ToArray();
-        if (values.Distinct(StringComparer.Ordinal).Count() != values.Length) Fail($"{name} enthält doppelte Einträge.");
-        return values;
-    }
-    private static void Fields(JsonElement item, string[] allowed)
-    {
-        if (item.ValueKind != JsonValueKind.Object || item.EnumerateObject().Any(field => !allowed.Contains(field.Name, StringComparer.Ordinal))) Fail("Unbekanntes Science-Feld oder ungültiges Objekt.");
-    }
-    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
-    private static void Fail(string message) => throw new ArgumentException(message + " Das gesamte Planupdate wurde abgelehnt.");
 }

@@ -135,8 +135,11 @@ public sealed partial class MissumAiAssistantService
                     OriginalPrompt = continuationInstruction,
                     RemainingPrompt = continuationInstruction,
                 };
+                // Offered like in a new run: without it the tool list would change and the cached prompt with it.
+                var computerOffered = recoveredRequest is null
+                    && await ComputerToolsAvailableAsync(client, _activeRunAction, session, token).ConfigureAwait(false);
                 var request = recoveredRequest ?? await BuildRunRequestAsync(client, sessionId, continuationInstruction, requestTrigger,
-                    attachmentsForRun, history, uploaded, assistant, update, token).ConfigureAwait(false);
+                    attachmentsForRun, history, uploaded, assistant, update, token, computerTools: computerOffered).ConfigureAwait(false);
                 // The stored working plan of the stopped run stays valid: the gateway continues it instead of planning again.
                 if (request.CodingOptions is { } codingOptions && !codingOptions.ResumeWorkingPlan)
                     request = request with { CodingOptions = codingOptions with { ResumeWorkingPlan = true } };
@@ -155,7 +158,7 @@ public sealed partial class MissumAiAssistantService
                 var attempt = new MissumAiRunRecord(Guid.NewGuid(), sessionId, assistant.Id, _activeRunAction,
                     key, null, 0, "queued", null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
                     WorkspacePath: workspace, ExtensionActionId: persisted?.ExtensionActionId,
-                    AdditionalActionIds: persisted?.AdditionalActionIds);
+                    AdditionalActionIds: ContinuedRunTools(persisted, computerOffered));
                 var localRun = await runs.BeginContinuationAttemptAsync(attempt, token).ConfigureAwait(false);
                 var receiptId = "continuation:" + key;
                 var retainedContent = string.IsNullOrWhiteSpace(assistant.Content) ? string.Empty : assistant.Content;
@@ -341,19 +344,33 @@ public sealed partial class MissumAiAssistantService
         catch (MissumAiApiException exception) when (exception.StatusCode == HttpStatusCode.NotFound) { return null; }
     }
 
+    /// <summary>
+    /// The tools the user selected for the run. The record of every agent run whose model can see also lists
+    /// Computer-Use as a permission; that is the user's selection only when the chat has it switched on. Otherwise a
+    /// continuation told the model that the user had asked for Computer-Use.
+    /// </summary>
+    private static string[] SelectedNextToRun(ChatSession session, MissumAiRunRecord run) =>
+        ToolSelectionIds.Parse(run.AdditionalActionIds).Where(id => id != BuiltInActionIds.ComputerUse
+            || !UsesCodingAgent(run.Action) || session.SelectedActionIds.Contains(id, StringComparer.Ordinal)).ToArray();
+
+    /// <summary>The tools of a continued run; Computer-Use is permitted when its model can see, as in a new run.</summary>
+    internal static string? ContinuedRunTools(MissumAiRunRecord? run, bool computerOffered) =>
+        !computerOffered || run?.Selects(BuiltInActionIds.ComputerUse) == true ? run?.AdditionalActionIds
+            : ToolSelectionIds.Format([.. ToolSelectionIds.Parse(run?.AdditionalActionIds), BuiltInActionIds.ComputerUse]);
+
     internal static PromptTriggerMatch? ContinuationTrigger(ChatSession session, ChatMessage assistant, MissumAiRunRecord? run)
     {
         // Earlier plan attempts may have persisted only the action enum.
         if (run?.Action == PromptTriggerAction.PlanMode)
         {
             // The tools selected next to plan mode stay with the run, or its tool list would change.
-            var planTools = ToolSelectionIds.Parse(run.AdditionalActionIds).Where(static id => id != BuiltInActionIds.PlanMode).ToArray();
+            var planTools = SelectedNextToRun(session, run).Where(static id => id != BuiltInActionIds.PlanMode).ToArray();
             return AssistantCoordinator.CreateExtensionMatch(BuiltInActionIds.PlanMode, "Fortsetzen") with
                 { AdditionalActionIds = planTools.Length == 0 ? null : planTools };
         }
         // The run's own tools come back with it; a run without a record continues with the session's tools.
         var (extension, additional) = run is not null
-            ? (run.ExtensionActionId, ToolSelectionIds.Parse(run.AdditionalActionIds))
+            ? (run.ExtensionActionId, SelectedNextToRun(session, run))
             : session.SelectedActionIds.Count > 0 ? AssistantCoordinator.SplitSelection(session.SelectedActionIds)
             : ((string?)null, (IReadOnlyList<string>)[]);
         if (string.IsNullOrWhiteSpace(extension) && additional.Count > 0)

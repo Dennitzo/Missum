@@ -26,11 +26,16 @@ public sealed class ScienceInitialPlanTests
     {
         var state = CodingWorkingState.Create("Prüfe die Gleichung") with { Science = new(ScienceSkill.Profile, []) };
         Assert.Contains("coding.updatePlan", ScienceCompletionGuard.RepairPrompt(state));
-        Assert.Throws<ArgumentException>(() => ScienceInitialPlanGuard.ValidateInitialUpdate(J("""{"phase":"planning","nextStep":"Lesen"}""")));
-        Assert.Throws<ArgumentException>(() => ScienceInitialPlanGuard.ValidateInitialUpdate(J("""{"steps":[]}""")));
-        ScienceInitialPlanGuard.ValidateInitialUpdate(Plan.Arguments);
-        Assert.False(ScienceInitialPlanGuard.IsPlanOnly([Plan, Read]));
-        Assert.True(ScienceInitialPlanGuard.IsPlanOnly([Plan]));
+        // The first plan call of a run always leaves a plan, whatever it carries.
+        var named = CodingWorkingStateReducer.UpdatePlan(state, J("""{"phase":"planning","nextStep":"Publikation lesen"}"""), initial: true);
+        Assert.Equal(new CodingPlanItem("p1", "Publikation lesen", "in_progress"), Assert.Single(named.State.Plan));
+        var empty = CodingWorkingStateReducer.UpdatePlan(state, J("""{"steps":[]}"""), initial: true);
+        Assert.Equal("Phase 1: Auftrag bearbeiten", Assert.Single(empty.State.Plan).Title);
+        Assert.Contains("verwende p1 weiter", Assert.Single(empty.Notes), StringComparison.Ordinal);
+        Assert.Equal([Plan, Read], ScienceInitialPlanGuard.PlanFirst([Read, Plan]));
+        Assert.True(ScienceInitialPlanGuard.StartsWithPlan([Plan, Read]));
+        Assert.False(ScienceInitialPlanGuard.StartsWithPlan([Read]));
+        Assert.False(ScienceInitialPlanGuard.StartsWithPlan([]));
     }
 
     [Fact]
@@ -53,35 +58,56 @@ public sealed class ScienceInitialPlanTests
     [InlineData("compact-v1", true)]
     [InlineData(null, false)]
     [InlineData("compact-v1", false)]
-    public async Task FirstValidPlanPrecedesClientActionsAndMixedOrAdministrativeCallsCannotOpenTheGate(string? contextProfile, bool science)
+    public async Task TheFirstTurnMayBringItsPlanWithOtherCallsButNoWorkPrecedesThePlan(string? contextProfile, bool science)
     {
         using var harness = new Harness(contextProfile, science);
-        harness.Handler.Responses.Enqueue([harness.Plan, Read]);
-        harness.Handler.Responses.Enqueue([new("admin", "coding.updatePlan", J("""{"phase":"planning","nextStep":"Publikation lesen"}"""))]);
-        harness.Handler.Responses.Enqueue([harness.Plan]);
-        harness.Handler.Responses.Enqueue([Read]);
+        // Work without a plan is redirected; a turn with both stores the plan first, in whatever order it was sent.
+        harness.Handler.Responses.Enqueue([Read with { Id = "too-early" }]);
+        harness.Handler.Responses.Enqueue([Read, harness.Plan]);
         var run = await harness.CreateAsync();
         using var deadline = new CancellationTokenSource(HangGuard.Limit);
 
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, deadline.Token));
 
         var events = await harness.Repository.GetEventsAfterAsync(run, 0);
-        var proposals = events.Where(item => item.Type == RunEventTypes.ClientToolProposed).ToArray();
-        Assert.Single(proposals);
-        var completedPlans = events.Where(item => item.Type == RunEventTypes.ServerToolCompleted
-            && item.Data.GetProperty("tool").GetString() == "coding.updatePlan").ToArray();
-        Assert.Equal(2, completedPlans.Length);
-        Assert.False(completedPlans[0].Data.GetProperty("success").GetBoolean());
-        var successful = Assert.Single(completedPlans, item => item.Data.GetProperty("success").GetBoolean());
-        Assert.True(successful.Id < proposals[0].Id);
-        Assert.Single(successful.Data.GetProperty("result").GetProperty("storedSteps").EnumerateArray());
+        var proposal = Assert.Single(events, item => item.Type == RunEventTypes.ClientToolProposed);
+        var stored = Assert.Single(events, item => item.Type == RunEventTypes.ServerToolCompleted
+            && item.Data.GetProperty("tool").GetString() == "coding.updatePlan");
+        Assert.True(stored.Data.GetProperty("success").GetBoolean());
+        Assert.True(stored.Id < proposal.Id);
+        Assert.Single(stored.Data.GetProperty("result").GetProperty("storedSteps").EnumerateArray());
         var checkpoint = (await harness.Repository.GetCheckpointAsync(run))!;
+        // The conversation keeps the order in which the calls ran.
+        Assert.Equal(["plan", "read"], checkpoint.Messages.Last(message => message.ToolCalls is { Count: > 0 }).ToolCalls!.Select(call => call.Id));
+        Assert.Contains(checkpoint.Messages, message => message.ToolCallId == "too-early"
+            && message.Content!.Contains(ScienceInitialPlanGuard.ErrorCode, StringComparison.Ordinal));
         Assert.True(checkpoint.SciencePlanInitialized);
         Assert.Equal("s1", Assert.Single(checkpoint.WorkingState!.Plan).Id);
         Assert.DoesNotContain(events, item => item.Type == RunEventTypes.RunCompleted);
         var tools = harness.Handler.Bodies[0].GetProperty("tools").GetRawText();
         Assert.All(harness.Handler.Bodies, body => Assert.Equal(tools, body.GetProperty("tools").GetRawText()));
-        Assert.All(harness.Handler.Bodies.Take(3), body => Assert.Equal("required", body.GetProperty("tool_choice").GetString()));
+        Assert.Equal(2, harness.Handler.Bodies.Count);
+        Assert.All(harness.Handler.Bodies, body => Assert.Equal("required", body.GetProperty("tool_choice").GetString()));
+    }
+
+    [Fact]
+    public async Task APlanSentWithACallThatWaitsForItsSkillIsStored()
+    {
+        using var harness = new Harness("compact-v1", science: false);
+        harness.Handler.Responses.Enqueue([new("edit", "blender.scene.edit", J("{}")), harness.Plan]);
+        harness.Handler.Responses.Enqueue([Read]);
+        var tool = new ToolDescriptor("blender.scene.edit", "Ändert die Szene.", ToolRiskClass.LocalMutation,
+            J("""{"type":"object","properties":{},"additionalProperties":false}"""), 30, 10_000);
+        var run = (await harness.Repository.CreateAsync(harness.Request with { ClientTools = [tool] }, null)).Snapshot.RunId;
+        using var deadline = new CancellationTokenSource(HangGuard.Limit);
+
+        await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, deadline.Token));
+
+        var checkpoint = (await harness.Repository.GetCheckpointAsync(run))!;
+        Assert.Equal("s1", Assert.Single(checkpoint.WorkingState!.Plan).Id);
+        Assert.Contains("not_executed", Assert.Single(checkpoint.Messages, message => message.ToolCallId == "edit").Content, StringComparison.Ordinal);
+        Assert.Contains("storedSteps", Assert.Single(checkpoint.Messages, message => message.ToolCallId == "plan").Content, StringComparison.Ordinal);
+        Assert.DoesNotContain(checkpoint.Messages, message => message.Content?.Contains(ScienceInitialPlanGuard.ErrorCode, StringComparison.Ordinal) == true);
     }
 
     [Theory]
@@ -174,12 +200,12 @@ public sealed class ScienceInitialPlanTests
         using var harness = new Harness("compact-v1", science);
         harness.Handler.Responses.Enqueue([Read]);
         var run = await harness.CreateAsync();
-        var state = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Prüfe die Herleitung") with
+        var update = CodingWorkingStateReducer.UpdatePlan(CodingWorkingState.Create("Prüfe die Herleitung") with
             { Science = science ? new(ScienceSkill.Profile, []) : null }, harness.Plan.Arguments);
+        var state = update.State;
         await harness.Repository.AppendEventAsync(run, RunEventTypes.ServerToolCompleted, new
         {
-            tool = "coding.updatePlan", success = true,
-            result = CodingWorkingStateTools.CreatePlanReceipt(state, harness.Plan.Arguments),
+            tool = "coding.updatePlan", success = true, result = CodingWorkingStateTools.CreatePlanReceipt(update),
         });
         var initial = RunProcessor.CreateInitialMessages(harness.Request, "coding", [], "compact-v1");
         await harness.Repository.SaveCheckpointAsync(run, new(initial, 1, 1, 0, 0, WorkingState: state,

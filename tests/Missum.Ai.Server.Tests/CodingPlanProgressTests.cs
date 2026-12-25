@@ -62,26 +62,27 @@ public sealed class CodingPlanProgressTests
         Assert.NotEqual(state.Tests[0].Id, state.Tests[1].Id);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ReviewRecoveryPreservesExplicitProcessCapabilities(bool processAllowed)
+    [Fact]
+    public void AnUnchangedPlanIsAcceptedAndNamesTheStageToWorkOn()
     {
-        var request = new RunRequest(MissumAiProtocol.Version, RunMode.Coding, [new("user", [new("text", "Run tests")])],
-            ClientCapabilities: processAllowed ? ["coding", "coding.process"] : ["coding"]);
-        var available = new AgentToolCatalog().GetAvailableTools(request);
-        var state = CodingWorkingState.Create("Run tests") with { Phase = "review", ConsecutivePlanNoOps = 2 };
-        Assert.Equal(processAllowed, available.Any(tool => tool.Name == ClientToolNames.CodingCommand));
-        var receipt = CodingPlanProgressGuard.NoOpReceipt(state, available);
-        Assert.False(receipt.Succeeded);
-        Assert.False(receipt.Result.GetProperty("changed").GetBoolean());
-        Assert.Equal(state.Sequence, receipt.Result.GetProperty("stateRevision").GetInt64());
-        Assert.Empty(receipt.Result.GetProperty("storedSteps").EnumerateArray());
-        Assert.Empty(receipt.Result.GetProperty("storedAcceptanceCriteria").EnumerateArray());
-        Assert.Contains(processAllowed ? "tatsächlichen Exitcode" : "nicht freigegeben", receipt.ErrorMessage, StringComparison.Ordinal);
-        // The plan tool stays offered (strict native parsers would reject a hidden one); the repeat is refused here.
-        Assert.Contains("ebenso abgelehnt", receipt.ErrorMessage, StringComparison.Ordinal);
-        Assert.DoesNotContain("nicht angeboten", receipt.ErrorMessage, StringComparison.Ordinal);
+        var state = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Run tests"), Args(new
+        {
+            steps = new[] { new { id = "p1", title = "Phase 1: Tests ausführen", status = "in_progress" }, new { id = "p2", title = "Phase 2: Bericht", status = "pending" } },
+        }));
+        for (var count = 1; count <= 2; count++)
+        {
+            var update = CodingWorkingStateReducer.UpdatePlan(state, Args(new { steps = new[] { new { id = "p1", status = "in_progress" } } }));
+            var receipt = CodingWorkingStateTools.CreatePlanReceipt(update);
+            Assert.True(receipt.GetProperty("success").GetBoolean());
+            Assert.False(receipt.GetProperty("changed").GetBoolean());
+            Assert.Equal(state.Sequence, receipt.GetProperty("stateRevision").GetInt64());
+            Assert.Equal(2, receipt.GetProperty("storedSteps").GetArrayLength());
+            var message = receipt.GetProperty("message").GetString()!;
+            Assert.Contains("„p1“ weiter: Phase 1: Tests ausführen", message, StringComparison.Ordinal);
+            // Only a repetition mentions the end of a run that does nothing but plan.
+            Assert.Equal(count == 2, message.Contains("Wiederholung", StringComparison.Ordinal));
+            state = update.State;
+        }
     }
 
     [Fact]

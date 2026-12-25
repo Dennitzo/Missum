@@ -1,4 +1,5 @@
 using Missum.Ai.Contracts;
+using Missum.Ai.Server.Core.Coding;
 using Missum.Ai.Server.Core.Runs;
 using System.Globalization;
 using System.Text.Json;
@@ -116,17 +117,17 @@ public static class CompactAgentContextPolicy
         bekannte Leseziele; keine wiederholte Inventur. Öffentliche API-Fragen benötigen keine lokalen Prozesse.
         searchHistory/searchKnowledge betreffen nur diese Sitzung. renderHtml höchstens einmal pro Lauf.
         Als ersten Werkzeugschritt jedes Codex-/Science-Hauptlaufs (außer im Planmodus) verpflichtend coding.updatePlan ausführen:
-        wenige Etappen und unverkleinerte Akzeptanzkriterien, höchstens eine in_progress.
-        Neue Etappen fortlaufend ab eins benennen: „Phase 1: Inhalt“, „Phase 2: Inhalt“ und so weiter;
-        bereits gespeicherte Originaltitel unverändert übernehmen.
-        steps und acceptanceCriteria gemeinsam senden; jeder übermittelte Punkt braucht id/title.
-        Ohne status beginnen neue Einträge als pending; gespeicherte Statuswerte bleiben erhalten.
-        Bestehende Titel unverändert übernehmen. IDs gelten erst nach erfolgreichem Speichern im aktuellen Stand;
-        übernommene offene Science-Pläne derselben Sitzung behalten ihre IDs.
+        wenige Etappen und unverkleinerte Akzeptanzkriterien; weitere Werkzeuge dürfen im selben Zug folgen.
+        Üblich ist eine Etappe in_progress, mehrere nur bei tatsächlich paralleler Arbeit.
+        Neue Etappen fortlaufend ab eins benennen: „Phase 1: Inhalt“, „Phase 2: Inhalt“ und so weiter.
+        steps und acceptanceCriteria gemeinsam senden, nur neue oder geänderte Punkte: neue mit id/title,
+        gespeicherte mit id/status; ihr Originaltitel bleibt. Ohne status beginnen neue Einträge als pending;
+        gespeicherte Statuswerte und ausgelassene Punkte bleiben erhalten. Jeder Aufruf wird angenommen und alles
+        Verwertbare gespeichert; notes nennt Anpassungen und fehlende Angaben, nur diese nachsenden.
+        Übernommene offene Science-Pläne derselben Sitzung behalten ihre IDs.
         Unmittelbar nach jeder Phase/jedem Meilenstein den Plan speichern, vor Werkzeugen der nächsten unabhängigen
         Etappe. Mehrere tatsächlich erledigte Etappen dürfen gemeinsam abgeschlossen und die nächste aktiviert werden.
-        Nur neue oder geänderte Punkte senden; ausgelassene Punkte bleiben erhalten, null/leer ist nicht
-        ausgelassen. storedSteps/storedAcceptanceCriteria enthalten stets den vollständigen geordneten Plan;
+        storedSteps/storedAcceptanceCriteria enthalten stets den vollständigen geordneten Plan;
         behalte auch erledigte Etappen in Planung und Darstellung. Pflege den Status nach dem tatsächlichen
         Arbeitsstand. changed=false ist keine Arbeit; führe nextStep aus. Phasen planning/exploration/editing/
         error_recovery/review/final passend setzen; review enthält echte Tests. readOutput benötigt gespeicherte
@@ -148,19 +149,16 @@ public static class CompactAgentContextPolicy
         reproduzierbare Werkzeugbelege; Prozessstatus/Numerik belegen keinen weitergehenden allgemeinen Satz.
         """;
 
-    private const string Delegation = """
+    private const string Delegation = $"""
         Arbeitsteilung: Du kannst jederzeit mit subagent.spawn einen Subagenten beauftragen, etwa für eine unabhängige
         Prüfung von Code, eine Fehlersuche oder eine umfangreiche Teilaufgabe. Er arbeitet eigenständig in einer eigenen
         Sitzung und kennt dieses Gespräch nicht. task ist deshalb allein verständlich: kurze Titelzeile (etwa acht Wörter),
         dann Ziel, Dateien und Pfade, bekannte Fakten, Randbedingungen, erwartetes Ergebnis und Abnahmekriterien.
-        access: read zum Ansehen und Analysieren, read+run zusätzlich für Builds, Tests und Befehle, edit zum Ändern von
-        Dateien. Bei edit eindeutige Schreibpfade nennen und diese währenddessen nicht selbst bearbeiten; Befehle können
-        Dateien verändern und sind nicht durch Schreibsperren geschützt. Delegiere keinen Gesamtauftrag und arbeite nicht
-        an derselben Teilaufgabe. mode=parallel: eigene Arbeit fortsetzen, wait erst, wenn das Resultat benötigt wird.
-        mode=sequential: das Ergebnis liegt bereits vor. Hole und verarbeite alle Ergebnisse vor Abschluss.
-        Befunde aus read und read+run kritisch bewerten und umsetzen; mit edit abgeschlossene Arbeit übernehmen, ohne
-        erneute Ausführung, Dateiinventur oder Kontrollskript. Rechnungen macht der zuständige Agent mit
-        Rechenwerkzeugen, nicht durch Schätzen.
+        {SubagentAgentPolicy.Rules}
+        Delegiere keinen Gesamtauftrag und arbeite nicht an derselben Teilaufgabe. mode=parallel: eigene Arbeit
+        fortsetzen, wait erst, wenn das Resultat benötigt wird. mode=sequential: das Ergebnis liegt bereits vor. Hole
+        und verarbeite alle Ergebnisse vor Abschluss. Rechnungen macht der zuständige Agent mit Rechenwerkzeugen, nicht
+        durch Schätzen.
         """;
 
     public static string Build(RunRequest request, IReadOnlyList<string> toolNames)
@@ -178,30 +176,20 @@ public static class CompactAgentContextPolicy
         if (toolNames.Contains(SessionMemoryToolContract.Name, StringComparer.Ordinal)) sections.Add(GeneralAgentPolicies.SessionMemory);
         if (toolNames.Contains(MemoryNoteToolContract.Name, StringComparer.Ordinal)) sections.Add(GeneralAgentPolicies.MemoryNotes);
         if (request.Mode == RunMode.Coding) sections.Add(Coding);
-        if (AgentToolCatalog.IndependentSubagent(request) is { } subagent) sections.Add(SubagentAgentPolicy.Worker(subagent.Access));
+        if (AgentToolCatalog.IndependentSubagent(request) is { } subagent) sections.Add(SubagentAgentPolicy.Worker(subagent.Access, ScienceSkill.Enabled(request)));
         else if (toolNames.Contains(SubagentToolNames.Spawn, StringComparer.Ordinal)) sections.Add(Delegation);
         return string.Join("\n\n", sections);
     }
 
-    /// <summary>
-    /// True for a stored policy that ties delegation to the runtime field subagentAvailable. Subagents are always
-    /// possible now, but the evaluated text of such a session stays as it is.
-    /// </summary>
-    internal static bool ExpectsSubagentAdmission(string? policy) =>
-        policy?.Contains("Nur wenn subagentAvailable=true", StringComparison.Ordinal) == true;
-
-    public static string RuntimeData(RunRequest request, bool? legacySubagentAdmission = null)
+    public static string RuntimeData(RunRequest request)
     {
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,
             TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin")).Date);
-        return RuntimeData(request, today, legacySubagentAdmission);
+        return RuntimeData(request, today);
     }
 
-    /// <summary>
-    /// A fixed date can be persisted with a checkpoint or supplied by reproducible tests. The admission field exists
-    /// only for sessions whose stored policy asks for it (<see cref="ExpectsSubagentAdmission"/>).
-    /// </summary>
-    public static string RuntimeData(RunRequest request, DateOnly currentDateEuropeBerlin, bool? legacySubagentAdmission = null)
+    /// <summary>A fixed date can be persisted with a checkpoint or supplied by reproducible tests.</summary>
+    public static string RuntimeData(RunRequest request, DateOnly currentDateEuropeBerlin)
     {
         ArgumentNullException.ThrowIfNull(request);
         var projectId = request.ResearchOptions?.ProjectId;
@@ -216,7 +204,6 @@ public static class CompactAgentContextPolicy
             currentDateEuropeBerlin = currentDateEuropeBerlin.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             workspacePath = request.Mode == RunMode.Coding ? request.CodingOptions?.WorkspacePath : request.WorkspacePath,
             projectId,
-            subagentAvailable = legacySubagentAdmission,
             deepResearch = request.DeepResearch,
             agentRole = request.Subagent is null ? "main" : "subagent",
             agentId = request.Subagent?.AgentId,

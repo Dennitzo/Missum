@@ -119,9 +119,9 @@ public sealed class SubagentOrchestrationTests
         using var timeout = new CancellationTokenSource(HangGuard.Limit);
         var result = await provider.GetRequiredService<RunProcessor>().ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
             JsonSerializer.SerializeToElement(new { task = "Only one model instance is loaded" }), parent.RunId, "sequential-operation",
-            request, new(ModelId, "general", 32768), SubagentToolset.Current, timeout.Token);
+            request, new(ModelId, "general", 32768), timeout.Token);
         Assert.True(result.Succeeded, result.ErrorMessage);
-        Assert.Equal(("completed", "sequential", "read", "general"), (result.Result.GetProperty("status").GetString(),
+        Assert.Equal(("completed", "sequential", "edit", "general"), (result.Result.GetProperty("status").GetString(),
             result.Result.GetProperty("mode").GetString(), result.Result.GetProperty("access").GetString(), result.Result.GetProperty("agent").GetString()));
         Assert.Equal("Die eigene Aufgabe ist abgeschlossen.", result.Result.GetProperty("result").GetString());
         Assert.Equal(1, handler.PrepareCalls);
@@ -166,7 +166,7 @@ public sealed class SubagentOrchestrationTests
             // The main model is restored for the waiting main agent; the copy comes back with it and takes both children.
             var result = await provider.GetRequiredService<RunProcessor>().ExecuteSubagentToolAsync(SubagentToolNames.Wait,
                 JsonSerializer.SerializeToElement(new { runId = child.RunId }), parent.RunId, "wait", Request(),
-                new(ModelId, "general", 32768), SubagentToolset.Current, timeout.Token);
+                new(ModelId, "general", 32768), timeout.Token);
             Assert.Equal(("completed", "parallel"), (result.Result.GetProperty("status").GetString(), result.Result.GetProperty("mode").GetString()));
             Assert.Equal(1, handler.MainLoads);
             Assert.Equal(1, handler.ChildTurns);
@@ -223,7 +223,7 @@ public sealed class SubagentOrchestrationTests
             Subagent = new(previousParent.Snapshot.RunId, "same-agent", task, request.SessionId, ModelId + "@subagent") };
         var unknownWrite = new LmToolCall("uncertain-write", ClientToolNames.CodingWrite,
             JsonSerializer.SerializeToElement(new { path = "child.txt", content = "Uncertain mutation" }));
-        var oldCheckpoint = new AgentRunCheckpoint([new("system", "OWN_CHILD_SAVED_PREFIX"), new("user", task),
+        var oldCheckpoint = new AgentRunCheckpoint([new("system", "OWN_CHILD_FORMER_RULES"), new("user", task),
             new("assistant", "SAVED_CHILD_PROGRESS"), new("assistant", ToolCalls: [unknownWrite])],
             4, 3, 120, 60, ActiveToolCalls: [unknownWrite], PreserveSessionPromptPrefix: true, SelectedModelId: ModelId);
         var previousChild = await repository.CreateSubagentAsync(childRequest, oldCheckpoint, "old-assignment");
@@ -239,12 +239,12 @@ public sealed class SubagentOrchestrationTests
         var args = JsonSerializer.SerializeToElement(new { task, resumeRunId = previousChild.RunId });
         var selection = new ModelSelection(ModelId, "coding", 32768);
         var started = await processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn, args,
-            newParent.Snapshot.RunId, "first-call", request, selection, SubagentToolset.Current, timeout.Token);
+            newParent.Snapshot.RunId, "first-call", request, selection, timeout.Token);
         Assert.True(started.Succeeded, started.ErrorMessage);
         var resumedRunId = started.Result.GetProperty("runId").GetString()!;
         Assert.NotEqual(previousChild.RunId, resumedRunId);
         var replay = await processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn, args,
-            newParent.Snapshot.RunId, "second-call", request, selection, SubagentToolset.Current, timeout.Token);
+            newParent.Snapshot.RunId, "second-call", request, selection, timeout.Token);
         Assert.Equal(resumedRunId, replay.Result.GetProperty("runId").GetString());
         var resumedRequest = (await repository.GetRequestAsync(resumedRunId))!;
         Assert.Equal("same-agent", resumedRequest.Subagent!.AgentId);
@@ -255,7 +255,7 @@ public sealed class SubagentOrchestrationTests
 
         var waiting = processor.ExecuteSubagentToolAsync(SubagentToolNames.Wait,
             JsonSerializer.SerializeToElement(new { runId = resumedRunId }), newParent.Snapshot.RunId,
-            "wait-call", request, selection, SubagentToolset.Current, timeout.Token);
+            "wait-call", request, selection, timeout.Token);
         long cursor = 0;
         var executed = new HashSet<string>(StringComparer.Ordinal);
         while (!waiting.IsCompleted)
@@ -282,9 +282,13 @@ public sealed class SubagentOrchestrationTests
         Assert.False(preparation.RootElement.TryGetProperty("parentSessionCacheKey", out _));
         Assert.Equal("same-child-session", preparation.RootElement.GetProperty("childSessionId").GetString());
         var preparedText = preparation.RootElement.GetProperty("prefixRequest").GetProperty("messages").GetRawText();
-        Assert.Contains("OWN_CHILD_SAVED_PREFIX", preparedText);
+        // Its own history continues behind the present rules, and the prepared session already opens with them.
+        Assert.Contains("Dein Zugriff ist edit:", preparedText);
+        Assert.DoesNotContain("OWN_CHILD_FORMER_RULES", preparedText);
         Assert.DoesNotContain("CURRENT_PARENT_PREFIX", preparedText);
-        Assert.Contains("OWN_CHILD_SAVED_PREFIX", handler.FirstChildMessages);
+        Assert.Contains("Dein Zugriff ist edit:", handler.FirstChildSystemPolicy);
+        Assert.DoesNotContain("OWN_CHILD_FORMER_RULES", handler.FirstChildMessages);
+        Assert.Null(handler.PreparedPrefixMismatch);
         Assert.Contains("SAVED_CHILD_PROGRESS", handler.FirstChildMessages);
         Assert.Contains("outcomeUnknown", handler.FirstChildMessages);
         Assert.DoesNotContain("CURRENT_PARENT_PREFIX", handler.FirstChildMessages);
@@ -294,7 +298,7 @@ public sealed class SubagentOrchestrationTests
         Assert.Equal(JsonSerializer.Serialize(oldCheckpoint.Messages),
             JsonSerializer.Serialize((await repository.GetCheckpointAsync(previousChild.RunId))!.Messages));
         var completedReplay = await processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn, args,
-            newParent.Snapshot.RunId, "third-call", request, selection, SubagentToolset.Current, timeout.Token);
+            newParent.Snapshot.RunId, "third-call", request, selection, timeout.Token);
         Assert.Equal("completed", completedReplay.Result.GetProperty("status").GetString());
         Assert.Contains("CHILD_MARKER_731", completedReplay.Result.GetProperty("result").GetString());
         Assert.Equal(1, handler.PrepareCalls);
@@ -350,6 +354,7 @@ public sealed class SubagentOrchestrationTests
         var properties = spawn.Schema.GetProperty("properties");
         Assert.Equal("general", Assert.Single(properties.GetProperty("agent").GetProperty("enum").EnumerateArray()).GetString());
         Assert.Equal(SubagentAccess.All, properties.GetProperty("access").GetProperty("enum").EnumerateArray().Select(static item => item.GetString()!));
+        Assert.Equal(SubagentAccess.Edit, properties.GetProperty("access").GetProperty("default").GetString());
     }
 
     [Fact]
@@ -358,16 +363,17 @@ public sealed class SubagentOrchestrationTests
         var plan = FullRequest(RunMode.Coding) with { ConversationProfile = ConversationProfile.PlanMode };
         Assert.Contains(new AgentToolCatalog().GetAvailableTools(plan), static tool => tool.Name == SubagentToolNames.Spawn);
         // Every start is possible, and whatever the call names, the subagent only reads.
-        foreach (var toolset in new[] { SubagentToolset.Current, SubagentToolset.Legacy })
-            foreach (var arguments in new object[] { new { task = "Aufgabe" }, new { task = "Aufgabe", access = "read" },
-                new { task = "Aufgabe", access = "read+run" }, new { task = "Aufgabe", access = "edit" } })
-                Assert.Equal(SubagentAccess.Read, Granted(plan, arguments, toolset));
+        foreach (var arguments in new object[] { new { task = "Aufgabe" }, new { task = "Aufgabe", access = "read" },
+            new { task = "Aufgabe", access = "read+run" }, new { task = "Aufgabe", access = "edit" } })
+            Assert.Equal(SubagentAccess.Read, Granted(plan, arguments));
         var coding = FullRequest(RunMode.Coding);
-        Assert.Equal(SubagentAccess.Edit, Granted(coding, new { task = "Aufgabe", access = "edit" }, SubagentToolset.Current));
-        Assert.Equal(SubagentAccess.Edit, Granted(coding, new { task = "Aufgabe" }, SubagentToolset.Legacy));
+        // Without access a subagent works like the main agent.
+        Assert.Equal(SubagentAccess.Edit, Granted(coding, new { task = "Aufgabe" }));
+        foreach (var access in SubagentAccess.All)
+            Assert.Equal(access, Granted(coding, new { task = "Aufgabe", access }));
 
-        static string Granted(RunRequest request, object arguments, SubagentToolset toolset) =>
-            AgentToolCatalog.GrantedAccess(request, JsonSerializer.SerializeToElement(arguments), toolset);
+        static string Granted(RunRequest request, object arguments) =>
+            AgentToolCatalog.GrantedAccess(request, JsonSerializer.SerializeToElement(arguments));
     }
 
     [Fact]
@@ -382,6 +388,22 @@ public sealed class SubagentOrchestrationTests
         }
         Assert.Contains("Setze zutreffende Befunde jetzt um",
             SubagentAgentPolicy.Acceptance(SubagentAccess.Read, science: false, compactProfile: true), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void TheResultOfAnEditingSubagentIsTreatedByItsTask(bool science, bool compactProfile)
+    {
+        var text = SubagentAgentPolicy.Acceptance(SubagentAccess.Edit, science, compactProfile);
+        Assert.Contains("War der Auftrag eine Prüfung, Analyse oder Fehlersuche, bewerte die Befunde des Subagenten kritisch", text, StringComparison.Ordinal);
+        Assert.Contains("begründe kurz, welche du verwirfst", text, StringComparison.Ordinal);
+        Assert.Contains(science ? "Erfolgreiche unveränderte Prüfungen nicht erneut ausführen" : "Hat der Subagent Arbeit ausgeführt, übernimm sie", text, StringComparison.Ordinal);
+        var receipt = SubagentAgentPolicy.ResultInstruction(SubagentAccess.Edit);
+        Assert.Contains("ohne sie zu wiederholen", receipt, StringComparison.Ordinal);
+        Assert.Contains("bewertest du kritisch", receipt, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -422,7 +444,8 @@ public sealed class SubagentOrchestrationTests
         Assert.All(native.Take(shared), message => Assert.DoesNotContain(firstRequest.Subagent.AgentId, message.Content!, StringComparison.Ordinal));
         Assert.Contains(native.Skip(shared), static message => message.Content!.Contains("Prüfe Datei A.", StringComparison.Ordinal));
         Assert.Contains(SubagentAgentPolicy.Worker(SubagentAccess.Read), string.Concat(firstSystem.Select(static message => message.Content)), StringComparison.Ordinal);
-        Assert.Equal(SubagentToolset.Current, SessionToolCatalog.SubagentToolsOf(first));
+        Assert.Equal(first.PromptSignature, second.PromptSignature);
+        Assert.NotEqual(first.PromptSignature, editing.PromptSignature);
 
         (RunRequest, AgentRunCheckpoint) Create(string task, string operation, string access)
         {
@@ -536,7 +559,7 @@ public sealed class SubagentOrchestrationTests
         var processor = provider.GetRequiredService<RunProcessor>();
         var selection = new ModelSelection(ModelId, "general", 32768);
         var result = await processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn, arguments, parent.RunId,
-            "computer-operation", request, selection, SubagentToolset.Current, timeout.Token);
+            "computer-operation", request, selection, timeout.Token);
         if (copyLoaded)
         {
             // On GPU 1 it works next to the main agent like every other subagent.
@@ -545,7 +568,7 @@ public sealed class SubagentOrchestrationTests
             Assert.Null(RunProcessor.DeliveredSubagentRunId(SubagentToolNames.Spawn, arguments, result.Result));
             result = await processor.ExecuteSubagentToolAsync(SubagentToolNames.Wait, JsonSerializer.SerializeToElement(new
                 { runId = result.Result.GetProperty("runId").GetString() }), parent.RunId, "computer-wait", request, selection,
-                SubagentToolset.Current, timeout.Token);
+                timeout.Token);
         }
 
         Assert.True(result.Succeeded, result.ErrorMessage);
@@ -586,7 +609,7 @@ public sealed class SubagentOrchestrationTests
         var result = await provider.GetRequiredService<RunProcessor>().ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
             JsonSerializer.SerializeToElement(new { task = "Ändere Datei A.", resumeRunId = stored.RunId }), parent.Snapshot.RunId,
             "plan-resume", request with { ConversationProfile = ConversationProfile.PlanMode }, new(ModelId, "general", 32768),
-            SubagentToolset.Current, CancellationToken.None);
+            CancellationToken.None);
 
         Assert.False(result.Succeeded);
         Assert.Equal("subagent.plan_mode_read_only", result.ErrorCode);
@@ -703,7 +726,7 @@ public sealed class SubagentOrchestrationTests
         Assert.Equal(originalPrefix, acceptedMessages.Take(originalPrefix.Length));
         Assert.Equal("Parent policy", acceptedMessages[0].Content);
         Assert.Contains("Dateiinventur", acceptedMessages[^1].Content);
-        Assert.Contains("SymPy", acceptedMessages[^1].Content);
+        Assert.Contains("bewerte die Befunde des Subagenten kritisch", acceptedMessages[^1].Content);
         Assert.DoesNotContain("research.deliverables.verify", acceptedMessages[^1].Content);
         await repository.SaveCheckpointAsync(parent.Snapshot.RunId,
             new(acceptedMessages, 2, 2, 2, 2));
@@ -768,12 +791,13 @@ public sealed class SubagentOrchestrationTests
         Assert.NotEmpty(handler.ChildSchemas);
         Assert.All(handler.ParentSchemas, schema => Assert.Equal(handler.ParentSchemas[0], schema));
         Assert.All(handler.ChildSchemas, schema => Assert.Equal(handler.ChildSchemas[0], schema));
-        // The default access is read: the child sees neither editing tools nor the tools that start agents.
-        Assert.Contains(ModelRuntimeClient.ToTransportToolName(ClientToolNames.CodingRead), handler.ChildSchemas[0]);
-        foreach (var hidden in new[] { ClientToolNames.CodingWrite, SubagentToolNames.Spawn, SubagentToolNames.Wait })
+        // Without access the child works like the main agent, apart from the tools that start agents.
+        foreach (var offered in new[] { ClientToolNames.CodingRead, ClientToolNames.CodingWrite, ClientToolNames.CodingEdit })
+            Assert.Contains("\"" + ModelRuntimeClient.ToTransportToolName(offered) + "\"", handler.ChildSchemas[0]);
+        foreach (var hidden in new[] { SubagentToolNames.Spawn, SubagentToolNames.Wait })
             Assert.DoesNotContain("\"" + ModelRuntimeClient.ToTransportToolName(hidden) + "\"", handler.ChildSchemas[0]);
         Assert.Null(handler.PreparedPrefixMismatch);
-        Assert.Contains("Dein Zugriff ist read:", handler.FirstChildSystemPolicy);
+        Assert.Contains("Dein Zugriff ist edit:", handler.FirstChildSystemPolicy);
         Assert.DoesNotContain("Delegate a separate file task.", handler.FirstChildMessages);
         Assert.DoesNotContain(ModelRuntimeClient.ToTransportToolName(AgentToolCatalog.SelectorToolName), handler.ParentToolNames);
         Assert.Equal(RunState.Completed, (await repository.GetAsync(parent.Snapshot.RunId))!.State);
@@ -783,7 +807,7 @@ public sealed class SubagentOrchestrationTests
         Assert.Equal(ModelId + "@subagent", childRun.Request.Subagent!.RuntimeInstanceId);
         Assert.Equal(Request().ClientCapabilities!.Where(static item => item != "subagents"), childRun.Request.ClientCapabilities);
         Assert.Contains(await repository.GetEventsAfterAsync(parent.Snapshot.RunId, 0), item => item.Type == RunEventTypes.SubagentCompleted
-            && item.Data.GetProperty("access").GetString() == "read" && item.Data.GetProperty("mode").GetString() == "parallel");
+            && item.Data.GetProperty("access").GetString() == "edit" && item.Data.GetProperty("mode").GetString() == "parallel");
     }
 
     private static RunRequest Request() => new(MissumAiProtocol.Version, RunMode.General,
@@ -856,13 +880,13 @@ public sealed class SubagentOrchestrationTests
 
         var result = await provider.GetRequiredService<RunProcessor>().ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
             JsonSerializer.SerializeToElement(new { task = "Prüfe ausschließlich den Lean-Beweis." }), parent.Snapshot.RunId,
-            "legacy-science-fork", request, new(ModelId, "coding", 32768), SubagentToolset.Current, timeout.Token);
+            "legacy-science-fork", request, new(ModelId, "coding", 32768), timeout.Token);
 
         Assert.True(result.Succeeded, result.ErrorMessage);
         var childRunId = result.Result.GetProperty("runId").GetString()!;
         _ = await provider.GetRequiredService<RunProcessor>().ExecuteSubagentToolAsync(SubagentToolNames.Wait,
             JsonSerializer.SerializeToElement(new { runId = childRunId }), parent.Snapshot.RunId, "science-wait", request,
-            new(ModelId, "coding", 32768), SubagentToolset.Current, timeout.Token);
+            new(ModelId, "coding", 32768), timeout.Token);
         using var preparation = JsonDocument.Parse(handler.LastPrepareBody!);
         var actual = preparation.RootElement.GetProperty("prefixRequest").GetProperty("tools");
         Assert.DoesNotContain("EXACT_PREVIOUS_PARENT_SCHEMA", actual.GetRawText());
@@ -894,7 +918,10 @@ public sealed class SubagentOrchestrationTests
         var oldParent = await repository.CreateAsync(request, null);
         const string task = "Continue own proof.";
         var oldRequest = request with { SessionId = "old-child", Subagent = new(oldParent.Snapshot.RunId, "proof-agent", task, request.SessionId) };
-        var oldCheckpoint = new AgentRunCheckpoint([new("system", "SAVED_CHILD"), new("user", task)], 3, 2, 100, 50);
+        // Stopped by this version: its evaluated prompt still holds.
+        var signature = SubagentSession.CreateCheckpoint(SubagentSession.CreateRequest(request, task, SubagentAccess.Edit, oldParent.Snapshot.RunId,
+            "proof-agent", "old-child", ModelId, "old-operation"), new(ModelId, "coding", 32768), new AgentToolCatalog()).PromptSignature;
+        var oldCheckpoint = new AgentRunCheckpoint([new("system", "SAVED_CHILD"), new("user", task)], 3, 2, 100, 50, PromptSignature: signature);
         var oldChild = await repository.CreateSubagentAsync(oldRequest, oldCheckpoint, "old-operation");
         await repository.CancelAsync(oldChild.RunId);
         await repository.CancelAsync(oldParent.Snapshot.RunId);
@@ -906,13 +933,13 @@ public sealed class SubagentOrchestrationTests
 
         var result = await processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
             JsonSerializer.SerializeToElement(new { task, resumeRunId = oldChild.RunId }), parent.Snapshot.RunId,
-            "resume-fails", request, new(ModelId, "coding", 32768), SubagentToolset.Current, timeout.Token);
+            "resume-fails", request, new(ModelId, "coding", 32768), timeout.Token);
 
         Assert.True(result.Succeeded, result.ErrorMessage);
         Assert.Equal(oldChild.RunId, result.Result.GetProperty("resumedFromRunId").GetString());
         var final = await processor.ExecuteSubagentToolAsync(SubagentToolNames.Wait, JsonSerializer.SerializeToElement(new
             { runId = result.Result.GetProperty("runId").GetString() }), parent.Snapshot.RunId, "resume-wait", request,
-            new(ModelId, "coding", 32768), SubagentToolset.Current, timeout.Token);
+            new(ModelId, "coding", 32768), timeout.Token);
         Assert.Equal("completed", final.Result.GetProperty("status").GetString());
         Assert.Equal(RunState.Cancelled, (await repository.GetAsync(oldChild.RunId))!.State);
         Assert.Equal(JsonSerializer.Serialize(oldCheckpoint with { PlanFormatVersion = CodingPlanFormat.CurrentVersion }),
@@ -942,7 +969,7 @@ public sealed class SubagentOrchestrationTests
         await repository.SaveCheckpointAsync(parent.Snapshot.RunId, new AgentRunCheckpoint(
             [new("system", "Test policy"), new("user", "Task"), new("assistant", ToolCalls: [spawn])],
             1, 1, 10, 10, ActiveToolCalls: [spawn], SelectedModelId: ModelId,
-            UseStableSubagentToolCatalog: true, SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion));
+            UseStableSubagentToolCatalog: true));
         using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
         await processor.ProcessAsync(parent.Snapshot.RunId, timeout.Token);
@@ -1018,7 +1045,7 @@ public sealed class SubagentOrchestrationTests
         await repository.SaveCheckpointAsync(parent.Snapshot.RunId, new AgentRunCheckpoint(
             [new("system", "Test"), new("user", "Wait"), new("assistant", ToolCalls: [wait])],
             1, 1, 10, 10, ActiveToolCalls: [wait], SelectedModelId: ModelId,
-            UseStableSubagentToolCatalog: true, SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion));
+            UseStableSubagentToolCatalog: true));
         using var timeout = new CancellationTokenSource(HangGuard.Limit);
         var processing = processor.ProcessAsync(parent.Snapshot.RunId, timeout.Token);
         await handler.ChildStarted.Task.WaitAsync(timeout.Token);
@@ -1060,7 +1087,7 @@ public sealed class SubagentOrchestrationTests
         await repository.SaveCheckpointAsync(parent.Snapshot.RunId, new(
             [new("system", "Test"), new("user", "Wait"), new("assistant", ToolCalls: [wait])],
             1, 1, 10, 10, ActiveToolCalls: [wait], SelectedModelId: ModelId,
-            UseStableSubagentToolCatalog: true, SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion));
+            UseStableSubagentToolCatalog: true));
         using var timeout = new CancellationTokenSource(HangGuard.Limit);
         var processing = processor.ProcessAsync(parent.Snapshot.RunId, timeout.Token);
         await handler.ChildStarted.Task.WaitAsync(timeout.Token);
@@ -1138,14 +1165,14 @@ public sealed class SubagentOrchestrationTests
         using var provider = services.BuildServiceProvider();
         var repository = provider.GetRequiredService<RunRepository>();
         var parent = await repository.CreateAsync(Request(), null);
-        var request = Request() with { SessionId = "recursive-child", Subagent = new(parent.Snapshot.RunId,
-            "recursive-agent", "Own task", "parent-session", ModelId + "@subagent") };
+        var request = Request() with { SessionId = "recursive-child", ContextProfileVersion = ToolContextProfiles.Current,
+            Subagent = new(parent.Snapshot.RunId, "recursive-agent", "Own task", "parent-session", ModelId + "@subagent") };
         var arguments = toolName == SubagentToolNames.Spawn
             ? JsonSerializer.SerializeToElement(new { task = "Forbidden nested task" })
             : JsonSerializer.SerializeToElement(new { runId = parent.Snapshot.RunId });
         var call = new LmToolCall("recursive-call", toolName, arguments);
         var child = await repository.CreateSubagentAsync(request, new(
-            [new("system", "Exact inherited parent policy"), new("user", "Own task"), new("assistant", ToolCalls: [call])],
+            [new("system", "FORMER_CHILD_RULES"), new("user", "Own task"), new("assistant", ToolCalls: [call])],
             1, 1, 0, 0, ActiveToolCalls: [call], SelectedModelId: ModelId, UseStableSubagentToolCatalog: true), "recursive-operation");
         using var timeout = new CancellationTokenSource(HangGuard.Limit);
 
@@ -1156,8 +1183,8 @@ public sealed class SubagentOrchestrationTests
         Assert.Contains("subagent.access_denied", handler.FirstChildMessages);
         Assert.Empty(await repository.GetSubagentRunsAsync(child.RunId));
         Assert.Equal(0, handler.PrepareCalls);
-        Assert.Equal(ModelRuntimeClient.PrepareLanguageBoundMessages([new("system", "Exact inherited parent policy")])[0].Content,
-            handler.FirstChildSystemPolicy);
+        Assert.Contains("Subagent mit eigener Sitzung:", handler.FirstChildSystemPolicy);
+        Assert.DoesNotContain("FORMER_CHILD_RULES", handler.FirstChildMessages);
         var expectedSchemas = JsonSerializer.Serialize(new AgentToolCatalog().GetAvailableTools(request)
             .Select(static tool => ModelRuntimeClient.ToTransportToolName(tool.Name)).ToArray());
         using var actualSchemas = JsonDocument.Parse(Assert.Single(handler.ChildSchemas));

@@ -86,6 +86,10 @@ public sealed class SubagentWorkingPlanTests
             [new("unfinished-plan", "coding.updatePlan", "completed", InputJson: "{\"steps\":[]}")] } };
         AssertPlan(child.ForDisplay().WorkingPlan, "old-plan", "Alte Etappe");
         child = child with { AssistantMessage = child.AssistantMessage with { ToolSteps =
+            [new("plan-mode", "coding.updatePlan", "completed", InputJson: "{\"steps\":[{\"id\":\"a\",\"title\":\"Nicht gespeichert\"}]}",
+                OutputJson: "{\"success\":true,\"changed\":false,\"stored\":false}")] } };
+        AssertPlan(child.ForDisplay().WorkingPlan, "old-plan", "Alte Etappe");
+        child = child with { AssistantMessage = child.AssistantMessage with { ToolSteps =
             [Plan("new-plan", "Neue Etappe", At.AddSeconds(2))] } };
         AssertPlan(child.ForDisplay().WorkingPlan, "new-plan", "Neue Etappe");
     }

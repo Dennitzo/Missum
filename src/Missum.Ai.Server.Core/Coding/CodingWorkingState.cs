@@ -163,105 +163,60 @@ public static class CodingWorkingStateReducer
         return observed;
     }
 
-    public static CodingWorkingState ApplyPlanUpdate(CodingWorkingState state, JsonElement arguments)
+    public static CodingWorkingState ApplyPlanUpdate(CodingWorkingState state, JsonElement arguments) => UpdatePlan(state, arguments).State;
+
+    /// <summary>
+    /// Stores a plan update. It never fails: whatever the call contains is merged into the stored plan, and the notes of the
+    /// result name what was adjusted or is still open.
+    /// </summary>
+    /// <param name="initial">The first plan call of a run: it confirms an inherited plan and leaves at least one step.</param>
+    /// <param name="runningLeanChecks">Lean files whose check still runs; null when the run has no Lean tool.</param>
+    internal static CodingPlanUpdate UpdatePlan(CodingWorkingState state, JsonElement arguments, bool initial = false,
+        IReadOnlyCollection<string>? runningLeanChecks = null)
     {
-        if (arguments.ValueKind != JsonValueKind.Object) throw new ArgumentException("updatePlan benötigt ein Argumentobjekt.");
-        var allowed = new HashSet<string>(StringComparer.Ordinal) { "steps", "acceptanceCriteria", "facts", "rejectedHypotheses", "nextStep", "phase", "explanation", "scienceStages" };
-        if (arguments.EnumerateObject().Any(property => !allowed.Contains(property.Name))) throw new ArgumentException("Unbekanntes updatePlan-Feld.");
-        CodingWorkingStateTools.Validate(arguments);
-        ValidateNewPlanItems(state, arguments);
-        var plan = arguments.TryGetProperty("steps", out var steps) ? ReadPlan(steps, state.Plan, "steps") : state.Plan;
-        // Stored acceptance criteria keep their original title; only their status changes. A resent title is not
-        // compared character by character: models rewrite typography (' → ′, quotes, umlauts), which rejected the
-        // whole update and left a fulfilled criterion stuck in progress.
-        var criteria = arguments.TryGetProperty("acceptanceCriteria", out var acceptance)
-            ? ReadPlan(acceptance, state.AcceptanceCriteria, "acceptanceCriteria", keepStoredTitles: true) : state.AcceptanceCriteria;
-        if (state.AcceptanceCriteria.Any(previous => !criteria.Any(item => item.Id == previous.Id && item.Title == previous.Title)))
-            throw new ArgumentException("Vorhandene Akzeptanzkriterien dürfen nicht entfernt oder umgedeutet werden; nur der Status darf sich ändern.");
-        var facts = arguments.TryGetProperty("facts", out var suppliedFacts) ? ReadFacts(suppliedFacts, state.Facts) : state.Facts;
-        var rejected = arguments.TryGetProperty("rejectedHypotheses", out var suppliedRejected) ? ReadFacts(suppliedRejected, state.RejectedHypotheses) : state.RejectedHypotheses;
-        var phase = Text(arguments, "phase") ?? state.Phase;
-        if (phase is not ("planning" or "exploration" or "editing" or "review" or "final" or "error_recovery" or "unknown"))
-            throw new ArgumentException("Unbekannte Arbeitsphase.");
-        var next = arguments.TryGetProperty("nextStep", out _) ? RequireText(arguments, "nextStep", 1000) : state.NextStep;
-        if (arguments.TryGetProperty("explanation", out _)) _ = RequireText(arguments, "explanation", 2000);
-        var updated = state with { Plan = plan, AcceptanceCriteria = criteria, Facts = facts, RejectedHypotheses = rejected,
-            NextStep = next, Phase = phase, Sequence = state.Sequence + 1, ConsecutivePlanNoOps = 0 };
-        updated = ScienceStagePolicy.Apply(state, updated, arguments);
-        return CodingPlanProgressGuard.HasChanged(state, updated) ? updated
-            : state with { ConsecutivePlanNoOps = Math.Clamp(state.ConsecutivePlanNoOps, 0, CodingPlanProgressGuard.MaximumNoOps - 1) + 1 };
+        ArgumentNullException.ThrowIfNull(state);
+        var input = CodingPlanInput.Read(arguments);
+        var notes = input.Notes.ToList();
+        var steps = new CodingPlanList(state.Plan, criteria: false);
+        var criteria = new CodingPlanList(state.AcceptanceCriteria, criteria: true);
+        steps.Merge(input.Steps ?? [], criteria, notes);
+        criteria.Merge(input.Criteria ?? [], steps, notes);
+        steps.CompleteTitles(input, notes);
+        criteria.CompleteTitles(input, notes);
+        var stagesBringSteps = state.Science is not null
+            && input.Stages?.Any(stage => stage.Id is { } id && criteria.Locate(id) is null && (stage.Question ?? stage.Strategy) is not null) == true;
+        if (initial && steps.Items.Count == 0 && !stagesBringSteps)
+        {
+            steps.Add("p1", input.NextStep is { } next ? CodingPlanInput.Cut(next, CodingPlanInput.MaximumTitle) : "Phase 1: Auftrag bearbeiten", "in_progress");
+            notes.Add("steps war leer; angelegt ist p1. Ergänze die Etappen dieses Auftrags mit id und title und verwende p1 weiter.");
+        }
+        var science = ScienceStagePolicy.Apply(state, steps, criteria, input, runningLeanChecks, notes);
+        steps.Bound(notes);
+        criteria.Bound(notes);
+        science = ScienceStagePolicy.Keep(science, steps);
+        var active = steps.Items.Where(item => item.Status == "in_progress"
+            && science?.Stages.Any(stage => stage.Id == item.Id && stage.CompletionPending) != true).Select(static item => item.Id).ToArray();
+        if (active.Length > 1 && active.Any(id => steps.Statuses.GetValueOrDefault(id) == "in_progress"
+            && !state.Plan.Any(item => item.Id == id && item.Status == "in_progress")))
+            notes.Add($"In Arbeit sind jetzt mehrere Etappen: {string.Join(", ", active)}. Melde erledigte mit status completed.");
+        var updated = state with
+        {
+            Plan = [.. steps.Items], AcceptanceCriteria = [.. criteria.Items], Science = science,
+            Facts = MergeFacts(input.Facts, state.Facts), RejectedHypotheses = MergeFacts(input.RejectedHypotheses, state.RejectedHypotheses),
+            NextStep = input.HasNextStep ? input.NextStep : state.NextStep, Phase = input.Phase ?? state.Phase,
+        };
+        var changed = CodingPlanProgressGuard.HasChanged(state, updated);
+        // Confirming an inherited plan at the start of a run is no repetition.
+        updated = changed || initial ? updated with { Sequence = state.Sequence + 1, ConsecutivePlanNoOps = 0 }
+            : CodingPlanProgressGuard.CountNoOp(state);
+        return new(updated, changed, initial, input, steps.Touched, criteria.Touched, notes);
     }
 
-    private static void ValidateNewPlanItems(CodingWorkingState state, JsonElement arguments)
+    private static IReadOnlyList<CodingStateFact> MergeFacts(IReadOnlyList<string>? sent, IReadOnlyList<CodingStateFact> existing)
     {
-        var missing = new List<string>();
-        Check("steps", state.Plan);
-        Check("acceptanceCriteria", state.AcceptanceCriteria);
-        if (missing.Count == 0) return;
-        throw new ArgumentException("Fehlende Pflichtfelder für neue Planeinträge: " + string.Join(", ", missing) + ". "
-            + "Diese IDs sind in der jeweiligen Liste dieses Laufs noch nicht gespeichert. "
-            + "title benötigt 1–400 Zeichen. Ein ausgelassener status beginnt bei neuen Einträgen sicher mit pending; "
-            + "explizit erlaubt sind pending, in_progress oder completed. "
-            + "steps und acceptanceCriteria können gemeinsam in einem Aufruf angelegt oder geändert werden. "
-            + "Ergänze die genannten Felder und sende den korrigierten gemeinsamen Aufruf erneut; Aufteilen ist nicht erforderlich. "
-            + $"Gespeicherte IDs in steps: {JsonSerializer.Serialize(state.Plan.Select(static entry => entry.Id))}; "
-            + $"acceptanceCriteria: {JsonSerializer.Serialize(state.AcceptanceCriteria.Select(static entry => entry.Id))}. "
-            + "IDs aus früheren Läufen oder der anderen Liste gelten hier nicht als vorhanden. "
-            + "Das gesamte Update wurde abgelehnt; kein Feld wurde geändert.");
-
-        void Check(string section, IReadOnlyList<CodingPlanItem> existing)
-        {
-            if (!arguments.TryGetProperty(section, out var items)) return;
-            var index = 0;
-            foreach (var item in items.EnumerateArray())
-            {
-                var id = item.GetProperty("id").GetString();
-                if (!existing.Any(previous => previous.Id == id))
-                {
-                    if (!item.TryGetProperty("title", out _)) missing.Add($"{section}[{index}].title (ID {JsonSerializer.Serialize(id)})");
-                }
-                index++;
-            }
-        }
-    }
-
-    private static List<CodingPlanItem> ReadPlan(JsonElement value, IReadOnlyList<CodingPlanItem> existing, string section,
-        bool keepStoredTitles = false)
-    {
-        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is < 1 or > 16) throw new ArgumentException("Ein Plan benötigt 1 bis 16 Schritte.");
-        var items = existing.ToList();
-        var updatedIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in value.EnumerateArray())
-        {
-            var id = RequireText(item, "id", 80);
-            var previousIndex = items.FindIndex(previous => previous.Id == id);
-            var previous = previousIndex >= 0 ? items[previousIndex] : null;
-            var title = previous is not null && (keepStoredTitles || !item.TryGetProperty("title", out _))
-                ? previous.Title : RequireText(item, "title", 400);
-            var status = item.TryGetProperty("status", out _) ? RequireText(item, "status", 20) : previous?.Status ?? "pending";
-            if (status is not ("pending" or "in_progress" or "completed") || !updatedIds.Add(id))
-                throw new ArgumentException("Planschritte benötigen eindeutige IDs und einen gültigen Status.");
-            var updated = new CodingPlanItem(id, title, status);
-            if (previousIndex >= 0) items[previousIndex] = updated;
-            else items.Add(updated);
-        }
-        if (items.Count > 16) throw new ArgumentException("Ein gespeicherter Plan darf insgesamt höchstens 16 Schritte enthalten.");
-        if (items.Count(static item => item.Status == "in_progress") > 1) throw new ArgumentException($"{section}: Im zusammengeführten Arbeitsstand darf höchstens ein Eintrag in_progress sein. Schließe den bisherigen Schritt im selben Update ab oder setze ihn auf pending.");
-        return items;
-    }
-
-    private static CodingStateFact[] ReadFacts(JsonElement values, IReadOnlyList<CodingStateFact> existing)
-    {
-        if (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() > 12) throw new ArgumentException("Höchstens 12 Erkenntnisse sind erlaubt.");
-        var facts = existing.ToList();
-        foreach (var item in values.EnumerateArray())
-        {
-            var updated = new CodingStateFact(RequireText(item, "text", 600));
-            facts.RemoveAll(previous => previous.Text == updated.Text);
-            facts.Add(updated);
-        }
+        if (sent is not { Count: > 0 }) return existing;
         // Only the compact working window rolls; all submitted facts remain in the run journal.
-        return facts.TakeLast(12).ToArray();
+        return [.. existing.Where(fact => !sent.Contains(fact.Text, StringComparer.Ordinal)).Concat(sent.Select(static text => new CodingStateFact(text))).TakeLast(12)];
     }
 
     internal static CodingToolEvidence[] KeepEvidence(IEnumerable<CodingToolEvidence> evidence) =>
@@ -306,12 +261,6 @@ public static class CodingWorkingStateReducer
         && value.TryGetProperty("result", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : value;
     internal static string? Text(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object
         && value.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String ? property.GetString() : null;
-    private static string RequireText(JsonElement value, string name, int maximum)
-    {
-        var text = Text(value, name);
-        return text is not null && !string.IsNullOrWhiteSpace(text) && text.Length <= maximum ? text
-            : throw new ArgumentException($"{name} muss ein nichtleerer Text mit höchstens {maximum} Zeichen sein.");
-    }
     internal static int? Integer(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object
         && value.TryGetProperty(name, out var number) && number.ValueKind == JsonValueKind.Number && number.TryGetInt32(out var result) ? result : null;
     private static bool Boolean(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object

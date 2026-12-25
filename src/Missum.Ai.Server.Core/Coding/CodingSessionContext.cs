@@ -45,9 +45,8 @@ internal static class CodingSessionContext
         else result.Add(new LmChatMessage("user", "MISSUM_CODING_RUN_PLAN_SCOPE\n"
             + (science && RestoreWorkingState(previous) is { } prior && PreserveSciencePlan(prior) ? "Science-Fortsetzung: Der gespeicherte Etappenplan derselben Sitzung bleibt gültig. Verwende dessen IDs; prüfe offene Fragen und den aktuellen Ergebnisstand. "
                 : "Aktueller Lauf: steps und acceptanceCriteria starten leer. Plan-IDs und Planbestätigungen oben gehören zum vorherigen Lauf. ")
-            + "Bestätige oder erstelle zu Beginn dieses Hauptlaufs verpflichtend den Arbeitsplan. Sende pro übermitteltem Eintrag id und title; status ist optional: neue Einträge pending, gespeicherte unverändert. "
-            + "bei Updates den Originaltitel unverändert beibehalten und nur geänderte Einträge senden. "
-            + "steps und acceptanceCriteria können gemeinsam in einem Aufruf angelegt oder geändert werden. "
+            + "Bestätige oder erstelle zu Beginn dieses Hauptlaufs verpflichtend den Arbeitsplan; steps und acceptanceCriteria dürfen gemeinsam in einem Aufruf stehen. "
+            + "Sende nur neue oder geänderte Einträge: neue mit id und title, gespeicherte mit id und status; ihr Originaltitel bleibt. Ohne status sind neue Einträge pending. "
             + "storedSteps und storedAcceptanceCriteria der Bestätigung enthalten immer den vollständigen geordneten Plan einschließlich erledigter Etappen; nutze diese Gesamtfassung weiter. "
             + "Historische Befunde und Belege bleiben verfügbar. "
             + "Dies beschreibt den Speicherzustand und ändert den folgenden Nutzerauftrag nicht."));
@@ -91,9 +90,9 @@ internal static class CodingSessionContext
         return state;
     }
 
-    /// <summary>Plan mode refuses coding.updatePlan, so its runs must not be told to begin with it.</summary>
+    /// <summary>Plan mode stores no working plan, so its runs must not be told to begin with one.</summary>
     internal const string PlanModeScope = "MISSUM_CODING_PLAN_MODE\n"
-        + "Aktueller Lauf: Planmodus. Lege keinen Arbeitsplan an und rufe coding.updatePlan nicht auf; es wird im Planmodus abgelehnt, "
+        + "Aktueller Lauf: Planmodus. Lege keinen Arbeitsplan an und rufe coding.updatePlan nicht auf; im Planmodus speichert es nichts, "
         + "auch wenn allgemeine Regeln es zu Beginn eines Laufs verlangen. Halte Schritte, Prüfkriterien und Arbeitsstand in deiner Antwort fest. "
         + "Ein gespeicherter Science-Etappenplan bleibt unverändert erhalten; historische Befunde und Belege bleiben verfügbar. "
         + "Dies beschreibt den Speicherzustand und ändert den folgenden Nutzerauftrag nicht.";
@@ -127,8 +126,8 @@ internal static class CodingSessionContext
     internal static CodingWorkingState? ContinueWorkingState(AgentRunCheckpoint previous, string task, bool science = false, bool resumePlan = false)
     {
         if (RestoreWorkingState(previous) is not { } state) return null;
-        // The interrupted task continues: keep its plan and position untouched; only the failure counter of the
-        // plan tool starts fresh, so an earlier rejected update cannot block this run.
+        // The interrupted task continues: keep its plan and position untouched; only the counter of unchanged
+        // plan updates starts fresh.
         if (resumePlan && state.Plan.Count > 0)
             return state with
             {
@@ -148,7 +147,7 @@ internal static class CodingSessionContext
     }
 
     // Unfinished stages survive continuation. A fully settled plan stays in its
-    // historical checkpoint; the next task must not exhaust the 16-stage budget
-    // or inherit the previous task's immutable titles and required checks.
+    // historical checkpoint; the next task must not inherit the previous task's
+    // immutable titles and required checks.
     private static bool PreserveSciencePlan(CodingWorkingState state) => state.Science is not null && ScienceSkill.ResultOutcome(state) == "open";
 }

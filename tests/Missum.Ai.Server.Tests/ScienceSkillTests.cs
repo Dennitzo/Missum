@@ -269,18 +269,27 @@ public sealed class ScienceSkillTests
     public void OpenStagesAllowIndependentWorkAndRequiredChecksKeepTheirDeclaredMeaning()
     {
         var state = Plan(Start(), "lean");
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, J("""
-            {"scienceStages":[{"id":"a","checks":[{"id":"check","kind":"lean","required":false}]}]}
-            """)));
+        var weakened = CodingWorkingStateReducer.UpdatePlan(state, J("""
+            {"scienceStages":[{"id":"a","checks":[{"id":"check","kind":"numeric","required":false}]}]}
+            """));
+        Assert.Equal(state.Science!.Stages[0].Checks[0], weakened.State.Science!.Stages[0].Checks[0]);
+        Assert.Contains("check (lean) bleibt unverändert Pflicht", Assert.Single(weakened.Notes), StringComparison.Ordinal);
         state = CodingWorkingStateReducer.ApplyPlanUpdate(state, J("""
             {"steps":[{"id":"a","title":"A prüfen","status":"pending"},{"id":"b","title":"Unabhängig","status":"in_progress"}],
              "scienceStages":[{"id":"a","blockers":["Hilfslemma offen"]},{"id":"b","question":"Gilt B?","strategy":"Grenzfall untersuchen"}]}
             """));
         Assert.Equal("b", Assert.Single(state.Plan, step => step.Status == "in_progress").Id);
         Assert.Equal("open", ScienceSkill.ResultOutcome(state));
-        Assert.Throws<PlanValidationException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, J("""
-            {"scienceStages":[{"id":"b","dependsOn":["a"]}]}
-            """)));
+        // An open prerequisite does not stop the work on a stage; only its completion waits for it.
+        var linked = CodingWorkingStateReducer.UpdatePlan(state, J("""
+            {"steps":[{"id":"b","status":"completed"}],"scienceStages":[{"id":"b","dependsOn":["a"],"outcome":"clarified"}]}
+            """));
+        Assert.Equal("in_progress", linked.State.Plan[1].Status);
+        Assert.Contains("sobald ihre Voraussetzung abgeschlossen ist: a.", Assert.Single(linked.Notes), StringComparison.Ordinal);
+        var finished = CodingWorkingStateReducer.ApplyPlanUpdate(linked.State, J("""
+            {"steps":[{"id":"a","status":"completed"}],"scienceStages":[{"id":"a","blockers":[],"outcome":"refuted"}]}
+            """));
+        Assert.All(finished.Plan, step => Assert.Equal("completed", step.Status));
     }
 
     [Theory]
@@ -297,28 +306,34 @@ public sealed class ScienceSkillTests
                 new { id = "a", checks = new[] { new { id = "check", kind = "analytic", required = true, paths = new[] { path } } } },
             },
         });
-        Assert.Throws<PlanValidationException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, update));
-        Assert.Empty(state.Science!.Stages[0].Checks[0].Paths);
+        var stored = CodingWorkingStateReducer.UpdatePlan(state, update);
+        Assert.Empty(stored.State.Science!.Stages[0].Checks[0].Paths);
+        Assert.Contains(path, Assert.Single(stored.Notes), StringComparison.Ordinal);
     }
 
     [Fact]
     public void CyclicDependenciesAndDocumentedBlockersStillPreventCompletion()
     {
         var state = Plan(Start());
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, J("""
+        var cyclic = CodingWorkingStateReducer.UpdatePlan(state, J("""
             {"steps":[{"id":"b","title":"Folgerung"}],
-             "scienceStages":[{"id":"a","dependsOn":["b"]},{"id":"b","dependsOn":["a"]}]}
-            """)));
+             "scienceStages":[{"id":"a","dependsOn":["b","a","fehlt"]},{"id":"b","dependsOn":["a"]}]}
+            """));
+        Assert.Equal("b", Assert.Single(cyclic.State.Science!.Stages.Single(stage => stage.Id == "a").DependsOn));
+        Assert.Empty(cyclic.State.Science.Stages.Single(stage => stage.Id == "b").DependsOn);
+        Assert.Contains(cyclic.Notes, note => note.Contains("nicht gespeichert: a, fehlt.", StringComparison.Ordinal));
         state = CodingWorkingStateReducer.ApplyPlanUpdate(state, J("""
             {"scienceStages":[{"id":"a","blockers":["Ungeklärter Grenzfall"]}]}
             """));
-        var error = Assert.Throws<PlanValidationException>(() => Complete(state));
-        Assert.Contains(error.Issues, issue => issue.Field == "scienceStages.blockers");
-        Assert.Equal("in_progress", state.Plan[0].Status);
+        var blocked = Complete(state);
+        Assert.Equal("in_progress", blocked.Plan[0].Status);
+        Assert.True(blocked.Science!.Stages[0].CompletionPending);
+        var solved = CodingWorkingStateReducer.ApplyPlanUpdate(blocked, J("""{"scienceStages":[{"id":"a","blockers":[]}]}"""));
+        Assert.Equal("completed", solved.Plan[0].Status);
     }
 
     [Fact]
-    public void ExplicitReopenRequiresExplanationAndResetsOnlyDependentWork()
+    public void ReopeningAStageResetsOnlyDependentWork()
     {
         var state = Complete(Plan(Start()));
         state = CodingWorkingStateReducer.ApplyPlanUpdate(state, J("""
@@ -326,9 +341,13 @@ public sealed class ScienceSkillTests
              "scienceStages":[{"id":"b","question":"Folgt B?","strategy":"Folgerung","dependsOn":["a"],"outcome":"clarified"},
                               {"id":"c","question":"Gilt C?","strategy":"Unabhängig","outcome":"clarified"}]}
             """));
-        const string reopen = """{"steps":[{"id":"a","title":"A prüfen","status":"in_progress"}]}""";
-        Assert.Throws<PlanValidationException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, J(reopen)));
-        state = CodingWorkingStateReducer.ApplyPlanUpdate(state, J(reopen[..^1] + ",\"explanation\":\"Voraussetzung war unvollständig\"}"));
+        // The result of a completed stage answers its stored question; a new question needs the stage to be reopened.
+        var reworded = CodingWorkingStateReducer.UpdatePlan(state, J("""{"scienceStages":[{"id":"c","question":"Gilt etwas anderes?"}]}"""));
+        Assert.False(reworded.Changed);
+        Assert.Contains("„c“ ist abgeschlossen", Assert.Single(reworded.Notes), StringComparison.Ordinal);
+        var reopened = CodingWorkingStateReducer.UpdatePlan(state, J("""{"steps":[{"id":"a","title":"A prüfen","status":"in_progress"}]}"""));
+        Assert.Contains("wieder offen ist: b.", Assert.Single(reopened.Notes), StringComparison.Ordinal);
+        state = reopened.State;
         Assert.Equal("in_progress", state.Plan[0].Status);
         Assert.Equal("pending", state.Plan[1].Status);
         Assert.Equal("completed", state.Plan[2].Status);

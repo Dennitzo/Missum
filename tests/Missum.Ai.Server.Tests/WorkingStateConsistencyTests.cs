@@ -10,7 +10,7 @@ public sealed class WorkingStateConsistencyTests
     private static JsonElement Args(object value) => JsonSerializer.SerializeToElement(value);
 
     [Fact]
-    public void NewRunExplainsResetAndUnknownIdsInsteadOfDemandingTitleForExistingItems()
+    public void NewRunStartsWithAnEmptyPlanAndStoresUnknownIdsWithAPlaceholder()
     {
         var previous = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Old task"), Args(new
         {
@@ -23,60 +23,66 @@ public sealed class WorkingStateConsistencyTests
         Assert.Contains(messages, m => m.Content?.Contains("steps und acceptanceCriteria starten leer", StringComparison.Ordinal) == true);
         Assert.Equal("Continue", messages[^1].Content);
         Assert.Empty(state.Plan);
-        var error = Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state,
-            Args(new { steps = new[] { new { id = "policies", status = "in_progress" } } })));
-        Assert.Contains("policies", error.Message, StringComparison.Ordinal);
-        Assert.Contains("nicht gespeichert", error.Message, StringComparison.Ordinal);
-        Assert.Contains("steps: []", error.Message, StringComparison.Ordinal);
+        var untitled = CodingWorkingStateReducer.UpdatePlan(state, Args(new { steps = new[] { new { id = "policies", status = "in_progress" } } }));
+        Assert.Equal(new CodingPlanItem("policies", "policies", "in_progress"), Assert.Single(untitled.State.Plan));
+        Assert.Contains("Ohne Titel gespeichert: policies", Assert.Single(untitled.Notes), StringComparison.Ordinal);
         var updated = CodingWorkingStateReducer.ApplyPlanUpdate(previous,
             Args(new { steps = new[] { new { id = "policies", status = "in_progress" } } }));
         Assert.Equal("Policies", Assert.Single(updated.Plan).Title);
     }
 
     [Fact]
-    public void SeparateNamespacesAndAtomicFailureAreExplicit()
+    public void AnEntryInTheWrongListIsAppliedWhereItIsStored()
     {
         var state = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Task"), Args(new
         {
             steps = new[] { new { id = "known", title = "Known", status = "pending" } },
         }));
-        var before = JsonSerializer.Serialize(state);
-        var error = Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, Args(new
+        var update = CodingWorkingStateReducer.UpdatePlan(state, Args(new
         {
-            steps = new[] { new { id = "known", status = "in_progress" } },
-            acceptanceCriteria = new[] { new { id = "known", status = "pending" } },
-        })));
-        Assert.Contains("acceptanceCriteria", error.Message, StringComparison.Ordinal);
-        Assert.Contains("kein Feld wurde geändert", error.Message, StringComparison.Ordinal);
-        Assert.Equal(before, JsonSerializer.Serialize(state));
+            acceptanceCriteria = new[] { new { id = "known", status = "completed" } },
+        }));
+        Assert.Equal("completed", Assert.Single(update.State.Plan).Status);
+        Assert.Empty(update.State.AcceptanceCriteria);
+        Assert.Contains("gehört zu steps", Assert.Single(update.Notes), StringComparison.Ordinal);
+        // With a title of its own it is a criterion that only shares the id.
+        var criterion = CodingWorkingStateReducer.UpdatePlan(state, Args(new
+        {
+            acceptanceCriteria = new[] { new { id = "known", title = "Known result is correct" } },
+        }));
+        Assert.Equal("Known result is correct", Assert.Single(criterion.State.AcceptanceCriteria).Title);
+        Assert.Equal(state.Plan, criterion.State.Plan);
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
-    public void ExplicitInvalidTitleIsNotAnOmittedTitle(string? title)
+    public void AnEmptyTitleKeepsTheStoredOne(string? title)
     {
         var state = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Task"), Args(new
         {
             steps = new[] { new { id = "work", title = "Work", status = "pending" } },
         }));
-        var error = Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state,
-            Args(new { steps = new[] { new { id = "work", title } } })));
-        Assert.Contains("title wurde mitgesendet", error.Message, StringComparison.Ordinal);
-        Assert.Equal("Work", Assert.Single(state.Plan).Title);
+        var update = CodingWorkingStateReducer.UpdatePlan(state, Args(new { steps = new[] { new { id = "work", title, status = "in_progress" } } }));
+        Assert.Equal(new CodingPlanItem("work", "Work", "in_progress"), Assert.Single(update.State.Plan));
+        Assert.Empty(update.Notes);
     }
 
     [Fact]
-    public void ReceiptListsActualIdsAndDirectReducerRejectsInvalidShape()
+    public void ReceiptListsTheStoredPlanAndAnEmptyOrStrangeCallChangesNothing()
     {
         var args = Args(new { steps = new[] { new { id = "work", title = "Work", status = "pending" } } });
-        var state = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Task"), args);
-        var receipt = CodingWorkingStateTools.CreatePlanReceipt(state, args);
-        Assert.Equal("work", receipt.GetProperty("storedStepIds")[0].GetString());
-        Assert.Empty(receipt.GetProperty("storedAcceptanceCriterionIds").EnumerateArray());
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, Args(new { })));
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state,
-            Args(new { steps = new[] { new { id = "work", unexpected = true } } })));
+        var update = CodingWorkingStateReducer.UpdatePlan(CodingWorkingState.Create("Task"), args);
+        var receipt = CodingWorkingStateTools.CreatePlanReceipt(update);
+        Assert.Equal("work", receipt.GetProperty("storedSteps")[0].GetProperty("id").GetString());
+        Assert.Empty(receipt.GetProperty("storedAcceptanceCriteria").EnumerateArray());
+        Assert.False(receipt.TryGetProperty("notes", out _));
+        var empty = CodingWorkingStateReducer.UpdatePlan(update.State, Args(new { }));
+        Assert.False(empty.Changed);
+        Assert.Equal(update.State.Plan, empty.State.Plan);
+        var strange = CodingWorkingStateReducer.UpdatePlan(update.State, Args(new { steps = new[] { new { id = "work", unexpected = true } } }));
+        Assert.False(strange.Changed);
+        Assert.Contains("unexpected", Assert.Single(strange.Notes), StringComparison.Ordinal);
     }
 }

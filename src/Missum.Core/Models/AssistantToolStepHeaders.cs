@@ -67,11 +67,12 @@ public static class AssistantToolStepHeaders
         status is "failed" or "denied" or "cancelled" or "interrupted" || Property(output, "success").ValueKind == JsonValueKind.False
             ? "failed" : HasPlanContent(output, input) ? "update" : "receipt";
 
+    /// <summary>A receipt with stored=false (plan mode) saved nothing, whatever its request contains.</summary>
     public static bool HasPlanContent(JsonElement output, JsonElement input = default) =>
-        PlanArrayFields
-            .Any(key => Property(output, key).ValueKind == JsonValueKind.Array)
-        || Property(input, "steps").ValueKind == JsonValueKind.Array
-        || Property(input, "acceptanceCriteria").ValueKind == JsonValueKind.Array;
+        Property(output, "stored").ValueKind != JsonValueKind.False
+        && (PlanArrayFields.Any(key => Property(output, key).ValueKind == JsonValueKind.Array)
+            || Property(input, "steps").ValueKind == JsonValueKind.Array
+            || Property(input, "acceptanceCriteria").ValueKind == JsonValueKind.Array);
 
     public static string Summary(string tool, JsonElement input, JsonElement output, string? fallbackPath = null) =>
         OneLine(BuildSummary(tool, input, output, fallbackPath), MaximumSummaryCharacters);

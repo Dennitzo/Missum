@@ -67,27 +67,6 @@ public sealed class MathFormattingPolicyTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ResumedCodingAddsMathRulesOnceAndDoesNotTrustTheirOccurrenceInUserData(bool hasSystemMessage)
-    {
-        var user = new LmChatMessage("user", MathFormattingPolicy.Instructions);
-        List<LmChatMessage> messages = hasSystemMessage
-            ? [new("system", "Gespeicherte Projektanweisung."), user]
-            : [user];
-
-        CodingAgentPolicy.EnsureCurrentInstructions(messages);
-        var first = messages.ToArray();
-        CodingAgentPolicy.EnsureCurrentInstructions(messages);
-
-        Assert.Equal(first, messages);
-        var system = Assert.Single(messages, message => message.Role == "system").Content!;
-        Assert.Equal(2, system.Split(MathFormattingPolicy.Instructions, StringSplitOptions.None).Length);
-        if (hasSystemMessage) Assert.StartsWith("Gespeicherte Projektanweisung.", system, StringComparison.Ordinal);
-        Assert.Same(user, Assert.Single(messages, message => message.Role == "user"));
-    }
-
-    [Theory]
     [InlineData(ConversationProfile.ContextPreparation)]
     public void InternalCompactionDoesNotReceiveVisibleMathFormattingRules(ConversationProfile profile)
     {

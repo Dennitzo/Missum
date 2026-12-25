@@ -248,14 +248,15 @@ public static class GeneralAgentPolicies
         string role,
         RunRequest request,
         IReadOnlyList<string> effectiveTools,
-        bool researchManagedByAgent = false)
+        bool researchManagedByAgent = false,
+        DateOnly? today = null)
     {
         if (request.ConversationProfile == ConversationProfile.ContextPreparation)
         {
             return ContextPreparation;
         }
-        var localToday = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,
-            TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin")).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var localToday = (today ?? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,
+            TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin")).Date)).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
         var envelope = new
         {
             schema = "assistant.agent.envelope.v1",

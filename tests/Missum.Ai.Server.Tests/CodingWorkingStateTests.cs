@@ -11,18 +11,20 @@ public sealed class CodingWorkingStateTests
     private static readonly string[] MissingInterpreterArguments = ["-c", new string('#', 2048)];
 
     [Theory]
-    [InlineData("{\"evidenceQuery\":{\"kind\":\"publication\"}}")]
-    [InlineData("{\"steps\":[{\"id\":\"s\",\"title\":\"Work\",\"status\":\"completed\",\"evidenceIds\":[\"old\"]}]}")]
-    [InlineData("{\"acceptanceCriteria\":[{\"id\":\"c\",\"title\":\"Check\",\"evidenceIds\":[]}]}")]
-    [InlineData("{\"facts\":[{\"text\":\"Finding\",\"evidenceIds\":[\"old\"]}]}")]
-    [InlineData("{\"rejectedHypotheses\":[{\"text\":\"Rejected\",\"evidenceIds\":[\"old\"]}]}")]
-    public void RemovedPlanEvidenceArgumentsAreRejectedWithoutChangingTheWorkingState(string json)
+    [InlineData("{\"evidenceQuery\":{\"kind\":\"publication\"}}", false)]
+    [InlineData("{\"steps\":[{\"id\":\"s\",\"title\":\"Work\",\"status\":\"completed\",\"evidenceIds\":[\"old\"]}]}", true)]
+    [InlineData("{\"acceptanceCriteria\":[{\"id\":\"c\",\"title\":\"Check\",\"evidenceIds\":[]}]}", true)]
+    [InlineData("{\"facts\":[{\"text\":\"Finding\",\"evidenceIds\":[\"old\"]}]}", true)]
+    [InlineData("{\"rejectedHypotheses\":[{\"text\":\"Rejected\",\"evidenceIds\":[\"old\"]}]}", true)]
+    public void RetiredEvidenceFieldsAreIgnoredAndTheRestIsStored(string json, bool stored)
     {
         var state = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Preserve plan"),
             Args(new { steps = new[] { new { id = "saved", title = "Existing work", status = "pending" } } }));
-        var before = Json(state);
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, JsonSerializer.Deserialize<JsonElement>(json)));
-        Assert.Equal(before, Json(state));
+        var update = CodingWorkingStateReducer.UpdatePlan(state, JsonSerializer.Deserialize<JsonElement>(json));
+        Assert.Equal(stored, update.Changed);
+        Assert.Empty(update.Notes);
+        Assert.Equal(state.Plan[0], update.State.Plan[0]);
+        Assert.DoesNotContain("\"old\"", Json(update.State), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -42,8 +44,9 @@ public sealed class CodingWorkingStateTests
             steps = new[] { new { id = "s16", status = "pending" }, new { id = "s15", status = "in_progress" } },
             phase = "editing",
         });
-        state = CodingWorkingStateReducer.ApplyPlanUpdate(state, arguments);
-        var receipt = CodingWorkingStateTools.CreatePlanReceipt(state, arguments);
+        var update = CodingWorkingStateReducer.UpdatePlan(state, arguments);
+        state = update.State;
+        var receipt = CodingWorkingStateTools.CreatePlanReceipt(update);
         var steps = receipt.GetProperty("storedSteps").EnumerateArray().ToArray();
         Assert.Equal(16, state.Plan.Count);
         Assert.Equal(16, steps.Length);
@@ -68,16 +71,16 @@ public sealed class CodingWorkingStateTests
         var title = new string('ü', 400);
         var state = CodingWorkingState.Create("Keep the full plan") with
         {
-            Plan = Enumerable.Range(1, 16).Select(index => new CodingPlanItem($"s{index}", title, "pending")).ToArray(),
-            AcceptanceCriteria = Enumerable.Range(1, 16).Select(index => new CodingPlanItem($"a{index}", title, "pending")).ToArray(),
+            Plan = Enumerable.Range(1, 40).Select(index => new CodingPlanItem($"s{index}", title, "pending")).ToArray(),
+            AcceptanceCriteria = Enumerable.Range(1, 40).Select(index => new CodingPlanItem($"a{index}", title, "pending")).ToArray(),
         };
-        var receipt = CodingWorkingStateTools.CreatePlanReceipt(state, Args(new { phase = "review" })).GetRawText();
+        var receipt = CodingWorkingStateTools.CreatePlanReceipt(CodingWorkingStateReducer.UpdatePlan(state, Args(new { phase = "review" }))).GetRawText();
         Assert.True(receipt.Length > CodingLoopGuard.MaximumToolResultCharacters);
         Assert.Equal(receipt, CodingLoopGuard.BoundToolResult(receipt, CodingWorkingStateTools.PlanTool));
         var restored = JsonSerializer.Deserialize<JsonElement>(receipt);
-        Assert.Equal(16, restored.GetProperty("storedSteps").GetArrayLength());
-        Assert.Equal(16, restored.GetProperty("storedAcceptanceCriteria").GetArrayLength());
-        Assert.Equal(title, restored.GetProperty("storedSteps")[15].GetProperty("title").GetString());
+        Assert.Equal(40, restored.GetProperty("storedSteps").GetArrayLength());
+        Assert.Equal(40, restored.GetProperty("storedAcceptanceCriteria").GetArrayLength());
+        Assert.Equal(title, restored.GetProperty("storedSteps")[39].GetProperty("title").GetString());
     }
 
     [Fact]
@@ -96,7 +99,7 @@ public sealed class CodingWorkingStateTests
         Assert.Equal("The source was read.", Assert.Single(state.Facts).Text);
         Assert.Single(state.RejectedHypotheses);
         Assert.Empty(state.Evidence);
-        var receipt = CodingWorkingStateTools.CreatePlanReceipt(state, Args(new { phase = "review" })).GetRawText();
+        var receipt = CodingWorkingStateTools.CreatePlanReceipt(CodingWorkingStateReducer.UpdatePlan(state, Args(new { phase = "review" }))).GetRawText();
         Assert.DoesNotContain("evidenceIds", receipt, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -177,15 +180,18 @@ public sealed class CodingWorkingStateTests
     }
 
     [Fact]
-    public void IncrementalCompletionNeedsNoIdsAndNewStepsRequireTitleButDefaultToPending()
+    public void IncrementalCompletionNeedsNoIdsAndNewStepsDefaultToPending()
     {
         var state = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Do real work."),
             Args(new { steps = new[] { new { id = "work", title = "Do the work", status = "pending" } } }));
         var completed = CodingWorkingStateReducer.ApplyPlanUpdate(state,
             Args(new { steps = new[] { new { id = "work", status = "completed" } } }));
         Assert.Equal("completed", Assert.Single(completed.Plan).Status);
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state,
-            Args(new { steps = new[] { new { id = "new", status = "pending" } } })));
+        // A pending step without any text says nothing yet: the note asks for it, the rest of the call counts.
+        var untitled = CodingWorkingStateReducer.UpdatePlan(state,
+            Args(new { steps = new[] { new { id = "work", status = "in_progress" }, new { id = "new", status = "pending" } } }));
+        Assert.Equal("in_progress", Assert.Single(untitled.State.Plan).Status);
+        Assert.Contains("weil der Titel fehlt: new.", Assert.Single(untitled.Notes), StringComparison.Ordinal);
         var expanded = CodingWorkingStateReducer.ApplyPlanUpdate(state,
             Args(new { steps = new[] { new { id = "new", title = "Missing status" } } }));
         Assert.Equal("pending", expanded.Plan.Single(step => step.Id == "new").Status);
@@ -193,16 +199,36 @@ public sealed class CodingWorkingStateTests
     }
 
     [Fact]
-    public void IncrementalPlansEnforceTotalSizeAndSingleActiveStepAfterMerging()
+    public void PlansGrowWithTheTaskAndSeveralStepsMayBeActive()
     {
         var state = CodingWorkingStateReducer.ApplyPlanUpdate(CodingWorkingState.Create("Keep the complete plan."),
             Args(new { steps = Enumerable.Range(0, 16).Select(index => new { id = "step-" + index, title = "Step " + index, status = "pending" }).ToArray() }));
         state = CodingWorkingStateReducer.ApplyPlanUpdate(state, Args(new { steps = new[] { new { id = "step-0", status = "in_progress" } } }));
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state,
-            Args(new { steps = new[] { new { id = "step-1", status = "in_progress" } } })));
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state,
-            Args(new { steps = new[] { new { id = "new", title = "Exceeds the total limit", status = "pending" } } })));
-        Assert.Equal(16, state.Plan.Count);
+        var second = CodingWorkingStateReducer.UpdatePlan(state, Args(new { steps = new[] { new { id = "step-1", status = "in_progress" } } }));
+        Assert.Equal(2, second.State.Plan.Count(step => step.Status == "in_progress"));
+        Assert.Contains("step-0, step-1", Assert.Single(second.Notes), StringComparison.Ordinal);
+        state = CodingWorkingStateReducer.ApplyPlanUpdate(second.State,
+            Args(new { steps = new[] { new { id = "new", title = "One more step", status = "pending" } } }));
+        Assert.Equal(17, state.Plan.Count);
+    }
+
+    [Fact]
+    public void OnlyTheOldestCompletedStepsLeaveAVeryLongPlan()
+    {
+        var state = CodingWorkingState.Create("A very long task") with
+        {
+            Plan = Enumerable.Range(1, CodingPlanList.MaximumItems).Select(index =>
+                new CodingPlanItem("p" + index, "Phase " + index, index is 1 or > 40 ? "pending" : "completed")).ToArray(),
+        };
+        var update = CodingWorkingStateReducer.UpdatePlan(state, Args(new { steps = new[] { new { id = "x1", title = "Neu 1" }, new { id = "x2", title = "Neu 2" } } }));
+        Assert.Equal(CodingPlanList.MaximumItems, update.State.Plan.Count);
+        Assert.Contains("p2, p3", Assert.Single(update.Notes), StringComparison.Ordinal);
+        Assert.Contains(update.State.Plan, step => step.Id == "p1");
+        Assert.Contains(update.State.Plan, step => step.Id == "x2");
+        // Open work is never dropped, whatever its number.
+        state = state with { Plan = state.Plan.Select(step => step with { Status = "pending" }).ToArray() };
+        Assert.Equal(CodingPlanList.MaximumItems + 1,
+            CodingWorkingStateReducer.ApplyPlanUpdate(state, Args(new { steps = new[] { new { id = "x1", title = "Neu 1" } } })).Plan.Count);
     }
 
     [Fact]

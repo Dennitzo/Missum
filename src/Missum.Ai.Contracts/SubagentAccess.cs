@@ -16,6 +16,9 @@ public static class SubagentAccess
     /// <summary>Everything the main agent may do, apart from starting agents of its own.</summary>
     public const string Edit = "edit";
 
+    /// <summary>The level of a start that names none: the subagent works like the main agent.</summary>
+    public const string Default = Edit;
+
     public static IReadOnlyList<string> All { get; } = [Read, ReadAndRun, Edit];
 
     /// <summary>

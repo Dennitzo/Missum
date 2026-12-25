@@ -1,6 +1,7 @@
 using Missum.Ai.Contracts;
 using Missum.Ai.Server.Core.Gateway;
 using Missum.Ai.Server.Core.Models;
+using Missum.Ai.Server.Core.Policies;
 using Missum.Ai.Server.Core.Runs;
 using Missum.Ai.Server.Core.Runtime;
 using Missum.Ai.Server.Core.Workers;
@@ -44,6 +45,36 @@ public sealed partial class SubagentLifecycleTests
         AssertExtends(turns[0], turns[2]);
         Assert.Equal([Main], gateway.Runtime.Discarded);
         Assert.Single(await gateway.Repository.GetEventsAfterAsync(parent, 0), static item => item.Type == SubagentToolNames.ResultConsumedEvent);
+        Assert.Equal(0, gateway.RenewedPrompts);
+    }
+
+    [Fact]
+    public async Task ARunThatWasActiveDuringAnUpdateContinuesWithThePresentRulesAndTools()
+    {
+        using var gateway = new Gateway(copy: false);
+        gateway.Runtime.Respond = turn => turn.Child ? Text("BEFUND " + turn.Name)
+            : turn is { Name: "SITZUNG-A", Number: 1 } ? Tool(SubagentToolNames.Spawn, new { task = "AUFTRAG-1" }) : Text("Fertig.");
+        var parent = await gateway.ParentAsync("SITZUNG-A");
+        var formerTools = RunProcessor.CreateModelToolDefinitions(new AgentToolCatalog().GetAvailableTools(Request("SITZUNG-A")), null, directTools: true)
+            .Select(static tool => tool with { Description = "OLDER_TOOL_TEXT" }).ToArray();
+        await gateway.Repository.SaveCheckpointAsync(parent, new([new("system", "OLDER_RULES"), new("user", "SITZUNG-A"), new("assistant", "ZWISCHENSTAND")],
+            3, 0, 0, 0, SelectedModelId: Main, UseStableSubagentToolCatalog: true, ContextTools: formerTools, LastModelTools: formerTools));
+
+        await gateway.StartAsync();
+        await gateway.UntilAsync(parent, RunState.Completed);
+        var later = await gateway.RunAsync("SITZUNG-B");
+        await gateway.UntilAsync(later, RunState.Completed);
+
+        var turns = gateway.Runtime.Turns.Where(static turn => !turn.Child).ToArray();
+        Assert.Equal(["SITZUNG-A", "SITZUNG-A", "SITZUNG-B"], turns.Select(static turn => turn.Name));
+        Assert.Equal((turns[2].Tools, turns[2].System), (turns[0].Tools, turns[0].System));
+        Assert.DoesNotContain("OLDER_", turns[0].Body);
+        Assert.Contains("ZWISCHENSTAND", turns[0].Body);
+        AssertExtends(turns[0], turns[1]);
+        Assert.Equal(1, gateway.RenewedPrompts);
+        // It was told now that a subagent without access works like the main agent.
+        var (_, request) = Assert.Single(await gateway.Repository.GetSubagentRunsAsync(parent));
+        Assert.Equal(SubagentAccess.Edit, request.Subagent!.Access);
     }
 
     [Theory]
@@ -71,6 +102,7 @@ public sealed partial class SubagentLifecycleTests
         var last = gateway.Runtime.Turns.Last(static turn => !turn.Child);
         Assert.Contains("BEFUND AUFTRAG-1", last.Body);
         Assert.Contains("Arbeite zutreffende Befunde in deinen Plan", last.Body);
+        Assert.Equal(0, gateway.RenewedPrompts);
     }
 
     [Fact]
@@ -273,8 +305,7 @@ public sealed partial class SubagentLifecycleTests
         var parent = await gateway.ParentAsync("SITZUNG-A");
         var call = new LmToolCall("start-call", SubagentToolNames.Spawn, JsonSerializer.SerializeToElement(new { task = "AUFTRAG-1" }));
         await gateway.Repository.SaveCheckpointAsync(parent, new([new("system", "Regeln"), new("user", "SITZUNG-A"), new("assistant", ToolCalls: [call])],
-            1, 1, 0, 0, ActiveToolCalls: [call], ActiveCallRound: 1, SelectedModelId: Main, UseStableSubagentToolCatalog: true,
-            SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion));
+            1, 1, 0, 0, ActiveToolCalls: [call], ActiveCallRound: 1, SelectedModelId: Main, UseStableSubagentToolCatalog: true));
         var operation = RunProcessor.CreateServerToolOperationId(parent, "main", 1, 0, call.Id);
         var (agentId, sessionId) = SubagentSession.Identify(operation);
         var request = SubagentSession.CreateRequest(Request("SITZUNG-A"), "AUFTRAG-1", SubagentAccess.Read, parent, agentId, sessionId, Main, operation);
@@ -477,7 +508,7 @@ public sealed partial class SubagentLifecycleTests
         var firstParent = (await gateway.Repository.CreateAsync(request, null)).Snapshot.RunId;
         var start = gateway.Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
             JsonSerializer.SerializeToElement(new { agent = InlineAgents.ComputerUse, task = "AUFTRAG-1" }), firstParent, "first", request,
-            Selection, SubagentToolset.Current, gateway.Token);
+            Selection, gateway.Token);
         var stopped = await gateway.ChildAsync(firstParent, "AUFTRAG-1");
         _ = await gateway.ProposalAsync(stopped);
         await gateway.Repository.CancelAsync(firstParent);
@@ -506,7 +537,7 @@ public sealed partial class SubagentLifecycleTests
 
         Task<AgentToolExecutionResult> ResumeAsync(string task, string runId) => gateway.Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
             JsonSerializer.SerializeToElement(new { agent = InlineAgents.ComputerUse, task, resumeRunId = runId }), parent, "resume-" + task, request,
-            Selection, SubagentToolset.Current, gateway.Token);
+            Selection, gateway.Token);
     }
 
     [Fact]
@@ -676,6 +707,7 @@ public sealed partial class SubagentLifecycleTests
         Assert.Equal("completed", final.Result.GetProperty("status").GetString());
         Assert.Equal(paused.GetProperty("runId").GetString(), final.Result.GetProperty("runId").GetString());
         Assert.Single(await gateway.Repository.GetSubagentRunsAsync(parent));
+        Assert.Equal(0, gateway.RenewedPrompts);
     }
 
     [Fact]
@@ -687,7 +719,7 @@ public sealed partial class SubagentLifecycleTests
         var parent = (await gateway.Repository.CreateAsync(request, null)).Snapshot.RunId;
         var start = gateway.Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
             JsonSerializer.SerializeToElement(new { agent = InlineAgents.ComputerUse, task = "AUFTRAG-1" }), parent, "first", request,
-            Selection, SubagentToolset.Current, gateway.Token);
+            Selection, gateway.Token);
         var child = await gateway.ChildAsync(parent, "AUFTRAG-1");
         _ = await gateway.ProposalAsync(child);
         // What the cancel request with stop=subagent does.
@@ -722,7 +754,7 @@ public sealed partial class SubagentLifecycleTests
             parent = (await gateway.Repository.CreateAsync(request, null)).Snapshot.RunId;
             var start = gateway.Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
                 JsonSerializer.SerializeToElement(new { agent = InlineAgents.ComputerUse, task = "AUFTRAG-1" }), parent, "first", request,
-                Selection, SubagentToolset.Current, gateway.Token);
+                Selection, gateway.Token);
             await StopAsync(parent);
             var receipt = (await start).Result.GetRawText();
             await gateway.Repository.SaveCheckpointAsync(parent, new([new("system", "Regeln"), new("user", "SITZUNG-A"),
@@ -856,6 +888,9 @@ public sealed partial class SubagentLifecycleTests
         internal RunRepository Repository => _services.GetRequiredService<RunRepository>();
         internal RunProcessor Processor => _services.GetRequiredService<RunProcessor>();
         internal GpuLeaseScheduler Scheduler => _services.GetRequiredService<GpuLeaseScheduler>();
+        /// <summary>How often a chat or subagent took over rules and tools that differ from its stored ones.</summary>
+        internal int RenewedPrompts => _services.GetRequiredService<ServerRuntimeState>().GetLogs()
+            .Count(static entry => entry.EventId == "session.prompt.renewed");
 
         internal async Task StartAsync()
         {
@@ -890,11 +925,11 @@ public sealed partial class SubagentLifecycleTests
 
         internal Task<AgentToolExecutionResult> SpawnAsync(string parent, string task, string session = "SITZUNG-A") =>
             Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn, JsonSerializer.SerializeToElement(new { task }), parent,
-                "operation-" + task, Request(session), Selection, SubagentToolset.Current, Token);
+                "operation-" + task, Request(session), Selection, Token);
 
         internal Task<AgentToolExecutionResult> WaitAsync(string parent, JsonElement receipt, string session = "SITZUNG-A") =>
             Processor.ExecuteSubagentToolAsync(SubagentToolNames.Wait, JsonSerializer.SerializeToElement(new { runId = receipt.GetProperty("runId").GetString() }),
-                parent, "wait", Request(session), Selection, SubagentToolset.Current, Token);
+                parent, "wait", Request(session), Selection, Token);
 
         internal async Task UntilAsync(string runId, RunState state)
         {

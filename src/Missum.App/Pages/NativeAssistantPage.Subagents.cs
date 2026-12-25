@@ -652,6 +652,9 @@ public sealed partial class NativeAssistantPage
         internal bool IsDeepResearch => Kind == SubagentChatState.DeepResearchKind;
         internal bool IsLegacyDeepResearch => IsDeepResearch && IsLegacyResearchIdentity(AgentId, S(Snapshot, "runId"));
         internal Dictionary<string, JsonElement> Messages { get; } = new(StringComparer.Ordinal);
+        /// <summary>The subagent's own work plan and the receipt it was read from.</summary>
+        internal NativeWorkingPlanProjection.Snapshot Plan { get; set; } = NativeWorkingPlanProjection.Snapshot.Empty;
+        internal string? PlanReceipt { get; set; }
         internal Border Container { get; } = container;
         internal Button Select { get; } = select;
         internal Button Close { get; } = close;

@@ -1,7 +1,6 @@
 using Missum.Ai.Contracts;
 using Missum.Ai.Server.Core.Coding;
 using Missum.Ai.Server.Core.Models;
-using Missum.Ai.Server.Core.Policies;
 using System.Text.Json;
 
 namespace Missum.Ai.Server.Core.Runs;
@@ -17,8 +16,7 @@ public sealed partial class RunProcessor
         string operationId, RunRequest parentRequest, ModelSelection selection, CancellationToken cancellationToken) =>
         parentRequest.Subagent is not null
             ? Task.FromResult(SubagentFailure("agent.recursion_denied", "Ein Agent erledigt seinen Auftrag selbst und startet keine weiteren Agenten."))
-            : StartSubagentAsync(arguments, parentRunId, operationId, parentRequest, selection, SubagentToolset.Legacy,
-                alwaysWait: true, cancellationToken);
+            : StartSubagentAsync(arguments, parentRunId, operationId, parentRequest, selection, alwaysWait: true, cancellationToken);
 
     /// <summary>Creates the child of an agent with its own tools. The caller owns _subagentSpawnGate.</summary>
     private async Task<SubagentStart> CreateInlineAgentAsync(InlineAgentDefinition agent, string task, string parentRunId,
@@ -36,12 +34,11 @@ public sealed partial class RunProcessor
         var (agentId, childSessionId) = SubagentSession.Identify(operationId, agent.Id);
         var childRequest = InlineAgentCatalog.CreateChildRequest(parentRequest, agent, task, parentRunId, agentId,
             childSessionId, selection.ModelId, operationId);
-        var messages = InlineAgentCatalog.CreateInitialMessages(agent, task, childRequest);
-        AgentNarrationPolicy.EnsureInstructions(messages);
         // The prefix is complete from the first round on; nothing in front of the task changes afterwards.
-        var checkpoint = new AgentRunCheckpoint(messages, 0, 0, 0, 0, PreserveSessionPromptPrefix: true,
-            SelectedModelId: selection.ModelId, SelectedReasoningEffort: childRequest.ReasoningEffort,
-            PlanFormatVersion: CodingPlanFormat.CurrentVersion);
+        var checkpoint = new AgentRunCheckpoint(CreateInitialMessages(childRequest, selection.Role, agent.ToolNames), 0, 0, 0, 0,
+            PreserveSessionPromptPrefix: true, SelectedModelId: selection.ModelId, SelectedReasoningEffort: childRequest.ReasoningEffort,
+            PlanFormatVersion: CodingPlanFormat.CurrentVersion, PromptSignature: SessionPrompt.Signature(childRequest, selection.Role,
+                _toolCatalog.GetAvailableTools(childRequest), childRequest.ContextProfileVersion, researchManagedByAgent: true));
         return new(await _repository.CreateSubagentAsync(childRequest, checkpoint, operationId, cancellationToken).ConfigureAwait(false), childRequest);
     }
 

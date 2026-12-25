@@ -1,60 +1,67 @@
-# Arbeitsstand: geprüfter Vertrag
+# Arbeitsstand: Vertrag
 
-`coding.updatePlan` speichert Daten des aktuellen Agentenlaufs. Es führt keine
-Projektarbeit aus und ist kein Erfolgsbeleg für Dateiänderungen oder Tests.
+`coding.updatePlan` speichert den Arbeitsplan des aktuellen Laufs. Der Plan ist
+Buchführung: Er führt keine Projektarbeit aus und ist kein Erfolgsbeleg für
+Dateiänderungen oder Tests.
 
-## Anlegen und ändern
+## Kein Aufruf wird abgelehnt
 
-- `steps` und `acceptanceCriteria` haben getrennte ID-Bereiche.
-- Neue IDs benötigen `id`, `title` (1–400 nichtleere Zeichen) und `status`.
-- Nach erfolgreichem Anlegen reichen ID und geänderte Felder. Auslassen erhält
-  den bisherigen Wert; `null`, leere oder nur aus Leerzeichen bestehende Titel
-  sind ungültig. Ein unverändert mitgesendeter Titel ist zulässig.
-- Je Liste bleiben höchstens 16 Einträge gespeichert, davon höchstens einer
-  `in_progress`. Die Prüfung erfolgt gegen den zusammengeführten Zustand.
-- Bestehende Akzeptanzkriterien dürfen weder entfernt noch umbenannt werden.
-- Jeder Fehler verwirft das gesamte Update. Ein gescheiterter Aufruf legt auch
-  seine ansonsten gültigen Einträge nicht an.
+Jeder Aufruf endet mit `success: true`. Missum speichert alles Verwertbare und
+nennt unter `notes`, was angepasst wurde oder noch fehlt. Das Modell sendet dann
+nur diese Angaben nach, nie den ganzen Plan.
+
+| Gesendet | Ergebnis |
+| --- | --- |
+| neuer Eintrag ohne `status` | `pending` |
+| gespeicherter Eintrag ohne `title` oder mit anderem Titel | Kriterien behalten ihren Originaltitel, Etappen übernehmen einen neuen |
+| neuer Eintrag ohne `title` | Titel aus der `id` (falls sie ein Text ist), der Leitfrage, `nextStep` oder „Phase 3“; ein offener Eintrag ohne jeden Text wird nur unter `notes` genannt |
+| Kriterium in `steps` oder Etappe in `acceptanceCriteria` | wird dort aktualisiert, wo es gespeichert ist |
+| dieselbe neue `id` mit zwei Titeln | zwei Einträge, der zweite mit eigener `id` |
+| mehrere Etappen `in_progress` | gespeichert; ein Hinweis nennt sie |
+| unbekannte oder frühere Felder, Zahlen als Text, Listen als JSON-Text | werden gelesen, soweit sie einen Sinn ergeben |
+| unveränderter Plan | `changed: false` und der Hinweis auf die offene Etappe |
+
+Nur wer achtmal in Folge denselben Plan sendet, ohne dazwischen zu arbeiten,
+beendet den Lauf (`CodingPlanProgressGuard`). Je Liste zeigt der Plan höchstens
+64 Einträge; darüber verlassen ihn die ältesten abgeschlossenen.
 
 Beispiel für einen neuen Schritt:
-`{"steps":[{"id":"tests","title":"Regression prüfen","status":"pending"}]}`
+`{"steps":[{"id":"tests","title":"Regression prüfen","status":"in_progress"}]}`
 
-Danach ist zulässig:
-`{"steps":[{"id":"tests","status":"in_progress"}]}`
+Danach genügt:
+`{"steps":[{"id":"tests","status":"completed"}]}`
 
-## Laufgrenzen und Kontext
+Die Bestätigung enthält in `storedSteps` und `storedAcceptanceCriteria` immer den
+vollständigen geordneten Plan.
 
-Der bestehende Sitzungsvertrag übernimmt Nachrichten und belegte Befunde in
-einen Folgelauf, beginnt dessen Planlisten aber leer. Historische Plan-Receipts
-sind deshalb kein Nachweis einer aktuell registrierten ID. Die neue
-`MISSUM_CODING_RUN_PLAN_SCOPE`-Nachricht erklärt diesen Zustand vor dem neuen
-Nutzerauftrag; der bisherige Gesprächspräfix bleibt unverändert.
+## Beginn eines Laufs
 
-Erfolgreiche Planänderungen melden die tatsächlich gespeicherten IDs beider
-Listen. Fehler wegen unbekannter IDs nennen Liste, ID und vorhandene IDs.
-Bei einem Wiederanlauf desselben Laufs bleibt dagegen dessen Checkpoint gültig.
+Codex- und Science-Hauptläufe beginnen mit dem Plan. Weitere Werkzeuge dürfen im
+selben Zug folgen; Missum führt den Planaufruf dann zuerst aus. Der Sitzungsvertrag
+übernimmt Nachrichten und Befunde in einen Folgelauf, beginnt dessen Planlisten
+aber leer (`MISSUM_CODING_RUN_PLAN_SCOPE`); offene Science-Pläne bleiben erhalten.
+Im Planmodus steht der Plan in der Antwort: Der Aufruf wird angenommen, aber mit
+`stored: false` nicht gespeichert. Ein Subagent führt seinen eigenen Plan, den der
+Subagenten-Tab zeigt.
 
-## Belege und weitere Felder
+## Science-Etappen
 
-- Ein neuer `completed`-Status benötigt 1–3 tatsächliche erfolgreiche
-  Werkzeugbelege. Plan-Receipts sind keine Ausführungsbelege. Bereits bestätigte
-  Abschlüsse dürfen ihre gültigen Belege behalten.
-- `facts` und `rejectedHypotheses` benötigen tatsächliche Belege; Fehlerbelege
-  sind hier zulässig. Je Liste bleiben die letzten 12 Befunde aktiv. Das Journal
-  bewahrt ältere Einträge. Leere Listen löschen keine bestehenden Befunde.
-- `explanation` steht im Aufrufjournal, wird aber nicht als eigenes Feld des
-  Arbeitsstands übernommen. `nextStep` und `phase` werden übernommen.
-- `phase=final` setzt weder Schritte noch Akzeptanzkriterien auf `completed`.
+`scienceStages` ergänzt Etappen um Leitfrage, Prüfstrategie, Voraussetzungen,
+Prüfungen, offene Fragen, Blockaden und `outcome`. Alles wird gespeichert; nur der
+Abschluss hat Bedingungen: `question`, `strategy` und `outcome` liegen vor, die
+Voraussetzungen sind abgeschlossen, keine Blockade ist offen, geänderte Lean-Dateien
+sind geprüft. Fehlt etwas, bleibt die gemeldete Etappe `in_progress`
+(`completionPending`), `notes` enthält den fertigen Ergänzungsaufruf, und der nächste
+Planaufruf mit den fehlenden Angaben schließt sie ab. Wird eine Voraussetzung wieder
+geöffnet, gehen abhängige abgeschlossene Etappen auf `pending`.
 
-## Prüfung vom 19.09.2026
+## Weitere Felder
 
-Der gemeldete Fehler wurde im gespeicherten Lauf nachvollzogen: Die alten IDs
-standen im übernommenen Verlauf, waren in den neuen Planlisten aber unbekannt.
-Es handelte sich nicht um eine generelle Titelpflicht bei vorhandenen IDs.
+- `facts` und `rejectedHypotheses`: die letzten zwölf Befunde je Liste bleiben aktiv,
+  ältere stehen im Journal.
+- `nextStep` und `phase` werden übernommen. `phase=final` setzt weder Etappen noch
+  Kriterien auf `completed`. `explanation` steht nur im Aufrufjournal.
 
-Regressionstests decken Laufgrenzen, unbekannte IDs, getrennte Listen, atomare
-Ablehnung, ausgelassene/ungültige Titel und bestätigte IDs ab. Schema- und
-Reducer-Validierung laufen nun über dieselbe Formprüfung. Bestehende Tests
-prüfen weiterhin Belege, Teilupdates, Kompaktierung und Sitzungsfortsetzung.
-Alle 678 Server-Tests bestanden; Protokoll:
-`artifacts/validation/working-state-consistency-tests.log`.
+Code: `CodingPlanInput` (Lesen), `CodingPlanList` (Zusammenführen),
+`ScienceStagePolicy` (Science), `RunProcessor.WorkingPlan` (Ausführung).
+Tests: `CodingPlanUpdateTests`, `CodingPlanSchemaTests`, `ScienceSkillTests`.

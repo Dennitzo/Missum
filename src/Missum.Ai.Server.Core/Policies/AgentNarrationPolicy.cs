@@ -56,12 +56,11 @@ public static class AgentNarrationPolicy
         darf nie nur wegen dieser Darstellungsregel entfallen oder als geprüft ausgegeben werden.
         """;
 
-    /// <summary>Apply only at a new user-run boundary, never to an in-flight checkpoint.</summary>
+    /// <summary>Completes the rules a chat or subagent starts with.</summary>
     internal static void EnsureInstructions(List<LmChatMessage> messages)
     {
         ArgumentNullException.ThrowIfNull(messages);
-        // A resumed session can already contain the narration contract. Add only
-        // the missing shared rule at the new run boundary; leave its history intact.
+        // Some policies already contain one of the shared rules; add only the missing ones.
         foreach (var instruction in new[] { StagedWorkInstructions, ComplexWorkInstructions, NarrationInstructions })
         {
             if (messages.Any(message => message.Role == "system"

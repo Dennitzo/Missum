@@ -3,7 +3,6 @@ using System.Text;
 using Missum.Ai.Contracts;
 using Missum.Ai.Server.Core.Coding;
 using Missum.Ai.Server.Core.Models;
-using Missum.Ai.Server.Core.Policies;
 
 namespace Missum.Ai.Server.Core.Runs;
 
@@ -61,7 +60,6 @@ internal static class SubagentSession
         var available = catalog.GetAvailableTools(request);
         var messages = RunProcessor.CreateInitialMessages(request, selection.Role,
             available.Select(static tool => tool.Name).ToArray(), request.ContextProfileVersion);
-        AgentNarrationPolicy.EnsureInstructions(messages);
         RunProcessor.AppendRuntimeContext(messages, request, beforeLatestUser: true);
         var workingState = request.Mode == RunMode.Coding ? CodingWorkingState.Create(relation.AssignedTask) : null;
         var tools = RunProcessor.CreateModelToolDefinitions(available, null, directTools: true, request.ContextProfileVersion);
@@ -72,6 +70,7 @@ internal static class SubagentSession
             SelectedReasoningEffort: request.ReasoningEffort, UseStableSubagentToolCatalog: true, ResearchManagedByAgent: true,
             ContextProfileVersion: request.ContextProfileVersion, ContextTools: tools,
             ToolCatalogSignature: ToolContextProfiles.Signature(tools, selection.ModelId),
-            PlanFormatVersion: CodingPlanFormat.CurrentVersion, SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion);
+            PlanFormatVersion: CodingPlanFormat.CurrentVersion, PromptSignature: SessionPrompt.Signature(request, selection.Role,
+                available, request.ContextProfileVersion, researchManagedByAgent: true));
     }
 }

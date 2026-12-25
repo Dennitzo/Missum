@@ -41,9 +41,9 @@ public sealed class CompactToolProjectionTests
                 items.GetProperty("properties").GetProperty("status").GetProperty("description").GetString(), StringComparison.Ordinal);
         }
         var description = function.GetProperty("description").GetString()!;
-        Assert.Contains("steps und acceptanceCriteria", description, StringComparison.Ordinal);
-        Assert.Contains("im selben Aufruf", description, StringComparison.Ordinal);
-        Assert.Contains("atomar", description, StringComparison.Ordinal);
+        Assert.Contains("acceptanceCriteria", description, StringComparison.Ordinal);
+        Assert.Contains("gemeinsam", description, StringComparison.Ordinal);
+        Assert.Contains("Jeder Aufruf wird angenommen", description, StringComparison.Ordinal);
         Assert.Contains("Originaltitel bleibt", description, StringComparison.Ordinal);
         Assert.Contains("vollständigen geordneten Plan", description, StringComparison.Ordinal);
         Assert.Contains("erledigter Etappen", description, StringComparison.Ordinal);
@@ -66,7 +66,7 @@ public sealed class CompactToolProjectionTests
         var fields = function.GetProperty("parameters").GetProperty("properties");
         Assert.False(fields.TryGetProperty("evidenceQuery", out _));
         Assert.True(fields.TryGetProperty("scienceStages", out var stages));
-        Assert.Contains("offen", stages.GetProperty("description").GetString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ausgelassene Felder bleiben erhalten", stages.GetProperty("description").GetString(), StringComparison.Ordinal);
         if (profile == ToolContextProfiles.Current)
         {
             var stageFields = stages.GetProperty("items").GetProperty("properties");
@@ -175,25 +175,21 @@ public sealed class CompactToolProjectionTests
     }
 
     [Fact]
-    public void SubagentDescriptionsFollowTheDefinitionTheSessionWasEvaluatedWith()
+    public void SubagentToolsExplainTheAccessTheModeAndWhatToDoWithTheResult()
     {
         var request = new RunRequest(MissumAiProtocol.Version, RunMode.Coding,
             [new RunMessage("user", [new ContentPart("text", Text: "Research")])], ClientCapabilities: ["coding", "subagents"]);
-        var former = Describe(SubagentToolset.Legacy);
-        Assert.StartsWith("Subagent asynchron auf einer unabhängigen Modellinstanz bei nachgewiesener freier Kapazität beauftragen;", former[SubagentToolNames.Spawn], StringComparison.Ordinal);
-        Assert.StartsWith("Eigenen Subagenten abwarten; Ergebnisse/Dateien/Belege direkt übernehmen,", former[SubagentToolNames.Wait], StringComparison.Ordinal);
-        var current = Describe(SubagentToolset.Current);
-        foreach (var text in new[] { "kennt dein Gespräch nicht", "read+run", "mode=parallel", "mode=sequential" })
-            Assert.Contains(text, current[SubagentToolNames.Spawn], StringComparison.Ordinal);
-        Assert.Contains("status=running", current[SubagentToolNames.Wait], StringComparison.Ordinal);
-
-        Dictionary<string, string> Describe(SubagentToolset toolset) => ModelRuntimeClient.PrepareTransportTools("coding/Qwen3.8",
-            new AgentToolCatalog().GetAvailableTools(request, toolset).Where(static tool => SubagentToolNames.All.Contains(tool.Name))
+        var descriptions = ModelRuntimeClient.PrepareTransportTools("coding/Qwen3.8",
+            new AgentToolCatalog().GetAvailableTools(request).Where(static tool => SubagentToolNames.All.Contains(tool.Name))
                 // Stored definitions come back from the checkpoint as JSON.
                 .Select(static tool => JsonSerializer.Deserialize<LmToolDefinition>(JsonSerializer.Serialize(
                     tool.ToLmDefinition() with { ContextProfileVersion = ToolContextProfiles.Current }))!).ToArray())
             .EnumerateArray().Select(static item => item.GetProperty("function"))
             .Zip(SubagentToolNames.All).ToDictionary(static pair => pair.Second, static pair => pair.First.GetProperty("description").GetString()!);
+        foreach (var text in new[] { "kennt dein Gespräch nicht", "Ohne access arbeitet er wie du (edit)", "read+run", "mode=parallel", "mode=sequential" })
+            Assert.Contains(text, descriptions[SubagentToolNames.Spawn], StringComparison.Ordinal);
+        Assert.Contains("Befunde aus Prüfung/Analyse/Fehlersuche kritisch bewerten", descriptions[SubagentToolNames.Wait], StringComparison.Ordinal);
+        Assert.Contains("status=running", descriptions[SubagentToolNames.Wait], StringComparison.Ordinal);
     }
 
     [Fact]

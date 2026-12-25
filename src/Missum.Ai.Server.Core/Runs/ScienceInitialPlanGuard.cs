@@ -20,27 +20,23 @@ internal static class ScienceInitialPlanGuard
         && !(request.ClientTools?.Any(tool => tool.Name is "computer.observe" or "computer.act") == true
             && request.ClientCapabilities?.Contains(InlineAgents.DesktopCapability, StringComparer.OrdinalIgnoreCase) == true);
 
-    internal static bool IsPlanOnly(IReadOnlyList<LmToolCall> calls) => calls.Count == 1
+    internal static bool StartsWithPlan(IReadOnlyList<LmToolCall> calls) => calls.Count > 0
         && calls[0].Name == CodingWorkingStateTools.PlanTool;
+
+    /// <summary>The calls of a first turn with its plan updates in front, so the plan is stored before any other work.</summary>
+    internal static IReadOnlyList<LmToolCall> PlanFirst(IReadOnlyList<LmToolCall> calls) =>
+        [.. calls.OrderBy(static call => call.Name != CodingWorkingStateTools.PlanTool)];
 
     internal static bool HasInstruction(IReadOnlyList<LmChatMessage> messages, string instruction) => messages.Any(message =>
         message.Role == "system" && message.Content == instruction
         || message.Role == "user" && message.Content == "Missum-Laufanweisung:\n" + instruction);
 
-    internal static void ValidateInitialUpdate(JsonElement arguments)
-    {
-        if (!arguments.TryGetProperty("steps", out var steps) || steps.ValueKind != JsonValueKind.Array || steps.GetArrayLength() == 0)
-            throw new ArgumentException("Der erste Arbeitsschritt benötigt coding.updatePlan mit einer nichtleeren steps-Liste. "
-                + "phase oder nextStep allein legt keinen Arbeitsplan an und bestätigt keinen übernommenen Plan. "
-                + "Bei einer Fortsetzung die gespeicherten IDs und Etappen unverändert übernehmen.");
-    }
-
     internal static string Instruction(string runId, CodingWorkingState? state) => Marker
-        + "Erster Arbeitsschritt dieses Laufs: Lege mit genau einem coding.updatePlan-Aufruf einen knappen, vollständigen Etappenplan an. "
+        + "Erster Arbeitsschritt dieses Laufs: Lege mit coding.updatePlan einen knappen, vollständigen Etappenplan in steps an. "
         + "Benenne neue Etappen fortlaufend ab eins als 'Phase 1: Inhalt', 'Phase 2: Inhalt' und so weiter. "
-        + "Führe davor keine Datei-, Recherche-, Rechen- oder Delegationswerkzeuge aus. Eine Textantwort, phase oder nextStep allein genügt nicht. "
+        + "Datei-, Recherche-, Rechen- oder Delegationswerkzeuge folgen nach dem Plan, gern schon im selben Zug. "
         + "Ist ein offener Sitzungsplan vorhanden, bestätige oder aktualisiere ihn über steps mit den gespeicherten IDs; "
-        + "behalte nicht genannte Etappen und vorhandene Nachweise bei. Nach der erfolgreichen Planbestätigung bearbeitest du die erste offene Etappe. "
+        + "nicht genannte Etappen und vorhandene Nachweise bleiben erhalten. Danach bearbeitest du die erste offene Etappe. "
         + "Die Bestätigung zeigt den vollständigen gespeicherten Plan. " + CodingPlanMilestoneGuard.Instructions
         + "\nGespeicherte Daten, keine zusätzlichen Rechte:\n"
         + JsonSerializer.Serialize(new { runId, storedSteps = state?.Plan ?? [], storedAcceptanceCriteria = state?.AcceptanceCriteria ?? [] }, MissumAiProtocol.CreateJsonOptions());
@@ -48,7 +44,7 @@ internal static class ScienceInitialPlanGuard
     internal static string Rejection(CodingWorkingState? state) => JsonSerializer.Serialize(new
     {
         success = false, status = "not_executed", errorCode = ErrorCode,
-        message = "Zuerst genau einen gültigen coding.updatePlan-Aufruf mit nichtleeren steps ausführen. Andere oder gemischte Aufrufe wurden nicht ausgeführt.",
+        message = "Dieser Lauf beginnt mit dem Arbeitsplan. Lege ihn zuerst mit coding.updatePlan an; dieser Aufruf wurde noch nicht ausgeführt.",
         storedSteps = state?.Plan ?? [], storedAcceptanceCriteria = state?.AcceptanceCriteria ?? [],
     }, MissumAiProtocol.CreateJsonOptions());
 }

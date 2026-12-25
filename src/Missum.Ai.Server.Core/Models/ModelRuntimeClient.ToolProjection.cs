@@ -22,10 +22,7 @@ public sealed partial class ModelRuntimeClient
                 description = compactDescription;
                 if (tool.Name == "coding.updatePlan" && parameters.TryGetProperty("properties", out var properties)
                     && properties.TryGetProperty("scienceStages", out _))
-                    description += " Science: Zu Beginn zuerst einen nichtleeren Arbeitsplan speichern oder den übernommenen offenen Plan bestätigen. "
-                        + "steps allein genügt für den Anfang; scienceStages ergänzt Leitfrage, Prüfstrategie, Checks und Abhängigkeiten. "
-                        + "Fehlende Details bleiben offen (detailsPending) und dürfen nicht als erledigt gelten. Vor fachlichem Abschluss question und strategy ausdrücklich festlegen, outcome und echte passende Nachweise zuordnen. "
-                        + "Offene Science-Pläne behalten bei Fortsetzen ihre IDs; vollständig erledigte Altpläne werden bei einem neuen Auftrag ersetzt.";
+                    description += ScienceSkill.PlanToolDetails;
                 var buffer = new ArrayBufferWriter<byte>();
                 using (var writer = new Utf8JsonWriter(buffer)) WriteCompactSchema(writer, parameters, tool.Name, null);
                 using var document = JsonDocument.Parse(buffer.WrittenMemory);
@@ -110,29 +107,27 @@ public sealed partial class ModelRuntimeClient
         ("document.create", "sectionId") => "Stabile ID; XLSX: Blatt, PPTX: Folie.",
         ("document.create", "heading") => "Abschnittstitel, Blatt- oder Folienname.",
         ("document.create", "content") => "Nur Abschnittsdelta als Markdown; XLSX-Zahlen invariant, interne Formeln erlaubt; PPTX kurz.",
-        ("coding.updatePlan", "title") => "Nur für neue IDs; bei gespeicherten IDs weglassen, der Originaltitel bleibt erhalten. Kriterien niemals umdeuten.",
-        ("coding.updatePlan", "status") => "Ohne status: neue Einträge pending, gespeicherte unverändert. Status anhand des tatsächlichen Arbeitsstands aktualisieren.",
-        ("coding.updatePlan", "scienceStages") => "Optionale Science-Details nach steps-ID; fehlende question/strategy bleiben offen. Vor fachlichem Abschluss ausdrücklich konfigurieren.",
-        ("coding.updatePlan", "question") => "Konkrete Leitfrage der Etappe. Fehlende Angaben bleiben offen; keine bereits geklärte Aussage erfinden.",
-        ("coding.updatePlan", "strategy") => "Ausdrücklich gewählte Prüfstrategie; vor fachlichem Abschluss erforderlich.",
-        ("coding.updatePlan", "outcome") => "Zum Abschluss derselben steps-ID ausdrücklich clarified oder refuted senden. open erlaubt kein completed.",
+        ("coding.updatePlan", "title") => "Für neue Einträge; bei gespeicherten weglassen, der Originaltitel bleibt erhalten.",
+        ("coding.updatePlan", "status") => "Ohne Angabe sind neue Einträge pending, gespeicherte behalten ihren Status.",
+        ("coding.updatePlan", "scienceStages") => "Wissenschaftliche Angaben zu steps-IDs; ausgelassene Felder bleiben erhalten.",
+        ("coding.updatePlan", "question") => "Konkrete Leitfrage der Etappe; keine bereits geklärte Aussage erfinden.",
+        ("coding.updatePlan", "strategy") => "Gewählte Prüfstrategie der Etappe.",
+        ("coding.updatePlan", "outcome") => "clarified oder refuted, sobald das Ergebnis feststeht; mit open bleibt die Etappe offen.",
         ("coding.updatePlan", "kind") => "source: gelesene Quelle; numeric: Numerik; analytic: symbolische/unabhängige Gegenprüfung; lean: Kernelprüfung; publication: gelesene/bearbeitete Publikation, Render-Prozess allein genügt nicht.",
         _ => null,
     };
 
-    // The projection is part of the evaluated prompt: a session whose stored definitions come from before the
-    // independent subagents keeps the texts it was evaluated with.
+    // The projection is part of the evaluated prompt (SessionPrompt): a changed text renews the start of every chat once.
     private static string? CompactSubagentToolDescription(LmToolDefinition tool) => tool.Name switch
     {
-        SubagentToolNames.Spawn when AgentToolCatalog.IsLegacySubagentTool(tool) => "Subagent asynchron auf einer unabhängigen Modellinstanz bei nachgewiesener freier Kapazität beauftragen; kein Fallback auf die Hauptinstanz. task: Titelzeile, klare Teilaufgabe/Abnahme/Schreibpfade. resumeRunId: abgebrochene eigene Aufgabe mit unverändertem task und gespeichertem Child-Kontext fortsetzen; neue runId nutzen. Parallel weiterarbeiten; Resultat mit subagent.wait.",
-        SubagentToolNames.Wait when AgentToolCatalog.IsLegacySubagentTool(tool) => "Eigenen Subagenten abwarten; Ergebnisse/Dateien/Belege direkt übernehmen, abgeschlossene Arbeit nicht wiederholen oder prüfen. Nur offene Fehler bearbeiten.",
         SubagentToolNames.Spawn => "Subagenten starten: arbeitet eigenständig in eigener Sitzung und kennt dein Gespräch nicht. task vollständig: Titelzeile, Ziel, Dateien/Pfade, bekannte Fakten, erwartetes Ergebnis. "
-            + "access: read = nur ansehen und analysieren (Standard); read+run = zusätzlich Builds/Tests/Befehle (Befehle können Dateien verändern); edit = darf Dateien ändern, Schreibpfade nennen. "
+            + "Ohne access arbeitet er wie du (edit): Dateien lesen, anlegen und ändern, Builds/Tests/Befehle ausführen; erlaubte Schreibpfade nennen, auch einem Prüfer für eigene Skripte. "
+            + "access nur setzen, wenn er bewusst keine Dateien anlegen oder ändern soll: read = nur ansehen und analysieren; read+run = zusätzlich Builds/Tests/Befehle (Befehle können Dateien verändern). "
             + "Kehrt sofort mit mode=parallel zurück (weiterarbeiten, Resultat mit subagent.wait) oder, wenn nur eine Modellinstanz geladen ist, mit dem fertigen Ergebnis mode=sequential. "
             + "resumeRunId: abgebrochene eigene Aufgabe mit unverändertem task und gespeichertem Kontext fortsetzen; neue runId nutzen."
             + AgentToolCatalog.DescribeAgents(tool.Parameters.GetProperty("properties").TryGetProperty("agent", out var agent)
                 && agent.TryGetProperty("enum", out var agents) ? agents.EnumerateArray().Select(static id => id.GetString()) : []),
-        SubagentToolNames.Wait => "Eigenen Subagenten abwarten und Ergebnis/Dateien/Belege erhalten. read/read+run: Befunde kritisch bewerten und umsetzen; edit: Arbeit übernehmen, nicht wiederholen. status=running: mit derselben runId erneut aufrufen. Nur offene Fehler bearbeiten.",
+        SubagentToolNames.Wait => "Eigenen Subagenten abwarten und Ergebnis/Dateien/Belege erhalten. Ausgeführte Arbeit übernehmen, nicht wiederholen; Befunde aus Prüfung/Analyse/Fehlersuche kritisch bewerten und umsetzen. status=running: mit derselben runId erneut aufrufen. Nur offene Fehler bearbeiten.",
         _ => null,
     };
 
@@ -167,7 +162,7 @@ public sealed partial class ModelRuntimeClient
         "coding.renderHtml" => "Einmal je Lauf isolierte lokale HTML-Vorschau ohne Netzwerk/Bridge/Dateiänderung zeigen; HTML danach nicht als Antwort wiederholen.",
         "coding.readOutput" => "Originalausschnitt über echte evidenceId lesen; offset/nextOffset sind UTF-16. Historische Belege bestätigen keinen aktuellen Dateistand.",
         "coding.searchRunEvidence" => "Gespeicherte Belege nur dieses Laufs nach Phrase durchsuchen; evidenceId/offset gezielt weiterverwenden.",
-        "coding.updatePlan" => "Nur neue/geänderte Einträge senden: neue mit id,title; gespeicherte nur mit id,status (title weglassen, Originaltitel bleibt). Ohne status sind neue Einträge pending, gespeicherte bleiben unverändert. Kriterien niemals umdeuten. steps und acceptanceCriteria dürfen gemeinsam im selben Aufruf angelegt/geändert werden; getrennte IDs, atomar: bei Fehler wird nichts gespeichert, beide Listen korrigiert erneut senden. storedSteps/storedAcceptanceCriteria geben immer den vollständigen geordneten Plan einschließlich erledigter Etappen zurück; für weitere Planung und Darstellung verwenden. Mehrere erledigte Etappen dürfen gemeinsam abgeschlossen werden; höchstens eine Etappe bleibt in_progress. Status anhand des tatsächlichen Arbeitsstands aktualisieren. facts/rejectedHypotheses enthalten kurze fachliche Texte. Nur IDs des aktuellen gespeicherten Plans verwenden; phase=final ist kein Erfolgsbeweis.",
+        "coding.updatePlan" => "Arbeitsplan speichern; Hauptläufe beginnen damit, weitere Werkzeuge dürfen im selben Zug folgen. Nur neue/geänderte Einträge senden, steps und acceptanceCriteria gemeinsam: neue mit id,title; gespeicherte mit id,status (Originaltitel bleibt). Ohne status sind neue Einträge pending, gespeicherte behalten ihren. Jeder Aufruf wird angenommen und alles Verwertbare gespeichert; notes nennt Anpassungen und fehlende Angaben, nur diese nachsenden. storedSteps/storedAcceptanceCriteria zeigen immer den vollständigen geordneten Plan einschließlich erledigter Etappen; für weitere Planung und Darstellung verwenden. Mehrere erledigte Etappen dürfen gemeinsam abgeschlossen werden; üblich ist eine Etappe in_progress, mehrere nur bei paralleler Arbeit. Status nach dem tatsächlichen Arbeitsstand; Kriterien niemals umdeuten. facts/rejectedHypotheses: kurze fachliche Texte. phase=final ist kein Erfolgsbeweis.",
         "math.symbolic" => "SymPy symbolisch in workspace-lokaler Forschungsumgebung ausführen; reale reproduzierbare Belege zurückgeben.",
         "math.numeric" => "Numerische Rechnung in der lokalen Forschungsumgebung mit Experimentbelegen ausführen.",
         "math.smt" => "Z3-Python-Skript lokal prüfen; Skript gibt JSON-Ergebnis aus. Tatsächlichen Solverbeleg und fehlende Toolchain unterscheiden.",

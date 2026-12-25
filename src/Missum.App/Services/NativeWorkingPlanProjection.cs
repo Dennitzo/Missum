@@ -21,9 +21,10 @@ internal static class NativeWorkingPlanProjection
 
     internal static Snapshot Read(JsonElement output, JsonElement input = default)
     {
-        // Rejected requests must never appear as saved state. Canonical lists in
-        // their receipt are readable, but the proposed input is not a fallback.
-        if (Property(output, "success").ValueKind == JsonValueKind.False) input = default;
+        // Requests that were not saved must never appear as saved state. Canonical lists
+        // in their receipt are readable, but the proposed input is not a fallback.
+        if (Property(output, "success").ValueKind == JsonValueKind.False
+            || Property(output, "stored").ValueKind == JsonValueKind.False) input = default;
         return new(
             ReadItems(FirstArray(output, "storedSteps", "steps", "plan"), Property(input, "steps"), numberPhases: true),
             ReadItems(FirstArray(output, "storedAcceptanceCriteria", "acceptanceCriteria"), Property(input, "acceptanceCriteria"), numberPhases: false));

@@ -82,10 +82,9 @@ public sealed partial class RunProcessor
             : InlineAgentCatalog.CreateChildRequest(parentRequest, inlineAgent, sourceRelation.AssignedTask, parentRunId,
                 sourceRelation.AgentId, source.Request.SessionId!, selection.ModelId, operationId)) with
         {
-            // Logical task history belongs to the child, not to the new parent. Its evaluated prompt keeps its profile,
-            // its stored access level and the step that started it.
+            // Logical task history belongs to the child, not to the new parent; it keeps its stored access level and the
+            // step that started it. Its next start applies the present rules and tools (SessionPrompt).
             Messages = source.Request.Messages,
-            ContextProfileVersion = sourceCheckpoint.ContextProfileVersion,
             Subagent = sourceRelation with
             {
                 ParentRunId = parentRunId, ParentSessionId = parentRequest.SessionId,
@@ -96,9 +95,6 @@ public sealed partial class RunProcessor
         sourceCheckpoint = OpenProjectWorkflow.UpgradeLegacyCheckpoint(sourceCheckpoint with { Messages = childMessages },
             childRequest, selection.Role, selection.ModelId, _toolCatalog.GetAvailableTools(childRequest));
         childMessages = UserProfileContext.Refresh(sourceCheckpoint.Messages, UserProfileContext.CreateMessage(childRequest.UserProfile)).ToList();
-        var childTools = sourceCheckpoint.ContextTools?.ToArray()
-            ?? CreateModelToolDefinitions(_toolCatalog.GetAvailableTools(childRequest),
-            selectedToolName: null, directTools: true, sourceCheckpoint.ContextProfileVersion);
         var childCacheKey = BuildRunSessionCacheKey(childRequest, sourceRelation.AgentId, selection.Role);
         childMessages = ModelRuntimeClient.PrepareLanguageBoundMessages(childMessages).ToList();
         var checkpoint = sourceCheckpoint with
@@ -116,9 +112,6 @@ public sealed partial class RunProcessor
             SelectedModelId = selection.ModelId, SelectedReasoningEffort = childRequest.ReasoningEffort,
             PreserveSessionPromptPrefix = true, UseStableSubagentToolCatalog = true,
             CanonicalStateReadRequired = false,
-            ContextTools = childTools,
-            ToolCatalogSignature = sourceCheckpoint.ContextProfileVersion is null ? null
-                : ToolContextProfiles.Signature(childTools, selection.ModelId),
         };
         var child = await _repository.CreateSubagentAsync(childRequest, checkpoint, continuationOperation, token).ConfigureAwait(false);
         await _repository.AppendEventAsync(child.RunId, "subagent.contextResumed", new

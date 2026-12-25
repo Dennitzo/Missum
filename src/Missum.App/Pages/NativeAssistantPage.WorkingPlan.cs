@@ -30,10 +30,6 @@ public sealed partial class NativeAssistantPage
     private Button? _inspectorWorkingPlanHeader;
     private Guid? _activeWorkingPlanSession;
     private string? _workingPlanAgentId;
-    private JsonElement _workingPlanChildStep;
-    private NativeWorkingPlanProjection.Snapshot _workingPlanChildSnapshot = NativeWorkingPlanProjection.Snapshot.Empty;
-    private string? _workingPlanDetailRequest;
-    private bool _workingPlanDetailsLoading;
     private long _workingPlanNavigation;
     private string? _workingPlanScrollOwner;
 
@@ -119,10 +115,8 @@ public sealed partial class NativeAssistantPage
         var session = _session;
         _workingPlanTabOpen = true;
         _workingPlanAgentId = agentId;
-        _workingPlanChildStep = default;
-        _workingPlanDetailRequest = null;
-        _workingPlanChildSnapshot = NativeWorkingPlanProjection.Snapshot.Empty;
         _renderedWorkingPlan = null;
+        if (agentId is not null && _subagents.TryGetValue(agentId, out var opened)) opened.PlanReceipt = null; // Opening reads the plan afresh.
         _activeWorkingPlanSession = session;
         if (_workingPlanHost.Parent is null)
         {
@@ -173,9 +167,6 @@ public sealed partial class NativeAssistantPage
         else HideWorkingPlanView();
         if (_workingPlanTabContainer is not null) SessionTabsPanel.Children.Remove(_workingPlanTabContainer);
         _workingPlanAgentId = null;
-        _workingPlanChildStep = default;
-        _workingPlanChildSnapshot = NativeWorkingPlanProjection.Snapshot.Empty;
-        _workingPlanDetailRequest = null;
         _renderedWorkingPlan = null;
         _workingPlanView.Update(NativeWorkingPlanProjection.Snapshot.Empty);
         RenderSessionTabs();
@@ -184,9 +175,11 @@ public sealed partial class NativeAssistantPage
     private void RefreshInspectorWorkingPlan()
     {
         if (InspectorWorkingPlanHost is null || Inspector is null) return;
-        var hasPlan = _session != Guid.Empty && _workingPlan.Steps.Count > 0;
+        // The sidebar belongs to the conversation on screen: a subagent's tab shows the plan of this subagent, or none.
+        var plan = ActiveSubagent is { } child ? SubagentPlan(child) : _workingPlan;
+        var hasPlan = _session != Guid.Empty && plan.Steps.Count > 0;
         InspectorWorkingPlanHost.Visibility = hasPlan ? Visibility.Visible : Visibility.Collapsed;
-        _inspectorWorkingPlanView.SetRunActive(_running);
+        _inspectorWorkingPlanView.SetRunActive(DisplayRunning);
         var visible = hasPlan && Inspector.Visibility == Visibility.Visible;
         _inspectorWorkingPlanView.SetViewActive(visible);
         if (!hasPlan)
@@ -209,16 +202,16 @@ public sealed partial class NativeAssistantPage
             _inspectorWorkingPlanHeader.Content = new TextBlock { Text = NativeText.Get("Arbeitsplan"), FontSize = 13,
                 MinHeight = 32, Padding = new(0, 6, 0, 6),
                 FontWeight = Microsoft.UI.Text.FontWeights.Normal, Foreground = NativeThemeBrushes.Text };
-            _inspectorWorkingPlanHeader.Click += async (_, _) => await OpenWorkingPlanTabAsync();
+            _inspectorWorkingPlanHeader.Click += async (_, _) => await OpenWorkingPlanTabAsync(ActiveSubagent?.AgentId);
             SetTabName(_inspectorWorkingPlanHeader, "Arbeitsplan im Tab öffnen");
             SetTabToolTip(_inspectorWorkingPlanHeader, "Vollständigen Arbeitsplan öffnen");
             InspectorWorkingPlanHost.Children.Add(_inspectorWorkingPlanHeader);
             InspectorWorkingPlanHost.Children.Add(_inspectorWorkingPlanView);
         }
-        if (!ReferenceEquals(_workingPlan, _renderedInspectorWorkingPlan))
+        if (!ReferenceEquals(plan, _renderedInspectorWorkingPlan))
         {
-            _inspectorWorkingPlanView.Update(_workingPlan);
-            _renderedInspectorWorkingPlan = _workingPlan;
+            _inspectorWorkingPlanView.Update(plan);
+            _renderedInspectorWorkingPlan = plan;
         }
     }
 
@@ -230,38 +223,8 @@ public sealed partial class NativeAssistantPage
         var child = _workingPlanAgentId is { } id && _subagents.TryGetValue(id, out var found) && found.SessionId == _session ? found : null;
         _workingPlanView.SetRunActive(child is not null ? child.IsRunning : _running);
         if (!active) return;
-        var plan = _workingPlan;
-        if (child is not null)
-        {
-            // The compact plan is independent of the child's paged tool history.
-            // Legacy snapshots still hydrate their most recent available receipt.
-            if (child.Snapshot.TryGetProperty("workingPlan", out var current) && current.ValueKind == JsonValueKind.Object)
-            {
-                if (!_workingPlanChildStep.Equals(current))
-                {
-                    _workingPlanChildStep = current;
-                    _workingPlanChildSnapshot = NativeWorkingPlanProjection.Read(current);
-                }
-            }
-            else
-            {
-                var source = LatestSubagentPlan(child);
-                var latest = source.Step;
-                if (!_workingPlanChildStep.Equals(latest))
-                {
-                    _workingPlanChildStep = latest;
-                    _workingPlanChildSnapshot = ToolTabDetailsDeferred(latest) ? NativeWorkingPlanProjection.Snapshot.Empty
-                        : NativeWorkingPlanProjection.Read(ToolStepView.ReadMetadata(S(latest, "outputJson")), ToolStepView.ReadMetadata(S(latest, "inputJson")));
-                }
-                var request = source.MessageId + ":" + S(latest, "id") + ":" + S(latest, "updatedAt");
-                if (ToolTabDetailsDeferred(latest) && !_workingPlanDetailsLoading && _workingPlanDetailRequest != request)
-                {
-                    _workingPlanDetailRequest = request;
-                    _ = LoadWorkingPlanDetailsAsync(source.MessageId, S(latest, "id"));
-                }
-            }
-            plan = _workingPlanChildSnapshot;
-        }
+        var plan = child is not null ? SubagentPlan(child)
+            : _workingPlanAgentId is null ? _workingPlan : NativeWorkingPlanProjection.Snapshot.Empty;
         _workingPlanScope.Text = child is not null ? "Subagent · " + child.Title : "";
         _workingPlanScope.Visibility = child is not null ? Visibility.Visible : Visibility.Collapsed;
         if (!ReferenceEquals(plan, _renderedWorkingPlan))
@@ -271,17 +234,43 @@ public sealed partial class NativeAssistantPage
         }
     }
 
+    /// <summary>
+    /// The subagent's own plan. Its compact copy comes with every snapshot and does not depend on the paged tool history;
+    /// snapshots without one show the most recent receipt of the transcript, whose details load on demand.
+    /// </summary>
+    private NativeWorkingPlanProjection.Snapshot SubagentPlan(NativeSubagentState child)
+    {
+        if (child.Snapshot.ValueKind == JsonValueKind.Object && child.Snapshot.TryGetProperty("workingPlan", out var compact)
+            && compact.ValueKind == JsonValueKind.Object)
+        {
+            if (IsNew(S(compact, "stepId") + ":" + S(compact, "updatedAt"))) child.Plan = NativeWorkingPlanProjection.Read(compact);
+            return child.Plan;
+        }
+        var (messageId, step) = LatestSubagentPlan(child);
+        var deferred = ToolTabDetailsDeferred(step);
+        if (IsNew(messageId + ":" + S(step, "id") + ":" + S(step, "updatedAt") + ":" + deferred))
+        {
+            child.Plan = deferred ? NativeWorkingPlanProjection.Snapshot.Empty
+                : NativeWorkingPlanProjection.Read(ToolStepView.ReadMetadata(S(step, "outputJson")), ToolStepView.ReadMetadata(S(step, "inputJson")));
+            if (deferred) _ = LoadWorkingPlanDetailsAsync(messageId, S(step, "id"));
+        }
+        return child.Plan;
+
+        // Progress snapshots repeat the same plan; only a new receipt is read again.
+        bool IsNew(string receipt)
+        {
+            if (child.PlanReceipt == receipt) return false;
+            child.PlanReceipt = receipt;
+            return true;
+        }
+    }
+
     private async Task LoadWorkingPlanDetailsAsync(string messageId, string stepId)
     {
-        _workingPlanDetailsLoading = true;
         try { await LoadToolStepDetailsAsync(messageId, stepId); }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception) { if (!_disposed) ShowError(exception.Message); }
-        finally
-        {
-            _workingPlanDetailsLoading = false;
-            if (!_disposed) RefreshWorkingPlanTab();
-        }
+        finally { if (!_disposed) RefreshWorkingPlanTab(); }
     }
 
     private (string MessageId, JsonElement Step) LatestSubagentPlan(NativeSubagentState child) =>

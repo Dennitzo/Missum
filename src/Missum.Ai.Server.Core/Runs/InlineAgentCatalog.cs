@@ -62,9 +62,9 @@ public static class InlineAgentCatalog
         agents.Any(agent => agent.ToolNames.Contains(name, StringComparer.Ordinal));
 
     /// <summary>
-    /// The one tool through which the main agent of a client without subagents starts an agent; sessions from before
-    /// the independent subagents keep it as well. Its schema depends only on the available agents,
-    /// so it stays identical between rounds and keeps the cached tool block at the start of the prompt.
+    /// The one tool through which the main agent of a client without subagents starts an agent. Its schema depends only
+    /// on the available agents, so it stays identical between rounds and keeps the cached tool block at the start of the
+    /// prompt.
     /// </summary>
     public static AgentToolSpec CreateRunTool(IReadOnlyList<InlineAgentDefinition> agents)
     {

@@ -37,7 +37,7 @@ public static class CodingEvidenceContext
             if (output.Length + entry.Length + omissionNotice.Length + 4 > budgetCharacters) { omitted = true; return; }
             output.Append(entry);
         }
-        // The plan is bounded by its own schema (16 items per list), and is the
+        // The plan is bounded by itself (CodingPlanList.MaximumItems), and is the
         // canonical task outline. Keep it complete and in stored order even if
         // it alone exceeds the optional detail budget. In particular, completed
         // stages must not disappear behind Science/evidence excerpts.

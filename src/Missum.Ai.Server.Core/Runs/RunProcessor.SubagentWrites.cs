@@ -38,7 +38,7 @@ public sealed partial class RunProcessor
             return "Ein Subagent darf nicht alle Änderungen des Projektordners zurücksetzen, weil andere Agenten darin arbeiten. Nenne mit path genau eine deiner Dateien.";
         foreach (var (child, childRequest) in await _repository.GetSubagentRunsAsync(runId, activeOnly: true, cancellationToken).ConfigureAwait(false))
             if (IsEditing(childRequest.Subagent!))
-                return $"Solange {await DescribeSubagentAsync(child.RunId, cancellationToken).ConfigureAwait(false)} Dateien bearbeitet, wird nicht der ganze Projektordner "
+                return $"Solange {await DescribeSubagentAsync(child.RunId, cancellationToken).ConfigureAwait(false)} läuft und Dateien bearbeiten darf, wird nicht der ganze Projektordner "
                     + "zurückgesetzt. Nenne mit path genau eine Datei oder hole zuerst sein Ergebnis mit subagent.wait ab.";
         return null;
     }

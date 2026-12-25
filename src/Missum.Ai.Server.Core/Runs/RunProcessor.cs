@@ -244,7 +244,7 @@ public sealed partial class RunProcessor : BackgroundService
         // each round, so the KV cache would be rebuilt from there every step: they get the complete, stable tool list.
         var stepwiseTools = DrivesStepwiseTools(request);
         var savedSelection = await _repository.GetCheckpointAsync(runId, cancellationToken).ConfigureAwait(false);
-        var contextProfileVersion = savedSelection is null ? ResolveNewContextProfile(request) : savedSelection.ContextProfileVersion;
+        var contextProfileVersion = ResolveNewContextProfile(request);
         var compactContext = contextProfileVersion == ToolContextProfiles.Current;
         if (savedSelection?.SelectedModelId is { } restoredModel)
             request = request with { PreferredGeneralModelId = restoredModel, PreferredCodingModelId = restoredModel, ReasoningEffort = savedSelection.SelectedReasoningEffort };
@@ -265,9 +265,8 @@ public sealed partial class RunProcessor : BackgroundService
         var codingBudget = CodingRunBudget.FromOptions(_options);
         // Native templates can place the complete tool schema before all messages. The offer of subagents therefore
         // never depends on the GPUs: where a subagent works is decided when it starts, not in the prompt.
-        var subagentToolset = SessionToolCatalog.SubagentToolsOf(savedSelection);
-        var useStableSubagentToolCatalog = savedSelection?.UseStableSubagentToolCatalog ?? AgentToolCatalog.OffersSubagents(request);
-        var effectiveTools = _toolCatalog.GetAvailableTools(request, subagentToolset);
+        var useStableSubagentToolCatalog = AgentToolCatalog.OffersSubagents(request) || savedSelection?.UseStableSubagentToolCatalog == true;
+        var effectiveTools = _toolCatalog.GetAvailableTools(request);
         var maximumModelRounds = ResolveMaximumModelRounds(request, _options, effectiveTools);
         var maximumToolCalls = ResolveMaximumToolCalls(request, _options, effectiveTools);
         var researchManagedByAgent = request.Subagent is not null;
@@ -276,6 +275,10 @@ public sealed partial class RunProcessor : BackgroundService
         var availableTools = stagedWebResearchRequested && !useStableSubagentToolCatalog && !compactContext
             ? StagedWebResearchPipeline.RemoveFromMainAgentTools(effectiveTools)
             : effectiveTools;
+        // Every chat, old or new, works with the rules and tools a new one would get now, see SessionPrompt.
+        var opening = CreateInitialMessages(request, selection.Role, availableTools.Select(static tool => tool.Name).ToArray(),
+            contextProfileVersion, researchManagedByAgent);
+        var promptSignature = SessionPrompt.Signature(request, selection.Role, effectiveTools, contextProfileVersion, researchManagedByAgent);
 
         var checkpoint = await _repository.GetCheckpointAsync(runId, cancellationToken).ConfigureAwait(false);
         if (checkpoint is not null)
@@ -284,14 +287,19 @@ public sealed partial class RunProcessor : BackgroundService
             var restored = UserProfileContext.Refresh(checkpoint.Messages, UserProfileContext.CreateMessage(request.UserProfile));
             if (!ReferenceEquals(restored, checkpoint.Messages))
                 checkpoint = checkpoint with { Messages = restored };
+            if (compactContext && checkpoint.ContextProfileVersion != contextProfileVersion)
+            {
+                // The compact rules leave the date and the other run data to their own message.
+                var withRunData = checkpoint.Messages.ToList();
+                AppendRuntimeContext(withRunData, request, beforeLatestUser: true);
+                checkpoint = checkpoint with { Messages = withRunData };
+            }
+            checkpoint = WithPresentPrompt(checkpoint);
         }
         if (checkpoint is null)
         {
             checkpoint = new AgentRunCheckpoint(
-                CreateInitialMessages(
-                    request,
-                    selection.Role,
-                    availableTools.Select(static tool => tool.Name).ToArray(), contextProfileVersion, researchManagedByAgent),
+                opening,
                 0,
                 0,
                 0,
@@ -300,20 +308,16 @@ public sealed partial class RunProcessor : BackgroundService
                 UseStableSubagentToolCatalog: useStableSubagentToolCatalog,
                 ResearchManagedByAgent: researchManagedByAgent,
                 ContextProfileVersion: contextProfileVersion, PlanFormatVersion: CodingPlanFormat.CurrentVersion,
-                SubagentToolsetVersion: SessionToolCatalog.SubagentToolsetVersion);
+                PromptSignature: promptSignature);
             string? subagentContinuationParent = null;
-            // The KV cache of a session belongs to one model. With the same model and the same
-            // explicit tool selection a continued session keeps its evaluated tool list (see SessionToolCatalog).
-            var keepSessionTools = false;
             if (isCoding && await _repository.GetCodingSessionContextWithSourceAsync(runId, request, cancellationToken).ConfigureAwait(false) is { } codingPrevious)
             {
                 var previous = codingPrevious.Checkpoint;
                 var previousRequest = await _repository.GetRequestAsync(codingPrevious.SourceRunId, cancellationToken).ConfigureAwait(false);
                 var planMode = request.ConversationProfile == ConversationProfile.PlanMode;
-                keepSessionTools = SessionToolCatalog.SameModel(previous, selection.ModelId)
-                    && SessionToolCatalog.SameExplicitSelection(previousRequest, request);
-                if ((previous.WorkingState?.Science is not null) != ScienceSkill.Enabled(request))
-                    previous = previous with { PreserveSessionPromptPrefix = false, ContextTools = null, ToolCatalogSignature = null };
+                previous = (previous.WorkingState?.Science is not null) != ScienceSkill.Enabled(request)
+                    ? previous with { PreserveSessionPromptPrefix = false, ContextTools = null, ToolCatalogSignature = null }
+                    : WithPresentPrompt(previous);
                 // "Fortsetzen" of a stopped or failed run keeps its stored plan instead of planning again.
                 var resumePlan = request.CodingOptions?.ResumeWorkingPlan == true && codingPrevious.WasInterrupted
                     && CodingSessionContext.CanResumePlan(previous);
@@ -325,84 +329,23 @@ public sealed partial class RunProcessor : BackgroundService
                         ?? checkpoint.WorkingState,
                     SciencePlanInitialized = resumePlan,
                     PreserveSessionPromptPrefix = previous.PreserveSessionPromptPrefix,
-                    ContextProfileVersion = previous.PreserveSessionPromptPrefix ? previous.ContextProfileVersion : contextProfileVersion,
-                    ContextTools = previous.PreserveSessionPromptPrefix
-                        ? SessionToolCatalog.Frozen(previous, keepSessionTools) : null,
-                    ToolCatalogSignature = previous.PreserveSessionPromptPrefix ? previous.ToolCatalogSignature : null,
-                    UseStableSubagentToolCatalog = previous.PreserveSessionPromptPrefix
-                        ? previous.UseStableSubagentToolCatalog : useStableSubagentToolCatalog,
-                    SubagentToolsetVersion = previous.PreserveSessionPromptPrefix
-                        ? previous.SubagentToolsetVersion : SessionToolCatalog.SubagentToolsetVersion,
+                    ContextTools = previous.ContextTools,
+                    ToolCatalogSignature = previous.ToolCatalogSignature,
                 };
                 if (codingPrevious.WasInterrupted) subagentContinuationParent = codingPrevious.SourceRunId;
                 _runtime.WriteLog("Information", "coding.session.context.restored", $"Run {runId}: {previous.Messages.Count} gespeicherte Kontextnachrichten derselben Sitzung übernommen"
                     + (resumePlan ? "; gespeicherter Arbeitsplan wird unverändert fortgeführt." : "."));
             }
-            else if (!isCoding && await _repository.GetGeneralSessionContextAsync(runId, request, cancellationToken).ConfigureAwait(false) is { } generalPrevious
-                && GeneralSessionContext.TryContinue(generalPrevious, request, checkpoint.Messages, out var continued))
+            else if (!isCoding && await _repository.GetGeneralSessionContextAsync(runId, request, cancellationToken).ConfigureAwait(false) is { } generalPrevious)
             {
-                keepSessionTools = SessionToolCatalog.SameModel(generalPrevious.Checkpoint, selection.ModelId)
-                    && SessionToolCatalog.SameExplicitSelection(generalPrevious.Request, request);
-                checkpoint = checkpoint with { Messages = continued, PreserveSessionPromptPrefix = true,
-                    ContextProfileVersion = generalPrevious.Checkpoint.ContextProfileVersion,
-                    ContextTools = generalPrevious.Checkpoint.ContextTools,
-                    ToolCatalogSignature = generalPrevious.Checkpoint.ToolCatalogSignature,
-                    UseStableSubagentToolCatalog = generalPrevious.Checkpoint.UseStableSubagentToolCatalog,
-                    SubagentToolsetVersion = generalPrevious.Checkpoint.SubagentToolsetVersion };
-                if (generalPrevious.WasInterrupted) subagentContinuationParent = generalPrevious.SourceRunId;
-            }
-            if (checkpoint.PreserveSessionPromptPrefix)
-            {
-                // Tool schemas precede messages in native chat templates. Preserve
-                // their evaluated order/profile along with the system text; current
-                // tool availability and argument validation still govern execution.
-                contextProfileVersion = checkpoint.ContextProfileVersion;
-                compactContext = contextProfileVersion == ToolContextProfiles.Current;
-                subagentToolset = SessionToolCatalog.SubagentToolsOf(checkpoint);
-                useStableSubagentToolCatalog = checkpoint.UseStableSubagentToolCatalog && AgentToolCatalog.OffersSubagents(request);
-                effectiveTools = _toolCatalog.GetAvailableTools(request, subagentToolset);
-                // Plan mode can always commission a subagent: a former session without that tool gets the current list once.
-                var addSubagents = subagentToolset == SubagentToolset.LegacyWithoutSubagents
-                    && request.ConversationProfile == ConversationProfile.PlanMode && AgentToolCatalog.OffersSubagents(request);
-                if (addSubagents) keepSessionTools = false;
-                if (subagentToolset != SubagentToolset.Current && !keepSessionTools
-                    && (addSubagents || checkpoint.ContextTools is not { } evaluatedTools || !HaveEquivalentContextTools(evaluatedTools,
-                        CreateModelToolDefinitions(effectiveTools, null, directTools: true, contextProfileVersion))))
+                generalPrevious = generalPrevious with { Checkpoint = WithPresentPrompt(generalPrevious.Checkpoint) };
+                if (GeneralSessionContext.TryContinue(generalPrevious, request, checkpoint.Messages, out var continued))
                 {
-                    // The list changes anyway (another model or tool selection), so the session gets the current
-                    // subagent tools with it.
-                    subagentToolset = SubagentToolset.Current;
-                    useStableSubagentToolCatalog = AgentToolCatalog.OffersSubagents(request);
-                    effectiveTools = _toolCatalog.GetAvailableTools(request);
+                    checkpoint = checkpoint with { Messages = continued, PreserveSessionPromptPrefix = true,
+                        ContextTools = generalPrevious.Checkpoint.ContextTools,
+                        ToolCatalogSignature = generalPrevious.Checkpoint.ToolCatalogSignature };
+                    if (generalPrevious.WasInterrupted) subagentContinuationParent = generalPrevious.SourceRunId;
                 }
-                checkpoint = checkpoint with
-                {
-                    UseStableSubagentToolCatalog = useStableSubagentToolCatalog,
-                    SubagentToolsetVersion = subagentToolset == SubagentToolset.Current
-                        ? SessionToolCatalog.SubagentToolsetVersion : checkpoint.SubagentToolsetVersion,
-                };
-                availableTools = stagedWebResearchRequested && !useStableSubagentToolCatalog && !compactContext
-                    ? StagedWebResearchPipeline.RemoveFromMainAgentTools(effectiveTools) : effectiveTools;
-                if (checkpoint.ContextTools is { } savedTools)
-                {
-                    // Same model: keep the evaluated list even when tools were added or removed
-                    // meanwhile (a restart, a new app version), so the restored KV cache stays
-                    // valid. A tool that is unavailable now is refused when called; a new tool
-                    // arrives with the next chat. Another model has no cache to keep.
-                    var requestedTools = CreateModelToolDefinitions(availableTools, null, directTools: true, contextProfileVersion);
-                    if (!keepSessionTools && !HaveEquivalentContextTools(savedTools, requestedTools))
-                        checkpoint = checkpoint with { ContextTools = requestedTools,
-                            ToolCatalogSignature = ToolContextProfiles.Signature(requestedTools, selection.ModelId) };
-                }
-            }
-            if (!checkpoint.PreserveSessionPromptPrefix
-                && request.ConversationProfile is not ConversationProfile.ContextPreparation)
-            {
-                // Upgrade narration only at a new run boundary. Continued sessions may
-                // retain an older system prefix; an active checkpoint must stay stable.
-                var initialNarration = checkpoint.Messages.ToList();
-                AgentNarrationPolicy.EnsureInstructions(initialNarration);
-                checkpoint = checkpoint with { Messages = initialNarration };
             }
             if (request.Subagent is null && subagentContinuationParent is not null)
             {
@@ -481,30 +424,11 @@ public sealed partial class RunProcessor : BackgroundService
         // A continued chat gets the index of the skills its tools bring (Bild erstellen, Unreal Engine, Blender,
         // Lean-Beweis, ...); a full text follows with the first call of one of the skill's tools.
         SkillInjection.Ensure(messages, availableTools.Select(static tool => tool.Name));
-        if (!ScienceSkill.Enabled(request) && !checkpoint.PreserveSessionPromptPrefix && !compactContext && isCoding && request.Subagent is null)
-            CodingAgentPolicy.EnsureCurrentInstructions(messages);
-        // Children and continued sessions use the schema they were evaluated with,
-        // including legacy sessions that predate compact context profiles.
+        // One complete list from the first round to the last, also when the chat continues later.
         var contextTools = compactContext || useStableSubagentToolCatalog ? checkpoint.ContextTools?.ToArray()
-            ?? CreateModelToolDefinitions(availableTools, null, directTools: true, contextProfileVersion)
-            // A legacy coding session continued with the same model keeps its frozen tool list.
-            : isCoding ? checkpoint.ContextTools?.ToArray() : null;
+            ?? CreateModelToolDefinitions(availableTools, null, directTools: true, contextProfileVersion) : null;
         var toolCatalogSignature = checkpoint.ToolCatalogSignature;
-        var currentPlan = CreateModelToolDefinitions(availableTools, null, directTools: true, contextProfileVersion)
-            .FirstOrDefault(tool => tool.Name == CodingWorkingStateTools.PlanTool);
-        if (contextTools is not null && RefreshPlanTool(contextTools))
-            toolCatalogSignature = ToolContextProfiles.Signature(contextTools, selection.ModelId);
         var lastModelTools = checkpoint.LastModelTools?.ToArray();
-        if (lastModelTools is not null) _ = RefreshPlanTool(lastModelTools);
-        bool RefreshPlanTool(LmToolDefinition[] tools)
-        {
-            if (currentPlan is null) return false;
-            var index = Array.FindIndex(tools, tool => tool.Name == CodingWorkingStateTools.PlanTool);
-            if (index < 0 || (tools[index].Description == currentPlan.Description
-                && JsonElement.DeepEquals(tools[index].Parameters, currentPlan.Parameters))) return false;
-            tools[index] = currentPlan;
-            return true;
-        }
         var commandMonitoring = checkpoint.CommandMonitoring ?? new(null, 0, null, []);
         var roundCount = checkpoint.RoundCount;
         var toolCallCount = checkpoint.ToolCallCount;
@@ -762,33 +686,16 @@ public sealed partial class RunProcessor : BackgroundService
                         : activeCalls[nextToolIndex];
                     activeCalls[nextToolIndex] = call;
                     AgentToolSpec tool;
-                    CodingWorkingState? revalidatedPlan = null;
                     try
                     {
                         if (ScienceInitialPlanGuard.Applies(request) && !sciencePlanInitialized && pendingProposalId is null
-                            && (activeCalls.Length - nextToolIndex != 1 || call.Name != CodingWorkingStateTools.PlanTool))
-                            throw new ArgumentException("Dieser Lauf benötigt zuerst einen gültigen Arbeitsplan. "
-                                + "Sende genau einen coding.updatePlan-Aufruf mit nichtleeren steps; dieser Aufruf wurde nicht ausgeführt.");
+                            && call.Name != CodingWorkingStateTools.PlanTool)
+                            throw new ArgumentException("Dieser Lauf beginnt mit dem Arbeitsplan. "
+                                + "Lege ihn zuerst mit coding.updatePlan an; dieser Aufruf wurde nicht ausgeführt.");
                         // Return a recoverable tool receipt instead of aborting the entire run.
                         // A pending client operation must still be collected exactly once.
-                        if (isCoding
-                            && string.IsNullOrWhiteSpace(pendingProposalId))
-                        {
-                            try { CodingLoopGuard.ThrowIfRepeatedFailure(messages, call, workingState); }
-                            catch (AgentRunLimitException) when (workingState is not null
-                                && call.Name == CodingWorkingStateTools.PlanTool)
-                            {
-                                // A plan update is pure until committed. An earlier failure
-                                // may no longer apply after a new receipt or a resumed run.
-                                try
-                                {
-                                    var candidate = CodingWorkingStateReducer.ApplyPlanUpdate(workingState, call.Arguments);
-                                    if (CodingPlanProgressGuard.HasChanged(workingState, candidate)) revalidatedPlan = candidate;
-                                }
-                                catch (ArgumentException) { }
-                                if (revalidatedPlan is null) throw;
-                            }
-                        }
+                        if (isCoding && string.IsNullOrWhiteSpace(pendingProposalId))
+                            CodingLoopGuard.ThrowIfRepeatedFailure(messages, call, workingState);
                         if (_toolCatalog.SubagentAccessRefusal(request, call.Name) is { } accessRefusal)
                             throw new SubagentAccessDeniedException(accessRefusal);
                         tool = _toolCatalog.Resolve(call.Name, availableTools);
@@ -967,7 +874,7 @@ public sealed partial class RunProcessor : BackgroundService
                         else if (SubagentToolNames.All.Contains(tool.Name, StringComparer.Ordinal))
                         {
                             result = await ExecuteSubagentToolAsync(tool.Name, call.Arguments, runId, operationId,
-                                request, selection with { ContextLength = contextLength }, subagentToolset, cancellationToken).ConfigureAwait(false);
+                                request, selection with { ContextLength = contextLength }, cancellationToken).ConfigureAwait(false);
                         }
                         else if (BackgroundProcessPolicy.IsProcessTool(tool.Name))
                         {
@@ -980,54 +887,10 @@ public sealed partial class RunProcessor : BackgroundService
                         }
                         else if (tool.Name == CodingWorkingStateTools.PlanTool)
                         {
-                            try
-                            {
-                                var initialSciencePlan = ScienceInitialPlanGuard.Applies(request) && !sciencePlanInitialized;
-                                if (initialSciencePlan) ScienceInitialPlanGuard.ValidateInitialUpdate(call.Arguments);
-                                var priorPlanSequence = workingState?.Sequence ?? 0;
-                                var beforePlan = workingState ?? CodingWorkingState.Create(ExtractOriginalTask(request));
-                                var candidatePlan = revalidatedPlan ?? CodingWorkingStateReducer.ApplyPlanUpdate(beforePlan, call.Arguments);
-                                if (availableTools.Any(static item => item.Name == ClientToolNames.MathFormalProof))
-                                    ScienceStagePolicy.ThrowIfUncheckedLean(beforePlan, candidatePlan, backgroundProcesses
-                                        .Where(static process => !process.Delivered && process.Call.Name == ClientToolNames.MathFormalProof)
-                                        .Select(static process => process.Call.Arguments.ValueKind == JsonValueKind.Object
-                                            && process.Call.Arguments.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String
-                                            ? path.GetString()! : string.Empty)
-                                        .Where(static path => path.Length > 0).ToArray());
-                                workingState = candidatePlan;
-                                if (initialSciencePlan && workingState.Plan.Count > 0)
-                                {
-                                    // Re-acknowledging an inherited open plan is a
-                                    // valid run entrance, not a repeated-work loop.
-                                    workingState = workingState with { ConsecutivePlanNoOps = 0,
-                                        Sequence = Math.Max(workingState.Sequence, priorPlanSequence + 1) };
-                                    sciencePlanInitialized = true;
-                                }
-                                result = workingState.ConsecutivePlanNoOps > 0
-                                    ? CodingPlanProgressGuard.NoOpReceipt(workingState, availableTools)
-                                    : new(CodingWorkingStateTools.CreatePlanReceipt(workingState, call.Arguments), []);
-                                // Plan validation depends on the saved IDs and statuses. A real
-                                // change can make a previously rejected delta valid; no-op receipts
-                                // must not reset this guard or unrelated tool failure signatures.
-                                if (result.Succeeded && workingState.Failures.Any(static failure => failure.Tool == CodingWorkingStateTools.PlanTool))
-                                    workingState = workingState with { Failures = workingState.Failures
-                                        .Where(static failure => failure.Tool != CodingWorkingStateTools.PlanTool).ToArray() };
-                            }
-                            catch (RunSteeringBoundaryException)
-                            {
-                                pendingProposalId = null; pendingToolCallId = null;
-                                await SaveCheckpointAsync().ConfigureAwait(false);
-                                continue;
-                            }
-                            catch (ArgumentException exception)
-                            {
-                                var saved = workingState ?? CodingWorkingState.Create(ExtractOriginalTask(request));
-                                // Stage questions and strategies of a rejected update are kept (they claim no result).
-                                saved = CodingWorkingStateTools.KeepStageDetails(saved, call.Arguments, out var keptStageDetails);
-                                if (keptStageDetails.Length > 0) workingState = saved;
-                                result = new(CodingWorkingStateTools.RejectedPlan(saved, call.Arguments, exception, keptStageDetails), [],
-                                    Succeeded: false, ErrorCode: "agent.invalid_state_action", ErrorMessage: exception.Message);
-                            }
+                            var initialPlan = ScienceInitialPlanGuard.Applies(request) && !sciencePlanInitialized;
+                            (workingState, result) = UpdateWorkingPlan(request, workingState ?? CodingWorkingState.Create(ExtractOriginalTask(request)),
+                                call.Arguments, initialPlan, availableTools, backgroundProcesses);
+                            sciencePlanInitialized |= initialPlan;
                         }
                         else if (tool.Name == CodingDeepResearchPipeline.ToolName)
                         {
@@ -1085,14 +948,13 @@ public sealed partial class RunProcessor : BackgroundService
                         }
                         var rawResult = result.Result.GetRawText();
                         var observedCall = WithOperationIdentity(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call);
-                        // Successful plan acknowledgements are not work evidence. State-validation
-                        // failures still need durable tracking, including resumed project runs.
+                        // Plan acknowledgements are not work evidence.
                         // Process status/output/stop reports observe other calls; the observed
                         // process result itself is recorded once, with its own identity.
                         // A temporary refusal is no failed attempt: the same call can succeed later.
                         if (workingState is not null && !BackgroundProcessPolicy.IsProcessTool(tool.Name)
                             && !CodingLoopGuard.IsTemporaryRefusal(result.Result)
-                            && (tool.Name != CodingWorkingStateTools.PlanTool || result.ErrorCode == "agent.invalid_state_action"))
+                            && tool.Name != CodingWorkingStateTools.PlanTool)
                             workingState = CodingWorkingStateReducer.ObserveToolResult(workingState, observedCall, rawResult);
                         if (workingState is not null && (tool.Name is SubagentToolNames.Wait or SubagentToolNames.Spawn) && result.Succeeded)
                             workingState = ScienceStagePolicy.ImportDelegatedEvidence(workingState, result.Result);
@@ -1275,7 +1137,7 @@ public sealed partial class RunProcessor : BackgroundService
                 if (!ScienceInitialPlanGuard.HasInstruction(messages, instruction)) messages.Add(new("system", instruction));
             }
             // coding.updatePlan stays offered after unchanged plans: native peg-native parsers reject a call to
-            // a tool that is not offered before Missum sees it. Repeats are refused with a no-op receipt instead.
+            // a tool that is not offered before Missum sees it.
             var selectableTools = !initialSciencePlanRequired && !compactContext && !useStableSubagentToolCatalog && budgetSummary
                 ? [] : availableTools.ToArray();
             var modelTools = contextTools ?? CreateModelToolDefinitions(selectableTools, selectedToolName, isCoding || useStableSubagentToolCatalog || stepwiseTools);
@@ -1837,17 +1699,29 @@ public sealed partial class RunProcessor : BackgroundService
                 await SaveCheckpointAsync().ConfigureAwait(false);
                 throw new AgentRunLimitException(codingBudget.FailureMessage(roundCount, toolCallCount));
             }
+            // A first turn may bring its plan together with other calls: the plan is stored first, then they run.
+            if (initialSciencePlanRequired) response = response with { ToolCalls = ScienceInitialPlanGuard.PlanFirst(response.ToolCalls) };
             if (response.ToolCalls.Count > 0 && SkillInjection.Unread(messages, response.ToolCalls, availableTools) is { Count: > 0 } unread)
             {
                 // The first changing call of a skill waits for its text: no effect without the skill's rules. The
-                // text follows before the next turn (AppendCalled), and the model repeats the call.
-                messages.Add(new("assistant", response.Content, ToolCalls: response.ToolCalls, ReasoningContent: response.ReasoningContent));
+                // text follows before the next turn (AppendCalled), and the model repeats the call. A plan update of
+                // the same turn needs no rules and is stored.
+                var planCalls = response.ToolCalls.Where(static call => call.Name == CodingWorkingStateTools.PlanTool).ToArray();
+                var waitingCalls = response.ToolCalls.Where(static call => call.Name != CodingWorkingStateTools.PlanTool).ToArray();
+                messages.Add(new("assistant", response.Content, ToolCalls: [.. waitingCalls, .. planCalls], ReasoningContent: response.ReasoningContent));
                 var waiting = SkillInjection.NotExecuted(unread);
-                foreach (var call in response.ToolCalls) messages.Add(new("tool", waiting, ToolCallId: call.Id));
+                foreach (var call in waitingCalls) messages.Add(new("tool", waiting, ToolCallId: call.Id));
+                if (planCalls.Length > 0)
+                {
+                    toolCallCount += planCalls.Length;
+                    activeCalls = planCalls;
+                    nextToolIndex = 0;
+                    activeCallRound = roundCount;
+                }
                 await SaveCheckpointAsync().ConfigureAwait(false);
                 continue;
             }
-            if (initialSciencePlanRequired && !ScienceInitialPlanGuard.IsPlanOnly(response.ToolCalls))
+            if (initialSciencePlanRequired && !ScienceInitialPlanGuard.StartsWithPlan(response.ToolCalls))
             {
                 invalidToolTurnCount++;
                 messages.Add(new("assistant", response.Content, ToolCalls: response.ToolCalls, ReasoningContent: response.ReasoningContent));
@@ -1857,7 +1731,7 @@ public sealed partial class RunProcessor : BackgroundService
                 await _repository.AppendEventAsync(runId, RunEventTypes.ModelGeneration,
                     new ModelGenerationEvent("toolRejected", ToolName: CodingWorkingStateTools.PlanTool,
                         FailureKind: ScienceInitialPlanGuard.ErrorCode,
-                        Message: "Der Arbeitsplan muss vor allen fachlichen Arbeitsschritten gültig angelegt oder bestätigt sein."), cancellationToken).ConfigureAwait(false);
+                        Message: "Der Lauf beginnt mit dem Arbeitsplan; ohne ihn wurde noch kein Arbeitsschritt ausgeführt."), cancellationToken).ConfigureAwait(false);
                 await SaveCheckpointAsync().ConfigureAwait(false);
                 continue;
             }
@@ -1934,7 +1808,9 @@ public sealed partial class RunProcessor : BackgroundService
                 if (completionRepair is null && workingState?.Science is not null
                     && request.ConversationProfile != ConversationProfile.PlanMode)
                 {
-                    completionRepair = ScienceCompletionGuard.RepairPrompt(workingState);
+                    // Work that is reported as done and only lacks details of its record is asked about, but never fails the run.
+                    completionRepair = incompleteResponseRetryCount >= 2 && ScienceCompletionGuard.OnlyRecordIsOpen(workingState)
+                        ? null : ScienceCompletionGuard.RepairPrompt(workingState);
                     unfinishedSciencePlan = completionRepair is not null;
                 }
                 if (completionRepair is null && request.ClientTools?.Any(tool => tool.Name == "blender.view.capture") == true)
@@ -2113,6 +1989,15 @@ public sealed partial class RunProcessor : BackgroundService
             if (!await _repository.HasPendingSteeringAsync(runId, cancellationToken).ConfigureAwait(false)) return;
         }
 
+        AgentRunCheckpoint WithPresentPrompt(AgentRunCheckpoint saved)
+        {
+            var present = SessionPrompt.Continue(saved, promptSignature, opening, contextProfileVersion);
+            if (!ReferenceEquals(present, saved))
+                _runtime.WriteLog("Information", "session.prompt.renewed", $"Run {runId}: Regeln oder Werkzeuge haben sich geändert. "
+                    + "Der Chat arbeitet mit dem aktuellen Stand weiter; sein Verlauf bleibt und wird einmal neu verarbeitet.");
+            return present;
+        }
+
         Task SaveCheckpointAsync() => _repository.SaveCheckpointAsync(
             runId,
             new AgentRunCheckpoint(
@@ -2150,7 +2035,7 @@ public sealed partial class RunProcessor : BackgroundService
                 ContextTools: contextTools, SciencePlanInitialized: sciencePlanInitialized,
                 LastModelTools: lastModelTools, CommandMonitoring: commandMonitoring,
                 PlanFormatVersion: CodingPlanFormat.CurrentVersion,
-                SubagentToolsetVersion: subagentToolset == SubagentToolset.Current ? SessionToolCatalog.SubagentToolsetVersion : 0,
+                PromptSignature: promptSignature,
                 ComputerObservationRequired: false, ComputerObservationRetries: computerObservationRetries,
                 BackgroundProcesses: backgroundProcesses.Count == 0 ? null : backgroundProcesses.ToArray(),
                 // The grace period belongs to exactly the pending dispatch.
@@ -2437,7 +2322,7 @@ public sealed partial class RunProcessor : BackgroundService
                 if (delegatedForModelSwitch.Count > 0)
                 {
                     messages.Add(new LmChatMessage("user", SubagentToolNames.ResultContextMarker
-                        + "Vor dem Modellwechsel abgeschlossene delegierte Ergebnisse direkt übernehmen:\n"
+                        + "Vor dem Modellwechsel abgeschlossene delegierte Ergebnisse; wie du mit jedem umgehst, steht in seiner instruction:\n"
                         + JsonSerializer.Serialize(delegatedForModelSwitch.Select(ObserveDelegatedResult).ToArray(), MissumAiProtocol.CreateJsonOptions())));
                     foreach (var delegated in delegatedForModelSwitch)
                     {
@@ -2447,7 +2332,7 @@ public sealed partial class RunProcessor : BackgroundService
             }
             candidate = candidate with { Limits = (candidate.Limits ?? new()) with { MaximumContextTokens = next.ContextLength } };
             request = candidate; selection = next;
-            effectiveTools = _toolCatalog.GetAvailableTools(request, subagentToolset);
+            effectiveTools = _toolCatalog.GetAvailableTools(request);
             availableTools = stagedWebResearchRequested && !useStableSubagentToolCatalog && !compactContext
                 ? StagedWebResearchPipeline.RemoveFromMainAgentTools(effectiveTools) : effectiveTools;
             if (compactContext || useStableSubagentToolCatalog || stepwiseTools) selectedToolName = null;
@@ -3115,20 +3000,32 @@ public sealed partial class RunProcessor : BackgroundService
         return result;
     }
 
+    /// <summary>
+    /// The start of every run, chat or subagent: the rules for its request and tools, the user's profile, then the messages of
+    /// the request. <paramref name="today"/> replaces the current date where only the rules matter.
+    /// </summary>
     internal static List<LmChatMessage> CreateInitialMessages(
         RunRequest request,
         string role,
         IReadOnlyList<string> effectiveTools,
         string? contextProfileVersion = null,
-        bool researchManagedByAgent = false)
+        bool researchManagedByAgent = false,
+        DateOnly? today = null)
     {
+        if (InlineAgentCatalog.For(request.Subagent) is { } agent)
+        {
+            // An agent with its own tools has its own short rules, and its task is the whole conversation.
+            var agentMessages = InlineAgentCatalog.CreateInitialMessages(agent, request.Subagent!.AssignedTask, request);
+            AgentNarrationPolicy.EnsureInstructions(agentMessages);
+            return agentMessages;
+        }
         var messages = new List<LmChatMessage>
         {
             new("system", contextProfileVersion == ToolContextProfiles.Current
                 ? CompactAgentContextPolicy.Build(request, effectiveTools)
                 : (request.Mode == RunMode.Coding
                 ? CodingAgentPolicy.ForWorkingState(true, ScienceSkill.Enabled(request))
-                : GeneralAgentPolicies.ForConversation(role, request, effectiveTools, researchManagedByAgent))
+                : GeneralAgentPolicies.ForConversation(role, request, effectiveTools, researchManagedByAgent, today))
                 + (effectiveTools.Contains(SubagentToolNames.Spawn, StringComparer.Ordinal)
                     ? "\n\n" + SubagentAgentPolicy.Manager : "")),
         };
@@ -3139,6 +3036,7 @@ public sealed partial class RunProcessor : BackgroundService
         // so a profile change keeps the policy prefix. The user prompt keeps standing alone, so tools
         // such as deep research still read the real order instead of a merged instruction.
         if (UserProfileContext.CreateMessage(request.UserProfile) is { } profileMessage) messages.Add(profileMessage);
+        if (request.ConversationProfile is not ConversationProfile.ContextPreparation) AgentNarrationPolicy.EnsureInstructions(messages);
         foreach (var message in request.Messages)
         {
             var parts = new List<string>();

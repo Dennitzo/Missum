@@ -222,9 +222,10 @@ slots observed processing concurrently, and discarded child sessions afterwards.
 The gateway offers `subagent.spawn` and `subagent.wait` in every main session of a client
 that supports subagents. A child gets its task, workspace, model and reasoning setting, but not
 the parent's conversation, and a fixed tool list for its access (`read`, `read+run`, `edit`).
+Without `access` it is `edit`: the child works like the parent. In plan mode it is always `read`.
 Children cannot start subagents. The GPU1 slot belongs to one child at a time. In parallel mode
-the parent continues its own work; in sequential mode it waits. Either way it incorporates the
-child's result without repeating the delegated task.
+the parent continues its own work; in sequential mode it waits. Either way it incorporates work
+the child carried out without repeating it, and weighs the findings of a review before applying them.
 
 Child checkpoints and events survive gateway restarts. Original proposal IDs
 route local operations through the parent's ordinary client executor; reads may

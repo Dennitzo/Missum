@@ -26,7 +26,7 @@ internal static class SkillInjection
         ArgumentNullException.ThrowIfNull(toolNames);
         var skills = SkillCatalog.ForTools(toolNames.ToList()).ToList();
         foreach (var skill in skills.Where(static skill => skill.Preload)) Ensure(messages, skill.Id);
-        if (SkillCatalog.Index(skills) is { } index && LatestIndex(messages) != index) messages.Add(new("system", index));
+        if (SkillCatalog.Index(skills) is { } index && !IsLatestIndex(messages, index)) messages.Add(new("system", index));
     }
 
     /// <summary>Adds the full text of one skill unless the conversation already carries it.</summary>
@@ -113,11 +113,15 @@ internal static class SkillInjection
         return SkillCatalog.Get(skillId).ReadableFiles.Any() ? text + "\n\n" + MissumSkillNotes.For(skillId) : text;
     }
 
-    /// <summary>The latest index of the conversation (also in the native form „Missum-Laufanweisung:“ before it).</summary>
-    private static string? LatestIndex(IEnumerable<LmChatMessage> messages)
+    /// <summary>
+    /// Whether the conversation already works with this index. In the native form it follows „Missum-Laufanweisung:“, or it
+    /// stands between the other rules that open the prompt.
+    /// </summary>
+    private static bool IsLatestIndex(IEnumerable<LmChatMessage> messages, string index)
     {
-        var content = messages.Select(static message => message.Content)
-            .LastOrDefault(static content => content?.Contains(IndexStart, StringComparison.Ordinal) == true);
-        return content?[content.IndexOf(IndexStart, StringComparison.Ordinal)..];
+        if (messages.Select(static message => message.Content)
+            .LastOrDefault(static content => content?.Contains(IndexStart, StringComparison.Ordinal) == true) is not { } content) return false;
+        var latest = content[content.LastIndexOf(IndexStart, StringComparison.Ordinal)..];
+        return latest == index || latest.StartsWith(index + "\n\n", StringComparison.Ordinal);
     }
 }

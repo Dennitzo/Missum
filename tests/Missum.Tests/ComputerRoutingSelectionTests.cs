@@ -58,6 +58,45 @@ public sealed class ComputerRoutingSelectionTests
         Assert.Equal([BuiltInActionIds.WebSearch, "com.missum.blender/edit"], match.AdditionalActionIds);
     }
 
+    [Theory]
+    [InlineData(PromptTriggerAction.Coding)]
+    [InlineData(PromptTriggerAction.PlanMode)]
+    public void AContinuedRunNamesComputerUseOnlyWhenTheUserSelectedIt(PromptTriggerAction action)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var session = new ChatSession(Guid.NewGuid(), "Projekt", now, now, ChatMode.ClaudeScience);
+        // As the run store returns it: Missum itself noted the permission for Computer-Use.
+        var run = new MissumAiRunRecord(Guid.NewGuid(), session.Id, Guid.NewGuid(), action, "key", null, 0, "interrupted", null, null, now, now,
+            ExtensionActionId: action == PromptTriggerAction.PlanMode ? BuiltInActionIds.PlanMode : PromptActionExtensionIds.CodingRun,
+            AdditionalActionIds: ToolSelectionIds.Format([BuiltInActionIds.WebSearch, BuiltInActionIds.ComputerUse]));
+
+        var offered = MissumAiAssistantService.ContinuationTrigger(session, null!, run)!;
+        Assert.Equal(action, offered.Trigger.Action);
+        Assert.False(offered.Selects(BuiltInActionIds.ComputerUse));
+        Assert.True(offered.Selects(BuiltInActionIds.WebSearch));
+        Assert.DoesNotContain("computer-use", MissumAiAssistantService.AdditionalToolsHint(offered, chatGpt: false)!, StringComparison.OrdinalIgnoreCase);
+
+        var selected = MissumAiAssistantService.ContinuationTrigger(session with { ToolSelection = BuiltInActionIds.ComputerUse }, null!, run)!;
+        Assert.True(selected.Selects(BuiltInActionIds.ComputerUse));
+        // The permission itself stays with the continued run; a run without it gets it like a new run.
+        Assert.Equal(run.AdditionalActionIds, MissumAiAssistantService.ContinuedRunTools(run, computerOffered: true));
+        Assert.Equal(BuiltInActionIds.ComputerUse, MissumAiAssistantService.ContinuedRunTools(null, computerOffered: true));
+        Assert.Null(MissumAiAssistantService.ContinuedRunTools(null, computerOffered: false));
+    }
+
+    [Fact]
+    public void AComputerUseRunStaysSelectedWhenItIsContinued()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var session = new ChatSession(Guid.NewGuid(), "Chat", now, now, ChatMode.General);
+        var run = new MissumAiRunRecord(Guid.NewGuid(), session.Id, Guid.NewGuid(), PromptTriggerAction.Coding, "key", null, 0, "interrupted",
+            null, null, now, now, ExtensionActionId: BuiltInActionIds.ComputerUse);
+        Assert.True(MissumAiAssistantService.ContinuationTrigger(session, null!, run)!.Selects(BuiltInActionIds.ComputerUse));
+        // ChatGPT keeps the selection next to a run without an action.
+        Assert.True(MissumAiAssistantService.ContinuationTrigger(session, null!, run with
+            { Action = null, ExtensionActionId = null, AdditionalActionIds = BuiltInActionIds.ComputerUse })!.Selects(BuiltInActionIds.ComputerUse));
+    }
+
     [Fact]
     public void EveryModelThatCanSeeGetsTheDesktopTools()
     {

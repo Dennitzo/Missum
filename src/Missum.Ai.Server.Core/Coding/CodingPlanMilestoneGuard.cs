@@ -8,13 +8,12 @@ internal static class CodingPlanMilestoneGuard
     internal const string Marker = "MISSUM_CODING_PLAN_MILESTONES_V1\n";
     internal const string Instructions = "Arbeite den gespeicherten Plan Etappe für Etappe ab. "
         + "Benenne neue Schritte fortlaufend ab eins im Format 'Phase 1: Inhalt', 'Phase 2: Inhalt' und so weiter. "
-        + "Übernimm bei bestehenden Schritten gespeicherte IDs und Originaltitel unverändert. "
+        + "Gespeicherte Schritte behalten id und Originaltitel. "
         + "Aktualisiere coding.updatePlan unmittelbar nach jeder abgeschlossenen Phase oder jedem Meilenstein, "
         + "bevor du Werkzeuge für die nächste unabhängige Etappe ausführst. "
-        + "Speichere den tatsächlichen Arbeitsstand und aktiviere die nächste Etappe. "
-        + "Mehrere bereits erledigte Etappen dürfen im selben Aufruf abgeschlossen werden; diese Regel ersetzt frühere Einzelabschlussgrenzen. "
-        + "Schon completed gespeicherte Etappen dürfen in der vollständigen Liste unverändert stehen bleiben. "
-        + "Bei Blockade oder Rücksprung den betroffenen Schritt sofort auf pending beziehungsweise in_progress setzen und explanation angeben. "
+        + "Speichere den tatsächlichen Arbeitsstand und aktiviere die nächste Etappe; mehrere bereits erledigte Etappen dürfen im selben Aufruf abgeschlossen werden. "
+        + "Nennt die Bestätigung unter notes fehlende Angaben, sende nur diese nach. "
+        + "Bei Blockade oder Rücksprung den betroffenen Schritt sofort auf pending beziehungsweise in_progress setzen. "
         + "Mehrere zusammengehörige Werkzeuge innerhalb derselben Etappe sind erlaubt; aktualisiere nicht nach jedem einzelnen Werkzeug. "
         + "Vor der Abschlussantwort den Arbeitsplan auf den tatsächlichen Ergebnisstand bringen; offene Arbeit nicht als erledigt ausgeben.";
 

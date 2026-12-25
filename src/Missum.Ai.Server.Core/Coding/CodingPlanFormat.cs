@@ -47,6 +47,16 @@ internal static class CodingPlanFormat
         });
     }
 
+    /// <summary>A plan instruction Missum adds during a run. Each run offers the present ones again, so a stored copy can go.</summary>
+    internal static bool IsSteering(LmChatMessage message) => message.Content?.ReplaceLineEndings("\n") is { } content
+        && (message.Role == "system" ? IsSteering(content)
+            : message.Role == "user" && content.StartsWith(NativeInstructionPrefix, StringComparison.Ordinal) && IsSteering(content[NativeInstructionPrefix.Length..]));
+
+    private static bool IsSteering(string instruction) => SteeringMarkers.Any(marker => instruction.StartsWith(marker, StringComparison.Ordinal));
+
+    private static readonly string[] SteeringMarkers = [RetiredEvidenceMarker, CodingPlanMilestoneGuard.Marker, ScienceInitialPlanGuard.Marker,
+        ScienceCompletionGuard.Marker, "MISSUM_SCIENCE_FOCUS_V1\n"];
+
     private static AgentRunCheckpoint EnsureSciencePublicationPhase(AgentRunCheckpoint checkpoint)
     {
         // This policy is newer than plan format v2. Append it to Science checkpoints
@@ -101,11 +111,7 @@ internal static class CodingPlanFormat
             if (instruction is not null)
             {
                 var canonical = instruction.ReplaceLineEndings("\n");
-                if (canonical.StartsWith(RetiredEvidenceMarker, StringComparison.Ordinal)
-                    || canonical.StartsWith("MISSUM_CODING_PLAN_MILESTONES_V1\n", StringComparison.Ordinal)
-                    || canonical.StartsWith("MISSUM_SCIENCE_INITIAL_PLAN_V1\n", StringComparison.Ordinal)
-                    || canonical.StartsWith("MISSUM_SCIENCE_PLAN_CONTINUATION_V1\n", StringComparison.Ordinal)
-                    || canonical.StartsWith("MISSUM_SCIENCE_FOCUS_V1\n", StringComparison.Ordinal))
+                if (IsSteering(canonical))
                 {
                     changed = true; // Steering blocks are re-offered per turn, so the stored copy is dropped.
                     continue;

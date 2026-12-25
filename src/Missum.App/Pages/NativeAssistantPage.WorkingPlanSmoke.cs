@@ -183,13 +183,14 @@ public sealed partial class NativeAssistantPage
 
             var childId = "working-plan-smoke:" + Guid.NewGuid().ToString("N");
             var childMessage = Guid.NewGuid().ToString();
+            var childRun = Guid.NewGuid();
             NativeWorkingPlanProjection.Item[] childSteps = [new("child1", "Unabhängigen Grenzfall prüfen", "in_progress")];
             var childStep = new AssistantToolStep("child-plan", "coding.updatePlan", "completed",
                 OutputJson: JsonSerializer.Serialize(new { storedSteps = childSteps, storedAcceptanceCriteria = Array.Empty<object>() }, JsonOptions),
                 UpdatedAt: DateTimeOffset.UtcNow.AddSeconds(2));
             ObserveSubagentSnapshot(JsonSerializer.SerializeToElement(new
             {
-                sessionId = fixture.Session.Id, agentId = childId, parentMessageId = fixture.Last.Id, runId = Guid.NewGuid(),
+                sessionId = fixture.Session.Id, agentId = childId, parentMessageId = fixture.Last.Id, runId = childRun,
                 title = "Unabhängige Gegenprüfung", status = "running", isRunning = true,
                 messages = new[] { new { id = childMessage, role = "assistant", content = "", status = "streaming",
                     createdAt = DateTimeOffset.UtcNow, toolSteps = new[] { childStep } } },
@@ -200,8 +201,44 @@ public sealed partial class NativeAssistantPage
             await AssertAnimationAsync(true);
             if (_toolTabs.Count != toolTabsBefore || _workingPlanAgentId != childId || _running)
                 throw new InvalidOperationException("Der Subagentenplan hat keinen eigenen Plan- und Laufbezug.");
-            ShowChatView();
-            AssertAnimation(false);
+            await ClosePlanTabAsync();
+
+            // The sidebar belongs to the conversation on screen: a subagent's tab shows this subagent's own plan and opens it.
+            await ActivateSubagentTabAsync(_subagents[childId]);
+            AssertInspectorPlan(childSteps, []);
+            await WaitForPagingSmokeAsync(() => Descendants(_inspectorWorkingPlanView).OfType<ProgressRing>().Count(ring => ring.IsActive) == 1,
+                "Die Seitenleiste folgt im Subagenten-Tab nicht dem Lauf des Subagenten.");
+            NativeWorkingPlanProjection.Item[] childProgress =
+                [childSteps[0] with { Status = "completed" }, new("child2", "Ergebnis des Grenzfalls vergleichen", "in_progress")];
+            var childUpdate = childStep with { Id = "child-plan-2", UpdatedAt = DateTimeOffset.UtcNow.AddSeconds(3),
+                OutputJson = JsonSerializer.Serialize(new { storedSteps = childProgress, storedAcceptanceCriteria = Array.Empty<object>() }, JsonOptions) };
+            ApplyEvent("subagent.snapshot", JsonSerializer.SerializeToElement(new
+            {
+                sessionId = fixture.Session.Id, agentId = childId, parentMessageId = fixture.Last.Id, runId = childRun,
+                title = "Unabhängige Gegenprüfung", status = "running", isRunning = true, projectionRevision = 1,
+                workingPlan = AssistantCoordinator.WorkingPlanDto(childUpdate),
+                messages = new[] { new { id = childMessage, role = "assistant", content = "", status = "streaming",
+                    createdAt = DateTimeOffset.UtcNow, toolSteps = new[] { childUpdate } } },
+            }, JsonOptions));
+            AssertInspectorPlan(childProgress, []);
+            await SaveMathPreviewAsync(LayoutRoot, "native-working-plan-subagent.png");
+            await ClickWorkingPlanAsync();
+            AssertPlan(childProgress, []);
+            if (_workingPlanAgentId != childId)
+                throw new InvalidOperationException("Die Überschrift im Subagenten-Tab öffnet nicht den Arbeitsplan des Subagenten.");
+            await ClosePlanTabAsync();
+            var plainId = "working-plan-smoke:" + Guid.NewGuid().ToString("N");
+            ObserveSubagentSnapshot(JsonSerializer.SerializeToElement(new
+            {
+                sessionId = fixture.Session.Id, agentId = plainId, parentMessageId = fixture.Last.Id, runId = Guid.NewGuid(),
+                title = "Kurze Suche ohne Plan", status = "running", isRunning = true, workingPlan = (object?)null, messages = Array.Empty<object>(),
+            }, JsonOptions));
+            await ActivateSubagentTabAsync(_subagents[plainId]);
+            if (InspectorWorkingPlanHost.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Ein Subagent ohne Arbeitsplan zeigt den Plan eines anderen Agenten.");
+            ShowParentConversation();
+            AssertInspectorPlan(updatedSteps, updatedCriteria);
+
             await OpenWorkingPlanTabAsync();
             AssertPlan(updatedSteps, updatedCriteria);
             AssertAnimation(false);
@@ -247,6 +284,7 @@ public sealed partial class NativeAssistantPage
                     terminalStatesStopAnimation = true, resumedRunRestartsAnimation = true,
                     latePlanReceiptDoesNotRestartAnimation = true, persistedStatusesUnchanged = true,
                     themes = WorkingPlanSmokeThemes, sessionIsolation = true, subagentIsolation = true,
+                    subagentTabShowsItsOwnPlan = true,
                     durablePlanRestored = true, modelRequests = 0 }));
         }
         finally

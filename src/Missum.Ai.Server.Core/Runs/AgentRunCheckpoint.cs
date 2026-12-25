@@ -54,8 +54,8 @@ public sealed record AgentRunCheckpoint(
     IReadOnlyList<BackgroundProcessCheckpoint>? BackgroundProcesses = null,
     DateTimeOffset? PendingDetachAt = null,
     bool WaitingForBackground = false,
-    // SubagentToolsetVersion of SessionToolCatalog; 0 on checkpoints from before the independent subagents.
-    int SubagentToolsetVersion = 0,
+    // The rules and tools these messages were evaluated with (SessionPrompt); null on a checkpoint of an older version.
+    string? PromptSignature = null,
     // Running processes the model was told about when it wanted to finish; a further finish ends the run.
     IReadOnlyList<string>? BackgroundFinishNoticeIds = null)
 {

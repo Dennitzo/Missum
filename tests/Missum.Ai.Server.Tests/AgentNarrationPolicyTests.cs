@@ -194,18 +194,4 @@ public sealed class AgentNarrationPolicyTests
         Assert.Same(user, messages[1]);
     }
 
-    [Fact]
-    public void ExistingCheckpointUpgradeDoesNotInjectTheNewNarrationIntoItsPinnedPrefix()
-    {
-        List<LmChatMessage> messages = [new("system", CodingAgentPolicy.ResponseLanguagePrompt
-            + CodingAgentPolicy.StagedExecutionAndNarrationPrompt + CodingAgentPolicy.WorkspaceDependenciesPrompt
-            + CodingAgentPolicy.ScientificResearchPrompt + MathFormattingPolicy.Instructions), new("user", "Fortsetzen")];
-        var before = messages.ToArray();
-
-        CodingAgentPolicy.EnsureCurrentInstructions(messages);
-
-        Assert.Equal(before, messages);
-        Assert.DoesNotContain(AgentNarrationPolicy.Instructions, messages[0].Content, StringComparison.Ordinal);
-    }
-
 }

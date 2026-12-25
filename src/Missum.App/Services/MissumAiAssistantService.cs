@@ -4913,7 +4913,7 @@ public sealed partial class MissumAiAssistantService(
         + "Analysiere den Auftrag und den Workspace gründlich. Nutze nur schreibgeschützte Werkzeuge wie coding.list, coding.search, coding.read, coding.gitDiff und Dokument-/Medienanalyse. "
         + "Führe keine Befehle aus, schreibe oder ändere keine Datei und starte keine Anwendung. Behaupte keine Umsetzung.\n"
         + "Schreibende Werkzeuge, coding.command und coding.updatePlan sind sichtbar, weil die Umsetzung denselben Kontext fortsetzt; "
-        + "im Planmodus werden sie abgelehnt. Rufe sie nicht auf, halte Schritte und Arbeitsstand stattdessen im Plan fest. "
+        + "im Planmodus führt Missum sie nicht aus und speichert keinen Arbeitsplan. Rufe sie nicht auf, halte Schritte und Arbeitsstand stattdessen im Plan fest. "
         + "Das gilt auch, wenn allgemeine Regeln oder ein Etappenplan verlangen, einen Lauf mit coding.updatePlan zu beginnen.\n"
         + "Unabhängige Subagenten kannst du im Planmodus jederzeit beauftragen (subagent.spawn mit access=\"read\"; sie sehen hier immer nur an und analysieren). "
         + "Nutze sie besonders, um umfangreiche Bereiche untersuchen oder deinen Planentwurf unbefangen prüfen zu lassen. Beschreibe die Teilaufgabe vollständig, "

@@ -1,14 +1,15 @@
-using Missum.Ai.Contracts;
 using Missum.Ai.Server.Core.Models;
 using Missum.Ai.Server.Core.Runs;
-using System.Text.Json;
 
 namespace Missum.Ai.Server.Core.Coding;
 
-/// <summary>Recovery for unchanged administrative plan updates; executable work is never deduplicated.</summary>
+/// <summary>
+/// Unchanged plan updates are accepted like every other one. Only a model that sends nothing else any more is stopped, so a
+/// run cannot hang in its plan; executable work is never deduplicated.
+/// </summary>
 internal static class CodingPlanProgressGuard
 {
-    internal const int MaximumNoOps = 4;
+    internal const int MaximumNoOps = 8;
 
     internal static bool HasChanged(CodingWorkingState before, CodingWorkingState after) =>
         before.Phase != after.Phase || before.NextStep != after.NextStep
@@ -26,35 +27,25 @@ internal static class CodingPlanProgressGuard
 
         // Earlier versions hid the plan tool after two unchanged plans, so a
         // checkpoint can still hold its raw transport name. Recover only this one
-        // known tool so its truthful no-op receipt advances the persisted guard
-        // to the hard limit; every other unknown name still fails validation.
+        // known tool; every other unknown name still fails validation.
         return call with { Name = CodingWorkingStateTools.PlanTool };
     }
+
+    internal static CodingWorkingState CountNoOp(CodingWorkingState state) =>
+        state with { ConsecutivePlanNoOps = Math.Clamp(state.ConsecutivePlanNoOps, 0, MaximumNoOps - 1) + 1 };
 
     internal static void ThrowIfStalled(CodingWorkingState? state)
     {
         if (state is { ConsecutivePlanNoOps: >= MaximumNoOps })
-            throw new AgentRunLimitException("Das Modell hat trotz konkreter Rückmeldung viermal nur einen unveränderten Arbeitsplan eingereicht. "
-                + "Es wurde kein weiterer Arbeitsschritt ausgeführt und der Auftrag wird nicht als erledigt markiert. "
+            throw new AgentRunLimitException($"Das Modell hat {MaximumNoOps}-mal hintereinander nur den unveränderten Arbeitsplan gesendet und dazwischen nichts bearbeitet. "
+                + "Der Auftrag wird nicht als erledigt markiert. "
                 + "Dateiänderungen und Werkzeugbelege bleiben für eine Fortsetzung erhalten.");
     }
 
-    internal static AgentToolExecutionResult NoOpReceipt(CodingWorkingState state, IReadOnlyList<AgentToolSpec> available)
-    {
-        var message = "Der Arbeitsplan ist bereits exakt so gespeichert; dieses Update hat nichts geändert und keinen Arbeitsschritt ausgeführt. "
-            + (available.Any(static tool => tool.Name == ClientToolNames.CodingCommand)
-                ? "Führe jetzt den offenen Schritt mit einem angebotenen Werkzeug aus. Für autorisierte Tests verwende coding.command und dessen tatsächlichen Exitcode. "
-                : "Führe einen tatsächlich verfügbaren Arbeitsschritt aus. coding.command ist für diesen Lauf nicht freigegeben; falls ein Testbefehl benötigt wird, benenne diese Einschränkung konkret. ")
-            + (state.ConsecutivePlanNoOps >= 2
-                ? "Jedes weitere unveränderte coding.updatePlan wird ebenso abgelehnt; nach " + MaximumNoOps + " unveränderten Plänen endet der Lauf. Führe jetzt einen anderen Arbeitsschritt aus."
-                : "Wiederhole diesen Plan nicht; eine Ankündigung ersetzt keine Ausführung.");
-        return new(JsonSerializer.SerializeToElement(new
-        {
-            success = false, changed = false, errorCode = "agent.plan_unchanged", message,
-            phase = state.Phase, consecutiveNoOps = state.ConsecutivePlanNoOps,
-            stateRevision = state.Sequence, storedSteps = state.Plan, storedAcceptanceCriteria = state.AcceptanceCriteria,
-        }, MissumAiProtocol.CreateJsonOptions()), [], Succeeded: false, ErrorCode: "agent.plan_unchanged", ErrorMessage: message);
-    }
+    internal static string UnchangedMessage(CodingWorkingState state) => (state.Plan.Count == 0 ? "" : "Der Arbeitsplan war bereits genau so gespeichert. ")
+        + CodingWorkingStateTools.NextStage(state)
+        + (state.ConsecutivePlanNoOps < 2 ? "" : $" Das war die {state.ConsecutivePlanNoOps}. Wiederholung ohne Arbeitsschritt; nach {MaximumNoOps} endet der Lauf. "
+            + "Führe den nächsten Schritt mit einem Werkzeug aus oder antworte dem Nutzer.");
 
     private static bool SamePlan(IReadOnlyList<CodingPlanItem> left, IReadOnlyList<CodingPlanItem> right) =>
         left.Count == right.Count && left.Zip(right).All(pair => pair.First.Id == pair.Second.Id

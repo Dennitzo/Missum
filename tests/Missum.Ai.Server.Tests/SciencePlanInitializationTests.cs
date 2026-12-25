@@ -29,7 +29,8 @@ public sealed class SciencePlanInitializationTests
               {"id":"q4","question":"Stimmen Grenzfälle überein?","strategy":"Unabhängige Rechnung"},
               {"id":"q5","question":"Ist der Text nachvollziehbar?","strategy":"Publikation lesen"}]}
             """;
-        var state = Apply(Start(), input);
+        var update = CodingWorkingStateReducer.UpdatePlan(Start(), J(input));
+        var state = update.State;
         Assert.Equal(6, state.Plan.Count);
         Assert.Equal(6, state.Science!.Stages.Count);
         var incomplete = state.Science.Stages.Where(stage => stage.DetailsPending).OrderBy(stage => stage.Id).ToArray();
@@ -38,7 +39,7 @@ public sealed class SciencePlanInitializationTests
         Assert.Equal("Gezielte Lektüre", incomplete[0].Strategy);
         Assert.All(incomplete.Skip(1), stage => { Assert.Empty(stage.Question); Assert.Empty(stage.Strategy); Assert.Empty(stage.Checks); });
         Assert.All(state.Plan.Skip(1), step => Assert.Equal("pending", step.Status));
-        var receipt = CodingWorkingStateTools.CreatePlanReceipt(state, J(input));
+        var receipt = CodingWorkingStateTools.CreatePlanReceipt(update);
         Assert.True(receipt.GetProperty("success").GetBoolean());
         Assert.Equal(6, receipt.GetProperty("storedSteps").GetArrayLength());
         Assert.Equal(4, receipt.GetProperty("pendingScienceDetails").GetArrayLength());
@@ -55,14 +56,21 @@ public sealed class SciencePlanInitializationTests
         Assert.True(stage.DetailsPending);
         Assert.Empty(stage.Question);
         Assert.Empty(stage.Strategy);
-        var error = Assert.ThrowsAny<ArgumentException>(() => Apply(state, """
+        var update = CodingWorkingStateReducer.UpdatePlan(state, J("""
             {"steps":[{"id":"s","status":"completed"}],
              "scienceStages":[{"id":"s","outcome":"clarified"}]}
             """));
-        Assert.Contains("question fehlt (Leitfrage)", error.Message);
-        Assert.Contains("strategy fehlt (Prüfstrategie)", error.Message);
-        Assert.True(state.Science!.Stages[0].DetailsPending);
-        Assert.Equal("pending", state.Plan[0].Status);
+        // The update is stored; only the completion waits for the two details the note asks for.
+        Assert.Contains("s (question, strategy)", Assert.Single(update.Notes), StringComparison.Ordinal);
+        Assert.Contains("""{"scienceStages":[{"id":"s","question":"…","strategy":"…"}]}""", update.Notes[0], StringComparison.Ordinal);
+        Assert.Equal("in_progress", update.State.Plan[0].Status);
+        Assert.True(update.State.Science!.Stages[0].CompletionPending);
+        Assert.Equal("clarified", update.State.Science.Stages[0].Outcome);
+        var finished = CodingWorkingStateReducer.UpdatePlan(update.State,
+            J("""{"scienceStages":[{"id":"s","question":"Gilt die Aussage?","strategy":"Gegenrechnung"}]}"""));
+        Assert.Equal("completed", finished.State.Plan[0].Status);
+        Assert.False(finished.State.Science!.Stages[0].CompletionPending);
+        Assert.Contains("Jetzt abgeschlossen: s.", finished.Notes);
     }
 
     [Fact]
@@ -76,7 +84,9 @@ public sealed class SciencePlanInitializationTests
         state = Apply(state, """{"scienceStages":[{"id":"s","question":"Gilt das Ergebnis im Grenzfall?"}]}""");
         Assert.False(state.Science!.Stages[0].DetailsPending);
         Assert.True(Assert.Single(state.Science.Stages[0].Checks).Required);
-        Assert.ThrowsAny<ArgumentException>(() => Apply(state, """{"scienceStages":[{"id":"s","checks":[{"id":"n","kind":"numeric","required":false}]}]}"""));
+        var weakened = CodingWorkingStateReducer.UpdatePlan(state, J("""{"scienceStages":[{"id":"s","checks":[{"id":"n","kind":"numeric","required":false}]}]}"""));
+        Assert.False(weakened.Changed);
+        Assert.Contains("bleibt unverändert Pflicht", Assert.Single(weakened.Notes), StringComparison.Ordinal);
         state = Apply(state, """
             {"steps":[{"id":"s","status":"completed"}],
              "scienceStages":[{"id":"s","outcome":"clarified","checks":[{"id":"n","kind":"numeric","required":true}]}]}
@@ -86,42 +96,38 @@ public sealed class SciencePlanInitializationTests
     }
 
     [Fact]
-    public void ARejectedUpdateKeepsTheStageQuestionsAndStrategiesItCarried()
+    public void AnUnusablePartNeverCostsTheRestOfTheUpdate()
     {
         var state = Apply(Start(), """{"steps":[{"id":"s","title":"Untersuchen","status":"in_progress"},{"id":"t","title":"Danach"}]}""");
-        // Rejected for an unrelated reason (unknown outcome); the details it carried must not be lost.
-        var rejected = JsonDocument.Parse("""
+        var update = CodingWorkingStateReducer.UpdatePlan(state, J("""
             {"scienceStages":[{"id":"s","question":"Gilt das Ergebnis?","strategy":"Gegenrechnung","outcome":"vielleicht"},
-                              {"id":"t","question":"Was folgt daraus?"},{"id":"fremd","question":"Unbekannte Etappe"}]}
-            """).RootElement;
-        Assert.ThrowsAny<ArgumentException>(() => Apply(state, rejected.GetRawText()));
-        var kept = CodingWorkingStateTools.KeepStageDetails(state, rejected, out var names);
-        Assert.Equal(["s.question", "s.strategy", "t.question"], names);
+                              {"id":"t","question":"Was folgt daraus?"},{"id":"neu","question":"Welche Grenzen bleiben?"},{"id":"fremd","outcome":"open"}]}
+            """));
+        var kept = update.State;
+        Assert.Contains(update.Notes, note => note.Contains("„vielleicht“ von „s“ ist unbekannt", StringComparison.Ordinal));
+        Assert.Contains(update.Notes, note => note.Contains("„fremd“ steht nicht in steps", StringComparison.Ordinal));
+        // A stage that is only named here becomes a step with its question as title.
+        Assert.Equal(new CodingPlanItem("neu", "Welche Grenzen bleiben?", "pending"), kept.Plan[^1]);
+        Assert.Equal(3, kept.Plan.Count);
         var first = kept.Science!.Stages.Single(stage => stage.Id == "s");
         Assert.Equal("Gilt das Ergebnis?", first.Question);
         Assert.Equal("Gegenrechnung", first.Strategy);
         Assert.False(first.DetailsPending);
         Assert.Equal("open", first.Outcome);
         Assert.True(kept.Science.Stages.Single(stage => stage.Id == "t").DetailsPending);
-        Assert.Equal(state.Plan.Select(step => step.Status), kept.Plan.Select(step => step.Status));
+        Assert.Equal(state.Plan.Select(step => step.Status), kept.Plan.Take(2).Select(step => step.Status));
         Assert.True(kept.Sequence > state.Sequence);
-        var receipt = CodingWorkingStateTools.RejectedPlan(kept, rejected, new ArgumentException("abgelehnt"), names);
-        Assert.Equal(3, receipt.GetProperty("keptStageDetails").GetArrayLength());
-        Assert.Contains("keptStageDetails", receipt.GetProperty("retry").GetString(), StringComparison.Ordinal);
-        // A stored question is never overwritten this way, and the follow-up update without the details now passes.
-        var again = CodingWorkingStateTools.KeepStageDetails(kept, JsonDocument.Parse("""{"scienceStages":[{"id":"s","question":"Andere Frage"}]}""").RootElement, out var none);
-        Assert.Empty(none);
-        Assert.Same(kept, again);
         var completed = Apply(kept, """{"steps":[{"id":"s","status":"completed"}],"scienceStages":[{"id":"s","outcome":"clarified"}]}""");
         Assert.Equal("completed", completed.Plan[0].Status);
     }
 
     [Fact]
-    public void ExplicitInvalidDetailsAreStillRejectedAtomicallyAndThePendingMarkerCannotBeForged()
+    public void EmptyDetailsStayOpenAndThePendingMarkerCannotBeForged()
     {
         var state = Apply(Start(), """{"steps":[{"id":"s","title":"Untersuchen"}]}""");
-        Assert.ThrowsAny<ArgumentException>(() => Apply(state, """{"scienceStages":[{"id":"s","question":null}]}"""));
-        Assert.ThrowsAny<ArgumentException>(() => Apply(state, """{"scienceStages":[{"id":"s","detailsPending":false}]}"""));
+        state = Apply(state, """{"scienceStages":[{"id":"s","question":null,"strategy":" "}]}""");
+        state = Apply(state, """{"scienceStages":[{"id":"s","detailsPending":false,"completionPending":true}]}""");
+        Assert.False(state.Science!.Stages[0].CompletionPending);
         Assert.Empty(state.Science!.Stages[0].Question);
         Assert.True(state.Science.Stages[0].DetailsPending);
     }
@@ -145,13 +151,14 @@ public sealed class SciencePlanInitializationTests
     }
 
     [Fact]
-    public void RemovedCheckEvidenceParameterIsNotAcceptedAsFallback()
+    public void RetiredCheckEvidenceIsIgnored()
     {
-        var state = Configure("publication");
-        Assert.ThrowsAny<ArgumentException>(() => Apply(state, """
+        var update = CodingWorkingStateReducer.UpdatePlan(Configure("publication"), J("""
             {"scienceStages":[{"id":"s","checks":[{"id":"check","kind":"publication","required":true,"evidenceIds":[]}]}]}
             """));
-        Assert.Equal("in_progress", state.Plan[0].Status);
+        Assert.False(update.Changed);
+        Assert.Empty(update.Notes);
+        Assert.Equal("in_progress", update.State.Plan[0].Status);
     }
 
     [Theory]
@@ -168,23 +175,23 @@ public sealed class SciencePlanInitializationTests
     }
 
     [Fact]
-    public void CompletionReportsAllMissingScientificFieldsTogetherWithoutSavingTheRejectedDraft()
+    public void CompletionNamesAllMissingScientificFieldsTogether()
     {
         var state = Apply(Start(), """
             {"steps":[{"id":"s","title":"Phase 1: Prüfen","status":"in_progress"}]}
             """);
         state = CodingWorkingStateReducer.ObserveToolResult(state, new("read", "coding.read", J("""{"path":"Publikation.md"}""")),
             """{"success":true,"path":"Publikation.md","content":"Originaltext"}""");
-        var error = Assert.Throws<PlanValidationException>(() => Apply(state, """
-            {"steps":[{"id":"s","status":"completed"}]}
-            """));
-        Assert.Equal(3, error.Issues.Count);
-        Assert.Contains(error.Issues, issue => issue.Field == "scienceStages.question");
-        Assert.Contains(error.Issues, issue => issue.Field == "scienceStages.strategy");
-        Assert.Contains(error.Issues, issue => issue.Field == "scienceStages.outcome");
-        Assert.Equal("in_progress", state.Plan[0].Status);
-        Assert.Empty(state.Science!.Stages[0].Question);
+        var update = CodingWorkingStateReducer.UpdatePlan(state, J("""{"steps":[{"id":"s","status":"completed"}]}"""));
+        Assert.Contains("s (question, strategy, outcome)", Assert.Single(update.Notes), StringComparison.Ordinal);
+        Assert.Equal("in_progress", update.State.Plan[0].Status);
+        Assert.Empty(update.State.Science!.Stages[0].Question);
+        // Another status withdraws the reported completion.
+        var withdrawn = Apply(update.State, """{"steps":[{"id":"s","status":"pending"}]}""");
+        Assert.Equal("pending", withdrawn.Plan[0].Status);
+        Assert.False(withdrawn.Science!.Stages[0].CompletionPending);
     }
+
     [Fact]
     public void PendingDetailsSurviveCheckpointAndContinuationWhileLegacyConfiguredStagesRemainCompatible()
     {

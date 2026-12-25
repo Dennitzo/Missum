@@ -1,4 +1,5 @@
 ﻿using Missum.Ai.Contracts;
+using Missum.Ai.Server.Core.Coding;
 using Missum.Ai.Server.Core.Policies;
 using Missum.Ai.Server.Core.Runs;
 using System.Text.Json;
@@ -98,34 +99,16 @@ public sealed class CompactAgentContextPolicyTests
     }
 
     [Fact]
-    public void ASessionEvaluatedWithTheFormerAdmissionRuleGetsAConstantAnswer()
-    {
-        // Its stored policy delegates only when the run data says so. The policy stays evaluated, the answer never changes.
-        var request = Request(RunMode.General) with { ClientCapabilities = ["subagents"] };
-        const string formerPolicy = CompactAgentContextPolicy.Marker + "\nArbeitsteilung: Nur wenn subagentAvailable=true und du Hauptagent bist, nutze subagent.spawn.";
-        List<Missum.Ai.Server.Core.Models.LmChatMessage> former = [new("system", formerPolicy), new("user", "Aufgabe")];
-        RunProcessor.AppendRuntimeContext(former, request);
-        Assert.Contains("\"subagentAvailable\":true", former[^1].Content, StringComparison.Ordinal);
-        RunProcessor.AppendRuntimeContext(former, request);
-        Assert.Equal(3, former.Count);
-        Assert.Equal(formerPolicy, former[0].Content);
-
-        List<Missum.Ai.Server.Core.Models.LmChatMessage> current =
-            [new("system", CompactAgentContextPolicy.Build(request, ScienceTools)), new("user", "Aufgabe")];
-        RunProcessor.AppendRuntimeContext(current, request);
-        Assert.DoesNotContain("subagentAvailable", current[^1].Content, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void DelegationIsAlwaysPossibleExplainsAccessAndNeverRecurses()
     {
         var policy = CompactAgentContextPolicy.Build(Request(RunMode.General), ScienceTools);
         Assert.DoesNotContain("subagentAvailable", policy, StringComparison.Ordinal);
         Assert.DoesNotContain("Admission", policy, StringComparison.Ordinal);
         Assert.Contains("kennt dieses Gespräch nicht", policy, StringComparison.Ordinal);
-        foreach (var access in new[] { "read zum Ansehen", "read+run zusätzlich", "edit zum Ändern", "mode=parallel", "mode=sequential",
-            "nicht durch Schreibsperren geschützt" })
-            Assert.Contains(access, policy, StringComparison.Ordinal);
+        foreach (var rule in new[] { "Der Subagent arbeitet dann wie du (edit)", "Wähle read (nur ansehen", "keine technische Sperre",
+            "die geprüften Dateien nicht ändert", "nach dem Auftrag, nicht nach access", "immer kritisch", "mode=parallel", "mode=sequential" })
+            Assert.Contains(rule, policy, StringComparison.Ordinal);
+        Assert.Contains(SubagentAgentPolicy.Rules, SubagentAgentPolicy.Manager, StringComparison.Ordinal);
         Assert.DoesNotContain("Bei DeepResearch", policy, StringComparison.Ordinal);
         Assert.Contains("erneute Ausführung", policy, StringComparison.Ordinal);
         foreach (var access in SubagentAccess.All)
@@ -135,6 +118,12 @@ public sealed class CompactAgentContextPolicyTests
             Assert.Contains("starte keine weiteren Subagenten", worker, StringComparison.Ordinal);
             Assert.Contains("Dein Zugriff ist " + access + ":", worker, StringComparison.Ordinal);
             Assert.DoesNotContain("Arbeitsteilung:", worker, StringComparison.Ordinal);
+            // A subagent that may edit and only reviews leaves the examined files alone.
+            Assert.Equal(access == SubagentAccess.Edit, worker.Contains("lass die untersuchten Dateien unverändert", StringComparison.Ordinal));
+            Assert.DoesNotContain("science.buildPublication", worker, StringComparison.Ordinal);
+            var scientist = CompactAgentContextPolicy.Build(Request(RunMode.Coding) with
+                { WorkflowProfile = ScienceSkill.Profile, Subagent = new("parent", "agent", "Aufgabe", "session", Access: access) }, ScienceTools);
+            Assert.Equal(access == SubagentAccess.Edit, scientist.Contains("science.buildPublication bleiben Sache des Hauptagenten", StringComparison.Ordinal));
         }
         Assert.DoesNotContain("keine manuelle Child-Nachprüfung", policy, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Arbeitsteilung:", CompactAgentContextPolicy.Build(Request(RunMode.General), []), StringComparison.Ordinal);
@@ -204,7 +193,7 @@ public sealed class CompactAgentContextPolicyTests
     public void CodingKeepsPlanProcessAndLocalDependencyContractsWithoutHashHandshakeOrCommandRecipes()
     {
         var policy = CompactAgentContextPolicy.Build(Request(RunMode.Coding), [ClientToolNames.CodingRead]);
-        foreach (var requirement in new[] { "höchstens eine in_progress", "Pflege den Status nach dem tatsächlichen",
+        foreach (var requirement in new[] { "Üblich ist eine Etappe in_progress", "Jeder Aufruf wird angenommen", "Pflege den Status nach dem tatsächlichen",
             "OutputEvidenceId", "changed=false ist keine Arbeit", "Windows-Programm mit getrennten Argumenten",
             "Prozess-Sandbox", "Keine globalen Installationen", "Manifeste/Locks", "Interpreter/sys.prefix",
             "Exitcode und Import/Test", "undo betrifft nur Workspace" })

@@ -29,12 +29,16 @@ public sealed class ConversationWorkingPlanTests
         {
             success = true, evidenceLookup = true, changed = false, candidates = Array.Empty<object>(),
         });
+        // Plan mode accepts a plan call without storing it.
+        var planMode = Plan("plan-mode", new { steps = new[] { new { id = "a", title = "Nur im Planmodus", status = "completed" } } },
+            new { success = true, changed = false, stored = false });
         if (normalized)
         {
             await chats.SaveToolStepAsync(message.Id, accepted);
             await chats.SaveToolStepAsync(message.Id, lookup);
+            await chats.SaveToolStepAsync(message.Id, planMode);
         }
-        else await SetLegacyStepsAsync(environment, message.Id, [accepted, lookup]);
+        else await SetLegacyStepsAsync(environment, message.Id, [accepted, lookup, planMode]);
         var current = await snapshots.GetWorkingPlanAsync(session.Id);
         Assert.Equal("saved", current!.Id);
         Assert.Equal("Phase 1: Gespeicherte Etappe", Assert.Single(NativeWorkingPlanProjection.FromToolStep(current).Steps).Title);

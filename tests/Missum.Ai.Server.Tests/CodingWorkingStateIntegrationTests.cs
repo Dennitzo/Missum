@@ -204,7 +204,7 @@ public sealed class CodingWorkingStateIntegrationTests
         var catalog = new AgentToolCatalog();
         var tool = catalog.Resolve(CodingWorkingStateTools.PlanTool, catalog.GetAvailableTools(Request()));
         var fields = tool.Schema.GetProperty("properties");
-        Assert.Equal(16, fields.GetProperty("acceptanceCriteria").GetProperty("maxItems").GetInt32());
+        Assert.Equal(CodingPlanList.MaximumItems, fields.GetProperty("acceptanceCriteria").GetProperty("maxItems").GetInt32());
         Assert.Equal(12, fields.GetProperty("facts").GetProperty("maxItems").GetInt32());
         Assert.True(fields.TryGetProperty("rejectedHypotheses", out _));
         foreach (var section in new[] { "steps", "acceptanceCriteria" })
@@ -228,7 +228,7 @@ public sealed class CodingWorkingStateIntegrationTests
     }
 
     [Fact]
-    public void PlanValidatorAcceptsStatusDeltasButNewItemsStillRequireTheirFields()
+    public void PlanUpdatesAcceptStatusDeltasAndEveryOtherShape()
     {
         var catalog = new AgentToolCatalog();
         var tool = catalog.Resolve(CodingWorkingStateTools.PlanTool, catalog.GetAvailableTools(Request()));
@@ -246,16 +246,17 @@ public sealed class CodingWorkingStateIntegrationTests
 
         var missingFields = JsonSerializer.Deserialize<JsonElement>("""{"steps":[{"id":"new","status":"pending"}]}""");
         catalog.Validate(tool, missingFields);
-        Assert.Throws<ArgumentException>(() => CodingWorkingStateReducer.ApplyPlanUpdate(state, missingFields));
+        Assert.Equal(state.Plan, CodingWorkingStateReducer.ApplyPlanUpdate(state, missingFields).Plan);
 
         // Completing an existing step needs nothing beyond its own status.
         var completion = JsonSerializer.Deserialize<JsonElement>("""{"steps":[{"id":"change","status":"completed"}]}""");
         catalog.Validate(tool, completion);
         Assert.Equal("completed", Assert.Single(CodingWorkingStateReducer.ApplyPlanUpdate(state, completion).Plan).Status);
 
-        // The retired evidence fields are neither accepted nor remapped.
+        // The retired evidence fields are ignored; the status counts.
         var retiredEvidence = JsonSerializer.Deserialize<JsonElement>("""{"steps":[{"id":"change","status":"completed","evidenceIds":["read-a"]}]}""");
-        Assert.Throws<ArgumentException>(() => catalog.Validate(tool, retiredEvidence));
+        catalog.Validate(tool, retiredEvidence);
+        Assert.Equal("completed", Assert.Single(CodingWorkingStateReducer.ApplyPlanUpdate(state, retiredEvidence).Plan).Status);
     }
 
     [Fact]
@@ -327,7 +328,7 @@ public sealed class CodingWorkingStateIntegrationTests
             Plan = [new("done", "Previously completed work", "completed")],
             AcceptanceCriteria = [new("check", "Preserve acceptance criterion", "pending")],
         };
-        var receipt = CodingWorkingStateTools.CreatePlanReceipt(state, JsonSerializer.Deserialize<JsonElement>("""{"phase":"review"}"""));
+        var receipt = CodingWorkingStateTools.CreatePlanReceipt(CodingWorkingStateReducer.UpdatePlan(state, JsonSerializer.Deserialize<JsonElement>("""{"phase":"review"}""")));
         Assert.True(receipt.GetProperty("success").GetBoolean());
         Assert.Equal("review", receipt.GetProperty("phase").GetString());
         Assert.Equal("done", Assert.Single(receipt.GetProperty("storedSteps").EnumerateArray()).GetProperty("id").GetString());
@@ -337,18 +338,10 @@ public sealed class CodingWorkingStateIntegrationTests
     }
 
     [Theory]
-    [InlineData("coding.updatePlan", "{}")]
-    [InlineData("coding.updatePlan", "{\"steps\":[{}]}")]
-    [InlineData("coding.updatePlan", "{\"steps\":[{\"id\":\"a\",\"status\":\"invented\"}]}")]
-    [InlineData("coding.updatePlan", "{\"facts\":[{}]}")]
-    [InlineData("coding.updatePlan", "{\"facts\":[{\"text\":\"x\",\"evidenceIds\":[\"read-a\"]}]}")]
-    [InlineData("coding.updatePlan", "{\"rejectedHypotheses\":[{\"text\":\"x\",\"evidenceIds\":[\"1\",\"2\",\"3\",\"4\"]}]}")]
-    [InlineData("coding.updatePlan", "{\"steps\":[{\"id\":\"s\",\"title\":\"Phase 1: Prüfen\",\"status\":\"completed\",\"evidenceIds\":[\"read-a\"]}]}")]
-    [InlineData("coding.updatePlan", "{\"evidenceQuery\":{\"kind\":\"publication\"}}")]
     [InlineData("coding.readOutput", "{\"evidenceId\":\"../../outside\"}")]
     [InlineData("coding.readOutput", "{\"evidenceId\":\"ev-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"maximumCharacters\":32001}")]
     [InlineData("coding.searchRunEvidence", "{\"query\":\"q\",\"maximumResults\":21}")]
-    public void MalformedStateAndEvidenceArgumentsAreRejected(string name, string json)
+    public void MalformedEvidenceArgumentsAreRejected(string name, string json)
     {
         var catalog = new AgentToolCatalog();
         Assert.Throws<ArgumentException>(() => catalog.Validate(catalog.Resolve(name, catalog.GetAvailableTools(Request())), JsonSerializer.Deserialize<JsonElement>(json)));
@@ -374,7 +367,7 @@ public sealed class CodingWorkingStateIntegrationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RepeatedPlanStateFailuresSurviveCheckpointReloadAndAllowACorrectedCombinedCall(bool science)
+    public async Task IncompletePlanCallsAreStoredAndCorrectedWithoutAnyRefusal(bool science)
     {
         using var harness = new Harness();
         var request = Request() with
@@ -383,7 +376,7 @@ public sealed class CodingWorkingStateIntegrationTests
             ResearchOptions = science ? new(ProjectId: "plan-recovery", ProtocolVersion: 2) : null,
         };
         var run = (await harness.Repository.CreateAsync(request, null)).Snapshot.RunId;
-        var invalid = JsonSerializer.Deserialize<JsonElement>("""
+        var incomplete = JsonSerializer.Deserialize<JsonElement>("""
             {"steps":[{"id":"s1","title":"Inspect the work","status":"in_progress"}],
              "acceptanceCriteria":[{"id":"a1","status":"pending"}]}
             """);
@@ -392,20 +385,21 @@ public sealed class CodingWorkingStateIntegrationTests
              "acceptanceCriteria":[{"id":"a1","title":"The required behavior is verified","status":"pending"}]}
             """);
         var read = JsonSerializer.SerializeToElement(new { path = "source.cs" });
-        LmToolCall[] firstCalls = [new("bad-a", CodingWorkingStateTools.PlanTool, invalid),
-            new("bad-b", CodingWorkingStateTools.PlanTool, invalid), new("pause-for-read", "coding.read", read)];
+        LmToolCall[] firstCalls = [new("plan-a", CodingWorkingStateTools.PlanTool, incomplete),
+            new("plan-b", CodingWorkingStateTools.PlanTool, incomplete), new("pause-for-read", "coding.read", read)];
         await harness.Repository.SaveCheckpointAsync(run, new([new("user", "Task"), new("assistant", ToolCalls: firstCalls)],
             1, 3, 1, 1, ActiveToolCalls: firstCalls, WorkingState: CodingWorkingState.Create("Task"), PlanFormatVersion: CodingPlanFormat.CurrentVersion));
         await harness.TickAsync(run);
         var first = (await harness.Repository.GetCheckpointAsync(run))!;
-        Assert.Equal(2, Assert.Single(first.WorkingState!.Failures).Count);
-        Assert.All(first.WorkingState.Plan, step => Assert.Equal("fixture-prerequisite", step.Id));
+        Assert.Empty(first.WorkingState!.Failures);
+        Assert.Equal("in_progress", first.WorkingState.Plan.Single(step => step.Id == "s1").Status);
         Assert.Empty(first.WorkingState.AcceptanceCriteria);
+        Assert.Contains("weil der Titel fehlt: a1.", first.Messages.Single(message => message.ToolCallId == "plan-a").Content, StringComparison.Ordinal);
         Assert.DoesNotContain(first.WorkingState.Evidence, item => item.Tool == CodingWorkingStateTools.PlanTool && item.Success);
         await harness.Repository.SaveClientToolResultAsync(run, new(first.PendingProposalId!, "completed",
             JsonSerializer.SerializeToElement(new { success = true, content = "Actual source content" })));
         harness.Handler.CompletionOverride = (_, _) => Task.FromResult(harness.Handler.ToolBatchResponse([
-            new("bad-c", CodingWorkingStateTools.PlanTool, invalid),
+            new("plan-c", CodingWorkingStateTools.PlanTool, incomplete),
             new("corrected", CodingWorkingStateTools.PlanTool, corrected),
             new("next-work", "coding.read", JsonSerializer.SerializeToElement(new { path = "next.cs" })),
         ]));
@@ -416,12 +410,9 @@ public sealed class CodingWorkingStateIntegrationTests
         var events = await harness.Repository.GetEventsAfterAsync(run, 0);
         var planReceipts = events.Where(item => item.Type == RunEventTypes.ServerToolCompleted
             && item.Data.GetProperty("tool").GetString() == CodingWorkingStateTools.PlanTool).ToArray();
-        Assert.Equal(3, planReceipts.Length); // The third identical failure is rejected before dispatch.
-        Assert.Equal(2, planReceipts.Count(item => item.Data.TryGetProperty("errorCode", out var code) && code.GetString() == "agent.invalid_state_action"));
-        Assert.True(planReceipts[^1].Data.GetProperty("success").GetBoolean());
-        var blocked = Assert.Single(saved.Messages, message => message.Role == "tool" && message.ToolCallId == "bad-c").Content!;
-        Assert.Contains("agent.repeated_tool_failure", blocked, StringComparison.Ordinal);
-        Assert.Contains("steps und acceptanceCriteria", blocked, StringComparison.Ordinal);
+        Assert.Equal(4, planReceipts.Length);
+        Assert.All(planReceipts, item => Assert.True(item.Data.GetProperty("success").GetBoolean()));
+        Assert.DoesNotContain(saved.Messages, message => message.Content?.Contains("agent.repeated_tool_failure", StringComparison.Ordinal) == true);
         Assert.Single(saved.WorkingState!.Plan, step => step.Id != "fixture-prerequisite");
         Assert.Single(saved.WorkingState.AcceptanceCriteria);
         Assert.Equal("Inspect the work", saved.WorkingState.Plan.Single(step => step.Id != "fixture-prerequisite").Title);
@@ -434,7 +425,7 @@ public sealed class CodingWorkingStateIntegrationTests
     }
 
     [Fact]
-    public async Task ARealPlanChangeAllowsAPreviouslyRejectedDeltaWithoutClearingUnrelatedFailures()
+    public async Task APlanUpdateSettlesFormerPlanRefusalsWithoutClearingUnrelatedFailures()
     {
         using var harness = new Harness();
         var run = await harness.CreateAsync();
@@ -442,13 +433,16 @@ public sealed class CodingWorkingStateIntegrationTests
         var initial = CodingWorkingStateReducer.ObserveToolResult(CodingWorkingState.Create("Task"),
             new("unrelated", "coding.read", JsonSerializer.SerializeToElement(new { path = "missing.cs" })),
             """{"success":false,"errorCode":"file.not_found"}""");
-        LmToolCall[] calls = [new("bad-a", CodingWorkingStateTools.PlanTool, delta),
-            new("bad-b", CodingWorkingStateTools.PlanTool, delta),
-            new("create", CodingWorkingStateTools.PlanTool, JsonSerializer.Deserialize<JsonElement>("""{"steps":[{"id":"s1","title":"Inspect source","status":"pending"}]}""")),
+        // A checkpoint of an earlier version still knows two refusals of exactly this call.
+        for (var attempt = 0; attempt < 2; attempt++)
+            initial = CodingWorkingStateReducer.ObserveToolResult(initial, new("refused-" + attempt, CodingWorkingStateTools.PlanTool, delta),
+                """{"success":false,"errorCode":"agent.invalid_state_action","error":"title fehlt"}""");
+        Assert.Equal(2, initial.Failures.Count);
+        LmToolCall[] calls = [new("create", CodingWorkingStateTools.PlanTool, JsonSerializer.Deserialize<JsonElement>("""{"steps":[{"id":"s1","title":"Inspect source","status":"pending"}]}""")),
             new("valid-delta", CodingWorkingStateTools.PlanTool, delta),
             new("next-work", "coding.read", JsonSerializer.SerializeToElement(new { path = "source.cs" }))];
         await harness.Repository.SaveCheckpointAsync(run, new([new("user", "Task"), new("assistant", ToolCalls: calls)],
-            1, 5, 1, 1, ActiveToolCalls: calls, WorkingState: initial, PlanFormatVersion: CodingPlanFormat.CurrentVersion));
+            1, 3, 1, 1, ActiveToolCalls: calls, WorkingState: initial, PlanFormatVersion: CodingPlanFormat.CurrentVersion));
 
         await harness.TickAsync(run);
 
@@ -464,26 +458,25 @@ public sealed class CodingWorkingStateIntegrationTests
     }
 
     [Fact]
-    public async Task UnchangedPlanDoesNotResetRepeatedStateFailures()
+    public async Task IdenticalPlanCallsInOneTurnAreAllAnswered()
     {
         using var harness = new Harness();
         var run = await harness.CreateAsync();
-        var invalid = JsonSerializer.Deserialize<JsonElement>("""{"steps":[{"id":"s1","status":"in_progress"}]}""");
-        LmToolCall[] calls = [new("bad-a", CodingWorkingStateTools.PlanTool, invalid),
-            new("bad-b", CodingWorkingStateTools.PlanTool, invalid),
-            new("unchanged", CodingWorkingStateTools.PlanTool, JsonSerializer.Deserialize<JsonElement>("""{"phase":"error_recovery"}""")),
-            new("bad-c", CodingWorkingStateTools.PlanTool, invalid),
+        var untitled = JsonSerializer.Deserialize<JsonElement>("""{"steps":[{"id":"s1","status":"in_progress"}]}""");
+        LmToolCall[] calls = [new("plan-a", CodingWorkingStateTools.PlanTool, untitled),
+            new("plan-b", CodingWorkingStateTools.PlanTool, untitled),
+            new("plan-c", CodingWorkingStateTools.PlanTool, untitled),
             new("next-work", "coding.read", JsonSerializer.SerializeToElement(new { path = "source.cs" }))];
         await harness.Repository.SaveCheckpointAsync(run, new([new("user", "Task"), new("assistant", ToolCalls: calls)],
-            1, 5, 1, 1, ActiveToolCalls: calls, WorkingState: CodingWorkingState.Create("Task"), PlanFormatVersion: CodingPlanFormat.CurrentVersion));
+            1, 4, 1, 1, ActiveToolCalls: calls, WorkingState: CodingWorkingState.Create("Task"), PlanFormatVersion: CodingPlanFormat.CurrentVersion));
 
         await harness.TickAsync(run);
 
         var saved = (await harness.Repository.GetCheckpointAsync(run))!;
-        Assert.Contains(saved.Messages, message => message.ToolCallId == "bad-c"
-            && message.Content!.Contains("agent.repeated_tool_failure", StringComparison.Ordinal));
-        Assert.Contains(saved.WorkingState!.Failures, item => item.Error == "agent.invalid_state_action" && item.Count == 2);
-        Assert.All(saved.WorkingState.Plan, step => Assert.Equal("fixture-prerequisite", step.Id));
+        foreach (var id in new[] { "plan-a", "plan-b", "plan-c" })
+            Assert.StartsWith("{\"success\":true", saved.Messages.Single(message => message.ToolCallId == id).Content, StringComparison.Ordinal);
+        Assert.Empty(saved.WorkingState!.Failures);
+        Assert.Equal("Phase 1", saved.WorkingState.Plan.Single(step => step.Id == "s1").Title);
     }
 
     [Theory]
@@ -686,9 +679,9 @@ public sealed class CodingWorkingStateIntegrationTests
             .Select(message => message.GetProperty("content").GetString()));
         Assert.Contains("src/Parser.cs", allContent, StringComparison.Ordinal);
         Assert.Contains("parse_value", allContent, StringComparison.Ordinal);
-        if (checkpointKind == "legacy")
-            Assert.Contains("Legacy coding policy. Preserve existing rules.",
-                sent.GetProperty("messages")[0].GetProperty("content").GetString(), StringComparison.Ordinal);
+        // A run of an older version continues with the present rules.
+        Assert.StartsWith("Du bist der Coding-Agent von Missum.", sent.GetProperty("messages")[0].GetProperty("content").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Legacy coding policy.", allContent, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -703,13 +696,12 @@ public sealed class CodingWorkingStateIntegrationTests
         var first = (await harness.Repository.GetCheckpointAsync(run))!;
         await harness.TickAsync(run);
         var second = (await harness.Repository.GetCheckpointAsync(run))!;
-        var system = Assert.Single(second.Messages, message => message.Role == "system").Content!;
-        Assert.Equal("Legacy policy\n\n" + CodingAgentPolicy.ResponseLanguagePrompt
-            + "\n\n" + CodingAgentPolicy.StagedExecutionAndNarrationPrompt
-            + "\n\n" + CodingAgentPolicy.WorkspaceDependenciesPrompt
-            + "\n\n" + CodingAgentPolicy.ScientificResearchPrompt
-            + "\n\n" + MathFormattingPolicy.Instructions, system);
-        Assert.Equal(first.Messages[0], second.Messages[0]);
+        var system = string.Join("\n\n", second.Messages.Where(message => message.Role == "system").Select(message => message.Content));
+        foreach (var instruction in new[] { CodingAgentPolicy.ResponseLanguagePrompt, CodingAgentPolicy.StagedExecutionAndNarrationPrompt,
+            CodingAgentPolicy.WorkspaceDependenciesPrompt, CodingAgentPolicy.ScientificResearchPrompt, MathFormattingPolicy.Instructions })
+            Assert.Equal(2, system.Split(instruction).Length);
+        Assert.DoesNotContain("Legacy policy", system, StringComparison.Ordinal);
+        Assert.Equal(first.Messages.Select(static message => (message.Role, message.Content)), second.Messages.Select(static message => (message.Role, message.Content)));
         Assert.Empty(harness.Handler.Requests);
     }
 
@@ -783,7 +775,8 @@ public sealed class CodingWorkingStateIntegrationTests
         if (emptyResidentSummary)
             harness.Handler.CompletionOverride = (index, _) => Task.FromResult(index == 1
                 ? NativeHandler.EmptyResponse(reasoning: true) : harness.Handler.CompleteResponse());
-        var run = (await harness.Repository.CreateAsync(Request() with { CodingOptions = new(ReasoningPolicy: "adaptive") }, null)).Snapshot.RunId;
+        var request = Request() with { CodingOptions = new(ReasoningPolicy: "adaptive") };
+        var run = (await harness.Repository.CreateAsync(request, null)).Snapshot.RunId;
         var history = new List<LmChatMessage> { new("system", "Main policy"), new("user", "Task") };
         var budget = ContextPlanner.ComputeInputTokenBudget(131_072, null);
         for (var index = 0; ContextPlanner.EstimateTokens(history) < budget + 512; index++)
@@ -793,7 +786,8 @@ public sealed class CodingWorkingStateIntegrationTests
             history.Add(new("tool", JsonSerializer.Serialize(new { content = new string('x', 1400) }), ToolCallId: call.Id));
         }
         await harness.Repository.SaveCheckpointAsync(run, new(history, 1, history.Count / 2, 0, 0,
-            WorkingState: CodingWorkingState.Create("Task") with { Phase = "exploration" }, PlanFormatVersion: CodingPlanFormat.CurrentVersion));
+            WorkingState: CodingWorkingState.Create("Task") with { Phase = "exploration" }, PlanFormatVersion: CodingPlanFormat.CurrentVersion,
+            PromptSignature: SessionPrompt.Signature(request, "coding", new AgentToolCatalog().GetAvailableTools(request), contextProfileVersion: null)));
         try { await harness.ProcessAsync(run, CancellationToken.None); }
         catch (AgentRunLimitException) { }
         var summary = harness.Handler.Requests[0].GetProperty("messages");
@@ -836,7 +830,8 @@ public sealed class CodingWorkingStateIntegrationTests
                 && content.GetString()!.StartsWith(CodingContextCompactor.ResidentSummaryMarker, StringComparison.Ordinal);
             return summary ? 120_100 : ++counted == 1 ? 120_000 : 4_000;
         };
-        var run = (await harness.Repository.CreateAsync(Request() with { CodingOptions = new(ReasoningPolicy: "adaptive") }, null)).Snapshot.RunId;
+        var request = Request() with { CodingOptions = new(ReasoningPolicy: "adaptive") };
+        var run = (await harness.Repository.CreateAsync(request, null)).Snapshot.RunId;
         var history = new List<LmChatMessage> { new("system", "Main policy"), new("user", "Task") };
         for (var index = 0; index < 24; index++)
         {
@@ -845,7 +840,8 @@ public sealed class CodingWorkingStateIntegrationTests
             history.Add(new("tool", JsonSerializer.Serialize(new { content = new string('x', 1400) }), ToolCallId: call.Id));
         }
         await harness.Repository.SaveCheckpointAsync(run, new(history, 1, history.Count / 2, 0, 0,
-            WorkingState: CodingWorkingState.Create("Task") with { Phase = "exploration" }, PlanFormatVersion: CodingPlanFormat.CurrentVersion));
+            WorkingState: CodingWorkingState.Create("Task") with { Phase = "exploration" }, PlanFormatVersion: CodingPlanFormat.CurrentVersion,
+            PromptSignature: SessionPrompt.Signature(request, "coding", new AgentToolCatalog().GetAvailableTools(request), contextProfileVersion: null)));
         try { await harness.ProcessAsync(run, CancellationToken.None); }
         catch (AgentRunLimitException) { }
         var summary = harness.Handler.Requests[0].GetProperty("messages");
@@ -1631,7 +1627,7 @@ public sealed class CodingWorkingStateIntegrationTests
                 return Task.FromResult(harness.Handler.ToolResponse("plan-noop-" + ordinal, CodingWorkingStateTools.PlanTool,
                     new { steps = new[] { new { id = "run-tests", status = "in_progress" } }, phase = "review" }));
             // The plan tool stays offered after unchanged plans: strict native parsers (llama.cpp peg-native)
-            // reject a call to a hidden tool before Missum can answer it with a no-op receipt.
+            // reject a call to a hidden tool before Missum can answer it.
             Assert.Contains(ModelRuntimeClient.ToTransportToolName(CodingWorkingStateTools.PlanTool), offered);
             return Task.FromResult(ordinal <= 4
                 ? harness.Handler.ToolResponse("test-" + ordinal, ClientToolNames.CodingCommand,
@@ -1658,9 +1654,9 @@ public sealed class CodingWorkingStateIntegrationTests
         Assert.Equal(2, planReceipts.Length);
         Assert.All(planReceipts, item =>
         {
-            Assert.False(item.Data.GetProperty("success").GetBoolean());
+            Assert.True(item.Data.GetProperty("success").GetBoolean());
             Assert.False(item.Data.GetProperty("result").GetProperty("changed").GetBoolean());
-            Assert.Equal("agent.plan_unchanged", item.Data.GetProperty("errorCode").GetString());
+            Assert.Contains("„run-tests“ weiter", item.Data.GetProperty("result").GetProperty("message").GetString(), StringComparison.Ordinal);
         });
         Assert.Equal(2, events.Count(item => item.Type == RunEventTypes.ClientToolProposed));
     }
@@ -1825,7 +1821,7 @@ public sealed class CodingWorkingStateIntegrationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task SeveralStagesCompleteInOneBatchAndAnOpenOutcomeRejectsTheWholeUpdateAtomically(bool outcomeStillOpen)
+    public async Task SeveralStagesCompleteInOneBatchAndAnOpenOutcomeOnlyHoldsItsStages(bool outcomeStillOpen)
     {
         using var harness = new Harness();
         var request = Request("Publikation und Rechnung prüfen.") with
@@ -1869,16 +1865,17 @@ public sealed class CodingWorkingStateIntegrationTests
         await harness.TickAsync(run);
         var receipt = Assert.Single(await harness.Repository.GetServerToolCompletedEventsAsync(run));
         var result = receipt.Data.GetProperty("result");
-        Assert.Equal(!outcomeStillOpen, receipt.Data.GetProperty("success").GetBoolean());
+        Assert.True(receipt.Data.GetProperty("success").GetBoolean());
         // Candidate lists belonged to the retired evidence lookup.
         Assert.DoesNotContain("candidates", result.GetRawText(), StringComparison.Ordinal);
         if (outcomeStillOpen)
         {
-            var issue = Assert.Single(result.GetProperty("validationIssues").EnumerateArray());
-            Assert.Equal("stage_outcome_open", issue.GetProperty("code").GetString());
-            Assert.Equal("s1", issue.GetProperty("stageId").GetString());
-            Assert.Equal("in_progress", result.GetProperty("storedSteps")[0].GetProperty("status").GetString());
-            Assert.Equal("pending", (await harness.Repository.GetCheckpointAsync(run))!.WorkingState!.Plan[1].Status);
+            var notes = result.GetProperty("notes").EnumerateArray().Select(note => note.GetString()!).ToArray();
+            Assert.Contains(notes, note => note.Contains("s1 (outcome)", StringComparison.Ordinal));
+            Assert.Contains(notes, note => note.Contains("„s2“ wird abgeschlossen, sobald ihre Voraussetzung abgeschlossen ist: s1.", StringComparison.Ordinal));
+            var stages = (await harness.Repository.GetCheckpointAsync(run))!.WorkingState!.Science!.Stages;
+            Assert.All(stages, stage => Assert.True(stage.CompletionPending));
+            Assert.Equal("clarified", stages[1].Outcome);
         }
         else
             Assert.All(result.GetProperty("storedSteps").EnumerateArray(), step => Assert.Equal("completed", step.GetProperty("status").GetString()));
