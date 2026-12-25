@@ -7,7 +7,7 @@ Packages the sources the local Missum AI stack is built from on a user's PC.
 The installer ships these files to %LOCALAPPDATA%\Missum\AiStack\<version>; its setup step
 (windows\installer\install-ai-stack.ps1) then runs "docker compose build/up" there (no registry, no
 repository checkout, no .NET SDK on the host). The repository layout is kept, so deploy\missum-ai\compose.yaml builds unchanged with its
-contexts ../.. (gateway) and ../../workers (speech, media, image).
+contexts ../.. (gateway) and ../../workers (speech, media).
 
 Only tracked files are packaged (git ls-files), so local secrets such as deploy\missum-ai\.env,
 build output and caches never enter a release. Output:
@@ -48,7 +48,6 @@ $sources = @(
     'workers/common',
     'workers/speech',
     'workers/media',
-    'workers/image',
     'deploy/missum-ai'
 )
 
@@ -66,7 +65,7 @@ if (-not $git) { throw 'git is required to package only tracked stack sources.' 
 $files = @(& $git.Source -C $repositoryRoot ls-files -- @sources)
 if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw 'git ls-files returned no stack sources.' }
 foreach ($required in @('deploy/missum-ai/compose.yaml', 'src/Missum.Ai.Gateway/Dockerfile', 'workers/speech/Dockerfile',
-        'workers/media/Dockerfile', 'workers/image/Dockerfile', 'deploy/missum-ai/caddy/Caddyfile')) {
+        'workers/media/Dockerfile', 'deploy/missum-ai/caddy/Caddyfile')) {
     if ($files -notcontains $required) { throw "Required stack source is not tracked: $required" }
 }
 

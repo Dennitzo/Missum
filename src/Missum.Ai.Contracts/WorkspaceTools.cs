@@ -16,7 +16,7 @@ public static class WorkspaceTools
         string[] allowed = name switch
         {
             ImageInput => ["operation", "path", "windowId"],
-            ImageEdit => ["path", "name", "format", "resolution", "upscale", "filter"],
+            ImageEdit => ["path", "uploadId", "name", "format", "resolution", "upscale", "filter"],
             Open => ["path"],
             _ => throw new ArgumentException("Unbekanntes Workspace-Werkzeug."),
         };
@@ -25,7 +25,7 @@ public static class WorkspaceTools
         if (name == Open) { Text(args, "path", 1024); return; }
         if (name == ImageEdit)
         {
-            Text(args, "path", 1024);
+            if (AttachedImage(args) is null) Text(args, "path", 1024);
             Optional(args, "name", 80);
             ImageSettings.Validate(args);
             if (ImageSettings.FromArguments(args).IsEmpty) throw new ArgumentException("image.edit braucht mindestens format, resolution, upscale oder filter.");
@@ -36,6 +36,12 @@ public static class WorkspaceTools
         else if (operation == "capture") Text(args, "windowId", 100);
         else if (operation != "windows") throw new ArgumentException("Ungültige Bildoperation.");
     }
+
+    /// <summary>The upload an image.edit call changes instead of a project file; an upload id given as path counts as well.</summary>
+    public static string? AttachedImage(JsonElement args) =>
+        Optional(args, "uploadId", 200) ?? (args.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String
+            && path.GetString()!.StartsWith("upload-", StringComparison.Ordinal) && !path.GetString()!.Contains('.', StringComparison.Ordinal)
+            ? path.GetString() : null);
 
     private static string? Optional(JsonElement args, string name, int maximum) =>
         args.TryGetProperty(name, out _) ? Text(args, name, maximum) : null;

@@ -10,14 +10,12 @@ namespace Missum.App.Services;
 /// </summary>
 internal static class ImageSettingsProcessor
 {
-    public const int MaximumEdge = 8192;
-
     public static (int Width, int Height) Apply(string source, string target, ImageSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        using var original = SKBitmap.Decode(source) ?? throw new InvalidDataException("Das Bild kann nicht gelesen werden.");
+        using var original = Upright(source);
         using var cropped = Crop(original, settings.Format);
-        var (width, height) = TargetSize(cropped.Width, cropped.Height, settings);
+        var (width, height) = settings.TargetSize(cropped.Width, cropped.Height);
         using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul))
             ?? throw new InvalidOperationException("Die Bildfläche konnte nicht angelegt werden.");
         using (var paint = new SKPaint { IsAntialias = true })
@@ -25,12 +23,16 @@ internal static class ImageSettingsProcessor
             if (settings.Filter is { } filter)
             {
                 if (filter == "soft")
-                    paint.ImageFilter = SKImageFilter.CreateBlur(Math.Max(width, height) / 900f, Math.Max(width, height) / 900f);
+                    // Clamp: the borders blur into themselves, not into transparency.
+                    paint.ImageFilter = SKImageFilter.CreateBlur(Math.Max(width, height) / 900f, Math.Max(width, height) / 900f, SKShaderTileMode.Clamp);
                 else paint.ColorFilter = SKColorFilter.CreateColorMatrix(Matrix(filter));
             }
             using var image = SKImage.FromBitmap(cropped);
             surface.Canvas.Clear(SKColors.Transparent);
-            surface.Canvas.DrawImage(image, new SKRect(0, 0, width, height), new SKSamplingOptions(SKCubicResampler.Mitchell), paint);
+            // Shrinking averages all pixels (mipmaps); the cubic filter alone reads 4 × 4 of them and leaves jagged edges.
+            var sampling = width < cropped.Width ? new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear)
+                : new SKSamplingOptions(SKCubicResampler.Mitchell);
+            surface.Canvas.DrawImage(image, new SKRect(0, 0, width, height), sampling, paint);
         }
         using var snapshot = surface.Snapshot();
         using var data = snapshot.Encode(SKEncodedImageFormat.Png, 100);
@@ -40,26 +42,42 @@ internal static class ImageSettingsProcessor
         return (width, height);
     }
 
-    /// <summary>The size after Auflösung and Upscale: Auflösung sets the longest edge, Upscale multiplies it.</summary>
-    public static (int Width, int Height) TargetSize(int width, int height, ImageSettings settings)
+    /// <summary>The image as people see it: a photo stored lying on its side is turned by its EXIF note.</summary>
+    private static SKBitmap Upright(string source)
     {
-        ArgumentNullException.ThrowIfNull(settings);
-        double scale = 1;
-        if (settings.Resolution is { } resolution) scale = resolution / (double)Math.Max(width, height);
-        if (settings.Upscale is { } upscale) scale *= upscale;
-        var longest = Math.Max(width, height) * scale;
-        if (longest > MaximumEdge) scale *= MaximumEdge / longest;
-        return (Math.Max(1, (int)Math.Round(width * scale)), Math.Max(1, (int)Math.Round(height * scale)));
+        SKEncodedOrigin origin;
+        using (var codec = SKCodec.Create(source)) origin = codec?.EncodedOrigin ?? SKEncodedOrigin.TopLeft;
+        var stored = SKBitmap.Decode(source) ?? throw new InvalidDataException("Das Bild kann nicht gelesen werden.");
+        var (degrees, mirrored) = origin switch
+        {
+            SKEncodedOrigin.TopRight => (0, true),
+            SKEncodedOrigin.BottomRight => (180, false),
+            SKEncodedOrigin.BottomLeft => (180, true),
+            SKEncodedOrigin.LeftTop => (90, true),
+            SKEncodedOrigin.RightTop => (90, false),
+            SKEncodedOrigin.RightBottom => (270, true),
+            SKEncodedOrigin.LeftBottom => (270, false),
+            _ => (0, false),
+        };
+        if (degrees == 0 && !mirrored) return stored;
+        using (stored)
+        {
+            var turned = degrees is 90 or 270 ? new SKBitmap(stored.Height, stored.Width) : new SKBitmap(stored.Width, stored.Height);
+            using var canvas = new SKCanvas(turned);
+            canvas.Clear(SKColors.Transparent);
+            // Read from the last step to the first: centre the stored image, turn it, mirror it, move it into place.
+            canvas.Translate(turned.Width / 2f, turned.Height / 2f);
+            if (mirrored) canvas.Scale(-1, 1);
+            canvas.RotateDegrees(degrees);
+            canvas.DrawBitmap(stored, -stored.Width / 2f, -stored.Height / 2f);
+            return turned;
+        }
     }
 
     /// <summary>The largest centred area with the aspect ratio of <paramref name="format"/>.</summary>
     public static SKRectI CropArea(int width, int height, string? format)
     {
-        if (format is null) return new SKRectI(0, 0, width, height);
-        var ratio = ImageSettings.Ratio(format);
-        var (cropWidth, cropHeight) = width / (double)height > ratio
-            ? ((int)Math.Round(height * ratio), height)
-            : (width, (int)Math.Round(width / ratio));
+        var (cropWidth, cropHeight) = ImageSettings.CropSize(width, height, format);
         var left = (width - cropWidth) / 2;
         var top = (height - cropHeight) / 2;
         return new SKRectI(left, top, left + cropWidth, top + cropHeight);

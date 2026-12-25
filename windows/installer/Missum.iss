@@ -6,9 +6,10 @@
 ;   OutputDir    where Missum-Setup-<AppVersion>.exe is written
 ;
 ; Per-user installation without administrator rights. The installer sets up everything Missum needs
-; except the local chat model (Modell Hub): it checks the requirements, offers Docker Desktop, copies the
+; except the local models (Modell Hub): it checks the requirements, offers Docker Desktop, copies the
 ; app and the AI stack sources, downloads the Unsloth llama.cpp build that fits this PC's NVIDIA GPU and
-; CUDA driver from GitHub (the installer itself carries none) and then runs install-ai-stack.ps1, which downloads the worker models,
+; CUDA driver from GitHub (the installer itself carries none), for image generation also the stable-diffusion.cpp build
+; that draws with the Text-to-Image model of the Modell Hub, and then runs install-ai-stack.ps1, which downloads the worker models,
 ; builds the Docker images on this PC and starts the services. Its progress, newest log lines and an
 ; abort button are shown on the "Lokaler KI-Stack" page. Running the installer again repairs or updates
 ; the stack; every step is idempotent.
@@ -20,6 +21,8 @@
 #define StackTarget "{localappdata}\Missum\AiStack\" + ImageVersion
 ; Missum's managed llama.cpp folder (default of ASSISTANT_LLAMA_INSTALL_ROOT); the downloaded build is installed there.
 #define LlamaTarget "{localappdata}\Missum\NativeRuntime\llama.cpp"
+; Where the native supervisor looks for sd-cli.exe (workers\coding\image_runtime.py, find_cli).
+#define ImageTarget "{localappdata}\Missum\NativeRuntime\stable-diffusion.cpp"
 ; Tests of the installer UI may pass /DSetupScript=<stand-in script>; releases use the real one.
 #ifndef SetupScript
   #define SetupScript SourcePath + "\install-ai-stack.ps1"
@@ -63,7 +66,7 @@ de.TypeBase=Basis: Chat, Websuche und Medien
 de.TypeCustom=Benutzerdefiniert
 de.ComponentCore=Missum und lokaler KI-Stack (Gateway, Websuche, Medien)
 de.ComponentSpeech=Sprache: Transkription, Sprechererkennung, Sprachausgabe (etwa 30 GB)
-de.ComponentImage=Bildgenerierung mit Z-Image (etwa 19 GB)
+de.ComponentImage=Bildgenerierung: Laufzeit stable-diffusion.cpp (etwa 1,4 GB; das Bildmodell lädst du im Modell Hub)
 de.TaskStack=Lokalen KI-Stack jetzt einrichten (empfohlen; lädt Modelle und baut die Docker-Images)
 de.DesktopIcon=Desktop-Verknüpfung erstellen
 de.Requirements=Voraussetzungen
@@ -83,6 +86,7 @@ de.DockerRestart=Docker Desktop wurde gerade installiert und braucht vermutlich 
 de.StackIncomplete=Missum ist installiert, der lokale KI-Stack ist aber noch nicht eingerichtet. Führe diesen Installer erneut aus, sobald Docker Desktop bereit ist; er setzt die Einrichtung fort.
 de.LaunchApp=Missum starten
 de.SetupLlama=Unsloth llama.cpp für diese Grafikkarte wird geladen und eingerichtet …
+de.SetupImage=Laufzeit für die Bildgenerierung (stable-diffusion.cpp, etwa 1 GB) wird geladen und eingerichtet …
 de.RemoveStack=Sollen auch die Docker-Dienste und -Images von Missum entfernt werden? (Docker Desktop muss dafür laufen.)
 de.RemoveData=Sollen auch die Missum-KI-Daten (Modelle unter %1) entfernt werden?
 en.TypeFull=Full: chat, web search, media, speech and image generation
@@ -90,7 +94,7 @@ en.TypeBase=Base: chat, web search and media
 en.TypeCustom=Custom
 en.ComponentCore=Missum and local AI stack (gateway, web search, media)
 en.ComponentSpeech=Speech: transcription, speaker recognition, speech output (about 30 GB)
-en.ComponentImage=Image generation with Z-Image (about 19 GB)
+en.ComponentImage=Image generation: stable-diffusion.cpp runtime (about 1.4 GB; you load the image model in the Model Hub)
 en.TaskStack=Set up the local AI stack now (recommended; downloads models and builds the Docker images)
 en.DesktopIcon=Create a desktop shortcut
 en.Requirements=Requirements
@@ -110,6 +114,7 @@ en.DockerRestart=Docker Desktop was just installed and probably needs a Windows 
 en.StackIncomplete=Missum is installed, but the local AI stack is not set up yet. Run this installer again once Docker Desktop is ready; it continues the setup.
 en.LaunchApp=Start Missum
 en.SetupLlama=Downloading and setting up Unsloth llama.cpp for this graphics card …
+en.SetupImage=Downloading and setting up the image generation runtime (stable-diffusion.cpp, about 1 GB) …
 en.RemoveStack=Also remove the Missum Docker services and images? (Docker Desktop must be running.)
 en.RemoveData=Also remove the Missum AI data (models in %1)?
 
@@ -122,7 +127,8 @@ Name: "custom"; Description: "{cm:TypeCustom}"; Flags: iscustom
 ; Disk space: images and build cache of the base services, plus images and worker models per option.
 Name: "core"; Description: "{cm:ComponentCore}"; Types: full base custom; Flags: fixed; ExtraDiskSpaceRequired: 12884901888
 Name: "speech"; Description: "{cm:ComponentSpeech}"; Types: full; ExtraDiskSpaceRequired: 31500000000
-Name: "image"; Description: "{cm:ComponentImage}"; Types: full; ExtraDiskSpaceRequired: 19500000000
+; The archives (1.0 GB) and the unpacked build (1.4 GB) exist side by side for a moment.
+Name: "image"; Description: "{cm:ComponentImage}"; Types: full; ExtraDiskSpaceRequired: 2600000000
 
 [Tasks]
 Name: "aistack"; Description: "{cm:TaskStack}"
@@ -133,6 +139,9 @@ Source: "{#AppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cre
 Source: "{#StackDir}\*"; DestDir: "{#StackTarget}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SetupScript}"; DestDir: "{#StackTarget}"; DestName: "install-ai-stack.ps1"; Flags: ignoreversion
 Source: "{#SourcePath}\run-ai-stack-setup.cmd"; DestDir: "{#StackTarget}"; Flags: ignoreversion
+; The [Run] steps below. The app carries these scripts inside its single-file executable, so they are not in {app}.
+Source: "{#SourcePath}\..\manage-llama-server.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
+Source: "{#SourcePath}\..\manage-image-runtime.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall; Components: image
 
 [Icons]
 Name: "{autoprograms}\Missum Labs"; Filename: "{app}\Missum Labs.exe"
@@ -142,7 +151,10 @@ Name: "{autodesktop}\Missum Labs"; Filename: "{app}\Missum Labs.exe"; Tasks: des
 ; The Unsloth llama.cpp build for this PC: chosen from the release manifest for the NVIDIA GPU and CUDA driver,
 ; downloaded from GitHub (SHA-256 checked), checked against the GPUs and pinned (a newer pinned build stays).
 ; If this fails (offline, no CUDA device), Missum loads a matching build when its runtime first starts.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Assets\NativeRuntime\windows\manage-llama-server.ps1"" -Action Setup -InstallRoot ""{#LlamaTarget}"" -SkipFirewall"; StatusMsg: "{cm:SetupLlama}"; Flags: runhidden waituntilterminated
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{tmp}\manage-llama-server.ps1"" -Action Setup -InstallRoot ""{#LlamaTarget}"" -SkipFirewall"; StatusMsg: "{cm:SetupLlama}"; Flags: runhidden waituntilterminated
+; The program that draws images, pinned and SHA-256 checked. Without it (component not chosen, offline) Missum loads it
+; as soon as a Text-to-Image model is installed in the Modell Hub.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{tmp}\manage-image-runtime.ps1"" -InstallRoot ""{#ImageTarget}"""; StatusMsg: "{cm:SetupImage}"; Flags: runhidden waituntilterminated; Components: image
 Filename: "{app}\Missum Labs.exe"; Description: "{cm:LaunchApp}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
@@ -210,11 +222,12 @@ begin
     Mark(not DockerMissing) + 'Docker Desktop (Linux-Container, WSL2-Backend)' + #13#10 +
     Mark(WslReady) + 'Windows-Subsystem für Linux (WSL2)' + #13#10 +
     Mark(GpuReady) + 'NVIDIA-Grafikkarte mit aktuellem Treiber (nvidia-smi)' + #13#10 +
-    Mark(FreeMB >= 65000) + Format('Freier Speicher: %d GB (vollständig etwa 65 GB für Images und Modelle)', [FreeMB div 1024]) + #13#10 + #13#10 +
+    Mark(FreeMB >= 49000) + Format('Freier Speicher: %d GB (vollständig etwa 49 GB für Images, Laufzeiten und Sprachmodelle)', [FreeMB div 1024]) + #13#10 + #13#10 +
     'Nach dem Kopieren richtet der Installer den lokalen KI-Stack vollständig ein: Er lädt die ' +
-    'gewählten Sprach- und Bildmodelle, baut die Docker-Images auf diesem PC (Docker lädt die ' +
-    'Basis-Images automatisch) und startet die Dienste. Danach ist Missum einsatzbereit; nur das ' +
-    'Chat-Modell wählst und lädst du in Missum im Modell Hub.';
+    'gewählten Sprachmodelle, baut die Docker-Images auf diesem PC (Docker lädt die ' +
+    'Basis-Images automatisch) und startet die Dienste. Danach ist Missum einsatzbereit; das ' +
+    'Chat-Modell und, falls du Bilder erstellen möchtest, ein Text-to-Image-Modell wählst und lädst du ' +
+    'in Missum im Modell Hub.';
 
   RequirementsPage := CreateOutputMsgMemoPage(wpSelectTasks, CustomMessage('Requirements'),
     CustomMessage('RequirementsDescription'), '', Report);
@@ -266,11 +279,6 @@ function SelectedComponents: String;
 begin
   Result := '';
   if WizardIsComponentSelected('speech') then Result := 'speech';
-  if WizardIsComponentSelected('image') then
-  begin
-    if Result <> '' then Result := Result + ',';
-    Result := Result + 'image';
-  end;
 end;
 
 { Runs install-ai-stack.ps1 hidden and mirrors its status file on StackPage until it ends.

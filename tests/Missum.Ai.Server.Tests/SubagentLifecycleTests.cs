@@ -456,6 +456,25 @@ public sealed partial class SubagentLifecycleTests
     }
 
     [Fact]
+    public async Task ASubagentStartedWhileAnImageIsDrawnQueuesBehindItInsteadOfStoppingTheMainAgent()
+    {
+        using var gateway = new Gateway(copy: false);
+        gateway.Runtime.ImageDrawing = true;
+        var parent = await gateway.ParentAsync("SITZUNG-A");
+
+        // The call returns at once: the main agent goes on although no copy can be loaded right now.
+        var receipt = await gateway.SpawnAsync(parent, "AUFTRAG-1");
+        Assert.Equal("started", receipt.Result.GetProperty("status").GetString());
+        await Task.Delay(700, gateway.Token);
+        Assert.Empty(gateway.Runtime.Turns);
+
+        gateway.Runtime.CopyLoaded = true;
+        gateway.Runtime.ImageDrawing = false;
+        await gateway.UntilAsync(await gateway.ChildAsync(parent, "AUFTRAG-1"), RunState.Completed);
+        Assert.All(gateway.Runtime.Turns, static turn => Assert.Equal(Copy, turn.Instance));
+    }
+
+    [Fact]
     public async Task AnUnansweredStatusRequestDoesNotMoveAChildToTheMainInstance()
     {
         using var gateway = new Gateway(copy: true);
@@ -1025,6 +1044,8 @@ public sealed partial class SubagentLifecycleTests
         internal Func<Turn, Reply> Respond { get; set; } = static _ => Text("Fertig.");
         internal volatile bool CopyLoaded;
         internal volatile bool HoldPreparation;
+        /// <summary>An image occupies GPU 1: the copy is admitted again only when it is finished.</summary>
+        internal volatile bool ImageDrawing;
         internal volatile int LostStatusRequests;
         internal CancellationToken Token { get; set; }
         internal ConcurrentQueue<Turn> Turns { get; } = new();
@@ -1145,10 +1166,11 @@ public sealed partial class SubagentLifecycleTests
         private object Status()
         {
             var primary = _loaded == Main;
-            var parallel = primary && CopyLoaded;
+            var parallel = primary && CopyLoaded && !ImageDrawing;
             return new
             {
-                allowed = parallel, reason = !primary ? "subagent.primary_not_loaded" : parallel ? null : "subagent.copy_not_resident", modelId = Main,
+                allowed = parallel, reason = !primary ? "subagent.primary_not_loaded" : parallel ? null
+                    : ImageDrawing ? "subagent.gpu_busy_image" : "subagent.copy_not_resident", modelId = Main,
                 instanceId = !primary ? null : parallel ? Copy : Main, gpuIndex = !primary ? (int?)null : parallel ? 1 : 0,
                 executionMode = !primary ? "unavailable" : parallel ? "parallel" : "sequential",
                 contextLength = 32768, requiredBytes = 3_000_000_000L, freeBytes = 8_000_000_000L, cacheStatus = "miss", cachedTokens = 0,

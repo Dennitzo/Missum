@@ -35,12 +35,10 @@ public sealed class ProjectImageFilesTests
     }
 
     [Fact]
-    public void SettingsShapeTheGenerationAndTravelAsPromptLineAndMetadata()
+    public void SettingsShapeTheGenerationAndTravelAsMetadata()
     {
-        var settings = ImageSettings.FromChoices(new Dictionary<string, string>
-        {
-            ["format"] = "16:9", ["resolution"] = "2048 px", ["upscale"] = "2×", ["filter"] = "Sepia",
-        });
+        var settings = ImageSettings.FromArguments(JsonSerializer.SerializeToElement(
+            new { prompt = "Ein Hafen", format = "16:9", resolution = 2048, upscale = 2, filter = "sepia" }));
         Assert.Equal(new ImageSettings("16:9", 2048, 2, "sepia"), settings);
         Assert.Equal((1536, 896), settings.GenerationSize());
         Assert.Equal((576, 1024), new ImageSettings("9:16").GenerationSize());
@@ -52,14 +50,25 @@ public sealed class ProjectImageFilesTests
         Assert.Equal((512, 320), Ordered(new { width = 512, height = 320 }));
         Assert.Equal((1024, 1024), Ordered(new { width = 256, height = 256, resolution = 1024 }));
         Assert.Equal((1024, 1024), Ordered(new { format = "1:1" }));
+        // An edit keeps the aspect ratio of its source picture, as large as the image model draws.
+        static (int, int) Edited(int width, int height, object arguments) =>
+            ImageSettings.GenerationSizeOf(JsonSerializer.SerializeToElement(arguments), (width, height));
+        Assert.Equal((1536, 1152), Edited(4032, 3024, new { }));
+        Assert.Equal((1472, 832), Edited(3840, 2160, new { }));
+        Assert.Equal((832, 1472), Edited(1080, 1920, new { }));
+        Assert.Equal((1024, 1024), Edited(300, 300, new { }));
+        Assert.Equal((1536, 1536), Edited(3840, 2160, new { format = "1:1" }));
+        Assert.Equal((512, 320), Edited(3840, 2160, new { width = 512, height = 320 }));
+        // What the model and the user read is the size of the saved file, not the size the image model draws.
+        Assert.Equal((4096, 2304), settings.SavedSize(1536, 896));
+        Assert.Equal((4096, 4096), new ImageSettings("1:1", 4096).SavedSize(1536, 1536));
+        Assert.Equal((819, 1024), new ImageSettings("4:5").SavedSize(832, 1024));
+        Assert.Equal((512, 320), new ImageSettings().SavedSize(512, 320));
+        Assert.Equal("hafen, 4096 × 2304", ImageSettings.DescribeOrder(JsonSerializer.SerializeToElement(
+            new { prompt = "Ein Hafen", name = "hafen", format = "16:9", resolution = 2048, upscale = 2 })));
         Assert.True(settings.NeedsPostProcessing);
         Assert.False(new ImageSettings(Resolution: 1024).NeedsPostProcessing);
-        var line = settings.ToPromptLine();
-        Assert.Equal("[Bild: Format 16:9 · Auflösung 2048 px · Upscale 2× · Filter Sepia]", line);
-        var (parsed, prompt) = ImageSettings.FromPrompt(line + "\nLeuchtturm bei Nacht");
-        Assert.Equal(settings, parsed);
-        Assert.Equal("Leuchtturm bei Nacht", prompt);
-        Assert.Equal((new ImageSettings(), "Nur ein Prompt"), ImageSettings.FromPrompt("Nur ein Prompt"));
+        Assert.Equal("Format 16:9 · Auflösung 2048 px · Upscale 2× · Filter Sepia", settings.Describe());
         Assert.Equal(settings, ImageSettings.FromMetadata(settings.Metadata()));
     }
 

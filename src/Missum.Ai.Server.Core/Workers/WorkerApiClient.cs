@@ -184,42 +184,6 @@ public sealed class WorkerApiClient
             timeout.Token).ConfigureAwait(false);
     }
 
-    public Task<WorkerImageResult> GenerateImageAsync(
-        ImageGenerationRequest request,
-        CancellationToken cancellationToken = default) =>
-        SendAsync<WorkerImageResult>(
-            "image",
-            _options.ImageWorkerUri,
-            "/generate",
-            request,
-            cancellationToken);
-
-    /// <summary>Ends the running drawing; a worker that is not reachable has none.</summary>
-    internal async Task TryCancelImageAsync()
-    {
-        try
-        {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            _ = await SendAsync<JsonElement>("image", _options.ImageWorkerUri, "/cancel", body: null, timeout.Token).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or IOException or JsonException) { }
-    }
-
-    /// <summary>The state of the running drawing, or null when none runs or the worker does not answer in time.</summary>
-    internal async Task<ImageDrawingProgress?> TryGetImageProgressAsync()
-    {
-        try
-        {
-            var status = await GetStatusAsync("image").ConfigureAwait(false);
-            return status.ValueKind == JsonValueKind.Object && status.TryGetProperty("progress", out var progress)
-                && progress.ValueKind == JsonValueKind.Object ? progress.Deserialize<ImageDrawingProgress>(_jsonOptions) : null;
-        }
-        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or IOException or JsonException)
-        {
-            return null;
-        }
-    }
-
     public Task<WorkerMediaResult> InspectMediaAsync(
         WorkerMediaRequest request,
         CancellationToken cancellationToken = default) =>
@@ -271,7 +235,6 @@ public sealed class WorkerApiClient
     {
         "speech" => _options.SpeechWorkerUri,
         "media" => _options.MediaWorkerUri,
-        "image" => _options.ImageWorkerUri,
         _ => throw new ArgumentOutOfRangeException(nameof(workerName)),
     };
 
@@ -407,13 +370,6 @@ public sealed record WorkerSpeechSessionSnapshot(
     string Provider,
     double? CreatedAtUnix = null,
     double? LastUsedUnix = null);
-
-public sealed record WorkerImageResult(
-    string Provider,
-    string Model,
-    long DurationMilliseconds,
-    IReadOnlyList<WorkerArtifact> Artifacts,
-    bool Stopped = false);
 
 public sealed record WorkerMediaRequest(
     string UploadId,

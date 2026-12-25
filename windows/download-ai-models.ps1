@@ -272,8 +272,6 @@ if (-not $SkipWorkerModels) {
     $whisperRoot = Join-Path $speechRoot 'faster-whisper-large-v3'
     $speakerRoot = Join-Path $speechRoot 'spkrec-ecapa-voxceleb'
     $supertonicRoot = Join-Path $speechRoot 'supertonic-3'
-    $zImageRoot = Join-Path $modelRoot 'image\z-image'
-    New-Item -ItemType Directory -Path $zImageRoot -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $supertonicRoot 'onnx') -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $supertonicRoot 'voice_styles') -Force | Out-Null
 
@@ -318,29 +316,6 @@ if (-not $SkipWorkerModels) {
             -Sha256 $file.Sha256 `
             -StagingDirectory $downloadRoot
     }
-    Invoke-CheckedCommand -FilePath $hf -Arguments @(
-        'download', 'leejet/Z-Image-Turbo-GGUF', 'z_image_turbo-Q4_K.gguf',
-        '--revision', 'c61c0e422dc8b541b7548cf33a4ef8302b0f8085',
-        '--local-dir', $zImageRoot
-    ) -FailureMessage 'Z-Image model download failed.'
-    Invoke-CheckedCommand -FilePath $hf -Arguments @(
-        'download', 'Comfy-Org/z_image_turbo', 'split_files/vae/ae.safetensors',
-        '--revision', 'd24c4cf2a0cd98a42f23467e27e3d76ee9438b8e',
-        '--local-dir', $zImageRoot
-    ) -FailureMessage 'Z-Image VAE download failed.'
-    Invoke-CheckedCommand -FilePath $hf -Arguments @(
-        'download', 'unsloth/Qwen3-4B-Instruct-2507-GGUF', 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
-        '--revision', 'a06e946bb6b655725eafa393f4a9745d460374c9',
-        '--local-dir', $zImageRoot
-    ) -FailureMessage 'Z-Image text encoder download failed.'
-
-    $downloadedVae = Join-Path $zImageRoot 'split_files\vae\ae.safetensors'
-    $flatVae = Join-Path $zImageRoot 'ae.safetensors'
-    Copy-Item -LiteralPath $downloadedVae -Destination $flatVae -Force
-    Assert-FileHash (Join-Path $zImageRoot 'z_image_turbo-Q4_K.gguf') '14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd'
-    Assert-FileHash $flatVae 'afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38'
-    Assert-FileHash (Join-Path $zImageRoot 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf') '3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597'
-
     $safeModelRoot = [IO.Path]::GetFullPath($speechRoot).TrimEnd('\') + '\'
     foreach ($legacyModelName in @(
         'piper',

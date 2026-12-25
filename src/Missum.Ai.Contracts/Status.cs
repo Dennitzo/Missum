@@ -58,7 +58,11 @@ public sealed record ModelStatusSnapshot(
     IReadOnlyList<ModelRuntimeStatus> Models,
     DateTimeOffset CheckedAt,
     string? ErrorCode = null,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    IReadOnlyList<ImageModelStatus>? ImageModels = null);
+
+/// <summary>A text-to-image model; <paramref name="Missing"/> names the files it still needs before it can draw.</summary>
+public sealed record ImageModelStatus(string Id, string DisplayName, IReadOnlyList<string> Missing);
 
 public sealed record ModelRuntimeStatus(
     string Id,

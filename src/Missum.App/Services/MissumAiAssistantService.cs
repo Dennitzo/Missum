@@ -152,9 +152,6 @@ public sealed partial class MissumAiAssistantService(
     private string? _activeCodingWorkspace;
     private PromptTriggerAction? _activeRunAction;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _codingWorkspaces = new(StringComparer.Ordinal);
-    /// <summary>"Bild erstellen" from the + menu: settings and prompt per local run, for saving its images.</summary>
-    internal sealed record GeneratedImageRequest(ImageSettings Settings, string Prompt);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, GeneratedImageRequest> _generatedImageRequests = new();
     private int _explicitCancellation;
     private int _startupRunsStopped;
     private int _speechActive;
@@ -1372,7 +1369,6 @@ public sealed partial class MissumAiAssistantService(
         }
         IReadOnlyList<AssistantAttachment> uploadSource = action switch
         {
-            PromptTriggerAction.ImageGeneration => [],
             PromptTriggerAction.AudioAnalysis or PromptTriggerAction.VideoAnalysis or PromptTriggerAction.ImageAnalysis =>
                 selectedMedia is null ? [] : [selectedMedia],
             _ => sessionAttachments,
@@ -1457,16 +1453,7 @@ public sealed partial class MissumAiAssistantService(
                     && id != PromptActionExtensionIds.CodingRun).Distinct(StringComparer.Ordinal)) };
             localRun = await runs.BeginAttemptAsync(attempt, cancellationToken).ConfigureAwait(false);
             await StartFileChangesAsync(localRun, assistant, resume: false, update, cancellationToken).ConfigureAwait(false);
-            if (action == PromptTriggerAction.ImageGeneration)
-            {
-                // "Bild erstellen" from the + menu: a leading "[Bild: …]" line carries the chosen settings.
-                var (imageSettings, imagePrompt) = ImageSettings.FromPrompt(RequireRemaining(trigger!, "Beschreibe das gewünschte Bild."));
-                if (string.IsNullOrWhiteSpace(imagePrompt)) throw new InvalidOperationException("Beschreibe das gewünschte Bild.");
-                var (imageWidth, imageHeight) = imageSettings.GenerationSize();
-                _generatedImageRequests[localRun.Id] = new GeneratedImageRequest(imageSettings, imagePrompt);
-                accepted = await client.GenerateImageAsync(new ImageGenerationRequest(imagePrompt, imageWidth, imageHeight), idempotencyKey, cancellationToken).ConfigureAwait(false);
-            }
-            else if (isMediaAnalysis && selectedMedia is not null)
+            if (isMediaAnalysis && selectedMedia is not null)
             {
                 var selected = uploaded.Single(item => item.Attachment.Id == selectedMedia!.Id);
                 var requestedAnalysis = trigger is null ? originalPrompt : trigger.RemainingPrompt;
@@ -1590,7 +1577,6 @@ public sealed partial class MissumAiAssistantService(
         }
         finally
         {
-            if (localRun is not null) _generatedImageRequests.TryRemove(localRun.Id, out _);
             await FinishFileChangesAsync().ConfigureAwait(false);
             // A detached SSE reader does not cancel the server run. Its temporary uploads
             // must remain available until the resumed run reaches a terminal state.
@@ -2937,8 +2923,7 @@ public sealed partial class MissumAiAssistantService(
                             model ?? "Missum AI Server",
                             descriptor.StepId ?? activeServerStepId,
                             cancellationToken,
-                            localRun.WorkspacePath,
-                            _generatedImageRequests.GetValueOrDefault(localRun.Id)).ConfigureAwait(false);
+                            localRun.WorkspacePath).ConfigureAwait(false);
                         collectedArtifacts.Clear();
                         collectedArtifacts.AddRange(await artifacts.ListForMessageAsync(assistant.Id, cancellationToken).ConfigureAwait(false));
                         await update(new(
@@ -3813,8 +3798,7 @@ public sealed partial class MissumAiAssistantService(
         CancellationToken cancellationToken)
     {
         if (userMemory is null || userMemoryRecognition is null || UserMemoryService.Disabled) return null;
-        if (action is PromptTriggerAction.Transcription or PromptTriggerAction.VoiceInput
-            or PromptTriggerAction.ImageGeneration)
+        if (action is PromptTriggerAction.Transcription or PromptTriggerAction.VoiceInput)
         {
             return null;
         }
@@ -4088,6 +4072,7 @@ public sealed partial class MissumAiAssistantService(
                 SessionId: sessionId.ToString("D"),
                 AllowedServerTools: GetAllowedServerTools(isScienceSession && !isPlanMode ? PromptTriggerAction.Coding : action),
                 PreferredCodingModelId: codingModel,
+                PreferredImageModelId: CurrentSettings.SelectedImageModel,
                 CodingOptions: serverCapabilities.SupportsCodingSessionContext ? (codingConfiguration.Options ?? new CodingRunOptions()) with
                 {
                     WorkspacePath = Path.GetFullPath(_activeCodingWorkspace).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
@@ -4211,6 +4196,7 @@ public sealed partial class MissumAiAssistantService(
                     .Union(GetAllowedServerTools(null, originalPrompt, codingSession.ChatMode), StringComparer.Ordinal).ToArray()
                 : GetAllowedServerTools(action, originalPrompt, codingSession.ChatMode),
             PreferredGeneralModelId: selectedModel,
+            PreferredImageModelId: CurrentSettings.SelectedImageModel,
             DocumentContext: documentContext?.Descriptor,
             SessionContext: sessionContext.Descriptor,
             ConversationProfile: ConversationProfile.General,
@@ -4395,7 +4381,12 @@ public sealed partial class MissumAiAssistantService(
                 BuiltInActionIds.VideoAnalysis => "Videoanalyse (media.analyze): werte angehängte Videos aus",
                 BuiltInActionIds.AudioAnalysis => "Audioanalyse (media.analyze): werte angehängte Audioaufnahmen aus",
                 BuiltInActionIds.Lean => chatGpt ? null : "Lean 4 (math.formalProof): formalisiere und prüfe mathematische Aussagen, soweit das Werkzeug angeboten wird",
-                BuiltInActionIds.GenerateImage => chatGpt ? null : "Bild erstellen (image.generate): erzeuge Bilder, wo der Auftrag sie braucht",
+                // The model orders the image subagent; the settings the owner names travel as arguments of that order.
+                BuiltInActionIds.GenerateImage => chatGpt ? null
+                    : "Bild erstellen (image.generate): beauftrage damit den Bild-Subagenten. Nennt der Auftrag nur ein Motiv, ist genau "
+                        + "dieses Bild gewünscht. Soll sich ein angehängtes oder vorhandenes Bild ändern, gib es als referenceUploadIds mit; geht es "
+                        + "nur um Format, Auflösung, Upscale oder Filter, nimm image.edit (Anhang: uploadId, Projektbild: path). Gib Angaben des Nutzers zu Format, Auflösung, "
+                        + "Upscale und Filter als format, resolution, upscale und filter weiter und schreibe sie nicht in den prompt",
                 BuiltInActionIds.ComputerUse => $"Computer-Use ({(subagentsOffered ? InlineAgents.SpawnTool : InlineAgents.RunTool)} mit agent={InlineAgents.ComputerUse}): ein Agent sieht und bedient den Desktop und beliebige Programme",
                 _ => null,
             };
@@ -5052,8 +5043,7 @@ public sealed partial class MissumAiAssistantService(
         string provider,
         string? stepId,
         CancellationToken cancellationToken,
-        string? workspace = null,
-        GeneratedImageRequest? generatedImage = null)
+        string? workspace = null)
     {
         var temporaryDirectory = Path.Combine(Path.GetTempPath(), "Missum", "AI-Artifacts");
         Directory.CreateDirectory(temporaryDirectory);
@@ -5070,7 +5060,6 @@ public sealed partial class MissumAiAssistantService(
             var length = descriptor.Length;
             var image = mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
             var settings = ImageSettings.FromMetadata(metadata);
-            if (settings.IsEmpty && generatedImage is not null) settings = generatedImage.Settings;
             if (image && settings.NeedsPostProcessing)
             {
                 var processedPath = temporaryPath + ".png";
@@ -5090,19 +5079,7 @@ public sealed partial class MissumAiAssistantService(
                     try { File.Delete(processedPath); } catch (IOException) { }
                 }
             }
-            // Generated images of a project run go into the project (assets/images/, name chosen by the gateway, or
-            // from the prompt for "Bild erstellen" from the + menu).
-            if (image && generatedImage is not null && (metadata is null || !metadata.ContainsKey(ProjectImageStore.MetadataKey)))
-            {
-                metadata = new Dictionary<string, string>(metadata ?? new Dictionary<string, string>(), StringComparer.Ordinal)
-                {
-                    [ProjectImageStore.MetadataKey] = ProjectImageStore.PathFor(generatedImage.Prompt, DateTimeOffset.UtcNow, Path.GetExtension(fileName)),
-                };
-            }
-            if (image && !settings.IsEmpty)
-                metadata = new Dictionary<string, string>(metadata ?? new Dictionary<string, string>(), StringComparer.Ordinal)
-                    .Concat(settings.Metadata()).GroupBy(static pair => pair.Key)
-                    .ToDictionary(static group => group.Key, static group => group.Last().Value, StringComparer.Ordinal);
+            // Generated images of a project run go into the project (assets/images/, name chosen by the gateway).
             if (metadata?.TryGetValue(ProjectImageStore.MetadataKey, out var projectPath) == true && mediaType == "image/png")
                 metadata = new Dictionary<string, string>(metadata, StringComparer.Ordinal) { [ProjectImageStore.MetadataKey] = Path.ChangeExtension(projectPath, ".png").Replace('\\', '/') };
             try

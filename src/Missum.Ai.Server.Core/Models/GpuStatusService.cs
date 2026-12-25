@@ -91,7 +91,7 @@ public sealed class GpuStatusService
         "live-caption-warmup" => ("Sprachmodell wird vorbereitet", "Docker · Whisper STT"),
         "caption-translation" => ("Live-Untertitel werden übersetzt", "native llama · gpt-oss-120b"),
         "text-to-speech" => ("Antwort wird vorgelesen", "Docker · ausgewählte Sprachausgabe · GPU 1"),
-        "image-generation" => ("Bild wird erstellt", "Docker · Image"),
+        "image-generation" => ("Bild wird erstellt", "Windows · stable-diffusion.cpp"),
         "media-analysis" => ("Medien werden analysiert", "Docker · Media"),
         "vision" => ("Bild wird analysiert", "native llama · Vision"),
         "audio-analysis" => ("Audio wird analysiert", "Docker + native llama"),

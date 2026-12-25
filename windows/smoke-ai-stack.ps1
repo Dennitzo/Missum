@@ -52,7 +52,7 @@ $composeConfiguration = & $docker compose --env-file $paths.EnvironmentFile -f $
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the Missum Compose configuration.' }
 $published = @(& $docker compose --env-file $paths.EnvironmentFile -f $paths.ComposeFile ps --format json | ConvertFrom-Json)
 if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the Missum Compose project.' }
-foreach ($service in @('caddy', 'gateway', 'searxng', 'speech', 'media', 'image')) {
+foreach ($service in @('caddy', 'gateway', 'searxng', 'speech', 'media')) {
     $containers = @($published | Where-Object { $_.Service -eq $service })
     if ($containers.Count -ne 1 -or $containers[0].State -ne 'running' -or $containers[0].Health -ne 'healthy') {
         throw "Missum service is missing or unhealthy: $service"

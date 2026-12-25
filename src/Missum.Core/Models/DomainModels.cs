@@ -334,6 +334,8 @@ public sealed record AppSettings
     public string? SelectedModel { get; init; } = DefaultSelectedModel;
     [System.Text.Json.Serialization.JsonIgnore]
     public string? SelectedCodingModel { get; init; }
+    /// <summary>The text-to-image model "Bild erstellen" draws with; null takes the first one that is complete.</summary>
+    public string? SelectedImageModel { get; init; }
     public string? CodingWorkspacePath { get; init; }
     public bool AssistantOutputsVisible { get; init; } = true;
     // Legacy JSON field retained for backward-compatible deserialization. "auto"

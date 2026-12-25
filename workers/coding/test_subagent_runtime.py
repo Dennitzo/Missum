@@ -77,21 +77,28 @@ class SubagentRuntimeTests(unittest.TestCase):
             return dict(success=True)
         raise AssertionError(path)
 
-    def test_ordinary_cold_load_completes_exact_main_and_replica_before_returning(self):
+    def test_cold_load_loads_only_the_main_model_until_a_subagent_starts(self):
         self.active.clear()
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
             result = self.manager.load(self.base)
-        self.assertTrue(result["success"])
+            self.assertEqual([self.base], self.loads)
+            self.assertTrue(result["subagent"]["allowed"])
+            self.assertFalse(result["subagent"]["loaded"])
+            with patch.object(self.manager.sessions, "prepare_child", return_value=dict(status="miss")):
+                prepared = self.manager.agent_prepare(self.base, "child", "child-id", "parent-id")
         self.assertEqual([self.base, self.child], self.loads)
-        self.assertEqual("CUDA0", self.manager.placements[self.base])
+        self.assertEqual(("parallel", self.child), (prepared["executionMode"], prepared["instanceId"]))
         self.assertEqual("CUDA1", self.manager.placements[self.child])
-        self.assertEqual(32768, self.manager.policies[self.base]["context"])
         self.assertEqual(32768, self.manager.policies[self.child]["context"])
-        self.assertTrue(result["subagent"]["allowed"])
-        self.assertTrue(result["subagent"]["loaded"])
-        self.assertFalse(result["subagent"]["reused"])
-        self.assertEqual(self.child, result["subagent"]["instanceId"])
-        self.assertEqual(["loaded", "loaded"], [item["status"]["value"] for item in self.active])
+
+    def test_release_unloads_only_an_idle_copy_after_saving_its_session(self):
+        with patch.object(self.manager.sessions, "_slots", return_value=[]), patch.object(
+                self.manager.sessions, "save") as save, patch.object(self.manager, "_unload_and_wait") as unload:
+            self.assertFalse(self.manager.agent_release(self.base)["released"])
+            self.add_resident_copy()
+            self.assertTrue(self.manager.agent_release(self.base)["released"])
+        save.assert_called_once_with(self.child, None)
+        self.assertEqual([self.child], unload.call_args[0][0])
 
     def test_explicit_runtime_stop_interrupts_wait_for_existing_network_load(self):
         self.primary["status"]["value"] = "loading"
@@ -120,18 +127,16 @@ class SubagentRuntimeTests(unittest.TestCase):
                 self.manager.load(self.base)
         self.assertEqual([self.base], self.loads)
 
-    def test_reused_primary_eagerly_loads_missing_replica_then_preserves_both_slots(self):
+    def test_reused_primary_reports_the_copy_without_loading_it(self):
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
             first = self.manager.load(self.base)
             self.assertTrue(first["reused"])
-            self.assertTrue(first["subagent"]["loaded"])
-            self.assertFalse(first["subagent"]["reused"])
+            self.assertFalse(first["subagent"]["loaded"])
+            self.manager.load(self.child)
             with patch.object(self.manager.sessions, "invalidate") as invalidate:
                 second = self.manager.load(self.base)
             invalidate.assert_not_called()
-        self.assertTrue(second["reused"])
         self.assertTrue(second["subagent"]["loaded"])
-        self.assertTrue(second["subagent"]["reused"])
         self.assertEqual([self.child], self.loads)
 
     def test_multigpu_primary_stays_successful_without_any_replica_load(self):
@@ -152,28 +157,25 @@ class SubagentRuntimeTests(unittest.TestCase):
             self.assertNotIn(self.base, self.manager.agent_failures)
             self.devices[1]["free"] = 40 * 1024**3
             ready = self.manager.load(self.base)
-        self.assertTrue(ready["subagent"]["loaded"])
-        self.assertEqual([self.child], self.loads)
+        self.assertTrue(ready["subagent"]["allowed"])
+        self.assertEqual([], self.loads)
 
     def test_replica_native_failure_keeps_primary_and_is_sticky_until_actual_reload(self):
         self.active.clear()
         self.failed_models.add(self.child)
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
-            first = self.manager.load(self.base)
-            self.assertTrue(first["success"])
-            self.assertEqual("subagent.vram_allocation_failed", first["subagent"]["reason"])
-            self.assertFalse(first["subagent"]["loaded"])
+            self.assertTrue(self.manager.load(self.base)["success"])
+            self.manager._load_copy(self.base, lambda: False)
             self.assertEqual("loaded", self.active[0]["status"]["value"])
-            self.assertEqual("CUDA0", self.manager.placements[self.base])
             self.assertEqual("CUDA1", self.manager.placements[self.child])
+            self.active.pop()  # The failed child process has exited.
             self.failed_models.clear()
             reused = self.manager.load(self.base)
             self.assertEqual("subagent.vram_allocation_failed", reused["subagent"]["reason"])
             self.assertEqual([self.base, self.child], self.loads)
             self.active.clear()  # A real unload/reload is the retry boundary.
             reloaded = self.manager.load(self.base)
-        self.assertTrue(reloaded["subagent"]["loaded"])
-        self.assertEqual([self.base, self.child, self.base, self.child], self.loads)
+        self.assertTrue(reloaded["subagent"]["allowed"])
         self.assertNotIn(self.base, self.manager.agent_failures)
 
     def test_non_memory_replica_failure_is_reported_without_retry_or_primary_failure(self):
@@ -181,11 +183,11 @@ class SubagentRuntimeTests(unittest.TestCase):
         self.failed_models.add(self.child)
         self.failure_detail = "invalid model tensor"
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
-            result = self.manager.load(self.base)
+            self.manager.load(self.base)
+            self.manager._load_copy(self.base, lambda: False)
+            self.active.pop()
             reused = self.manager.load(self.base)
-        self.assertTrue(result["success"])
         self.assertTrue(reused["success"])
-        self.assertEqual("subagent.runtime_load_failed", result["subagent"]["reason"])
         self.assertEqual("subagent.runtime_load_failed", reused["subagent"]["reason"])
         self.assertEqual([self.base, self.child], self.loads)
         self.assertEqual("loaded", self.active[0]["status"]["value"])
@@ -254,9 +256,9 @@ class SubagentRuntimeTests(unittest.TestCase):
         with patch.object(catalog, "gpu_inventory", return_value=self.devices), patch.object(catalog.time, "sleep", side_effect=finish):
             result = self.manager.load(self.base)
         self.assertTrue(result["reused"])
-        self.assertTrue(result["subagent"]["loaded"])
+        self.assertTrue(result["subagent"]["allowed"])
         self.assertNotIn(self.base, self.manager.policies)
-        self.assertEqual([self.child], self.loads)
+        self.assertEqual([], self.loads)
 
     def test_embedding_load_does_not_create_agent_replica(self):
         gguf(self.root / "embedding.gguf", architecture="bert", context=8192)
@@ -302,8 +304,7 @@ class SubagentRuntimeTests(unittest.TestCase):
                                                batchSize=256, ubatchSize=256)
         self.manager.placements[self.base] = "CUDA0"
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
-            result = self.manager.load(self.base)
-        self.assertTrue(result["subagent"]["loaded"])
+            self.manager.load(self.child)
         self.assertEqual([self.child], self.loads)
         for instance in (self.base, self.child):
             policy = self.manager.policies[instance]
@@ -539,17 +540,13 @@ class SubagentRuntimeTests(unittest.TestCase):
         self.assertEqual([], self.loads)
         prepare.assert_not_called()
 
-    def test_eligible_but_missing_copy_is_sequential_until_it_is_resident(self):
+    def test_eligible_but_missing_copy_is_offered_without_loading_it(self):
         with patch.object(catalog, "gpu_inventory", return_value=self.devices):
             missing = self.manager.agent_status(self.base)
-            self.assertEqual((False, "sequential", "subagent.copy_not_resident", self.base, 0), tuple(missing[name] for name in (
-                "allowed", "executionMode", "reason", "instanceId", "gpuIndex")))
-            self.assertNotIn("resident", missing)
-            self.manager.load(self.base)
-            ready = self.manager.agent_status(self.base)
-        self.assertEqual((True, "parallel", None, self.child, 1), tuple(ready[name] for name in (
-            "allowed", "executionMode", "reason", "instanceId", "gpuIndex")))
-        self.assertGreaterEqual(ready["freeBytes"], ready["requiredBytes"])
+        self.assertEqual((True, "parallel", None, self.child, 1, False), tuple(missing[name] for name in (
+            "allowed", "executionMode", "reason", "instanceId", "gpuIndex", "resident")))
+        self.assertGreaterEqual(missing["freeBytes"], missing["requiredBytes"])
+        self.assertEqual([], self.loads)
 
     def test_foreign_resident_model_keeps_subagents_off_gpu1(self):
         self.add_resident_copy()

@@ -64,8 +64,6 @@ public sealed partial class AgentToolCatalog
             // observe and stop only the calling run's own background processes.
             names.UnionWith(BackgroundProcessPolicy.ToolNames);
         }
-        // An image is always drawn as a background process of the run, in every mode.
-        if (names.Contains(ImageJobService.ToolName)) names.UnionWith(BackgroundProcessPolicy.ToolNames);
         if (HasCapability(capabilities, "math.lean")) names.Add(ClientToolNames.MathFormalProof);
         // Claude Science builds its publication only through this tool; the app no longer renders it in the background.
         if (codingEnabled && ScienceSkill.Enabled(request)) names.Add(ClientToolNames.SciencePublicationBuild);
@@ -100,6 +98,10 @@ public sealed partial class AgentToolCatalog
             result.Add(CreateDynamicClientTool(descriptor));
         }
         result.AddRange(AgentTools(request, inlineAgents));
+        // An image is drawn by the image subagent; one that runs next to the main agent is collected with subagent.wait.
+        if (request.Subagent is null && result.Any(static tool => tool.Name == RunProcessor.ImageToolName)
+            && result.All(static tool => tool.Name != SubagentToolNames.Wait))
+            result.Add(WaitTool);
         // A subagent gets a fixed list for its access level; the skills below follow from the tools that are left.
         if (subagent is not null)
             result.RemoveAll(tool => !SubagentAccess.AllowsTool(subagent.Access, tool.Name, tool.RiskClass));
@@ -412,12 +414,15 @@ public sealed partial class AgentToolCatalog
                 OptionalReferenceUploads(value, name);
                 break;
             case "image.generate":
-                RequireString(value, "prompt", 1, 10_000);
+                RequireString(value, "prompt", 1, 131_072);
                 OptionalDimension(value, "width");
                 OptionalDimension(value, "height");
                 OptionalInteger(value, "seed", 0, int.MaxValue);
                 OptionalInteger(value, "count", 1, 4);
                 OptionalString(value, "name", 1, 80);
+                if (value.TryGetProperty(ImageSettings.References, out var pictures) && (pictures.ValueKind != JsonValueKind.Array
+                    || pictures.GetArrayLength() > 6 || pictures.EnumerateArray().Any(static id => id.ValueKind != JsonValueKind.String)))
+                    throw new ArgumentException("referenceUploadIds muss eine Liste mit bis zu sechs uploadIds sein.");
                 ImageSettings.Validate(value);
                 break;
             case "math.evaluate":
@@ -461,13 +466,13 @@ public sealed partial class AgentToolCatalog
                 """)),
             Server("media.inspect", "Extrahiere sichere Metadaten, Audio und zeitcodierte Frames eines Uploads.", ToolRiskClass.ReadOnly, MediaSchema()),
             Server("media.analyze", "Untersuche einen Bild- oder Video-Upload. Verarbeitet das ausgewählte Modell Bilder, liegt das tatsächliche Bild danach direkt im Gespräch und du beantwortest die konkrete Prüffrage selbst; sonst enthält das Ergebnis die Analyse eines Vision-Modells samt Modell-ID. Rufe Bilder, die du im Gespräch bereits siehst, nicht erneut auf. Trenne sichtbare Merkmale klar von Annahmen.", ToolRiskClass.ReadOnly, MediaSchema()),
-            Server("image.generate", "Bild erstellen mit Z-Image-Turbo. Das Bild entsteht im Hintergrund: Der Aufruf liefert sofort eine processId, arbeite parallel weiter und "
-                + "starte dasselbe Bild nicht erneut. Ein Bild mit 512 px dauert etwa 2 Minuten, größere deutlich länger; mehrere entstehen nacheinander. "
-                + "Zwischenstand process.status, Abbruch process.stop, zum Warten process.wait. Das Ergebnis mit Pfad und Größe kommt automatisch; "
-                + "binde das Bild erst dann ein. Einstellungen: format (Seitenverhältnis statt width/height), resolution (längste Kante 1024|2048|4096), "
+            Server("image.generate", "Bild erstellen mit dem ausgewählten Text-to-Image-Modell. Ein Bild-Subagent zeichnet: Ist eine GPU frei, liefert der Aufruf sofort eine runId; "
+                + "arbeite parallel weiter und hole das Ergebnis mit subagent.wait ab. Sonst wartet der Aufruf und liefert das fertige Bild. Starte dasselbe Bild nicht erneut. "
+                + "Beschreibe Motiv, Stil und gewünschte Schrift im prompt ausführlich. Einstellungen: format (Seitenverhältnis statt width/height), resolution (längste Kante 1024|2048|4096), "
                 + "upscale (2|4) und filter (grayscale|sepia|warm|cool|contrast|soft); setze nur, was Auftrag oder Nutzer verlangen. Über 1536 px, Upscale und Filter "
                 + "wendet Missum beim Speichern an. In einem Projekt legt Missum jedes Bild unter assets/images/ ab; der Pfad steht in projectFiles. "
-                + "Ein vorhandenes Projektbild bearbeitest du mit image.edit.", ToolRiskClass.ReadOnly, ImageSchema()),
+                + "Soll sich der Inhalt eines vorhandenen Bildes ändern (Anhang, Foto, Projektbild), nenne es in referenceUploadIds und beschreibe im prompt auf Englisch die Änderung und was gleich bleibt; "
+                + "ohne format behält das Ergebnis das Seitenverhältnis der Vorlage. Nur Format, Auflösung, Upscale oder Filter eines vorhandenen Bildes änderst du mit image.edit.", ToolRiskClass.ReadOnly, ImageSchema()),
             Server("math.evaluate", "Führe deterministische skalare, Vektor- oder Matrixoperationen ohne Skriptausführung aus. Skalare sind Ein-Element-Arrays [x]. add/subtract/multiply/divide verknüpfen left und right elementweise; ein Skalar wird auf die Gegenseite verteilt. Ein Array [a,b] ist keine Faktorenkette. Mehrere Faktoren deshalb schrittweise mit Einzelwerten berechnen. dot bildet das Skalarprodukt.", ToolRiskClass.ReadOnly, MathSchema()),
             Server("context.embed", "Erzeuge BGE-M3-Embeddings für begrenzte Textlisten.", ToolRiskClass.ReadOnly, ArraySchema("inputs")),
             Server("context.retrieve", "Ordne Dokumenttexte über BGE-M3 semantisch zu einer Anfrage.", ToolRiskClass.ReadOnly, RetrieveSchema()),
@@ -520,7 +525,7 @@ public sealed partial class AgentToolCatalog
         """);
 
     private static JsonElement ImageSchema() => Parse("""
-        {"type":"object","properties":{"prompt":{"type":"string"},"width":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"height":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"seed":{"type":"integer","minimum":0},"count":{"type":"integer","minimum":1,"maximum":4},"name":{"type":"string","description":"Kurzer, sprechender Dateiname ohne Endung (z. B. sommerfest-plakat); in Projekten speichert Missum das Bild unter assets/images/<name>-<zeit>.png"},"format":{"type":"string","enum":["1:1","4:5","3:2","16:9","9:16","3:1"],"description":"Seitenverhältnis; ersetzt width/height"},"resolution":{"type":"integer","enum":[1024,2048,4096],"description":"Längste Kante in Pixel"},"upscale":{"type":"integer","enum":[2,4]},"filter":{"type":"string","enum":["grayscale","sepia","warm","cool","contrast","soft"]}},"required":["prompt"],"additionalProperties":false}
+        {"type":"object","properties":{"prompt":{"type":"string"},"width":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"height":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"seed":{"type":"integer","minimum":0},"count":{"type":"integer","minimum":1,"maximum":4},"name":{"type":"string","description":"Kurzer, sprechender Dateiname ohne Endung (z. B. sommerfest-plakat); in Projekten speichert Missum das Bild unter assets/images/<name>-<zeit>.png"},"format":{"type":"string","enum":["1:1","4:5","3:2","16:9","9:16","3:1"],"description":"Seitenverhältnis; ersetzt width/height"},"resolution":{"type":"integer","enum":[1024,2048,4096],"description":"Längste Kante in Pixel"},"upscale":{"type":"integer","enum":[2,4]},"filter":{"type":"string","enum":["grayscale","sepia","warm","cool","contrast","soft"]},"referenceUploadIds":{"type":"array","maxItems":6,"items":{"type":"string"},"description":"Vorhandene Bilder, die das Bildmodell verändert: uploadId aus der Zeile vor dem angehängten Bild oder aus image.input (Projektbild). Im prompt heißen sie der Reihe nach <Picture 1>, <Picture 2>, z. B. Edit <Picture 1>. Turn day into night, keep everything else unchanged."}},"required":["prompt"],"additionalProperties":false}
         """);
 
     private static JsonElement MediaSchema() => Parse("""

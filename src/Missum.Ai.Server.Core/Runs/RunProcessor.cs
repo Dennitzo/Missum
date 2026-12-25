@@ -41,7 +41,6 @@ public sealed partial class RunProcessor : BackgroundService
     private readonly ServerRuntimeState _runtime;
     private readonly ScientificMetadataService _scientificMetadata;
     private readonly ComputerObservationStore _computerObservations;
-    private readonly ImageJobService? _imageJobs;
     private readonly Dictionary<string, CancellationTokenSource> _activeRuns = new(StringComparer.Ordinal);
     private readonly object _activeGate = new();
 
@@ -57,8 +56,7 @@ public sealed partial class RunProcessor : BackgroundService
         IOptions<MissumAiServerOptions> options,
         ServerRuntimeState runtime,
         ScientificMetadataService scientificMetadata,
-        ComputerObservationStore? computerObservations = null,
-        ImageJobService? imageJobs = null)
+        ComputerObservationStore? computerObservations = null)
     {
         _queue = queue;
         _repository = repository;
@@ -72,7 +70,6 @@ public sealed partial class RunProcessor : BackgroundService
         _runtime = runtime;
         _scientificMetadata = scientificMetadata;
         _computerObservations = computerObservations ?? new ComputerObservationStore();
-        _imageJobs = imageJobs;
     }
 
     public bool Cancel(string runId)
@@ -879,18 +876,13 @@ public sealed partial class RunProcessor : BackgroundService
                             RunEventTypes.ServerToolStarted,
                             new { tool = tool.Name, toolCallId = operationId, callId = operationId, target = serverToolTarget, arguments = call.Arguments },
                             cancellationToken).ConfigureAwait(false)) continue;
-                        if (tool.Name == ImageJobService.ToolName)
-                        {
-                            // Drawn on the processor beside the run: the agent gets the process id at once and works on.
-                            // The step stays open and gets its image and its end from the image job.
-                            await _repository.SaveImageJobAsync(runId, operationId, call.Arguments,
-                                BackgroundProcessPolicy.Describe(call), cancellationToken).ConfigureAwait(false);
-                            await ContinueInBackgroundAsync(operationId, call, DateTimeOffset.UtcNow).ConfigureAwait(false);
-                            _imageJobs?.Signal();
-                            continue;
-                        }
                         AgentToolExecutionResult result;
-                        if (tool.Name == InlineAgentCatalog.RunTool)
+                        if (tool.Name == ImageToolName)
+                        {
+                            result = await ExecuteImageToolAsync(call.Arguments, runId, operationId, request, cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        else if (tool.Name == InlineAgentCatalog.RunTool)
                         {
                             result = await ExecuteInlineAgentAsync(call.Arguments, runId, operationId, request,
                                 selection with { ContextLength = contextLength }, cancellationToken).ConfigureAwait(false);
@@ -2606,27 +2598,25 @@ public sealed partial class RunProcessor : BackgroundService
         RunWorkload workload,
         CancellationToken cancellationToken)
     {
-        var prompt = workload.Prompt ?? throw new InvalidOperationException("Image generation prompt is missing.");
-        var request = new ImageGenerationRequest(
-            prompt,
-            workload.Width ?? 1024,
-            workload.Height ?? 1024,
-            workload.Seed,
-            workload.Count ?? 1);
-        var stepId = WorkerToolStepId(runId, "image.generate");
-        await BeginWorkerRunAsync(runId, "image.generate", "Z-Image-Turbo Q4_K", stepId,
-            JsonSerializer.SerializeToElement(request, MissumAiProtocol.CreateJsonOptions()), cancellationToken).ConfigureAwait(false);
-        var (artifacts, _) = await _workers.GenerateImagesAsync(request, runId, progress =>
-            _repository.TryAppendProgressEventAsync(runId, RunEventTypes.ServerToolProgress,
-                new ServerToolProgressEvent("image.generate", stepId, progress.Describe()), CancellationToken.None), cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-        foreach (var artifact in artifacts)
+        var request = await _repository.GetRequestAsync(runId, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("Der Bildauftrag fehlt.");
+        var arguments = JsonSerializer.SerializeToElement(new
         {
+            prompt = workload.Prompt ?? throw new InvalidOperationException("Image generation prompt is missing."),
+            width = workload.Width ?? 1024,
+            height = workload.Height ?? 1024,
+            seed = workload.Seed,
+            count = workload.Count ?? 1,
+        }, MissumAiProtocol.CreateJsonOptions());
+        var stepId = WorkerToolStepId(runId, ImageToolName);
+        await BeginWorkerRunAsync(runId, ImageToolName, "stable-diffusion.cpp", stepId, arguments, cancellationToken).ConfigureAwait(false);
+        var result = await DrawImageAsync(arguments, runId, request, stepId, runId, mainWaits: true, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!result.Succeeded) throw new InvalidOperationException(result.ErrorMessage);
+        foreach (var artifact in result.Artifacts)
             await _repository.AppendEventAsync(runId, RunEventTypes.ArtifactCreated, artifact with { StepId = stepId }, cancellationToken).ConfigureAwait(false);
-        }
-
-        await CompleteWorkerRunAsync(runId, "Bildgenerierung", "Z-Image-Turbo Q4_K", artifacts,
-            "image.generate", stepId, cancellationToken).ConfigureAwait(false);
+        await CompleteWorkerRunAsync(runId, "Bildgenerierung", "stable-diffusion.cpp", result.Artifacts,
+            ImageToolName, stepId, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task ProcessMediaAnalysisAsync(

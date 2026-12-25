@@ -121,6 +121,8 @@ public sealed partial class NativeAssistantPage
                 await WaitForNativePreviewFrameAsync();
             }
 
+            await VerifyImageModelGroupAsync(models, flyouts, RequireContent);
+
             var unsupported = CreateReasoningFlyout(options with { Available = false, Selected = null, DefaultLevel = null, Levels = [], Detail = "Keine wählbaren Aufwandsstufen." });
             flyouts.Add(unsupported);
             if (Descendants(RequireContent(unsupported)).OfType<Slider>().Count() != 1
@@ -139,7 +141,7 @@ public sealed partial class NativeAssistantPage
                     modelCheckmark = true, nativeSliderAutomation = true, headerUtilityButtons = false,
                     perModelContextMaximum = 1048576, savedContextSelection = 258000,
                     contextAvailableWithoutReasoning = true, contextLockedDuringRun = true,
-                    noNumberInput = true, themes = WorkingPlanSmokeThemes, accent = "#A970FF",
+                    noNumberInput = true, imageModelGroup = true, themes = WorkingPlanSmokeThemes, accent = "#A970FF",
                     modelRequests = 0, userDataModified = false,
                 }, JsonOptions), _lifetime.Token);
         }
@@ -153,6 +155,7 @@ public sealed partial class NativeAssistantPage
             {
                 SelectedModel = originalSettings.SelectedModel,
                 SelectedCodingModel = originalSettings.SelectedCodingModel,
+                SelectedImageModel = originalSettings.SelectedImageModel,
             });
             _reasoning = originalReasoning;
             _reasoningModel = originalReasoningModel;
@@ -171,6 +174,47 @@ public sealed partial class NativeAssistantPage
         {
             if (Descendants(content).Any(element => element is ContentDialog or ComboBox or NumberBox))
                 throw new InvalidOperationException("Die Auswahl darf keine modalen Dialoge, Comboboxen oder Zahleneingabefelder enthalten.");
+        }
+    }
+
+    private static readonly string[] ImageModelSmokeMissing = ["VAE"];
+
+    /// <summary>The group "Text to Image": the active model, the saved choice, and an incomplete model that only says what is missing.</summary>
+    private async Task VerifyImageModelGroupAsync(JsonElement[] models, List<Flyout> flyouts, Func<Flyout, FrameworkElement> content)
+    {
+        var imageModels = JsonSerializer.SerializeToElement(new[]
+        {
+            new { id = "image/incomplete-test", displayName = "MiniMax H3 Image · Q4_K", missing = ImageModelSmokeMissing },
+            new { id = "image/first-test", displayName = "MiniMax H3 Image · Q8_0", missing = Array.Empty<string>() },
+            new { id = "image/second-test", displayName = "Zweites Bildmodell · Q8_0", missing = Array.Empty<string>() },
+        }).EnumerateArray().ToArray();
+        // Nothing chosen, a choice, a choice that is incomplete by now: the check shows what the gateway takes.
+        foreach (var (chosen, active) in new[] { ("", "image/first-test"), ("image/second-test", "image/second-test"), ("image/incomplete-test", "image/first-test") })
+        {
+            await _settings.UpdateAsync(current => current with { SelectedImageModel = "" });
+            await SelectImageModelAsync(chosen);
+            if (_settings.Current.SelectedImageModel != chosen)
+                throw new InvalidOperationException("Die Auswahl des Bildmodells wurde nicht gespeichert.");
+            var flyout = new Flyout();
+            flyouts.Add(flyout);
+            PopulateModelSelectionFlyout(flyout, models, imageModels: imageModels);
+            flyout.ShowAt(ModelButton);
+            await WaitForNativePreviewFrameAsync();
+            var group = content(flyout);
+            await WaitForPagingSmokeAsync(() => Descendants(group).OfType<Button>().Count(button => button.Tag is string id && id.StartsWith("image/", StringComparison.Ordinal))
+                == imageModels.Length, "Die Bildmodelle erscheinen nicht in der Modellauswahl.");
+            var texts = Descendants(group).OfType<TextBlock>().Select(label => label.Text).ToArray();
+            if (!texts.Contains("Text to Image") || !texts.Any(text => text.StartsWith("Fehlt: VAE", StringComparison.Ordinal)))
+                throw new InvalidOperationException("Der Gruppe der Bildmodelle fehlen Überschrift oder Hinweis.");
+            foreach (var row in Descendants(group).OfType<Button>().Where(button => button.Tag is string id && id.StartsWith("image/", StringComparison.Ordinal)))
+            {
+                var isChecked = Descendants(row).OfType<FontIcon>().Any(icon => icon.Glyph == "\uE73E");
+                if (isChecked != ((string)row.Tag == active) || row.IsEnabled == ((string)row.Tag == "image/incomplete-test"))
+                    throw new InvalidOperationException($"Falscher Zustand des Bildmodells {row.Tag} bei der Auswahl '{chosen}'.");
+            }
+            await SaveMathPreviewAsync(group, "native-model-selection-image-models.png");
+            flyout.Hide();
+            await WaitForNativePreviewFrameAsync();
         }
     }
 }

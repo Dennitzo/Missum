@@ -1,6 +1,6 @@
 # Missum AI Hybrid-Stack
 
-Missum betreibt Gateway, Orchestrierung, SQLite, SearXNG sowie Speech-, Media- und Image-Worker in Docker.
+Missum betreibt Gateway, Orchestrierung, SQLite, SearXNG sowie Speech- und Media-Worker in Docker. Bilder zeichnet der native Supervisor mit stable-diffusion.cpp und dem im Modell Hub geladenen Text-to-Image-Modell (Laufzeit unter `%LOCALAPPDATA%\Missum\NativeRuntime\stable-diffusion.cpp\versions\<Version>`).
 General, Coding, Vision und Embeddings verwenden Missums nativen Windows-`llama-server.exe`
 und lesen die lokalen GGUF-Dateien direkt.
 Datei- und Prozesswerkzeuge des Coding-Agenten führt der Missum-Client im ausgewählten Projekt aus.
@@ -12,7 +12,6 @@ Missum -> http://GPU-SERVER:8080 -> Caddy -> Missum Gateway (Docker)
                                                |- llama.cpp :8081 (Windows-Host, alle LLM-Rollen)
                                                |- Speech Worker
                                                |- Media Worker
-                                               |- Image Worker
                                                `- SearXNG
 ```
 
@@ -99,8 +98,7 @@ C:\ProgramData\Missum-AI-Stack
 |- data\uploads
 |- data\artifacts
 |- data\logs
-|- Models\speech
-`- Models\image
+`- Models\speech
 ```
 
 Die serverseitige SQLite-Datenbank speichert AI-Läufe, Warteschlange, Tool-Checkpoints und Artefaktmetadaten. Chats,

@@ -77,7 +77,25 @@ public sealed partial class HuggingFaceHubClient : IDisposable
         }
 
         var files = await GetFilesAsync(repo, commit, cancellationToken).ConfigureAwait(false);
-        return new HubModelDetails(repo, commit, lastModified, baseModel, pipeline, parameters, context, files);
+        var extras = new List<HubFile>();
+        foreach (var (source, path) in ModelHubImageModels.CompanionsOf(repo))
+        {
+            var sourceCommit = await GetCommitAsync(source, cancellationToken).ConfigureAwait(false);
+            var found = (await GetFilesAsync(source, sourceCommit, cancellationToken).ConfigureAwait(false))
+                .FirstOrDefault(file => string.Equals(file.Path, path, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException($"{source} enthält {path} nicht mehr.");
+            extras.Add(found with { Repo = source, Commit = sourceCommit });
+        }
+        return new HubModelDetails(repo, commit, lastModified, baseModel, pipeline, parameters, context, files, extras);
+    }
+
+    private async Task<string> GetCommitAsync(string repo, CancellationToken cancellationToken)
+    {
+        ValidateRepo(repo);
+        using var response = await SendAsync("api/models/" + repo, cancellationToken).ConfigureAwait(false);
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return Text(document.RootElement, "sha") ?? throw new InvalidOperationException("Hugging Face lieferte keinen Commit für " + repo + ".");
     }
 
     /// <summary>Every file of a repository at one commit, with size and LFS sha256.</summary>
@@ -177,7 +195,8 @@ public sealed partial class HuggingFaceHubClient : IDisposable
 
     private static void ValidateRepo(string repo)
     {
-        if (!repo.StartsWith(Author + "/", StringComparison.OrdinalIgnoreCase) || repo.Contains("..", StringComparison.Ordinal) || repo.Count(c => c == '/') != 1)
+        if (!(repo.StartsWith(Author + "/", StringComparison.OrdinalIgnoreCase) || ModelHubImageModels.IsCompanionRepository(repo))
+            || repo.Contains("..", StringComparison.Ordinal) || repo.Count(c => c == '/') != 1)
             throw new ArgumentException("Nur unsloth-Modelle werden unterstützt.", nameof(repo));
     }
 

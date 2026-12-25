@@ -38,13 +38,6 @@ internal static class ProjectImageStore
         return Path.GetRelativePath(workspace, target).Replace('\\', '/');
     }
 
-    /// <summary>The project path for an image from the prompt alone: assets/images/&lt;words&gt;-&lt;time&gt;.png.</summary>
-    public static string PathFor(string prompt, DateTimeOffset now, string? extension = ".png")
-    {
-        var stamp = now.ToUniversalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-        return $"{Folder}/{ImageSettings.FileSlug(null, prompt)}-{stamp}{(string.IsNullOrEmpty(extension) ? ".png" : extension.ToLowerInvariant())}";
-    }
-
     /// <summary>
     /// The project file for a window capture: assets/images/&lt;window title&gt;-&lt;time&gt;.png, or null without a project folder.
     /// </summary>

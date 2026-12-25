@@ -275,7 +275,7 @@ try {
     } finally { & docker stop $container | Out-Null }
 
     $images = @{}
-    foreach ($image in @($gateway, "missum-ai/speech:$version", "missum-ai/media:$version", "missum-ai/image:$version", $runnerImage)) {
+    foreach ($image in @($gateway, "missum-ai/speech:$version", "missum-ai/media:$version", $runnerImage)) {
         $digest = & docker image inspect --format '{{.Id}}' $image
         if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^sha256:[0-9a-f]{64}$') { throw "Image-Digest fehlt: $image" }
         $images[$image] = $digest

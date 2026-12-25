@@ -91,7 +91,7 @@ public sealed partial class NativeAssistantPage
             if (!await CommandAsync("action.invoke", new { actionId, sessionId = session, enabled = false })) return;
             if (_session != session || _disposed) return;
             SetToolSelection(ToolSelectionIds.Toggle(_selectedActions, actionId, false));
-            if (_selectedActions.Count == 0) { _composerInstruction = null; _imageChoices.Clear(); UpdateImageSettingsChip(); }
+            if (_selectedActions.Count == 0) _composerInstruction = null;
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError(exception.Message); }
@@ -150,7 +150,6 @@ public sealed partial class NativeAssistantPage
             _extraToolChips[index].Visibility = Visibility.Collapsed;
             _extraToolChips[index].Tag = null;
         }
-        UpdateImageSettingsChip();
     }
 
     private void ShowToolChip(NativeComposerToolChip chip, string actionId)

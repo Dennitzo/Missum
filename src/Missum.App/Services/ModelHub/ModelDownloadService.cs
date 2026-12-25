@@ -139,10 +139,10 @@ public sealed class ModelDownloadService : IAsyncDisposable
         long bytes = 0;
         foreach (var file in quantization.AllFiles)
         {
-            var target = ModelHubCatalogId.FilePath(folder, repo, commit, file.Path);
+            var target = ModelHubCatalogId.FilePath(folder, repo, commit, file);
             if (File.Exists(target) && new FileInfo(target).Length == file.Size) continue;
             if (reuse is not null && reuse.TryGetValue(file.Path, out var source) && File.Exists(source)) continue;
-            var part = Path.Combine(ModelHubCatalogId.SnapshotFolder(folder, repo, commit), ".download", file.Path.Replace('/', Path.DirectorySeparatorChar) + ".part");
+            var part = PartPath(folder, repo, commit, file);
             bytes += file.Size - (File.Exists(part) ? Math.Min(file.Size, new FileInfo(part).Length) : 0);
         }
         return bytes;
@@ -162,7 +162,7 @@ public sealed class ModelDownloadService : IAsyncDisposable
     public static bool IsInstalled(string folder, string repo, string commit, HubQuantization quantization) =>
         quantization.AllFiles.All(file =>
         {
-            var path = ModelHubCatalogId.FilePath(folder, repo, commit, file.Path);
+            var path = ModelHubCatalogId.FilePath(folder, repo, commit, file);
             return File.Exists(path) && new FileInfo(path).Length == file.Size;
         });
 
@@ -371,7 +371,7 @@ public sealed class ModelDownloadService : IAsyncDisposable
         job.DoneBytes = MeasureDone(job);
         // Files an update takes over from the older version are hard links: they need no space.
         var remaining = job.TotalBytes - job.DoneBytes - job.Files
-            .Where(f => !File.Exists(ModelHubCatalogId.FilePath(job.Folder, job.Repo, job.Commit, f.Path)) && !File.Exists(PartPath(job, f)))
+            .Where(f => !File.Exists(ModelHubCatalogId.FilePath(job.Folder, job.Repo, job.Commit, f)) && !File.Exists(PartPath(job, f)))
             .Where(f => job.Reuse.TryGetValue(f.Path, out var source) && File.Exists(source) && new FileInfo(source).Length == f.Size)
             .Sum(f => f.Size);
         var drive = new DriveInfo(Path.GetPathRoot(snapshot)!);
@@ -380,7 +380,7 @@ public sealed class ModelDownloadService : IAsyncDisposable
 
         foreach (var file in job.Files)
         {
-            var target = ModelHubCatalogId.FilePath(job.Folder, job.Repo, job.Commit, file.Path);
+            var target = ModelHubCatalogId.FilePath(job.Folder, job.Repo, job.Commit, file);
             if (File.Exists(target) && new FileInfo(target).Length == file.Size) continue;
             if (TryReuse(job, file, target)) { job.DoneBytes = MeasureDone(job); Notify(force: true); continue; }
             var part = PartPath(job, file);
@@ -397,7 +397,7 @@ public sealed class ModelDownloadService : IAsyncDisposable
         var refs = Path.Combine(ModelHubCatalogId.RepositoryFolder(job.Folder, job.Repo), "refs");
         Directory.CreateDirectory(refs);
         await File.WriteAllTextAsync(Path.Combine(refs, "main"), job.Commit, new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
-        TryDeleteEmpty(Path.Combine(snapshot, ".download"));
+        TryDeleteEmpty(Path.Combine(ModelHubCatalogId.SnapshotFolder(job.Folder, job.Repo, job.Commit), ".download"));
         job.DoneBytes = job.TotalBytes;
     }
 
@@ -482,7 +482,7 @@ public sealed class ModelDownloadService : IAsyncDisposable
         using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         stall.CancelAfter(StallTimeout);
         // Always ask the resolve URL again: the signed CDN address it redirects to expires.
-        using var request = new HttpRequestMessage(HttpMethod.Get, ResolveUri(job.Repo, job.Commit, file.Path));
+        using var request = new HttpRequestMessage(HttpMethod.Get, ResolveUri(file.Repo ?? job.Repo, file.Commit ?? job.Commit, file.Path));
         if (existing > 0) request.Headers.Range = new RangeHeaderValue(existing, null);
         HttpResponseMessage sent;
         try { sent = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token).ConfigureAwait(false); }
@@ -567,7 +567,7 @@ public sealed class ModelDownloadService : IAsyncDisposable
         long done = 0;
         foreach (var file in job.Files)
         {
-            var target = ModelHubCatalogId.FilePath(job.Folder, job.Repo, job.Commit, file.Path);
+            var target = ModelHubCatalogId.FilePath(job.Folder, job.Repo, job.Commit, file);
             if (File.Exists(target) && new FileInfo(target).Length == file.Size) { done += file.Size; continue; }
             var part = PartPath(job, file);
             if (File.Exists(part)) done += Math.Min(file.Size, new FileInfo(part).Length);
@@ -575,8 +575,10 @@ public sealed class ModelDownloadService : IAsyncDisposable
         return done;
     }
 
-    internal static string PartPath(ModelDownloadJob job, HubFile file) =>
-        Path.Combine(ModelHubCatalogId.SnapshotFolder(job.Folder, job.Repo, job.Commit), ".download", file.Path.Replace('/', Path.DirectorySeparatorChar) + ".part");
+    internal static string PartPath(ModelDownloadJob job, HubFile file) => PartPath(job.Folder, job.Repo, job.Commit, file);
+
+    private static string PartPath(string folder, string repo, string commit, HubFile file) =>
+        Path.Combine(ModelHubCatalogId.SnapshotFolder(folder, repo, commit), ".download", file.Path.Replace('/', Path.DirectorySeparatorChar) + ".part");
 
     private static void DeleteStaging(ModelDownloadJob job)
     {
@@ -611,7 +613,7 @@ public sealed class ModelDownloadService : IAsyncDisposable
             lock (_gate)
                 keep = _jobs.Where(j => !ReferenceEquals(j, job) && j.State is not (ModelDownloadState.Completed or ModelDownloadState.Canceled))
                     .SelectMany(j => j.Reuse.Values).Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var result = ModelHubVersionCleanup.RemoveOlderCopies(job.Folder, job.Repo, job.Commit, job.Label, job.Files.Select(f => f.Path), keep);
+            var result = ModelHubVersionCleanup.RemoveOlderCopies(job.Folder, job.Repo, job.Commit, job.Label, job.Files.Where(f => f.Repo is null).Select(f => f.Path), keep);
             if (result.Removed.Count == 0 && result.InUse.Count == 0) return result;
             var kept = ModelHubCatalogId.SnapshotFolder(job.Folder, job.Repo, job.Commit) + Path.DirectorySeparatorChar;
             lock (_gate)

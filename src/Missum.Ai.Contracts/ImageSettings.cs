@@ -4,18 +4,17 @@ using System.Text.Json;
 
 namespace Missum.Ai.Contracts;
 
-/// <summary>One setting group of "Bild erstellen" (labels and values are the German texts shown in Missum).</summary>
-public sealed record ImageSettingOption(string Id, string Label, IReadOnlyList<string> Values);
-
 /// <summary>
-/// The settings of the "Bild erstellen" tool, shared by the "+" menu, the AI tools image.generate and image.edit
-/// and the Bild button of the Design tab: Format (aspect ratio), Auflösung (longest edge), Upscale and Filter.
+/// The settings of the "Bild erstellen" tool, shared by the AI tools image.generate and image.edit:
+/// Format (aspect ratio), Auflösung (longest edge), Upscale and Filter.
 /// Format and Auflösung shape the generation itself; the exact format, anything beyond the 1536 px of the image
 /// model, Upscale and Filter are applied by Missum when it saves the image.
 /// </summary>
 public sealed record ImageSettings(string? Format = null, int? Resolution = null, int? Upscale = null, string? Filter = null)
 {
     public const int GenerationLimit = 1536;
+    /// <summary>The longest edge Missum saves.</summary>
+    public const int MaximumEdge = 8192;
     public static readonly string[] Formats = ["1:1", "4:5", "3:2", "16:9", "9:16", "3:1"];
     public static readonly int[] Resolutions = [1024, 2048, 4096];
     public static readonly int[] Upscales = [2, 4];
@@ -25,14 +24,6 @@ public sealed record ImageSettings(string? Format = null, int? Resolution = null
         ("grayscale", "Schwarzweiß"), ("sepia", "Sepia"), ("warm", "Warm"), ("cool", "Kühl"), ("contrast", "Mehr Kontrast"), ("soft", "Weich"),
     ];
 
-    public static IReadOnlyList<ImageSettingOption> Options { get; } =
-    [
-        new("upscale", "Upscale", [.. Upscales.Select(static value => value.ToString(CultureInfo.InvariantCulture) + "×")]),
-        new("filter", "Filter", [.. Filters.Select(static filter => filter.Label)]),
-        new("format", "Format", Formats),
-        new("resolution", "Auflösung", [.. Resolutions.Select(static value => value.ToString(CultureInfo.InvariantCulture) + " px")]),
-    ];
-
     public bool IsEmpty => Format is null && Resolution is null && Upscale is null && Filter is null;
 
     /// <summary>
@@ -40,29 +31,6 @@ public sealed record ImageSettings(string? Format = null, int? Resolution = null
     /// 64 px), sizes beyond its limit, Upscale and Filter.
     /// </summary>
     public bool NeedsPostProcessing => Format is not null || Upscale is not null || Filter is not null || Resolution > GenerationLimit;
-
-    /// <summary>From the German labels chosen in Missum ("16:9", "2048 px", "2×", "Sepia").</summary>
-    public static ImageSettings FromChoices(IReadOnlyDictionary<string, string> choices)
-    {
-        ArgumentNullException.ThrowIfNull(choices);
-        string? Value(string id) => choices.TryGetValue(id, out var value) && value is not ("Ohne" or "Keiner" or "") ? value : null;
-        return new(
-            Value("format") is { } format && Formats.Contains(format) ? format : null,
-            Value("resolution") is { } resolution && int.TryParse(resolution.Replace("px", "", StringComparison.Ordinal).Trim(), CultureInfo.InvariantCulture, out var pixels) && Resolutions.Contains(pixels) ? pixels : null,
-            Value("upscale") is { } upscale && int.TryParse(upscale.TrimEnd('×', 'x'), CultureInfo.InvariantCulture, out var factor) && Upscales.Contains(factor) ? factor : null,
-            Value("filter") is { } filter ? Filters.FirstOrDefault(item => item.Label == filter || item.Id == filter).Id : null);
-    }
-
-    /// <summary>The German labels of the chosen settings, keyed like <see cref="Options"/>.</summary>
-    public IReadOnlyDictionary<string, string> Choices()
-    {
-        var choices = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (Upscale is { } upscale) choices["upscale"] = upscale.ToString(CultureInfo.InvariantCulture) + "×";
-        if (Filter is { } filter) choices["filter"] = FilterLabel(filter);
-        if (Format is { } format) choices["format"] = format;
-        if (Resolution is { } resolution) choices["resolution"] = resolution.ToString(CultureInfo.InvariantCulture) + " px";
-        return choices;
-    }
 
     public static string FilterLabel(string id) => Filters.FirstOrDefault(item => item.Id == id).Label ?? id;
 
@@ -112,16 +80,73 @@ public sealed record ImageSettings(string? Format = null, int? Resolution = null
 
     /// <summary>
     /// The size one image.generate call orders. A given width/height sets the longest edge also beside a format, so
-    /// 256 × 256 with format 1:1 stays a small, quick image; only resolution overrides it.
+    /// 256 × 256 with format 1:1 stays a small, quick image; only resolution overrides it. An image drawn from a
+    /// <paramref name="source"/> picture keeps its aspect ratio and, up to the limit, its size when the call names none.
     /// </summary>
-    public static (int Width, int Height) GenerationSizeOf(JsonElement arguments)
+    public static (int Width, int Height) GenerationSizeOf(JsonElement arguments, (int Width, int Height)? source = null)
     {
         int? Number(string name) => arguments.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
         var (settings, width, height) = (FromArguments(arguments), Number("width"), Number("height"));
+        if (source is { Width: > 0, Height: > 0 } picture && width is null && height is null)
+        {
+            var edge = Math.Clamp(settings.Resolution ?? Math.Max(picture.Width, picture.Height), 1024, GenerationLimit);
+            return settings.Format is null ? ClosestSize(picture.Width / (double)picture.Height, edge) : settings.GenerationSize(orderedEdge: edge);
+        }
         return settings.GenerationSize(width ?? 1024, height ?? 1024, width is null && height is null ? null : Math.Max(width ?? 0, height ?? 0));
     }
 
-    /// <summary>One image.generate call in a line: its name (or the start of its prompt), size and number of images.</summary>
+    /// <summary>
+    /// The largest size in steps of 64 px that hardly changes the aspect ratio; every deviation changes the framing of
+    /// the source picture. Without one, the size that changes it least.
+    /// </summary>
+    private static (int Width, int Height) ClosestSize(double ratio, int edge)
+    {
+        var stretch = ratio >= 1 ? ratio : 1 / ratio;
+        var (best, error) = ((Long: 0, Short: 0), double.MaxValue);
+        for (var longest = edge / 64 * 64; longest >= 896; longest -= 64)
+        {
+            var shortest = Math.Clamp((int)Math.Round(longest / stretch / 64) * 64, 256, GenerationLimit);
+            var deviation = Math.Abs(longest / (double)shortest / stretch - 1);
+            if (deviation >= error) continue;
+            (best, error) = ((longest, shortest), deviation);
+            if (error < 0.01) break;
+        }
+        return ratio >= 1 ? (best.Long, best.Short) : (best.Short, best.Long);
+    }
+
+    /// <summary>The argument of image.generate that names the uploads of the pictures to change.</summary>
+    public const string References = "referenceUploadIds";
+
+    /// <summary>The largest centred area of an image with the aspect ratio of <paramref name="format"/>.</summary>
+    public static (int Width, int Height) CropSize(int width, int height, string? format)
+    {
+        if (format is null) return (width, height);
+        var ratio = Ratio(format);
+        return width / (double)height > ratio
+            ? ((int)Math.Round(height * ratio), height)
+            : (width, (int)Math.Round(width / ratio));
+    }
+
+    /// <summary>The size after Auflösung and Upscale: Auflösung sets the longest edge, Upscale multiplies it.</summary>
+    public (int Width, int Height) TargetSize(int width, int height)
+    {
+        double scale = 1;
+        if (Resolution is { } resolution) scale = resolution / (double)Math.Max(width, height);
+        if (Upscale is { } upscale) scale *= upscale;
+        var longest = Math.Max(width, height) * scale;
+        if (longest > MaximumEdge) scale *= MaximumEdge / longest;
+        return (Math.Max(1, (int)Math.Round(width * scale)), Math.Max(1, (int)Math.Round(height * scale)));
+    }
+
+    /// <summary>The size of the saved file for an image generated with these settings.</summary>
+    public (int Width, int Height) SavedSize(int width, int height)
+    {
+        if (!NeedsPostProcessing) return (width, height);
+        var cropped = CropSize(width, height, Format);
+        return TargetSize(cropped.Width, cropped.Height);
+    }
+
+    /// <summary>One image.generate call in a line: its name (or the start of its prompt), the size of the saved file and number of images.</summary>
     public static string DescribeOrder(JsonElement arguments)
     {
         if (arguments.ValueKind != JsonValueKind.Object) return "";
@@ -129,9 +154,14 @@ public sealed record ImageSettings(string? Format = null, int? Resolution = null
         int Number(string name, int fallback) => arguments.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : fallback;
         var title = Text("name") is { Length: > 0 } name ? name : (Text("prompt") ?? "").ReplaceLineEndings(" ");
         if (title.Length > 60) title = title[..(char.IsHighSurrogate(title[59]) ? 59 : 60)].TrimEnd() + "…";
-        var (width, height) = GenerationSizeOf(arguments);
         var count = Number("count", 1);
-        return string.Create(CultureInfo.InvariantCulture, $"{title}, {width} × {height}{(count > 1 ? $", {count} Bilder" : "")}");
+        var images = count > 1 ? string.Create(CultureInfo.InvariantCulture, $", {count} Bilder") : "";
+        // The size of an edit follows its source picture, which the call does not describe.
+        if (arguments.TryGetProperty(References, out var references) && references.ValueKind == JsonValueKind.Array && references.GetArrayLength() > 0)
+            return title + ", nach Vorlage" + images;
+        var generated = GenerationSizeOf(arguments);
+        var (width, height) = FromArguments(arguments).SavedSize(generated.Width, generated.Height);
+        return string.Create(CultureInfo.InvariantCulture, $"{title}, {width} × {height}{images}");
     }
 
     /// <summary>The settings as artifact metadata, so Missum applies them when it saves the image.</summary>
@@ -164,31 +194,6 @@ public sealed record ImageSettings(string? Format = null, int? Resolution = null
         Upscale is null ? null : "Upscale " + Upscale.Value.ToString(CultureInfo.InvariantCulture) + "×",
         Filter is null ? null : "Filter " + FilterLabel(Filter),
     }.Where(static part => part is not null));
-
-    private const string LinePrefix = "[Bild: ";
-
-    /// <summary>The first prompt line the "+" menu adds for the chosen settings, readable in the chat.</summary>
-    public string ToPromptLine() => IsEmpty ? "" : LinePrefix + Describe() + "]";
-
-    /// <summary>Reads a leading settings line of a "Bild erstellen" prompt and returns the rest of the prompt.</summary>
-    public static (ImageSettings Settings, string Prompt) FromPrompt(string prompt)
-    {
-        ArgumentNullException.ThrowIfNull(prompt);
-        var trimmed = prompt.TrimStart();
-        if (!trimmed.StartsWith(LinePrefix, StringComparison.Ordinal)) return (new(), prompt);
-        var end = trimmed.IndexOf(']', StringComparison.Ordinal);
-        if (end < 0) return (new(), prompt);
-        var choices = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var part in trimmed[LinePrefix.Length..end].Split('·', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-        {
-            var space = part.IndexOf(' ', StringComparison.Ordinal);
-            if (space <= 0) continue;
-            var (label, value) = (part[..space], part[(space + 1)..].Trim());
-            var option = Options.FirstOrDefault(item => item.Label == label);
-            if (option is not null) choices[option.Id] = value;
-        }
-        return (FromChoices(choices), trimmed[(end + 1)..].Trim());
-    }
 
     private static readonly HashSet<string> FillerWords = new(StringComparer.OrdinalIgnoreCase)
     {

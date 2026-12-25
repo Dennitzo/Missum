@@ -377,7 +377,7 @@ class GpuPlacementTests(unittest.TestCase):
         projection = dict(bytes=20 * 1024**3, weights=0, context=0, compute=0, extra=0)
         with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
                 manager, "project_device_bytes", return_value=projection), patch.object(
-                manager, "_preload_subagent", return_value={}) as preload:
+                manager, "_subagent_summary", return_value={}) as preload:
             manager.load(self.model["id"], 16384)
         self.assertEqual(["CUDA0"], placements)
         detail = self.precheck_log()["detail"]
@@ -446,7 +446,7 @@ class GpuPlacementTests(unittest.TestCase):
         projection = dict(bytes=30 * gib, weights=0, context=0, compute=0, extra=0)
         with patch.object(catalog, "gpu_inventory", return_value=empty), patch.object(
                 manager, "project_device_bytes", return_value=projection), patch.object(
-                manager, "_preload_subagent", return_value={}):
+                manager, "_subagent_summary", return_value={}):
             manager.load(self.model["id"], 16384)
         with patch.object(catalog, "gpu_inventory", return_value=loaded), patch.object(
                 manager, "project_device_bytes", return_value=projection):
@@ -459,7 +459,7 @@ class GpuPlacementTests(unittest.TestCase):
         manager, placements = self.placement_manager()
         with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
                 manager, "project_device_bytes", return_value=None), patch.object(
-                manager, "_preload_subagent", return_value={}):
+                manager, "_subagent_summary", return_value={}):
             manager.load(self.model["id"])
         self.assertEqual(["CUDA0"], placements)
         self.assertFalse((self.root / "gpu-placement.jsonl").read_text().count("placement-precheck"))
@@ -498,6 +498,40 @@ class GpuPlacementTests(unittest.TestCase):
         self.assertEqual(46 * gib, catalog.apply_linked_adapter_memory(devices(), {node0: 30 * gib})[0]["free"])
         self.assertIsNone(catalog.learn_linked_node("CUDA1", loaded, dict(loaded, **{node0: 2 * gib + 1}), devices()))
 
+    def test_linked_gpus_are_told_apart_by_their_pci_bus_before_the_first_load(self):
+        self.addCleanup(catalog._LINKED_NODES.clear)
+        mib = 1024**2
+        node0, node1 = "luid_0x00000000_0x00016CAA_phys_0", "luid_0x00000000_0x00016CAA_phys_1"
+        smi = type("Result", (), {"stdout": "0, 00000000:01:00.0, 46974, 49152\n1, 00000000:4D:00.0, 46974, 49152\n"})()
+
+        def free(located):
+            catalog._LINKED_NODES.clear()
+            with patch.object(catalog.subprocess, "run", return_value=smi), patch.object(
+                    catalog, "linked_adapter_usage", return_value={node0: 2178 * mib, node1: 1572 * mib}), patch.object(
+                    catalog, "linked_node_buses", return_value=located) as asked:
+                devices = catalog.gpu_inventory()
+                catalog.gpu_inventory()
+            return [gpu["free"] // mib for gpu in devices], asked.call_count
+
+        # The desktop runs on the second GPU: it must not count against the first one.
+        self.assertEqual(([46974, 46974], 1), free({node0: (0x4D, 0), node1: (1, 0)}))
+        self.assertEqual({"CUDA0": node1, "CUDA1": node0}, catalog._LINKED_NODES)
+        for unknown in ({}, {node0: (9, 0), node1: (1, 0)}):
+            self.assertEqual([46974, 46974], free(unknown)[0])
+            self.assertEqual({}, catalog._LINKED_NODES)
+
+    def test_a_load_without_a_fixed_gpu_records_the_gpus_it_really_took(self):
+        manager, _, _ = self.successful_manager()
+        gib = 1024**3
+        after = [dict(self.gpus[0], free=2 * gib), dict(self.gpus[1], free=self.gpus[1]["free"] - gib // 8)]
+        projection = dict(bytes=self.gpus[0]["free"], weights=0, context=0, compute=0, extra=0)
+        with patch.object(catalog, "gpu_inventory", side_effect=[[dict(gpu) for gpu in self.gpus], after, after, after]), patch.object(
+                manager, "project_device_bytes", return_value=projection), patch.object(
+                manager, "_subagent_summary", return_value={}):
+            manager.load(self.model["id"], 16384)
+        self.assertIsNone(manager.placements[self.model["id"]])
+        self.assertEqual([self.gpus[0]["device"]], manager.occupied[self.model["id"]])
+
     def test_single_gpu_load_measures_its_allocation_on_the_linked_node(self):
         catalog._LINKED_NODES.clear()
         self.addCleanup(catalog._LINKED_NODES.clear)
@@ -507,7 +541,7 @@ class GpuPlacementTests(unittest.TestCase):
         with patch.object(catalog, "gpu_inventory", return_value=self.gpus), patch.object(
                 catalog, "linked_adapter_usage", side_effect=[{node0: 2 * gib, node1: 2 * gib},
                                                               {node0: 2 * gib, node1: 32 * gib}]), patch.object(
-                manager, "_preload_subagent", return_value={}):
+                manager, "_subagent_summary", return_value={}):
             manager.load(self.model["id"])
         self.assertEqual(["CUDA0"], placements)
         self.assertEqual(30 * gib, manager.allocations[self.model["id"]])

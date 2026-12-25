@@ -36,7 +36,10 @@ public sealed class WorkspaceToolService(MissumAiConnectionService connection)
             return new { opened = true, path = openRelative, processId = opened.Id,
                 instruction = "Anwendungsfenster ist gestartet. Für belegte Sichtprüfung image.input windows/capture und anschließend media.analyze verwenden." };
         }
-        if (proposal.Name == WorkspaceTools.ImageEdit) return EditImage(args, workspace);
+        if (proposal.Name == WorkspaceTools.ImageEdit)
+            return WorkspaceTools.AttachedImage(args) is { } attached
+                ? await EditAttachedImageAsync(args, attached, workspace, gatewayOverride, token).ConfigureAwait(false)
+                : EditImage(args, workspace);
         var operation = args.GetProperty("operation").GetString();
         if (proposal.Name == WorkspaceTools.ImageInput)
         {
@@ -103,28 +106,47 @@ public sealed class WorkspaceToolService(MissumAiConnectionService connection)
 
         throw new InvalidOperationException($"Unbekanntes Workspace-Werkzeug: {proposal.Name}");
     }
+    /// <summary>An image attached to the chat is no project file: its original comes from the gateway.</summary>
+    private async Task<object> EditAttachedImageAsync(System.Text.Json.JsonElement args, string uploadId, string? workspace,
+        Uri? gatewayOverride, CancellationToken token)
+    {
+        using var client = gatewayOverride is null
+            ? await connection.CreateClientAsync(token).ConfigureAwait(false)
+            : await connection.CreateClientAsync(gatewayOverride, ensureProfileNativeRuntime: false, token).ConfigureAwait(false);
+        var original = await client.ExportOriginalUploadAsync(uploadId, token).ConfigureAwait(false);
+        var file = Path.Combine(Path.GetTempPath(), "missum-edit-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await client.DownloadArtifactAsync(original.ArtifactId, file, cancellationToken: token).ConfigureAwait(false);
+            return EditImage(args, workspace, file);
+        }
+        finally { File.Delete(file); }
+    }
+
     /// <summary>
-    /// "Bild erstellen" for an existing project image: applies the chosen settings and writes a new version under
-    /// assets/images/ (never over the original or another file).
+    /// "Bild erstellen" for an existing image: applies the chosen settings and writes a new version under
+    /// assets/images/ (never over the original or another file). <paramref name="attachment"/> is the downloaded
+    /// original of an attached image; otherwise the call names a project file.
     /// </summary>
-    internal static object EditImage(System.Text.Json.JsonElement args, string? workspace)
+    internal static object EditImage(System.Text.Json.JsonElement args, string? workspace, string? attachment = null)
     {
         if (string.IsNullOrWhiteSpace(workspace) || !Directory.Exists(workspace))
             throw new InvalidOperationException("image.edit braucht einen Projektordner.");
-        var relative = args.GetProperty("path").GetString()!.Replace('\\', '/').TrimStart('/');
-        var source = WorkspaceFilePath.Resolve(workspace, relative);
-        if (!File.Exists(source)) throw new FileNotFoundException("Das Bild fehlt im Projekt.", relative);
+        var relative = attachment is null ? args.GetProperty("path").GetString()!.Replace('\\', '/').TrimStart('/') : null;
+        var source = attachment ?? WorkspaceFilePath.Resolve(workspace, relative!);
+        if (!File.Exists(source))
+            throw new FileNotFoundException("Das Bild fehlt im Projekt. Ein an den Chat angehängtes Bild nennst du mit uploadId statt path.", relative);
         if (new FileInfo(source).Length > 64L * 1024 * 1024) throw new InvalidDataException("Das Bild überschreitet 64 MiB.");
         var settings = ImageSettings.FromArguments(args);
         var name = args.TryGetProperty("name", out var named) && named.GetString() is { Length: > 0 } text ? text : null;
-        var targetRelative = EditedImagePath(Path.GetFileNameWithoutExtension(source), name, settings);
+        var targetRelative = EditedImagePath(attachment is null ? Path.GetFileNameWithoutExtension(source) : "bild", name, settings);
         var target = ProjectImageStore.Target(workspace, targetRelative)
             ?? throw new InvalidDataException("Der Zielpfad für das bearbeitete Bild ist ungültig.");
         var (width, height) = ImageSettingsProcessor.Apply(source, target, settings);
         var saved = Path.GetRelativePath(workspace, target).Replace('\\', '/');
         return new
         {
-            success = true, path = saved, source = Path.GetRelativePath(workspace, source).Replace('\\', '/'),
+            success = true, path = saved, source = attachment is null ? Path.GetRelativePath(workspace, source).Replace('\\', '/') : "Anhang",
             width, height, settings = settings.Describe(),
             instruction = "Neue Fassung gespeichert, das Original ist unverändert. Binde genau diesen Pfad im Element ein und prüfe die Seite.",
         };

@@ -18,7 +18,7 @@ public sealed record LocalHubRepo(string Id, DateTimeOffset LastWrite, IReadOnly
     /// <summary>The snapshot folder that holds the whole quantization, or null.</summary>
     public string? FolderOf(HubQuantization quantization) =>
         Files.GroupBy(f => f.SnapshotFolder, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault(snapshot => quantization.AllFiles.All(file =>
+            .FirstOrDefault(snapshot => quantization.AllFiles.Where(file => file.Repo is null).All(file =>
                 snapshot.Any(local => string.Equals(local.RepoPath, file.Path, StringComparison.OrdinalIgnoreCase) && local.Size == file.Size)))
             ?.Key;
 }

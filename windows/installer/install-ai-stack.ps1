@@ -20,7 +20,7 @@ detail, newest log lines; UTF-8 with BOM, replaced atomically), error.txt on fai
 #>
 [CmdletBinding()]
 param(
-    # Optional components, comma separated: speech, image.
+    # Optional components, comma separated: speech. (Image generation needs no service; see manage-image-runtime.ps1.)
     [string] $Components = '',
     [string] $StatusDirectory = '',
     [string] $DataRoot = '',
@@ -36,7 +36,6 @@ $StackRoot = $PSScriptRoot
 $ComposeFile = Join-Path $StackRoot 'deploy\missum-ai\compose.yaml'
 $Selected = @($Components -split '[,; ]+' | Where-Object { $_ } | ForEach-Object { $_.Trim().ToLowerInvariant() })
 $WantSpeech = $Selected -contains 'speech'
-$WantImage = $Selected -contains 'image'
 if ([string]::IsNullOrWhiteSpace($DataRoot)) {
     $DataRoot = if ($env:ASSISTANT_STACK_DATA_ROOT) { $env:ASSISTANT_STACK_DATA_ROOT } else { Join-Path $env:ProgramData 'Missum-AI-Stack' }
 }
@@ -219,10 +218,7 @@ $WorkerModels = @(
     @('speech', 'Supertone/supertonic-3', '3cadd1ee6394adea1bd021217a0e650ede09a323', 'onnx/tts.json', 'speech/supertonic-3/onnx/tts.json', 8253, '42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09'),
     @('speech', 'Supertone/supertonic-3', '3cadd1ee6394adea1bd021217a0e650ede09a323', 'onnx/unicode_indexer.json', 'speech/supertonic-3/onnx/unicode_indexer.json', 277676, '9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f'),
     @('speech', 'Supertone/supertonic-3', '3cadd1ee6394adea1bd021217a0e650ede09a323', 'voice_styles/F5.json', 'speech/supertonic-3/voice_styles/F5.json', 291479, '45966e73316415626cf41a7d1c6f3b4c70dbc1ba2bee5c1978ef0ce33244fc8d'),
-    @('speech', 'Supertone/supertonic-3', '3cadd1ee6394adea1bd021217a0e650ede09a323', 'LICENSE', 'speech/supertonic-3/LICENSE', 15007, '0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f'),
-    @('image', 'leejet/Z-Image-Turbo-GGUF', 'c61c0e422dc8b541b7548cf33a4ef8302b0f8085', 'z_image_turbo-Q4_K.gguf', 'image/z-image/z_image_turbo-Q4_K.gguf', 3864250304, '14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd'),
-    @('image', 'Comfy-Org/z_image_turbo', 'd24c4cf2a0cd98a42f23467e27e3d76ee9438b8e', 'split_files/vae/ae.safetensors', 'image/z-image/ae.safetensors', 335304388, 'afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38'),
-    @('image', 'unsloth/Qwen3-4B-Instruct-2507-GGUF', 'a06e946bb6b655725eafa393f4a9745d460374c9', 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf', 'image/z-image/Qwen3-4B-Instruct-2507-Q4_K_M.gguf', 2497281120, '3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597')
+    @('speech', 'Supertone/supertonic-3', '3cadd1ee6394adea1bd021217a0e650ede09a323', 'LICENSE', 'speech/supertonic-3/LICENSE', 15007, '0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f')
 ) | ForEach-Object {
     [pscustomobject]@{ Component = $_[0]; Repository = $_[1]; Revision = $_[2]; Source = $_[3]; Destination = $_[4]; Length = [long]$_[5]; Sha256 = $_[6] }
 }
@@ -292,7 +288,7 @@ function Save-ModelFile {
 
 function Install-WorkerModels {
     param([double] $From, [double] $To)
-    $files = @($WorkerModels | Where-Object { ($_.Component -eq 'speech' -and $WantSpeech) -or ($_.Component -eq 'image' -and $WantImage) })
+    $files = @($WorkerModels | Where-Object { ($_.Component -eq 'speech' -and $WantSpeech) })
     if ($files.Count -eq 0) { return }
     $total = [long](($files | Measure-Object -Property Length -Sum).Sum)
     Set-Step $From 'Worker-Modelle laden' ("{0} Dateien, {1}" -f $files.Count, (Format-Size $total))
@@ -415,7 +411,7 @@ function Get-GpuCount {
 
 function Build-Images {
     param([double] $From, [double] $To, [string[]] $Services)
-    $weights = @{ gateway = 3; media = 2; speech = 6; image = 6 }
+    $weights = @{ gateway = 3; media = 2; speech = 6 }
     $total = ($Services | ForEach-Object { $weights[$_] } | Measure-Object -Sum).Sum
     $position = 0
     foreach ($service in $Services) {
@@ -435,6 +431,36 @@ function Build-Images {
             Set-Fraction ($script:BuildStart + $script:BuildSpan * 0.95 * $script:BuildBest) $line
         }
         $position += $weights[$service]
+    }
+}
+
+function Remove-RetiredImageService {
+    # Up to version 2.0 a Docker service drew the images with Z-Image. Images now come from the native runtime and the
+    # Text-to-Image model of the Modell Hub, so an update removes the old container, its image and its models.
+    $containers = Invoke-Tool -FilePath $script:Docker -Arguments @('ps', '--all', '--quiet', '--filter',
+        "label=com.docker.compose.project=$ComposeProject", '--filter', 'label=com.docker.compose.service=image') -TimeoutSeconds 60 -Quiet
+    $ids = @($containers.Output -split "`r?`n" | Where-Object { $_ -match '^[0-9a-f]+$' })
+    if ($ids.Count -gt 0) {
+        Write-LogLine 'Der frühere Docker-Dienst für Bilder wird entfernt.'
+        Invoke-Tool -FilePath $script:Docker -Arguments (@('rm', '--force') + $ids) -TimeoutSeconds 120 -Quiet | Out-Null
+    }
+    $tags = Invoke-Tool -FilePath $script:Docker -Arguments @('image', 'ls', '--format', '{{.Repository}}:{{.Tag}}', 'missum-ai/image') -TimeoutSeconds 60 -Quiet
+    $names = @($tags.Output -split "`r?`n" | Where-Object { $_ -like 'missum-ai/image:*' })
+    if ($names.Count -gt 0) { Invoke-Tool -FilePath $script:Docker -Arguments (@('image', 'rm') + $names) -TimeoutSeconds 120 -Quiet | Out-Null }
+
+    $folder = Join-Path $ModelRoot 'image\z-image'
+    foreach ($name in @('z_image_turbo-Q4_K.gguf', 'ae.safetensors', 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf')) {
+        foreach ($file in @((Join-Path $folder $name), (Join-Path $folder "$name.part"))) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+            Write-LogLine "Früheres Bildmodell wird entfernt: $file"
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        }
+    }
+    # Only folders that are empty now: anything else in them is not from this installer.
+    foreach ($empty in @($folder, (Split-Path $folder -Parent))) {
+        if ((Test-Path -LiteralPath $empty -PathType Container) -and @(Get-ChildItem -LiteralPath $empty -Force).Count -eq 0) {
+            Remove-Item -LiteralPath $empty -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -482,14 +508,14 @@ try {
         New-Item -ItemType Directory -Path $StatusDirectory -Force | Out-Null
         Remove-Item -LiteralPath (Join-Path $StatusDirectory 'error.txt'), (Join-Path $StatusDirectory 'cancel') -Force -ErrorAction SilentlyContinue
     }
-    Write-LogLine ("Missum KI-Stack-Einrichtung: Quellen {0}, Daten {1}, Komponenten: Basis{2}{3}" -f $StackRoot, $DataRoot,
-        $(if ($WantSpeech) { ', Sprache' } else { '' }), $(if ($WantImage) { ', Bildgenerierung' } else { '' }))
+    Write-LogLine ("Missum KI-Stack-Einrichtung: Quellen {0}, Daten {1}, Komponenten: Basis{2}" -f $StackRoot, $DataRoot,
+        $(if ($WantSpeech) { ', Sprache' } else { '' }))
     if (-not (Test-Path -LiteralPath $ComposeFile)) { throw "Die KI-Stack-Dateien fehlen ($ComposeFile). Installiere Missum erneut." }
     $manifestFile = Join-Path $StackRoot 'aistack.manifest.json'
     $imageVersion = if (Test-Path -LiteralPath $manifestFile) { (Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json).version } else { Split-Path $StackRoot -Leaf }
     if ($imageVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Unbekannte KI-Stack-Version: $imageVersion" }
 
-    $modelShare = if ($WantSpeech -or $WantImage) { 0.35 } else { 0.0 }
+    $modelShare = if ($WantSpeech) { 0.35 } else { 0.0 }
     Wait-DockerEngine 0.00 0.03
     $gpus = Get-GpuCount
     if ($gpus -eq 0) { throw 'Keine NVIDIA-Grafikkarte gefunden (nvidia-smi). Die Missum-Dienste brauchen eine NVIDIA-GPU mit aktuellem Treiber.' }
@@ -508,13 +534,15 @@ try {
     Set-Step $pullAt 'Basis-Images laden' 'Proxy (Caddy) und Websuche (SearXNG)'
     Invoke-Compose -Arguments @('pull', '--quiet', 'caddy', 'searxng') -Failure 'Die Basis-Images konnten nicht geladen werden'
 
-    $build = @('gateway', 'media') + $(if ($WantSpeech) { @('speech') } else { @() }) + $(if ($WantImage) { @('image') } else { @() })
+    $build = @('gateway', 'media') + $(if ($WantSpeech) { @('speech') } else { @() })
     Build-Images ($pullAt + 0.02) 0.92 $build
 
     $services = @('caddy', 'gateway', 'searxng') + $build[1..($build.Count - 1)]
     Set-Step 0.92 'Dienste starten'
     Invoke-Compose -Arguments (@('up', '--detach', '--no-build', '--pull', 'missing') + $services) -Failure 'Die Missum-Dienste konnten nicht gestartet werden'
     Wait-Healthy 0.94 1.0 $services
+    # The stack works already: a leftover that cannot be removed now goes with the next setup.
+    try { Remove-RetiredImageService } catch [TimeoutException] { Write-LogLine $_.Exception.Message }
 
     Set-Step 1.0 'Der lokale KI-Stack ist eingerichtet' ("Protokoll: $LogPath")
     $exitCode = 0

@@ -105,6 +105,7 @@ public static class ModelHubVersionCleanup
         {
             SelectedModel = Old(settings.SelectedModel) ? newId : settings.SelectedModel,
             SelectedCodingModel = Old(settings.SelectedCodingModel) ? newId : settings.SelectedCodingModel,
+            SelectedImageModel = Old(settings.SelectedImageModel) ? newId : settings.SelectedImageModel,
             ContextLimitsByModel = Move(settings.ContextLimitsByModel),
             ReasoningEffortsByModel = Move(settings.ReasoningEffortsByModel),
         };

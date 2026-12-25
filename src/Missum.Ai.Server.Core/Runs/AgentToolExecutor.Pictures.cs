@@ -153,6 +153,41 @@ public sealed partial class AgentToolExecutor
         return (new(file.Descriptor.ArtifactId, upload.UploadId, upload.FileName, upload.Sha256, note), media);
     }
 
+    /// <summary>
+    /// The uploads an image.generate call wants to change. A mistyped id means the picture attached to the prompt when
+    /// there is exactly one, as in media.analyze.
+    /// </summary>
+    internal async Task<IReadOnlyList<UploadCompleted>> ResolveImageReferencesAsync(JsonElement arguments,
+        IReadOnlyList<string>? currentUploadIds, CancellationToken cancellationToken)
+    {
+        var uploads = new List<UploadCompleted>();
+        foreach (var id in ReadReferenceUploadIds(arguments))
+        {
+            var upload = await _uploads.GetCompletedAsync(id, cancellationToken).ConfigureAwait(false);
+            if (upload is null)
+            {
+                var attached = new List<UploadCompleted>();
+                foreach (var candidate in (currentUploadIds ?? []).Distinct(StringComparer.Ordinal))
+                    if (await _uploads.GetCompletedAsync(candidate, cancellationToken).ConfigureAwait(false) is { } known && IsImage(known)) attached.Add(known);
+                if (attached.Count == 1) upload = attached[0];
+            }
+            if (upload is null || !IsImage(upload)) throw new ImageRuntimeException("image.reference_missing: " + id);
+            if (uploads.All(known => known.UploadId != upload.UploadId)) uploads.Add(upload);
+        }
+        return uploads;
+    }
+
+    /// <summary>The decoded picture of an upload, upright and in a format every program reads, with its size.</summary>
+    internal async Task<(byte[] Data, int Width, int Height)> ReadReferencePictureAsync(UploadCompleted upload, string runId,
+        CancellationToken cancellationToken)
+    {
+        var media = await _workers.InspectMediaAsync(new WorkerMediaRequest(upload.UploadId, upload.MediaType), runId,
+            upload.FileName, cancellationToken).ConfigureAwait(false);
+        var file = await ResolveVisionInputAsync(media, cancellationToken).ConfigureAwait(false);
+        return (await File.ReadAllBytesAsync(file.Path, cancellationToken).ConfigureAwait(false),
+            media.Metadata.GetProperty("width").GetInt32(), media.Metadata.GetProperty("height").GetInt32());
+    }
+
     private static ConversationPicture? Known(IEnumerable<ConversationPicture> pictures, UploadCompleted upload) =>
         pictures.FirstOrDefault(picture => string.Equals(picture.Sha256, upload.Sha256, StringComparison.OrdinalIgnoreCase));
 

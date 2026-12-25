@@ -16,11 +16,12 @@ public static partial class ModelHubQuantizations
     [GeneratedRegex(@"(?:^|[-_.])(?<label>(?:UD-)?(?:I?Q\d[A-Z0-9_]*|BF16|F16|F32|MXFP4[A-Z0-9_]*))$", RegexOptions.IgnoreCase)]
     private static partial Regex LabelPattern();
 
-    public static IReadOnlyList<HubQuantization> Group(IEnumerable<HubFile> files)
+    public static IReadOnlyList<HubQuantization> Group(IEnumerable<HubFile> files, IReadOnlyList<HubFile>? extras = null)
     {
         var ggufs = files.Where(f => f.Path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) && !IsExcluded(f.Path)).ToList();
         var projectors = ggufs.Where(f => FileName(f.Path).StartsWith("mmproj", StringComparison.OrdinalIgnoreCase)).ToList();
-        var models = ggufs.Where(f => !IsCompanion(f.Path)).ToList();
+        // The text encoder of an image model lies beside it; it is no quantization of that model.
+        var models = ggufs.Where(f => !IsCompanion(f.Path) && !ModelHubImageModels.IsCompanionFile(FileName(f.Path))).ToList();
         var draft = Draft(ggufs.Where(f => IsDraft(f.Path)));
 
         var groups = new Dictionary<string, List<HubFile>>(StringComparer.OrdinalIgnoreCase);
@@ -41,7 +42,7 @@ public static partial class ModelHubQuantizations
             if (split.Success && ordered.Count != int.Parse(split.Groups["total"].Value, System.Globalization.CultureInfo.InvariantCulture)) continue;
             var stem = split.Success ? FileName(split.Groups["stem"].Value) : Path.GetFileNameWithoutExtension(FileName(ordered[0].Path));
             var folder = Folder(ordered[0].Path);
-            result.Add(new HubQuantization(Label(stem, folder), ordered, [.. Projector(projectors, folder), .. draft]));
+            result.Add(new HubQuantization(Label(stem, folder), ordered, [.. Projector(projectors, folder), .. draft, .. extras ?? []]));
             _ = key;
         }
         return Distinct(result).OrderBy(q => q.ModelBytes).ThenBy(q => q.Label, StringComparer.OrdinalIgnoreCase).ToList();

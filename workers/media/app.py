@@ -10,7 +10,7 @@ import warnings
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from PIL import Image
+from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.worker_security import resolve_data_path
@@ -104,7 +104,6 @@ def _inspect_image(source: Path) -> dict:
         with Image.open(source) as image:
             image.verify()
         with Image.open(source) as image:
-            width, height = image.size
             image_format = image.format or "unknown"
             # Keep the original upload unchanged for opening and chat preview.
             # Its suffix and MIME describe the actual decoded container, not the
@@ -122,6 +121,9 @@ def _inspect_image(source: Path) -> dict:
             # instead of the upload container. In particular, otherwise valid
             # WebP files are not supported consistently by every Windows vision
             # build and fail before prompt evaluation starts.
+            # A phone stores a portrait photo lying on its side with a note how to turn it.
+            image = ImageOps.exif_transpose(image)
+            width, height = image.size
             vision = image.copy()
             vision.thumbnail((4096, 4096), Image.Resampling.LANCZOS)
             if vision.mode not in {"RGB", "L"}:

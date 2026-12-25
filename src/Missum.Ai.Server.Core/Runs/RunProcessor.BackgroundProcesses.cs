@@ -142,8 +142,7 @@ public sealed partial class RunProcessor
         if (progress is { Revision: <= 0 }) progress = null;
         var stop = await _repository.GetClientToolStopAsync(runId, process.ProposalId, cancellationToken).ConfigureAwait(false);
         var state = result is null ? "running" : ProcessState(result);
-        // An image reports only changes of its state, so its last report is no measure of its runtime.
-        var elapsed = progress is not null && result is null && process.Call.Name != ImageJobService.ToolName
+        var elapsed = progress is not null && result is null
             ? progress.ElapsedMilliseconds / 1000
             : (long)Math.Max(0, ((process.DeliveredAt ?? DateTimeOffset.UtcNow) - process.StartedAt).TotalSeconds);
         var final = result is null ? default : CodingWorkingStateReducer.Unwrap(result.Result);

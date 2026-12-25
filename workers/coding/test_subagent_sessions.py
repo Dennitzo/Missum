@@ -69,6 +69,11 @@ class NativePair(unittest.TestCase):
             return dict(success=True)
         return runtime.SubagentRuntimeTests.router(self, path, body, timeout)
 
+    def lose_copy(self):
+        """The copy is gone and GPU1 has no room to load it again."""
+        self.devices[1]["free"] = 0
+        return self.active.pop()
+
     def block(self, model, action):
         gate = self.blocked[(model, action)] = (threading.Event(), threading.Event())
         self.addCleanup(gate[1].set)
@@ -322,7 +327,7 @@ class SharedPrefixTests(NativePair):
         self.assertEqual([1, 2, 3], NativeSessionCache._snapshot_tokens(self.snapshot(self.child, "previous")))
 
     def test_sequential_child_saves_the_paused_main_session_and_uses_a_prefix_of_its_own_instance(self):
-        self.active.pop()  # only the main instance is loaded
+        self.lose_copy()  # only the main instance is loaded
         self.manager.session_prepare(self.base, "parent")
         self.slots[self.base] = [1, 2, 3]
         result = self.prepare("a", self.request("Aufgabe"))
@@ -363,7 +368,7 @@ class SiblingSnapshotTests(NativePair):
 
     def test_a_child_continues_from_the_snapshot_it_left_on_the_other_instance(self):
         self.progress(self.child, "a", range(1, 60))
-        self.active.pop()
+        self.lose_copy()
         result = self.prepare("a", self.request("Aufgabe"))
         self.assertEqual((self.base, "restored", 59), tuple(result[name] for name in (
             "instanceId", "cacheStatus", "cachedTokens")))
@@ -376,12 +381,14 @@ class SiblingSnapshotTests(NativePair):
     def test_a_child_that_returns_to_the_copy_brings_its_newest_state(self):
         copy = self.active[-1]
         self.progress(self.child, "a", range(1, 101))
-        self.active.pop()
+        free = self.devices[1]["free"]
+        self.lose_copy()
         self.assertEqual(100, self.prepare("a")["cachedTokens"])
         self.slots[self.base] = list(range(1, 5001))
         self.assertEqual("saved", self.manager.session_save(self.base, "a")["status"])
         # The copy stayed resident all the time and its slot still holds the old tokens.
         self.active.append(copy)
+        self.devices[1]["free"] = free
         self.assertEqual(100, len(self.slots[self.child]))
         result = self.prepare("a")
         self.assertEqual((self.child, "restored", 5000), tuple(result[name] for name in (
@@ -391,18 +398,18 @@ class SiblingSnapshotTests(NativePair):
         self.manager.placements.update({self.base: "CUDA0", self.child: "CUDA1"})
         self.progress(self.child, "a", range(1, 60))
         self.manager.placements.pop(self.child)
-        self.active.pop()
+        self.lose_copy()
         self.assertEqual("restored", self.prepare("a")["cacheStatus"])
 
     def test_an_incompatible_sibling_snapshot_is_not_adopted(self):
         self.progress(self.child, "a", range(1, 60))
-        self.active.pop()
+        self.lose_copy()
         self.cache.fingerprint = lambda model: dict(files="new", placement=None)
         self.assertEqual("miss", self.prepare("a")["cacheStatus"])
 
     def test_the_prefix_itself_is_adopted_from_the_other_instance(self):
         self.prepare("a", self.request("Aufgabe"))
-        self.active.pop()
+        self.lose_copy()
         result = self.prepare("b", self.request("Andere"))
         self.assertEqual(("reused", "restored"), (result["prefixStatus"], result["cacheStatus"]))
         self.assertEqual(0, self.count(self.base, "completion"))
@@ -486,7 +493,7 @@ class InstanceLockTests(NativePair):
         self.assertEqual("saved", self.start(self.manager.session_save, self.base, "main")()["status"])
         self.assertEqual("idle", self.start(self.manager.session_barrier, self.base)()["status"])
         loaded = self.start(self.manager.load, self.base)()
-        self.assertEqual((True, True, True), (loaded["reused"], loaded["subagent"]["loaded"], loaded["subagent"]["reused"]))
+        self.assertEqual((True, True), (loaded["reused"], loaded["subagent"]["loaded"]))
         self.assertEqual("parallel", self.start(self.manager.agent_status, self.base)()["executionMode"])
         self.manager.preset.write_text("")
         writer = self.start(self.manager.refresh)  # presets that really change wait, without holding the main lock

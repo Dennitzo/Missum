@@ -25,6 +25,22 @@ public sealed record LocalQuantizationStatus(LocalQuantizationState State, strin
 /// </summary>
 public static class ModelHubVersions
 {
+    /// <summary>
+    /// The status with the files a model takes from other repositories: when one of them is missing, a model that is
+    /// unchanged itself is offered for download, which then fetches only what is missing.
+    /// </summary>
+    public static LocalQuantizationStatus WithCompanions(LocalQuantizationStatus status, HubQuantization quantization,
+        string downloadFolder, string repo, string currentCommit)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        ArgumentNullException.ThrowIfNull(quantization);
+        if (status.State != LocalQuantizationState.Current || quantization.Companions.All(file => file.Repo is null
+            || File.Exists(ModelHubCatalogId.FilePath(downloadFolder, repo, currentCommit, file)))) return status;
+        var reusable = quantization.AllFiles.Where(file => file.Repo is null)
+            .ToDictionary(file => file.Path, file => Path.Combine(status.Folder!, file.Path.Replace('/', Path.DirectorySeparatorChar)), StringComparer.Ordinal);
+        return new(LocalQuantizationState.Outdated, status.Folder, reusable);
+    }
+
     public static LocalQuantizationStatus Compare(
         HubQuantization quantization,
         string currentCommit,
@@ -33,7 +49,8 @@ public static class ModelHubVersions
     {
         var none = new Dictionary<string, string>(StringComparer.Ordinal);
         if (local is null) return new(LocalQuantizationState.Missing, null, none);
-        var wanted = quantization.AllFiles.ToList();
+        // Companions from other repositories are not part of this repository's snapshots; they are checked by path.
+        var wanted = quantization.AllFiles.Where(file => file.Repo is null).ToList();
         var anyPresent = false;
         string? bestFolder = null;
         var reusable = new Dictionary<string, string>(StringComparer.Ordinal);

@@ -30,7 +30,6 @@ public sealed class ServiceProbeService
             ProbeHttpServiceAsync("SearXNG", _options.SearxngUri, "/healthz", cancellationToken),
             ProbeWorkerAsync("Speech / Live-Untertitel", "speech", _options.SpeechWorkerUri, cancellationToken),
             ProbeWorkerAsync("Media Worker", "media", _options.MediaWorkerUri, cancellationToken),
-            ProbeWorkerAsync("Image Worker", "image", _options.ImageWorkerUri, cancellationToken),
         ];
         return await Task.WhenAll(tasks).ConfigureAwait(false);
     }
@@ -116,10 +115,6 @@ public sealed class ServiceProbeService
             if (ReadBoolean(status, "ttsLoaded")) result.Add($"Supertonic {ReadString(status, "ttsVoice") ?? "F5 Ultra"} · GPU 1");
             if (ReadBoolean(status, "speakerLoaded")) result.Add("ECAPA Sprecherkennung");
         }
-        else if (workerName == "image" && ReadBoolean(status, "modelLoaded"))
-        {
-            result.Add(ReadString(status, "model") ?? "Z-Image-Turbo");
-        }
         else if (workerName == "media")
         {
             result.Add("Media Worker");
@@ -133,7 +128,6 @@ public sealed class ServiceProbeService
             : workerName switch
             {
                 "speech" => "Sprachmodelle entladen",
-                "image" => "Bildmodell entladen",
                 _ => "Dienst aktiv",
             };
 

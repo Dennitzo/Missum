@@ -16,8 +16,11 @@ public sealed record HubModel(string Id, DateTimeOffset LastModified, string? Pi
 
 public sealed record HubModelPage(IReadOnlyList<HubModel> Models, string? NextCursor);
 
-/// <summary>A file in a repository at one commit.</summary>
-public sealed record HubFile(string Path, long Size, string? Sha256);
+/// <summary>
+/// A file in a repository at one commit. <see cref="Repo"/> and <see cref="Commit"/> are set only for a companion that comes
+/// from another repository than the model itself.
+/// </summary>
+public sealed record HubFile(string Path, long Size, string? Sha256, string? Repo = null, string? Commit = null);
 
 public sealed record HubModelDetails(
     string Id,
@@ -27,7 +30,8 @@ public sealed record HubModelDetails(
     string? PipelineTag,
     long? Parameters,
     int? ContextLength,
-    IReadOnlyList<HubFile> Files);
+    IReadOnlyList<HubFile> Files,
+    IReadOnlyList<HubFile>? Extras = null);
 
 /// <summary>A downloadable GGUF quantization: the model file(s) plus companions it needs.</summary>
 public sealed record HubQuantization(string Label, IReadOnlyList<HubFile> Parts, IReadOnlyList<HubFile> Companions)

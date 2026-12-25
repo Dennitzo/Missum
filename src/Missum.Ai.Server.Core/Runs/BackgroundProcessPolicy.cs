@@ -51,23 +51,19 @@ internal static class BackgroundProcessPolicy
     internal const string WaitingEventType = "process.background.waiting";
     internal const string DeliveredEventType = "process.background.delivered";
 
-    /// <summary>
-    /// Client tools with <see cref="ToolRiskClass.Process"/> that start a local process, and the images the gateway
-    /// draws itself (<see cref="ImageJobService"/>).
-    /// </summary>
+    /// <summary>Client tools with <see cref="ToolRiskClass.Process"/> that start a local process.</summary>
     internal static readonly string[] DetachableTools =
     [
         ClientToolNames.CodingCommand, ClientToolNames.MathFormalProof, ClientToolNames.MathSymbolic,
         ClientToolNames.MathNumeric, ClientToolNames.MathSmt, ClientToolNames.ResearchCodeExecute,
         ClientToolNames.ResearchCodeTest, ClientToolNames.ResearchCodeBenchmark, ClientToolNames.SciencePublicationBuild,
-        ImageJobService.ToolName,
     ];
 
     /// <summary>The same list as an SQL literal list; it contains only the constant tool names above.</summary>
     internal const string SqlDetachableTools = "'" + ClientToolNames.CodingCommand + "','" + ClientToolNames.MathFormalProof
         + "','" + ClientToolNames.MathSymbolic + "','" + ClientToolNames.MathNumeric + "','" + ClientToolNames.MathSmt
         + "','" + ClientToolNames.ResearchCodeExecute + "','" + ClientToolNames.ResearchCodeTest
-        + "','" + ClientToolNames.ResearchCodeBenchmark + "','" + ClientToolNames.SciencePublicationBuild + "','" + ImageJobService.ToolName + "'";
+        + "','" + ClientToolNames.ResearchCodeBenchmark + "','" + ClientToolNames.SciencePublicationBuild + "'";
 
     internal const string RunningMessage = "Läuft als Hintergrundprozess weiter. Arbeite parallel weiter; starte ihn nicht erneut. "
         + "Status/Ausgabe: process.status / process.output, stoppen: process.stop, warten: process.wait. Das Endergebnis liefert Missum automatisch.";
@@ -129,10 +125,6 @@ internal static class BackgroundProcessPolicy
                 parts.AddRange(argv.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.String)
                     .Select(static item => item.GetString()!));
             text = string.Join(' ', parts);
-        }
-        else if (call.Name == ImageJobService.ToolName)
-        {
-            text = "Bild erstellen: " + ImageSettings.DescribeOrder(arguments);
         }
         else
         {

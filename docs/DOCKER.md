@@ -3,7 +3,8 @@
 Missum verwendet den vorhandenen Missum-Stack über http://127.0.0.1:8080.
 Der native Modellprozess bleibt auf 8081, sein Kontrollport auf 8082.
 
-Übernommene Dienste: Caddy, Gateway, SearXNG, Speech, Image und Media.
+Übernommene Dienste: Caddy, Gateway, SearXNG, Speech und Media. Bilder zeichnet kein Docker-Dienst
+mehr, sondern der native Supervisor (siehe Missum-AI-SERVER.md).
 Die Compose-Datei unter deploy/missum-ai ist die Infrastrukturvorlage.
 Ihre Container-Namen und Ports gehören zum vorhandenen Stack. Ein zweiter
 gleichzeitiger Start würde kollidieren. Missum muss keinen zweiten Stack starten.

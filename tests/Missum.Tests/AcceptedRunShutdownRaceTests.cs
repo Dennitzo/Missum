@@ -19,25 +19,24 @@ public sealed class AcceptedRunShutdownRaceTests
         await using var environment = await TestEnvironment.CreateAsync();
         var chats = environment.Get<IChatRepository>();
         var runs = environment.Get<IMissumAiRunRepository>();
-        // Image generation is not offered in ChatGPT; Claude Science keeps it without a project folder.
-        var session = await chats.CreateSessionAsync("Annahme während Beenden", ChatMode.ClaudeScience);
+        var session = await chats.CreateSessionAsync("Annahme während Beenden", ChatMode.General);
         using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
         await settings.InitializeAsync();
-        await settings.UpdateAsync(current => current with { MissumAiServerUrl = "http://127.0.0.1:65000" });
+        await settings.UpdateAsync(current => current with { MissumAiServerUrl = "http://127.0.0.1:65000", SelectedModel = "general/fixture" });
         var handler = new AcceptanceHandler();
         using var connection = new MissumAiConnectionService(settings, NullLogger<MissumAiConnectionService>.Instance,
             () => handler);
         var pausedRuns = new PausedAcceptanceRepository(runs);
+        var documents = environment.Get<IDocumentIngestor>();
         var recent = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);
         using var service = new MissumAiAssistantService(connection, chats,
             environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(), pausedRuns,
             environment.Get<IClientToolExecutionRepository>(), environment.Get<IBinaryObjectStore>(),
-            environment.Get<IDocumentIngestor>(), null!, null!, null!, null!, settings, recent,
+            documents, new DocumentContextPreparationService(documents), new SessionContextPreparationService(chats),
+            new LocalToolBroker(null!, null!, null!, chats), null!, settings, recent,
             NullLogger<MissumAiAssistantService>.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var send = service.SendAsync(session.Id, "Ein Testbild",
-            AssistantCoordinator.CreateToolMatch("imageGeneration", "Ein Testbild"),
-            static _ => Task.CompletedTask, deadline.Token);
+        var send = service.SendAsync(session.Id, "Eine Frage", null, static _ => Task.CompletedTask, deadline.Token);
         try
         {
             await pausedRuns.AcceptanceReached.Task.WaitAsync(deadline.Token);
@@ -79,11 +78,20 @@ public sealed class AcceptedRunShutdownRaceTests
         {
             var path = request.RequestUri!.AbsolutePath;
             Requests.Enqueue(path);
-            if (path == "/v1/images/generations")
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Accepted)
+            var now = DateTimeOffset.UtcNow;
+            object? answer = path switch
+            {
+                "/v1/health/live" => new HealthSnapshot("live", MissumAiProtocol.Version, now),
+                "/v1/runs" => new RunAccepted(RunId, RunState.Queued, now, "/v1/runs/" + RunId + "/events"),
+                "/v1/models/status" => new ModelStatusSnapshot(true, "fixture", [new("general/fixture", "general", true, true, "loaded", 32_768)], now),
+                "/v1/capabilities" => new CapabilitySnapshot(MissumAiProtocol.Version, "fixture", [], [], [],
+                    new Dictionary<string, long>(), [], true, MissumAiProtocol.UploadChunkSize),
+                _ => null,
+            };
+            if (answer is not null)
+                return Task.FromResult(new HttpResponseMessage(path == "/v1/runs" ? HttpStatusCode.Accepted : HttpStatusCode.OK)
                 {
-                    Content = new StringContent(JsonSerializer.Serialize(new RunAccepted(RunId, RunState.Queued,
-                        DateTimeOffset.UtcNow, "/v1/runs/" + RunId + "/events"), MissumAiProtocol.CreateJsonOptions()),
+                    Content = new StringContent(JsonSerializer.Serialize(answer, MissumAiProtocol.CreateJsonOptions()),
                         Encoding.UTF8, "application/json"),
                 });
             if (path == "/v1/runs/" + RunId + "/cancel")

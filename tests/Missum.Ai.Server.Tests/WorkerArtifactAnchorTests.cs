@@ -133,8 +133,9 @@ public sealed class WorkerArtifactAnchorTests
             var path = request.RequestUri!.AbsolutePath;
             if (path == "/release") return Json(new { released = true });
             if (path == "/status") return Json(new { progress = (object?)null });
-            if (path == "/generate") return Json(new { provider = "isolated-worker", model = "fixture", durationMilliseconds = 1,
-                artifacts = new[] { new { relativePath = "artifacts/worker/image-anchor-test/original.png", fileName = "original.png", mediaType = "image/png" } } });
+            if (path == "/images/plan") return Json(new { modelId = "image/fixture~0123456789ab", displayName = "fixture",
+                mode = "sequential", gpuIndex = 0, needsUnload = false });
+            if (path == "/images/generate") return Json(new { result = new { images = new[] { new { seed = 1, data = Convert.ToBase64String(OriginalBytes) } } } });
             if (path == "/inspect") return Json(new { kind = "image", metadata = new { width = 4800, height = 2400 }, artifacts = new[]
             {
                 new { relativePath = "artifacts/worker/image-anchor-test/original.png", fileName = "original.png", mediaType = "image/png", role = "original" },

@@ -32,7 +32,6 @@ public sealed class MissumAiServerOptions
 
     public Uri MediaWorkerUri { get; set; } = new("http://media:8080", UriKind.Absolute);
 
-    public Uri ImageWorkerUri { get; set; } = new("http://image:8080", UriKind.Absolute);
 
     public string GeneralModelId { get; set; } = "gpt-oss-120b";
 

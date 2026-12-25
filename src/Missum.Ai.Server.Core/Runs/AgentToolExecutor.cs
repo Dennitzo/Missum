@@ -392,42 +392,9 @@ public sealed partial class AgentToolExecutor
         return Result(CreateTargetedFetchResult(response, arguments));
     }
 
-    /// <summary>Draws the images of one image.generate call; only <see cref="ImageJobService"/> runs it.</summary>
-    internal async Task<(AgentToolExecutionResult Result, bool Stopped)> DrawImagesAsync(
-        JsonElement arguments,
-        string runId,
-        Func<ImageDrawingProgress, Task> progress,
-        CancellationToken stop)
-    {
-        // Format and Auflösung shape the generation; Upscale, Filter and sizes beyond the model limit are
-        // carried as artifact metadata and applied by Missum when it saves the image.
-        var settings = ImageSettings.FromArguments(arguments);
-        var (width, height) = ImageSettings.GenerationSizeOf(arguments);
-        var request = new ImageGenerationRequest(
-            arguments.GetProperty("prompt").GetString()!,
-            width,
-            height,
-            GetNullableInt(arguments, "seed"),
-            GetInt(arguments, "count", 1));
-        var outcome = await _workers.GenerateImagesAsync(request, runId, progress, stop).ConfigureAwait(false);
-        var artifacts = outcome.Artifacts
-            .Select(artifact => settings.IsEmpty ? artifact : artifact with
-            {
-                Metadata = new Dictionary<string, string>(artifact.Metadata ?? new Dictionary<string, string>(), StringComparer.Ordinal)
-                    .Concat(settings.Metadata()).GroupBy(static pair => pair.Key).ToDictionary(static group => group.Key, static group => group.Last().Value, StringComparer.Ordinal),
-            }).ToList();
-        return (Result(new
-        {
-            provider = "stable-diffusion.cpp",
-            model = "Z-Image-Turbo Q4_K",
-            generated = new { width, height },
-            settings = settings.IsEmpty ? null : settings.Describe(),
-            note = settings.NeedsPostProcessing
-                ? "Missum wendet " + settings.Describe() + " beim Speichern an; die gespeicherte Datei hat diese Einstellungen."
-                : null,
-            artifacts,
-        }, artifacts), outcome.Stopped);
-    }
+    internal Task<ArtifactDescriptor> ImportGeneratedImageAsync(byte[] data, string fileName,
+        IReadOnlyDictionary<string, string> metadata, CancellationToken cancellationToken) =>
+        _workers.ImportGeneratedImageAsync(data, fileName, metadata, cancellationToken);
 
     private async Task<AgentToolExecutionResult> InspectMediaAsync(
         JsonElement arguments,

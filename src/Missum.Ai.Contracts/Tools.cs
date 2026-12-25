@@ -38,9 +38,6 @@ public sealed record ClientToolProgressResponse(bool StopRequested, string? Reas
 /// <summary>Readable state of a running server tool step, for example "Schritt 3 von 8" of an image.</summary>
 public sealed record ServerToolProgressEvent(string Tool, string CallId, string Detail);
 
-/// <summary>The user ends one background process; the agent reads the reason.</summary>
-public sealed record ProcessStopRequest(string Reason);
-
 public sealed record ToolDescriptor(
     string Name,
     string Description,

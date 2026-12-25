@@ -37,7 +37,7 @@ public sealed partial class NativeAssistantPage
             "Testlauf gestartet.\n", "running");
         var read = new AssistantToolStep("smoke-read", "coding.read", "completed", InputJson: "{\"path\":\"README.md\"}", ContentOffset: text.Length,
             StartedAt: started, CompletedAt: started);
-        // An image has no local process: the gateway draws it and reports how far it is.
+        // An image is drawn by a subagent of the gateway: it is no process of this PC and never listed here.
         var image = new AssistantToolStep("smoke-image", "image.generate", "running",
             InputJson: "{\"prompt\":\"Ein Funkenkäfer von vorn\",\"name\":\"funkenkefer-front\",\"width\":512,\"height\":512}",
             OutputJson: "{\"progress\":\"Schritt 3 von 8\"}", ContentOffset: text.Length, StartedAt: started, UpdatedAt: DateTimeOffset.UtcNow);
@@ -72,22 +72,20 @@ public sealed partial class NativeAssistantPage
         Show(steps);
         await Task.Delay(600);
         checks["entryVisible"] = BackgroundProcessesPanel.Visibility == Visibility.Visible;
-        checks["countThree"] = BackgroundProcessesSummaryCount.Text == "3";
+        checks["countTwo"] = BackgroundProcessesSummaryCount.Text == "2";
         // Order in the inspector: Änderungen → Quellen → Hintergrundprozesse.
         var sections = InspectorSections.Children.ToList();
         checks["belowSources"] = sections.IndexOf(BackgroundProcessesPanel) == sections.IndexOf(SourcesPanel) + 1
             && sections.IndexOf(SourcesPanel) == sections.IndexOf(ChangesSummaryButton) + 1;
         report["sidebar"] = await CaptureWindowAsync("processes-1-sidebar.png");
 
-        var rows = steps.Take(3).Select(step => _processRows[step.Id]).ToArray();
-        checks["rowPerProcess"] = _processRows.Count == 3 && BackgroundProcessesList.Children.Count == 3;
-        checks["names"] = rows[0].Title.Text == "dotnet build \"Missum Labs.sln\" -c Release"
-            && rows[2].Title.Text.EndsWith(": funkenkefer-front, 512 × 512", StringComparison.Ordinal);
+        var rows = steps.Take(2).Select(step => _processRows[step.Id]).ToArray();
+        checks["rowPerProcess"] = _processRows.Count == 2 && BackgroundProcessesList.Children.Count == 2;
+        checks["names"] = rows[0].Title.Text == "dotnet build \"Missum Labs.sln\" -c Release";
         checks["planTypography"] = rows.All(row => row.Title is { FontSize: 13, LineHeight: 19, TextWrapping: TextWrapping.NoWrap, TextTrimming: TextTrimming.CharacterEllipsis });
         checks["oneLine"] = rows.All(row => row.Root.ActualHeight is > 0 and < 32 && row.Title.ActualHeight < 25);
         checks["cutOff"] = rows[0].Title.IsTextTrimmed;
         checks["indented"] = rows[0].Title.TransformToVisual(BackgroundProcessesPanel).TransformPoint(default).X >= 26;
-        checks["imageProgress"] = ProcessStatusText(rows[2].Entry, DateTimeOffset.UtcNow).Contains(NativeText.IsEnglish ? "Step 3 of 8" : "Schritt 3 von 8", StringComparison.Ordinal);
         checks["stopHidden"] = rows.All(row => row.Stop.Visibility == Visibility.Collapsed);
         // The keyboard shows the stop button exactly like the pointer does.
         rows[0].Open.Focus(FocusState.Keyboard);
@@ -121,7 +119,7 @@ public sealed partial class NativeAssistantPage
         ShowChatView(); RenderSessionTabs();
         Finish(build);
         await Task.Delay(300);
-        checks["finishedRemoved"] = BackgroundProcessesSummaryCount.Text == "2" && !_processRows.ContainsKey(build.Id) && BackgroundProcessesPanel.Visibility == Visibility.Visible;
+        checks["finishedRemoved"] = BackgroundProcessesSummaryCount.Text == "1" && !_processRows.ContainsKey(build.Id) && BackgroundProcessesPanel.Visibility == Visibility.Visible;
         Finish(tests);
         Finish(image);
         await Task.Delay(300);

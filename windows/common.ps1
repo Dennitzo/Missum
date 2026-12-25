@@ -246,6 +246,21 @@ function Invoke-MissumAiCompose {
     }
 }
 
+function Remove-MissumRetiredImageService {
+    # Images are drawn by the native runtime now. "up" leaves the container of a service that is no longer in the
+    # compose file running, and --remove-orphans would also take finished one-off containers of the project along.
+    $docker = Resolve-MissumDockerCommand
+    # Nothing here may stop the start of the stack (see Invoke-MissumAiCompose for the error records of stderr lines).
+    $ErrorActionPreference = 'Continue'
+    $containers = @(& $docker ps --all --quiet --filter 'label=com.docker.compose.project=missum-ai-stack' --filter 'label=com.docker.compose.service=image')
+    if ($containers.Count -gt 0) {
+        & $docker rm --force @containers | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Host 'Removed the retired image worker container.' -ForegroundColor DarkGray }
+    }
+    $images = @(& $docker image ls --format '{{.Repository}}:{{.Tag}}' 'missum-ai/image')
+    if ($images.Count -gt 0) { & $docker image rm @images | Out-Null }
+}
+
 function Invoke-MissumDotNet {
     param(
         [Parameter(Mandatory = $true)]

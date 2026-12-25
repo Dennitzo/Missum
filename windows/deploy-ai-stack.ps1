@@ -86,10 +86,7 @@ foreach ($role in @('general', 'vision', 'embedding')) {
 $requiredWorkerResources = @(
     'speech\faster-whisper-large-v3',
     'speech\spkrec-ecapa-voxceleb',
-    'speech\supertonic-3',
-    'image\z-image\z_image_turbo-Q4_K.gguf',
-    'image\z-image\ae.safetensors',
-    'image\z-image\Qwen3-4B-Instruct-2507-Q4_K_M.gguf'
+    'speech\supertonic-3'
 )
 foreach ($relativePath in $requiredWorkerResources) {
     $resource = Join-Path $paths.ModelRoot $relativePath

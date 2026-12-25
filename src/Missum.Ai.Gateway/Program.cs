@@ -19,7 +19,6 @@ var options = new MissumAiServerOptions
     SearxngUri = ResolveUri("MISSUM_AI_SEARXNG_URL", "http://searxng:8080"),
     SpeechWorkerUri = ResolveUri("MISSUM_AI_SPEECH_WORKER_URL", "http://speech:8080"),
     MediaWorkerUri = ResolveUri("MISSUM_AI_MEDIA_WORKER_URL", "http://media:8080"),
-    ImageWorkerUri = ResolveUri("MISSUM_AI_IMAGE_WORKER_URL", "http://image:8080"),
     WorkerDataDirectory = Environment.GetEnvironmentVariable("MISSUM_AI_WORKER_DATA_DIRECTORY"),
 };
 
@@ -48,7 +47,6 @@ var builder = Host.CreateDefaultBuilder(args)
         destination.SearxngUri = options.SearxngUri;
         destination.SpeechWorkerUri = options.SpeechWorkerUri;
         destination.MediaWorkerUri = options.MediaWorkerUri;
-        destination.ImageWorkerUri = options.ImageWorkerUri;
         destination.WorkerDataDirectory = options.WorkerDataDirectory;
     });
 

@@ -11,7 +11,7 @@ namespace Missum.Ai.Server.Core.Models;
 public sealed record SubagentRuntimeAvailability(
     bool Allowed, string? Reason, string ModelId, string? InstanceId, int? GpuIndex,
     int ContextLength = 0, long? RequiredBytes = null, long? FreeBytes = null,
-    string? ExecutionMode = null, string? ParallelUnavailableReason = null)
+    string? ExecutionMode = null, string? ParallelUnavailableReason = null, bool Resident = true)
 {
     // Older supervisors can report allowed=true for a branch on the primary.
     // Admission is fail-closed: only the main model's own copy on GPU1 counts, never another model.
@@ -247,6 +247,7 @@ public sealed partial class ModelRuntimeClient
             root.TryGetProperty("requiredBytes", out var required) && required.ValueKind == JsonValueKind.Number && required.TryGetInt64(out var bytes) ? bytes : null,
             root.TryGetProperty("freeBytes", out var free) && free.ValueKind == JsonValueKind.Number && free.TryGetInt64(out var freeBytes) ? freeBytes : null,
             root.TryGetProperty("executionMode", out var mode) && mode.ValueKind == JsonValueKind.String ? mode.GetString() : null,
-            root.TryGetProperty("parallelUnavailableReason", out var unavailable) && unavailable.ValueKind == JsonValueKind.String ? unavailable.GetString() : null);
+            root.TryGetProperty("parallelUnavailableReason", out var unavailable) && unavailable.ValueKind == JsonValueKind.String ? unavailable.GetString() : null,
+            !root.TryGetProperty("resident", out var resident) || resident.ValueKind != JsonValueKind.False);
     }
 }

@@ -220,11 +220,10 @@ public sealed partial class WorkerOrchestrator : IDisposable
             cancellationToken).ConfigureAwait(false);
         await PrepareWorkerAsync("media", cancellationToken).ConfigureAwait(false);
         _ = await _workers.LoadWorkerAsync("media", cancellationToken).ConfigureAwait(false);
-        _ = await _workers.LoadWorkerAsync("image", cancellationToken).ConfigureAwait(false);
         _runtime.WriteLog(
             "Information",
             "workers.shared.warm",
-            "Media- und Z-Image-Dienst wurden vorgewärmt.");
+            "Media-Dienst wurde vorgewärmt.");
     }
 
     public async Task WarmAllStartupResourcesAsync(CancellationToken cancellationToken = default)
@@ -585,11 +584,11 @@ public sealed partial class WorkerOrchestrator : IDisposable
     {
         _ = workerName switch
         {
-            "speech" or "media" or "image" => workerName,
+            "speech" or "media" => workerName,
             _ => throw new ArgumentOutOfRangeException(nameof(workerName)),
         };
-        // Worker preparation is intentionally independent of native llama. Media,
-        // image and speech work must not cause an implicit General-AI transition.
+        // Worker preparation is intentionally independent of native llama. Media
+        // and speech work must not cause an implicit General-AI transition.
         await Task.CompletedTask.ConfigureAwait(false);
     }
 
@@ -632,7 +631,6 @@ public sealed partial class WorkerOrchestrator : IDisposable
         }
         _speechSessions.Clear();
         _resourceTransitionGate.Dispose();
-        _imageGate.Dispose();
         _recognitionGate.Dispose();
     }
 

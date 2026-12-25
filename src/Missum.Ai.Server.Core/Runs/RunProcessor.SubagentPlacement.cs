@@ -6,15 +6,16 @@ namespace Missum.Ai.Server.Core.Runs;
 
 public sealed partial class RunProcessor
 {
-    // The copy can appear while a child waits for its main agent: the supervisor loads it after the main model.
+    // Room for the copy can appear while a child waits for its main agent.
     private static readonly TimeSpan SubagentPlacementRecheck = TimeSpan.FromSeconds(5);
+    private const string GpuBusyWithImage = "subagent.gpu_busy_image";
     private const int MaximumSubagentPlacementChanges = 3;
     private const int MaximumSubagentStatusRetries = 3;
 
     /// <summary>
-    /// Finds the place of a child before it uses the model and returns the request with that place: the resident copy
-    /// of the main model on GPU 1 in the order of the starts, otherwise the main instance while the main agent waits.
-    /// Missing memory never refuses a child and no model is loaded for one. Waiting holds neither a GPU lease nor,
+    /// Finds the place of a child before it uses the model and returns the request with that place: the copy of the main
+    /// model on GPU 1 in the order of the starts, otherwise the main instance while the main agent waits. The first
+    /// child in the line loads the copy. Missing memory never refuses a child. Waiting holds neither a GPU lease nor,
     /// while paused or without the copy, the slot of the copy (see <see cref="SubagentCoordinator"/>).
     /// <para>
     /// The rounds of a sequential child need no reserved GPU lane: its main run occupies the serial run queue while it
@@ -45,6 +46,16 @@ public sealed partial class RunProcessor
                 // No answer says nothing about the copy: one lost request must neither cost the place in the line nor
                 // move the child to the main instance.
                 await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+            // One subagent after the other: while an image is drawn on GPU 1 a child keeps its place in the line
+            // instead of moving to the main instance. The drawing of a stopped order ends a moment after its run.
+            if (availability.Reason == GpuBusyWithImage)
+            {
+                _ = _subagents.Enter(runId);
+                await TellWaitingAsync().ConfigureAwait(false);
+                _ = await RunUnlessPausedAsync(runId, token => WaitForRecheckAsync(limited => _subagents.OwnsSlot(runId)
+                    ? Task.Delay(500, limited) : _subagents.WaitForSlotAsync(runId, limited), token), cancellationToken).ConfigureAwait(false);
                 continue;
             }
             if (availability.IsParallelAdmitted)
@@ -84,6 +95,8 @@ public sealed partial class RunProcessor
             if (!_subagents.TryStart(runId)) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
 
             var parallel = availability.IsParallelAdmitted;
+            // The preparation loads the copy on GPU 1 when it is not there yet.
+            prepare |= parallel && !availability.Resident;
             var relation = request.Subagent! with
             {
                 RuntimeInstanceId = parallel ? availability.InstanceId : availability.ModelId,

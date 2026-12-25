@@ -109,7 +109,8 @@ public sealed partial class NativeAssistantPage
         if (local is not null)
             foreach (var commit in local.Files.Select(f => Path.GetFileName(f.SnapshotFolder)).Distinct(StringComparer.OrdinalIgnoreCase))
                 if (_hubCommitFiles.TryGetValue(details.Id + "@" + commit, out var files)) known[commit] = files;
-        return ModelHubVersions.Compare(quantization, details.Commit, local, known);
+        return ModelHubVersions.WithCompanions(ModelHubVersions.Compare(quantization, details.Commit, local, known),
+            quantization, HubFolder, details.Id, details.Commit);
     }
 
     private string? HubLocalFolderOf(string repo, HubQuantization quantization) =>
@@ -636,7 +637,7 @@ public sealed partial class NativeAssistantPage
             }
             if (cts.IsCancellationRequested) return;
             _hubDetails = cached.Details;
-            _hubQuantizations = ModelHubQuantizations.Group(cached.Details.Files);
+            _hubQuantizations = ModelHubQuantizations.Group(cached.Details.Files, cached.Details.Extras);
             // Older local snapshots: their file list on Hugging Face tells whether a quantization changed since.
             await LoadHubLocalCommitsAsync(cached.Details, cts.Token);
             if (cts.IsCancellationRequested) return;
@@ -767,6 +768,8 @@ public sealed partial class NativeAssistantPage
         var label = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
         label.Children.Add(new TextBlock { Text = quantization.Label, FontSize = 14, FontWeight = FontWeights.SemiBold });
         var files = quantization.Parts.Count > 1 ? $"{quantization.Parts.Count} Teile" : "1 Datei";
+        var image = ModelHubImageModels.IsImageRepository(details.Id);
+        if (image) files += " + Text-Encoder + VAE";
         if (quantization.Companions.Any(c => ModelHubQuantizations.IsProjector(c.Path))) files += " + Vision";
         if (quantization.Companions.FirstOrDefault(c => ModelHubQuantizations.IsDraft(c.Path)) is { } draft)
             files += " + MTP " + ModelHubQuantizations.Label(Path.GetFileNameWithoutExtension(draft.Path[(draft.Path.LastIndexOf('/') + 1)..]), "");
@@ -779,7 +782,9 @@ public sealed partial class NativeAssistantPage
         // One GPU first: the per-token window decides the fit, both GPUs only when one GPU is too small.
         ModelFit? fit = null;
         ContextCapacity? capacity = null;
-        if (_hubSystem is not null)
+        if (_hubSystem is not null && image)
+            fit = ModelFitEstimator.Image(quantization, _hubSystem);
+        else if (_hubSystem is not null)
         {
             var single = HubContextCapacity(details, quantization, multiGpu: false);
             var split = _hubSystem.Gpus.Count > 1 ? HubContextCapacity(details, quantization, multiGpu: true) : null;
@@ -797,7 +802,8 @@ public sealed partial class NativeAssistantPage
         var badge = HubFitBadge(fit);
         Grid.SetColumn(badge, 2);
         grid.Children.Add(badge);
-        var context = HubContextBadge(capacity);
+        var context = image ? (FrameworkElement)new TextBlock { Text = "Text to Image", FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = ThemeBrush("MissumMutedTextBrush", 160) } : HubContextBadge(capacity);
         Grid.SetColumn(context, 3);
         grid.Children.Add(context);
 
@@ -842,7 +848,8 @@ public sealed partial class NativeAssistantPage
         };
         if (fit is not null)
         {
-            ToolTipService.SetToolTip(border, fit.Detail + "\nGeschätzt für " + ModelFitEstimator.DefaultContext.ToString("N0", CultureInfo.GetCultureInfo("de-DE")) + " Token Kontext.");
+            ToolTipService.SetToolTip(border, fit.Detail + (fit.Detail.StartsWith("Bildmodell", StringComparison.Ordinal) ? ""
+                : "\nGeschätzt für " + ModelFitEstimator.DefaultContext.ToString("N0", CultureInfo.GetCultureInfo("de-DE")) + " Token Kontext."));
             AutomationProperties.SetName(border, fit.Label + ". " + fit.Detail);
         }
         return border;
@@ -941,6 +948,7 @@ public sealed partial class NativeAssistantPage
             LocalQuantizationState.Current => ("", "Vorhanden", "Diese Quantisierung liegt in der aktuellen Version im Download-Ordner."),
             LocalQuantizationState.Outdated => ("", "Aktualisieren",
                 string.Equals(Path.GetFileName(status.Folder), details.Commit, StringComparison.OrdinalIgnoreCase)
+                        || quantization.Companions.Any(c => c.Repo is not null)
                     ? "Die Kopie im Download-Ordner ist unvollständig; fehlende Dateien werden geladen."
                     : status.Reusable.Count > 0
                         ? "Auf Hugging Face gibt es eine neuere Version. Unveränderte Dateien werden übernommen, nur geänderte geladen. Danach ersetzt sie die alte Version, die gelöscht wird."

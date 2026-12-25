@@ -24,6 +24,26 @@ def test_webp_is_decoded_to_llama_compatible_jpeg(tmp_path: Path, monkeypatch) -
     assert vision["mediaType"] == "image/jpeg"
 
 
+def test_a_photo_with_a_turn_note_is_upright_for_the_model(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(app, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(app, "OUTPUT_ROOT", tmp_path / "output")
+    source = tmp_path / "foto.jpg"
+    turned = Image.Exif()
+    turned[0x0112] = 6
+    Image.new("RGB", (640, 480), (32, 96, 160)).save(source, "JPEG", exif=turned)
+    before = source.read_bytes()
+
+    result = app._inspect_image(source)
+
+    paths = {item["role"]: app.DATA_ROOT / item["relativePath"] for item in result["artifacts"]}
+    for role, size in (("vision_input", (480, 640)), ("thumbnail", (384, 512))):
+        with Image.open(paths[role]) as decoded:
+            assert decoded.size == size
+            assert not decoded.getexif().get(0x0112)
+    assert paths["original"].read_bytes() == before
+    assert (result["metadata"]["width"], result["metadata"]["height"]) == (480, 640)
+
+
 @pytest.mark.parametrize("image_format,extension,media_type", [
     ("PNG", ".png", "image/png"),
     ("JPEG", ".jpg", "image/jpeg"),

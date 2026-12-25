@@ -48,7 +48,6 @@ internal static partial class GatewayEndpoints
         endpoints.MapPost("/v1/runs/{runId}/computer-observations/{proposalId}", StoreComputerObservationAsync);
         endpoints.MapPost("/v1/runs/{runId}/client-tool-progress", SubmitClientToolProgressAsync);
         endpoints.MapPost("/v1/runs/{runId}/cancel", CancelRunAsync);
-        endpoints.MapPost("/v1/processes/{processId}/stop", StopProcessAsync);
         endpoints.MapPost("/v1/runs/{runId}/steer", SteerRunAsync);
         endpoints.MapPost("/v1/runs/{runId}/pause", PauseRunAsync);
         endpoints.MapPost("/v1/runs/{runId}/resume", ResumeRunAsync);
@@ -115,7 +114,10 @@ internal static partial class GatewayEndpoints
     private static async Task WriteModelStatusAsync(HttpContext context)
     {
         var runtime = context.RequestServices.GetRequiredService<ModelRuntimeClient>();
-        await WriteJsonAsync(context, await runtime.GetStatusAsync(context.RequestAborted).ConfigureAwait(false)).ConfigureAwait(false);
+        var status = await runtime.GetStatusAsync(context.RequestAborted).ConfigureAwait(false);
+        var images = status.ProviderReachable
+            ? await runtime.GetImageModelsAsync(context.RequestAborted).ConfigureAwait(false) : [];
+        await WriteJsonAsync(context, status with { ImageModels = images }).ConfigureAwait(false);
     }
 
     private static async Task WriteCodingModelStatusAsync(HttpContext context)
@@ -485,18 +487,6 @@ internal static partial class GatewayEndpoints
             : await repository.CancelAsync(runId, context.RequestAborted).ConfigureAwait(false);
         _ = processor.Cancel(runId);
 
-        context.Response.StatusCode = StatusCodes.Status202Accepted;
-    }
-
-    /// <summary>The user ends one background process by its id; its run goes on and gets the reason.</summary>
-    private static async Task StopProcessAsync(HttpContext context)
-    {
-        var processId = GetRouteString(context, "processId");
-        var request = await ReadJsonAsync<ProcessStopRequest>(context).ConfigureAwait(false);
-        var repository = context.RequestServices.GetRequiredService<RunRepository>();
-        var runId = await repository.GetProcessRunAsync(processId, context.RequestAborted).ConfigureAwait(false)
-            ?? throw new KeyNotFoundException("Process not found.");
-        _ = await repository.RequestClientToolStopAsync(runId, processId, request.Reason, context.RequestAborted).ConfigureAwait(false);
         context.Response.StatusCode = StatusCodes.Status202Accepted;
     }
 
@@ -877,7 +867,7 @@ internal static partial class GatewayEndpoints
     {
         var request = await ReadJsonAsync<ImageGenerationRequest>(context).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(request.Prompt)
-            || request.Prompt.Length > 10_000
+            || request.Prompt.Length > 131_072
             || request.Width is < 256 or > 1536
             || request.Height is < 256 or > 1536
             || request.Width % 64 != 0
@@ -897,7 +887,8 @@ internal static partial class GatewayEndpoints
                 Width: request.Width,
                 Height: request.Height,
                 Seed: request.Seed,
-                Count: request.Count));
+                Count: request.Count),
+            PreferredImageModelId: request.ModelId);
         await AcceptSpecialRunAsync(context, runRequest).ConfigureAwait(false);
     }
 

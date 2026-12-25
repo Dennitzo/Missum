@@ -377,6 +377,28 @@ public sealed class ModelHubTests
     }
 
     [Fact]
+    public void AnUnchangedImageModelIsCompleteOnlyWithItsEncoderInAnySnapshot()
+    {
+        const string repo = "unsloth/MiniMax-H3-Image-GGUF";
+        var root = Path.Combine(Path.GetTempPath(), "missum-hub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var folder = ModelHubCatalogId.SnapshotFolder(root, repo, "old");
+            Directory.CreateDirectory(folder);
+            var encoder = new HubFile("encoder.gguf", 5, null, "unsloth/MiniMax-H3-GGUF", "abc");
+            var quant = new HubQuantization("Q8_0", [new HubFile("m-Q8_0.gguf", 3, null)], [encoder]);
+            var current = new LocalQuantizationStatus(LocalQuantizationState.Current, folder, new Dictionary<string, string>());
+
+            var incomplete = ModelHubVersions.WithCompanions(current, quant, root, repo, "new");
+            Assert.Equal(LocalQuantizationState.Outdated, incomplete.State);
+            Assert.Equal(Path.Combine(folder, "m-Q8_0.gguf"), Assert.Single(incomplete.Reusable).Value);
+            File.WriteAllBytes(Path.Combine(folder, "encoder.gguf"), new byte[5]);
+            Assert.Same(current, ModelHubVersions.WithCompanions(current, quant, root, repo, "new"));
+        }
+        finally { try { Directory.Delete(root, true); } catch (IOException) { } }
+    }
+
+    [Fact]
     public async Task AnUpdateReusesUnchangedFilesWithoutDownloadingThem()
     {
         var root = Path.Combine(Path.GetTempPath(), "missum-hub-" + Guid.NewGuid().ToString("N"));

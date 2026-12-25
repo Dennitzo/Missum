@@ -19,12 +19,12 @@ public sealed partial class AgentToolCatalog
             {"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}
             """)),
         Client(WorkspaceTools.ImageEdit,
-            "Bild erstellen – vorhandenes Projektbild bearbeiten: path (relativ zum Projekt) und nur die gewünschten Einstellungen "
+            "Bild erstellen – vorhandenes Bild bearbeiten: path (Projektbild, relativ zum Projekt) oder uploadId (angehängtes Bild) und nur die gewünschten Einstellungen "
                 + "format (Seitenverhältnis, mittiger Ausschnitt), resolution (längste Kante), upscale (2 oder 4) und filter "
                 + "(grayscale|sepia|warm|cool|contrast|soft). Missum legt eine neue Fassung unter assets/images/ an, überschreibt nie das Original "
-                + "und meldet path, width und height; binde genau diesen Pfad ein. Reicht das Motiv für ein Format nicht, erzeuge es mit image.generate neu.",
+                + "und meldet path, width und height; binde genau diesen Pfad ein. Den Inhalt ändert image.generate mit referenceUploadIds.",
             ToolRiskClass.LocalMutation, Parse("""
-            {"type":"object","properties":{"path":{"type":"string"},"name":{"type":"string"},"format":{"type":"string","enum":["1:1","4:5","3:2","16:9","9:16","3:1"]},"resolution":{"type":"integer","enum":[1024,2048,4096]},"upscale":{"type":"integer","enum":[2,4]},"filter":{"type":"string","enum":["grayscale","sepia","warm","cool","contrast","soft"]}},"required":["path"],"additionalProperties":false}
+            {"type":"object","properties":{"path":{"type":"string"},"uploadId":{"type":"string","description":"Statt path: angehängtes Bild"},"name":{"type":"string"},"format":{"type":"string","enum":["1:1","4:5","3:2","16:9","9:16","3:1"]},"resolution":{"type":"integer","enum":[1024,2048,4096]},"upscale":{"type":"integer","enum":[2,4]},"filter":{"type":"string","enum":["grayscale","sepia","warm","cool","contrast","soft"]}},"required":[],"additionalProperties":false}
             """)),
         Client(WorkspaceTools.ImageInput,
             "Lade ein lokales Workspace-Bild (operation=file, path), auch einen vorhandenen PNG-Plot, oder erfasse das zur Aufgabe gehörende Anwendungsfenster. "

@@ -71,7 +71,7 @@ General, Coding, Vision, and Embedding run on Windows using Unsloth's
 `llama-server.exe` from `unslothai/llama.cpp` (upstream llama.cpp plus Unsloth's
 model support, published as prebuilt releases) that Missum manages. The runtime
 reads GGUF files directly from the local Hugging Face cache. Docker runs the
-Missum gateway and the speech, image, and research workers. The gateway connects
+Missum gateway and the speech, media, and research workers. The gateway connects
 to the native model runtime at `http://host.docker.internal:8081`. The Missum
 client connects to the gateway on port 8080.
 
@@ -89,6 +89,12 @@ the next time the runtime starts. The executable includes the required support
 files and can start from outside the repository and after a Windows restart.
 Opening Settings loads the model catalogs and reuses any running server.
 
+Images are drawn on Windows as well: `manage-image-runtime.ps1` installs a pinned
+stable-diffusion.cpp build (length and SHA-256 checked). The installer runs it for the
+component "Bildgenerierung"; otherwise the native supervisor runs it as soon as a complete
+Text-to-Image model from the Model Hub is installed. The supervisor starts one `sd-cli.exe`
+per order, so the image model occupies a GPU only while it draws.
+
 The first time Missum needs the model catalog, it installs an embedded CPython
 runtime from python.org and verifies its SHA-256 hash. Initial setup needs an
 internet connection. The installed runtime can then operate offline. GGUF
@@ -103,10 +109,11 @@ provides the model catalog's Python interpreter and manages llama.cpp.
 |---|---|
 | Native model directory | `%USERPROFILE%\.cache\huggingface\hub` |
 | Native server executable | `<assistant-data-directory>\NativeRuntime\llama.cpp\versions\<tag>-<variant>\llama-server.exe` (e.g. `b13019-mix-d3b4684-cuda13-older`) |
+| Image program | `%LOCALAPPDATA%\Missum\NativeRuntime\stable-diffusion.cpp\versions\<release>\sd-cli.exe` |
 | Python for the model catalog | `%LOCALAPPDATA%\Missum\NativeRuntime\Python\versions\3.14.10\python.exe` |
 | Native process data and logs | `%USERPROFILE%\.missum\native-runtime` |
 | Stack data (`DataRoot`) | `%PROGRAMDATA%\Missum-AI-Stack` |
-| Speech and image models (`ModelRoot`) | `<DataRoot>\Models` |
+| Speech models (`ModelRoot`) | `<DataRoot>\Models` |
 | Compose environment | `<DataRoot>\stack.env` |
 
 Use `ASSISTANT_LLAMA_INSTALL_ROOT` to choose a different managed installation

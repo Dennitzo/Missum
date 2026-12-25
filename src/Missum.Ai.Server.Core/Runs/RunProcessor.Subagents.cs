@@ -129,8 +129,10 @@ public sealed partial class RunProcessor
             && (inlineAgent is null || !InlineAgentCatalog.Available(parentRequest).Contains(inlineAgent)))
             return SubagentFailure("agent.unavailable", "Dieser Agent ist für diesen Lauf nicht ausgewählt.");
         // Only decides whether this call waits. The child finds its place itself when it really starts.
-        var parallel = (await _modelRuntime.GetSubagentAvailabilityAsync(selection.ModelId, selection.ContextLength, cancellationToken)
-            .ConfigureAwait(false)).IsParallelAdmitted;
+        var availability = await _modelRuntime.GetSubagentAvailabilityAsync(selection.ModelId, selection.ContextLength, cancellationToken)
+            .ConfigureAwait(false);
+        // While an image is drawn on GPU 1 the child lines up behind it like behind any other subagent.
+        var parallel = availability.IsParallelAdmitted || availability.Reason == GpuBusyWithImage;
         SubagentStart start;
         int? ahead = null;
         await _subagentSpawnGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -214,7 +216,7 @@ public sealed partial class RunProcessor
         // A wait that ended early for another session has delivered nothing yet.
         if (IsRunningSubagentReceipt(result)) return null;
         if (toolName == SubagentToolNames.Wait) return arguments.GetProperty("runId").GetString();
-        return toolName is SubagentToolNames.Spawn or InlineAgentCatalog.RunTool && SubagentToolNames.IsEndedStatus(Text("status"))
+        return toolName is SubagentToolNames.Spawn or InlineAgentCatalog.RunTool or ImageToolName && SubagentToolNames.IsEndedStatus(Text("status"))
             && Text("result") is not null ? Text("runId") : null;
 
         string? Text(string name) => result.ValueKind == JsonValueKind.Object && result.TryGetProperty(name, out var value)
@@ -300,6 +302,11 @@ public sealed partial class RunProcessor
                 }
                 await _repository.UpdateStateAsync(runId, RunState.Running, checkpoint?.SelectedModelId,
                     cancellationToken: cancellation.Token).ConfigureAwait(false);
+                if (IsImageAgent(relation))
+                {
+                    await DrawSubagentAsync(runId, request, cancellation.Token).ConfigureAwait(false);
+                    break;
+                }
                 try { await ProcessAsync(runId, cancellation.Token).ConfigureAwait(false); }
                 catch (RunWaitingForClientException) { }
                 catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
@@ -335,6 +342,30 @@ public sealed partial class RunProcessor
             if (final is not null)
                 await _repository.EnsureSubagentLifecycleEventAsync(RunEventTypes.SubagentCompleted,
                     SubagentLifecycle(final, request)).ConfigureAwait(false);
+            // Last: unloading can wait for a prefill of the main agent, and nobody should wait for that to see the result.
+            await ReleaseSubagentCopyAsync(request).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The GPU 1 copy is loaded when a subagent starts and unloaded when the last one in line has ended.</summary>
+    private async Task ReleaseSubagentCopyAsync(RunRequest request)
+    {
+        if (_subagents.IsInUse || _serviceStoppingToken.IsCancellationRequested) return;
+        // An image subagent uses no copy, but one that worked before it left the copy to the line that has ended now.
+        var instance = request.Subagent is { } relation && IsImageAgent(relation)
+            ? (await _repository.GetAsync(relation.ParentRunId).ConfigureAwait(false))?.SelectedModel + "@subagent"
+            : request.Subagent?.RuntimeInstanceId;
+        if (instance is null or "@subagent" || !instance.EndsWith("@subagent", StringComparison.Ordinal)) return;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(_serviceStoppingToken);
+        limit.CancelAfter(TimeSpan.FromMinutes(2));
+        try
+        {
+            await _modelRuntime.ReleaseSubagentModelAsync(instance, () => !_subagents.IsInUse, limit.Token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            _runtime.WriteLog("Warning", "subagent.release_failed", "Die Modellkopie des Subagenten bleibt vorerst geladen: " + exception.Message);
         }
     }
 
@@ -491,6 +522,8 @@ public sealed partial class RunProcessor
         var child = await _repository.GetAsync(childRunId, cancellationToken).ConfigureAwait(false);
         if (child is null || request?.Subagent is not { } relation)
             throw new InvalidOperationException("Der Subagentenlauf fehlt.");
+        if (IsImageAgent(relation))
+            return await ReadImageAgentResultAsync(child, relation, cancellationToken).ConfigureAwait(false);
         if (InlineAgentCatalog.Find(relation.Specialization) is { } inlineAgent)
             return await ReadInlineAgentResultAsync(child, relation, inlineAgent, cancellationToken).ConfigureAwait(false);
         var text = CodingTextReconciler.Project(await _repository.GetVisibleTextEventsAsync(childRunId, cancellationToken: cancellationToken).ConfigureAwait(false));
@@ -618,7 +651,7 @@ public sealed partial class RunProcessor
             || string.IsNullOrWhiteSpace(id.GetString())) return false;
         // An agent with its own tools reports what it did; how to use that report is part of its receipt.
         if (result.TryGetProperty("agent", out var agent) && agent.ValueKind == JsonValueKind.String
-            && InlineAgentCatalog.Find(agent.GetString()) is not null) return false;
+            && (agent.GetString() == ImageAgentName || InlineAgentCatalog.Find(agent.GetString()) is not null)) return false;
         var marker = "[MISSUM_SUBAGENT_RESULT_ACCEPTED:" + id.GetString() + "]\n";
         // Append after the authentic receipt, never rewrite the evaluated
         // system prefix. Persisted identity prevents reinjection on restart

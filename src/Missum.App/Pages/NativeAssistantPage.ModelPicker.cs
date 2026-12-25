@@ -182,7 +182,8 @@ public sealed partial class NativeAssistantPage
             var models = Items(catalog, "models").Where(model => S(model, "role") is "general" or "coding" && S(model, "downloaded") == "True")
                 .GroupBy(model => S(model, "id")).Select(group => group.FirstOrDefault(model => S(model, "role") == role)
                     is { ValueKind: JsonValueKind.Object } matching ? matching : group.First()).ToArray();
-            PopulateModelSelectionFlyout(flyout, models, models.Length == 0 ? "Keine heruntergeladenen Modelle verfügbar." : null);
+            PopulateModelSelectionFlyout(flyout, models, models.Length == 0 ? "Keine heruntergeladenen Modelle verfügbar." : null,
+                Items(catalog, "imageModels").ToArray());
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -198,7 +199,7 @@ public sealed partial class NativeAssistantPage
         return flyout;
     }
 
-    private void PopulateModelSelectionFlyout(Flyout flyout, JsonElement[] models, string? notice = null)
+    private void PopulateModelSelectionFlyout(Flyout flyout, JsonElement[] models, string? notice = null, JsonElement[]? imageModels = null)
     {
         var panel = new StackPanel { Width = 232, Spacing = 0 };
         panel.Children.Add(new TextBlock { Text = NativeText.Get("Modell auswählen"), FontSize = 13, Foreground = NativeThemeBrushes.MutedText,
@@ -207,38 +208,76 @@ public sealed partial class NativeAssistantPage
         foreach (var model in models)
         {
             var id = S(model, "id");
-            var title = S(model, "displayName", id);
-            var layout = new Grid { ColumnSpacing = 8 };
-            layout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-            layout.ColumnDefinitions.Add(new() { Width = new GridLength(16) });
-            layout.Children.Add(new TextBlock { Text = title, FontSize = 13, Foreground = NativeThemeBrushes.Text,
-                VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
-            if (id == _settings.Current.SelectedModel)
-            {
-                var check = new FontIcon { Glyph = "\uE73E", FontSize = 13, Foreground = NativeThemeBrushes.Text,
-                    VerticalAlignment = VerticalAlignment.Center };
-                Grid.SetColumn(check, 1); layout.Children.Add(check);
-            }
-            var button = new Button { Content = layout, Tag = id, Padding = new(0, 6, 0, 6), MinHeight = 29,
-                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new(0), CornerRadius = new(5) };
-            AutomationProperties.SetName(button, title);
-            AutomationProperties.SetHelpText(button, id == _settings.Current.SelectedModel ? "Ausgewähltes Modell" : "Dieses Modell verwenden");
-            ToolTipService.SetToolTip(button, title);
-            button.Click += async (_, _) =>
-            {
-                flyout.Hide();
-                await SelectComposerModelAsync(id);
-            };
-            rows.Children.Add(button);
+            rows.Children.Add(ModelSelectionRow(flyout, id, S(model, "displayName", id), id == _settings.Current.SelectedModel,
+                () => SelectComposerModelAsync(id)));
         }
         if (models.Length == 0)
             rows.Children.Add(new TextBlock { Text = notice ?? "Modelle werden geladen …", FontSize = 13,
                 TextWrapping = TextWrapping.Wrap, Foreground = NativeThemeBrushes.MutedText, Margin = new(0, 4, 0, 6) });
+        if (imageModels is { Length: > 0 })
+        {
+            rows.Children.Add(new TextBlock { Text = "Text to Image", FontSize = 13, Foreground = NativeThemeBrushes.MutedText,
+                Margin = new(0, 10, 0, 6) });
+            var complete = imageModels.Where(model => Items(model, "missing").Length == 0).Select(model => S(model, "id")).ToArray();
+            // The same choice the gateway makes: the selected model when it is complete, else the first complete one.
+            var active = complete.Contains(_settings.Current.SelectedImageModel) ? _settings.Current.SelectedImageModel : complete.FirstOrDefault();
+            foreach (var model in imageModels)
+            {
+                var id = S(model, "id");
+                var title = S(model, "displayName", id);
+                var missing = string.Join(", ", Items(model, "missing").Select(item => item.GetString()));
+                var row = ModelSelectionRow(flyout, id, title, id == active, () => SelectImageModelAsync(id));
+                if (missing.Length > 0)
+                {
+                    row.IsEnabled = false;
+                    ToolTipService.SetToolTip(row, title);
+                    rows.Children.Add(row);
+                    rows.Children.Add(new TextBlock { Text = "Fehlt: " + missing + " – im Modell Hub bei diesem Modell laden.", FontSize = 11,
+                        TextWrapping = TextWrapping.Wrap, Foreground = NativeThemeBrushes.MutedText, Margin = new(0, 0, 0, 6) });
+                    continue;
+                }
+                rows.Children.Add(row);
+            }
+        }
         panel.Children.Add(new ScrollViewer { Content = rows, MaxHeight = 340, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalContentAlignment = HorizontalAlignment.Stretch });
         flyout.Content = panel;
+    }
+
+    private static Button ModelSelectionRow(Flyout flyout, string id, string title, bool selected, Func<Task> select)
+    {
+        var layout = new Grid { ColumnSpacing = 8 };
+        layout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        layout.ColumnDefinitions.Add(new() { Width = new GridLength(16) });
+        layout.Children.Add(new TextBlock { Text = title, FontSize = 13, Foreground = NativeThemeBrushes.Text,
+            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (selected)
+        {
+            var check = new FontIcon { Glyph = "\uE73E", FontSize = 13, Foreground = NativeThemeBrushes.Text,
+                VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(check, 1); layout.Children.Add(check);
+        }
+        var button = new Button { Content = layout, Tag = id, Padding = new(0, 6, 0, 6), MinHeight = 29,
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new(0), CornerRadius = new(5) };
+        AutomationProperties.SetName(button, title);
+        AutomationProperties.SetHelpText(button, selected ? "Ausgewähltes Modell" : "Dieses Modell verwenden");
+        ToolTipService.SetToolTip(button, title);
+        button.Click += async (_, _) =>
+        {
+            flyout.Hide();
+            await select();
+        };
+        return button;
+    }
+
+    private async Task SelectImageModelAsync(string modelId)
+    {
+        if (_disposed || ActiveSubagent is not null || modelId.Length == 0 || _settings.Current.SelectedImageModel == modelId) return;
+        try { await _settings.UpdateAsync(settings => settings with { SelectedImageModel = modelId }); }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) { if (!_disposed) ShowError(exception.Message); }
     }
 
     private async Task SelectComposerModelAsync(string modelId)

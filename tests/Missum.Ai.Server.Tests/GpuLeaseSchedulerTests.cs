@@ -121,7 +121,7 @@ public sealed class GpuLeaseSchedulerTests
     [InlineData("llm-general", "Ausgewähltes AI-Modell", "native llama")]
     [InlineData("live-caption", "Sprache wird live transkribiert", "Docker · Whisper STT")]
     [InlineData("text-to-speech", "Antwort wird vorgelesen", "Docker · ausgewählte Sprachausgabe · GPU 1")]
-    [InlineData("image-generation", "Bild wird erstellt", "Docker · Image")]
+    [InlineData("image-generation", "Bild wird erstellt", "Windows · stable-diffusion.cpp")]
     public void GpuStatusMapsWorkloadsToFooterLabels(
         string workload,
         string expectedName,

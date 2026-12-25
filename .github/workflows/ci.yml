@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       build_gpu_images:
-        description: 'Auch die großen GPU-Images (speech, image) testweise bauen'
+        description: 'Auch das große GPU-Image (speech) testweise bauen'
         type: boolean
         default: false
 
@@ -127,16 +127,16 @@ jobs:
       - name: Gateway und Media bauen
         run: docker compose --env-file "$RUNNER_TEMP/stack.env" -f deploy/missum-ai/compose.yaml --progress plain build gateway media
 
-      - name: Platz für GPU-Images schaffen
+      - name: Platz für das GPU-Image schaffen
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_gpu_images }}
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           docker system prune --all --force
           df -h /
 
-      - name: Speech und Image bauen
+      - name: Speech bauen
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_gpu_images }}
-        run: docker compose --env-file "$RUNNER_TEMP/stack.env" -f deploy/missum-ai/compose.yaml --progress plain build speech image
+        run: docker compose --env-file "$RUNNER_TEMP/stack.env" -f deploy/missum-ai/compose.yaml --progress plain build speech
 
   release:
     name: Release veröffentlichen

@@ -9,9 +9,8 @@ using Missum.App.Services;
 namespace Missum.App.Pages;
 
 /// <summary>
-/// Right sidebar entry "Hintergrundprozesse" with the session's running processes listed below it: the local ones
-/// (detachable tools such as coding.command or math.formalProof) and the images that are being drawn. A row opens
-/// the process's own live tool tab; its stop button appears under the pointer. The list follows tool-step events
+/// Right sidebar entry "Hintergrundprozesse" with the session's running local processes listed below it (detachable
+/// tools such as coding.command or math.formalProof). A row opens the process's own live tool tab; its stop button appears under the pointer. The list follows tool-step events
 /// only, so a finished process disappears at once.
 /// </summary>
 public sealed partial class NativeAssistantPage
@@ -176,7 +175,7 @@ public sealed partial class NativeAssistantPage
             if (!_stoppingProcesses.Add(current.StepId)) return;
             ShowProcessRow(row);
             // The row leaves the list with the step's own end; only a refused stop gives the button back.
-            if (await CommandAsync("process.stop", new { sessionId = current.SessionId, stepId = current.StepId, tool = current.Tool })) return;
+            if (await CommandAsync("process.stop", new { sessionId = current.SessionId, stepId = current.StepId })) return;
             _stoppingProcesses.Remove(current.StepId);
             ShowProcessRow(row); ShowStop();
         };
@@ -209,13 +208,7 @@ public sealed partial class NativeAssistantPage
     private static string ProcessStatusText(BackgroundProcessEntry entry, DateTimeOffset now)
     {
         if (!NativeText.IsEnglish) return entry.StatusText(now);
-        var progress = entry.IsWaiting ? "waiting for the previous image"
-            : entry.Progress.Replace("Bildmodell wird geladen", "loading the image model", StringComparison.Ordinal)
-                .Replace("Bild ", "Image ", StringComparison.Ordinal).Replace("Schritt ", "Step ", StringComparison.Ordinal)
-                .Replace(" von ", " of ", StringComparison.Ordinal);
-        if (entry.IsWaiting) return progress;
-        var running = entry.StartedAt is { } started ? "running for " + Missum.Core.Coding.BackgroundProcessTools.FormatClock(now - started) : "running …";
-        return progress.Length > 0 ? running + " · " + progress : running;
+        return entry.StartedAt is { } started ? "running for " + Missum.Core.Coding.BackgroundProcessTools.FormatClock(now - started) : "running …";
     }
 
     /// <summary>Opens the process's own tool tab with its live receipt (the readable command view).</summary>

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Missum.App.Controls;
 using Missum.Core.Extensions;
 
 namespace Missum.App.Pages;
@@ -8,7 +9,7 @@ namespace Missum.App.Pages;
 /// <summary>
 /// MISSUM_SMOKE_UI_TOOLMENU=1: a short smoke of the "+" tool menu only. Groups "Analysieren" (image, video, audio)
 /// and "Generierung" (Bild erstellen) exist; Vorlesen, Übersetzen, Live-Untertitel and Hörbuch are gone; the mode menu
-/// has no Claude Design; "Bild erstellen" shows its settings chip. Writes toolmenu-*.png and
+/// has no Claude Design; "Bild erstellen" shows only its own chip. Writes toolmenu-*.png and
 /// native-toolmenu-validation.json into the data directory.
 /// </summary>
 public sealed partial class NativeAssistantPage
@@ -81,11 +82,14 @@ public sealed partial class NativeAssistantPage
 
         // No tool excludes another: image generation joins the tool already chosen.
         SelectComposerTool(BuiltInActionIds.GenerateImage, "Bild erstellen");
-        await WaitForAsync(() => ImageSettingsChipForSmoke?.Visibility == Microsoft.UI.Xaml.Visibility.Visible, "Bildeinstellungen fehlen am Werkzeug");
-        ChooseComposerImageSettingForSmoke("upscale", "2×");
-        checks["imageSettingsChip"] = AutomationProperties.GetName(ImageSettingsChipForSmoke!).Contains("2×", StringComparison.Ordinal);
+        await WaitForAsync(() => !_composerToolSelectionBusy && _selectedActions.Contains(BuiltInActionIds.GenerateImage), "Bild erstellen wird nicht ausgewählt");
+        // Only the chips of the two tools stand in the row: "Bild erstellen" brings no settings chip.
+        checks["noImageSettingsChip"] = ((Panel)SelectedToolChip.Parent).Children.OfType<Control>()
+            .Count(static chip => chip is NativeComposerToolChip && chip.Visibility == Microsoft.UI.Xaml.Visibility.Visible) == 2
+            && !((Panel)SelectedToolChip.Parent).Children.OfType<Button>().Any(static chip => chip is not NativeComposerToolChip
+                && AutomationProperties.GetName(chip).StartsWith("Bildeinstellungen", StringComparison.Ordinal));
         checks["imageJoinsOthers"] = _selectedActions.SequenceEqual([BuiltInActionIds.CreateDocument, BuiltInActionIds.GenerateImage]);
-        report["chip"] = await CaptureWindowAsync("toolmenu-3-image-settings.png");
+        report["chip"] = await CaptureWindowAsync("toolmenu-3-image.png");
         await RemoveComposerToolAsync(BuiltInActionIds.GenerateImage);
         await RemoveComposerToolAsync(BuiltInActionIds.CreateDocument);
         checks["allRemoved"] = _selectedActions.Count == 0 && SelectedToolChip.Visibility == Microsoft.UI.Xaml.Visibility.Collapsed;

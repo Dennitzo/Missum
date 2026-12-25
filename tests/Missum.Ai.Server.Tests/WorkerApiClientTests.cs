@@ -65,7 +65,6 @@ public sealed class WorkerApiClientTests
                 DataDirectory = root,
                 SpeechWorkerUri = new Uri("http://speech.worker.test", UriKind.Absolute),
                 MediaWorkerUri = new Uri("http://media.worker.test", UriKind.Absolute),
-                ImageWorkerUri = new Uri("http://image.worker.test", UriKind.Absolute),
             });
             var handler = new RecordingHandler();
             using var httpClient = new HttpClient(handler);
@@ -73,7 +72,6 @@ public sealed class WorkerApiClientTests
 
             await client.ReleaseAllAsync(exceptWorker: "speech");
 
-            // The image worker draws on the processor; freeing GPU memory for a model must not end its image.
             Assert.Collection(
                 handler.Requests.OrderBy(static request => request.Host),
                 request =>

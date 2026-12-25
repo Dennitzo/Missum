@@ -1033,7 +1033,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         var draft = Composer.Text;
         var session = _session;
         var selectedActions = _selectedActions.ToArray();
-        var selectedAction = selectedActions.Contains(BuiltInActionIds.GenerateImage) ? BuiltInActionIds.GenerateImage : null;
         _sendPending = true;
         try
         {
@@ -1056,7 +1055,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         if (_disposed || _session != session || !string.Equals(Composer.Text, draft, StringComparison.Ordinal)) return false;
 
         if (!string.IsNullOrEmpty(_composerInstruction)) prompt = _composerInstruction + "\n\n" + prompt;
-        prompt = WithImageSettings(prompt, selectedAction);
         OnScrollToBottom(this, new RoutedEventArgs());
         var promptEpoch = _changeReceiptState.BeginPrompt(session);
         ResetChangesSummary();
@@ -1141,7 +1139,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         }
         catch (Exception ex) { ShowError(ex.Message); }
     }
-    private void ClearToolSelection() { _composerInstruction = null; _imageChoices.Clear(); SetToolSelection([]); }
+    private void ClearToolSelection() { _composerInstruction = null; SetToolSelection([]); }
     private void OnClearTool(object sender, RoutedEventArgs e)
     {
         if (_selectedAction is { } first) _ = RemoveComposerToolAsync(first);

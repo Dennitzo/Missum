@@ -754,8 +754,7 @@ public sealed partial class AssistantCoordinator(
             }
             case "process.stop":
                 // Ends one background process; its run goes on with the partial output.
-                if (missumAi is null || !await missumAi.StopBackgroundProcessAsync(GetRequiredString(envelope.Payload, "stepId", 200),
-                    GetRequiredString(envelope.Payload, "tool", 200)).ConfigureAwait(false))
+                if (missumAi is null || !await missumAi.StopBackgroundProcessAsync(GetRequiredString(envelope.Payload, "stepId", 200)).ConfigureAwait(false))
                     throw new InvalidOperationException("Dieser Hintergrundprozess läuft nicht mehr.");
                 break;
             case "document.remove":

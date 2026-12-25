@@ -354,17 +354,6 @@ public sealed class MissumAiClient : IDisposable
         await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Ends a background process the gateway runs itself. False when the gateway does not know it.</summary>
-    public async Task<bool> StopProcessAsync(string processId, string reason, CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        using var response = await _httpClient.PostAsJsonAsync($"v1/processes/{Uri.EscapeDataString(processId)}/stop",
-            new ProcessStopRequest(reason), _jsonOptions, cancellationToken).ConfigureAwait(false);
-        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return false;
-        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
-        return true;
-    }
-
     public async Task<ClientToolProgressResponse> SubmitClientToolProgressAsync(string runId, ClientToolProgress progress,
         CancellationToken cancellationToken = default)
     {

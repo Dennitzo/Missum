@@ -574,9 +574,11 @@ try {
     $nativeRuntimeFiles = @(
         'Assets\NativeRuntime\windows\manage-coding-llama.ps1',
         'Assets\NativeRuntime\windows\manage-llama-server.ps1',
+        'Assets\NativeRuntime\windows\manage-image-runtime.ps1',
         'Assets\NativeRuntime\workers\coding\catalog.py',
         'Assets\NativeRuntime\workers\coding\session_cache.py',
         'Assets\NativeRuntime\workers\coding\kv_measurements.py',
+        'Assets\NativeRuntime\workers\coding\image_runtime.py',
         'Assets\NativeRuntime\workers\coding\projector_precision.py'
     )
     foreach ($nativeRuntimeFile in $nativeRuntimeFiles) {

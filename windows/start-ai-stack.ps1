@@ -86,5 +86,6 @@ $nativeCacheRoot = if ([IO.Path]::GetFileName($paths.NativeModelRoot) -ieq 'hub'
     -ModelRoot $nativeCacheRoot -BinaryPath $NativeBinaryPath -StateDirectory $NativeStateDirectory
 # Missum images are built locally; only the pinned upstream images (Caddy, SearXNG) may be pulled once.
 Invoke-MissumAiCompose -Paths $paths -Arguments @('up', '-d', '--no-build', '--pull', 'missing')
+Remove-MissumRetiredImageService
 $publicUrl = (Read-MissumAiStackEnvironment -Path $paths.EnvironmentFile)['MISSUM_AI_PUBLIC_URL']
 Write-Host "Missum AI stack is starting at ${publicUrl}; all language, vision and embedding models use native Windows llama.cpp on port 8081." -ForegroundColor Green

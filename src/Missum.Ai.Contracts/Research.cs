@@ -205,4 +205,5 @@ public sealed record ImageGenerationRequest(
     int Width = 1024,
     int Height = 1024,
     int? Seed = null,
-    int Count = 1);
+    int Count = 1,
+    string? ModelId = null);

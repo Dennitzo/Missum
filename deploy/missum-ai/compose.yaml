@@ -64,7 +64,6 @@ services:
       MISSUM_AI_SEARXNG_URL: http://searxng:8080
       MISSUM_AI_SPEECH_WORKER_URL: http://speech:8080
       MISSUM_AI_MEDIA_WORKER_URL: http://media:8080
-      MISSUM_AI_IMAGE_WORKER_URL: http://image:8080
       MISSUM_AI_WORKER_DATA_DIRECTORY: /data
       NVIDIA_VISIBLE_DEVICES: all
     gpus: all
@@ -78,8 +77,6 @@ services:
       speech:
         condition: service_healthy
       media:
-        condition: service_healthy
-      image:
         condition: service_healthy
     healthcheck:
       test:
@@ -190,41 +187,6 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
-    networks: [backend]
-
-  image:
-    <<: *common
-    image: missum-ai/image:${MISSUM_AI_IMAGE_VERSION:-2.0.0}
-    build:
-      context: ../../workers
-      dockerfile: image/Dockerfile
-      args:
-        STABLE_DIFFUSION_CPP_COMMIT: de298c225bed97c3f9026b73cd7b71e7879bd41b
-    container_name: missum-ai-image
-    read_only: true
-    user: "10001:10001"
-    cap_drop: [ALL]
-    volumes:
-      - ${MISSUM_AI_MODEL_ROOT:?MISSUM_AI_MODEL_ROOT is required}:/models:ro
-      - ${MISSUM_AI_DATA_ROOT:?MISSUM_AI_DATA_ROOT is required}/data/artifacts/worker:/data/artifacts/worker
-    environment:
-      MISSUM_AI_Z_IMAGE_MODEL: /models/image/z-image/z_image_turbo-Q4_K.gguf
-      MISSUM_AI_Z_IMAGE_VAE: /models/image/z-image/ae.safetensors
-      MISSUM_AI_Z_IMAGE_ENCODER: /models/image/z-image/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
-      MISSUM_AI_PRELOAD_IMAGE: "0"
-      MISSUM_AI_MODEL_TTL_SECONDS: "600"
-      MISSUM_AI_IMAGE_LOAD_TIMEOUT_SECONDS: "1200"
-    shm_size: "2gb"
-    mem_limit: 24g
-    pids_limit: 256
-    tmpfs:
-      - /tmp:size=4g,mode=1777
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
-      interval: 20s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
     networks: [backend]
 
 networks:

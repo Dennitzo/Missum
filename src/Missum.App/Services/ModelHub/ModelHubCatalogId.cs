@@ -33,6 +33,28 @@ public static partial class ModelHubCatalogId
     public static string FilePath(string downloadFolder, string repo, string commit, string repoPath) =>
         Path.Combine(SnapshotFolder(downloadFolder, repo, commit), repoPath.Replace('/', Path.DirectorySeparatorChar));
 
+    /// <summary>
+    /// Where a file of a download lives: everything a model needs is in its own repository folder, also a companion
+    /// that is downloaded from another repository. A copy of the same size in an older snapshot counts, because the
+    /// native runtime finds it by name in every snapshot.
+    /// </summary>
+    public static string FilePath(string downloadFolder, string repo, string commit, HubFile file)
+    {
+        if (file.Repo is null) return FilePath(downloadFolder, repo, commit, file.Path);
+        var snapshots = Path.Combine(RepositoryFolder(downloadFolder, repo), "snapshots");
+        try
+        {
+            if (Directory.Exists(snapshots))
+                foreach (var snapshot in Directory.EnumerateDirectories(snapshots))
+                {
+                    var copy = new FileInfo(Path.Combine(snapshot, file.Path.Replace('/', Path.DirectorySeparatorChar)));
+                    if (copy.Exists && copy.Length == file.Size) return copy.FullName;
+                }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { _ = exception; }
+        return FilePath(downloadFolder, repo, commit, file.Path);
+    }
+
     /// <summary>The id the gateway lists for a downloaded quantization.</summary>
     public static string For(string repo, string commit, string primaryRepoPath)
     {
@@ -43,7 +65,7 @@ public static partial class ModelHubCatalogId
         var safe = Unsafe().Replace(name, "_");
         if (safe.Length > 160) safe = safe[..160];
         var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(relative))).ToLowerInvariant()[..12];
-        return $"coding/{safe}~{digest}";
+        return (ModelHubImageModels.IsImageRepository(repo) ? "image/" : "coding/") + safe + "~" + digest;
     }
 
     /// <summary>True when the gateway's model folder scans this download folder.</summary>
