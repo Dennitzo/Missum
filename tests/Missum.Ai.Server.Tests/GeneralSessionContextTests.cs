@@ -204,7 +204,6 @@ public sealed class GeneralSessionContextTests
     [InlineData("session")]
     [InlineData("tools")]
     [InlineData("documents")]
-    [InlineData("uploads")]
     [InlineData("profile")]
     [InlineData("compacted")]
     public void ChangedClientHistoryOrScopeFallsBackWithoutRestoringHiddenContext(string change)
@@ -219,7 +218,6 @@ public sealed class GeneralSessionContextTests
             "session" => next with { SessionId = "session-b" },
             "tools" => next with { AllowedServerTools = ["web.search"] },
             "documents" => next with { DocumentContext = new(DocumentContextMode.Full, "revision", 1, 1, 20, 1) },
-            "uploads" => next with { UploadIds = ["new-upload"] },
             "profile" => next with { ConversationProfile = ConversationProfile.ContextPreparation },
             "compacted" => next with { SessionContext = new("revision", 20, 3, 10, PreparedByAi: true) },
             _ => next,
@@ -227,6 +225,28 @@ public sealed class GeneralSessionContextTests
         var initial = RunProcessor.CreateInitialMessages(next, "general", []);
         Assert.False(GeneralSessionContext.TryContinue(Snapshot(old), next, initial, out var messages));
         Assert.Same(initial, messages);
+    }
+
+    [Fact]
+    public void AttachmentOfTheEarlierMessageStaysVisibleInTheNextTurn()
+    {
+        var old = Request() with { UploadIds = ["upload-1"], Messages = [new("user",
+            [new("text", "Was zeigt das Bild?"), new("upload", UploadId: "upload-1", MediaType: "image/png", FileName: "baum.png")])] };
+        var snapshot = Snapshot(old);
+        var prompt = Assert.Single(snapshot.Checkpoint.Messages, static message => message.Content?.Contains("upload-1", StringComparison.Ordinal) == true);
+        var picture = new ConversationPicture("artifact-1", "upload-1", "baum.png", new string('a', 64));
+        snapshot = snapshot with { Checkpoint = snapshot.Checkpoint with { Messages = snapshot.Checkpoint.Messages
+            .Select(message => ReferenceEquals(message, prompt) ? message with { Pictures = [picture] } : message).ToArray() } };
+        // The client's history repeats the message as plain text, and the new message brings an attachment of its own.
+        var next = old with { UploadIds = ["upload-2"], Messages =
+        [
+            new("user", [new("text", "Was zeigt das Bild?")]), new("assistant", [new("text", "Gespeichert.")]),
+            new("user", [new("text", "Und dieses?"), new("upload", UploadId: "upload-2", MediaType: "image/png", FileName: "haus.png")]),
+        ] };
+
+        Assert.True(GeneralSessionContext.TryContinue(snapshot, next, RunProcessor.CreateInitialMessages(next, "general", []), out var messages));
+        Assert.Equal(picture, Assert.Single(ConversationPictures.Shown(messages)));
+        Assert.Contains("upload-2", messages[^1].Content, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -2,6 +2,7 @@ using Missum.Ai.Contracts;
 using Microsoft.Extensions.Logging;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Missum.Ai.Server.Core.Models;
 
@@ -22,13 +23,15 @@ public sealed partial class ModelRuntimeClient
         Func<ModelRuntimeProgress, CancellationToken, ValueTask>? progress,
         bool compactAtThreshold,
         bool allowMultimodalCountingFallback,
+        int? maximumReasoningTokens,
+        Action? prefillDispatched,
         CancellationToken cancellationToken)
     {
         if (progress is not null)
             await progress(new ModelRuntimeProgress("tokenCounting"), cancellationToken).ConfigureAwait(false);
         // Native llama applies the identical chat template, tools, reasoning
         // kwargs and multimodal preprocessing without running model generation.
-        var inputTokens = await CountNativeInputAsync(body, allowMultimodalCountingFallback, cancellationToken).ConfigureAwait(false);
+        var inputTokens = await CountNativeInputAsync(body, contextLength, allowMultimodalCountingFallback, prefillDispatched, cancellationToken).ConfigureAwait(false);
 
         var compactionBudget = ContextCompactionPolicy.InputTokenBudget(contextLength);
         if (compactAtThreshold && inputTokens >= compactionBudget)
@@ -50,14 +53,16 @@ public sealed partial class ModelRuntimeClient
             && template.TryGetValue("reasoning_effort", out var templateEffort))
             effort = templateEffort?.ToString();
         if (effort is not (null or "none" or "off"))
-            request["reasoning_budget_tokens"] = outputTokens;
+            // Thinking and answer share the output limit. A caller whose limit is small keeps room for the
+            // answer: at its thinking budget the model has to stop thinking and answer.
+            request["reasoning_budget_tokens"] = Math.Min(outputTokens, maximumReasoningTokens ?? outputTokens);
         LogModelRequestBudget(_logger, body["model"]?.ToString() ?? "", inputTokens,
             contextLength, outputTokens, effort ?? "none", null);
         return (request, inputTokens);
     }
 
-    private async Task<int> CountNativeInputAsync(IReadOnlyDictionary<string, object?> body,
-        bool allowMultimodalCountingFallback, CancellationToken token)
+    private async Task<int> CountNativeInputAsync(IReadOnlyDictionary<string, object?> body, int contextLength,
+        bool allowMultimodalCountingFallback, Action? prefillDispatched, CancellationToken token)
     {
         try
         {
@@ -70,13 +75,16 @@ public sealed partial class ModelRuntimeClient
             && error.Message.Contains("Failed to tokenize prompt", StringComparison.OrdinalIgnoreCase))
         {
             // Some mtmd preprocessors (DeepSeek 4.1) cannot tokenize placeholder
-            // images. Real image preprocessing works. Only this stateless vision
-            // path may prefill the exact same request; discard its single token.
+            // images. Real image preprocessing works. Only a request with pictures
+            // may prefill the exact same prompt; discard its single token. The prompt
+            // stays in the slot, so the request that follows continues from there.
             // Never estimate image tokens or bypass the subsequent budget check.
             var probe = new Dictionary<string, object?>(body, StringComparer.Ordinal)
             { ["stream"] = false, ["return_progress"] = false, ["max_tokens"] = 1, ["cache_prompt"] = true };
             probe.Remove("stream_options");
-            using var response = await SendJsonAsync(HttpMethod.Post, "v1/chat/completions", probe, token).ConfigureAwait(false);
+            // This is a real evaluation: a stop during it must not save the half-filled slot as the session.
+            prefillDispatched?.Invoke();
+            using var response = await SendProbeAsync(probe).ConfigureAwait(false);
             using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false), cancellationToken: token).ConfigureAwait(false);
             if (document.RootElement.TryGetProperty("usage", out var usage)
                 && usage.TryGetProperty("prompt_tokens", out var count) && count.TryGetInt32(out var tokens) && tokens > 0
@@ -87,7 +95,23 @@ public sealed partial class ModelRuntimeClient
             }
             throw new JsonException("Der Vision-Zählvorlauf lieferte keine gültige Promptlänge.");
         }
+
+        async Task<HttpResponseMessage> SendProbeAsync(Dictionary<string, object?> probe)
+        {
+            try { return await SendJsonAsync(HttpMethod.Post, "v1/chat/completions", probe, token).ConfigureAwait(false); }
+            catch (HttpRequestException overflow) when (ReadExceededPromptTokens(overflow.Message) is { } exceeded)
+            {
+                // Nothing was evaluated. Report the size like a counted prompt, so the run compacts and tries again.
+                throw new NativeContextBudgetException(exceeded, contextLength);
+            }
+        }
     }
+
+    /// <summary>The prompt size in llama.cpp's refusal of a prompt that does not fit, otherwise null.</summary>
+    internal static int? ReadExceededPromptTokens(string message) =>
+        message.Contains("exceed_context_size_error", StringComparison.Ordinal)
+        && Regex.Match(message, "\"n_prompt_tokens\"\\s*:\\s*(\\d+)", RegexOptions.CultureInvariant) is { Success: true } match
+        && int.TryParse(match.Groups[1].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var tokens) ? tokens : null;
 
     internal static int ResolveMaximumOutputTokens(int contextLength, int inputTokens, int? requestedMaximum)
     {

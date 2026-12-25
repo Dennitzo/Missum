@@ -44,6 +44,10 @@ public static class ContextPlanner
             && message.Content?.StartsWith(CodingSessionContext.StateMarker, StringComparison.Ordinal) != true
             && message.Content?.StartsWith(CodingContextCompactor.MemoryMarker, StringComparison.Ordinal) != true);
 
+        // Together and with room to grow: taking out one picture per turn would rewrite the evaluated prefix every time.
+        if (allowLossyCompaction && EstimateTokens(messages) is var used && used > budget
+            && ConversationPictures.TryDropOldest(messages, used - budget + budget / 4, latestUserIndex)) compacted = true;
+
         if (allowLossyCompaction && EstimateTokens(messages) > budget)
         {
             for (var index = 0; index < messages.Length && EstimateTokens(messages) > budget; index++)
@@ -154,8 +158,10 @@ public static class ContextPlanner
     public static int EstimateTokens(IReadOnlyList<LmChatMessage> messages)
     {
         long characters = 0;
+        long pictures = 0;
         foreach (var message in messages)
         {
+            pictures += ConversationPictures.Count(message);
             characters += message.Content?.Length ?? 0;
             characters += message.ReasoningContent?.Length ?? 0;
             characters += message.ToolCallId?.Length ?? 0;
@@ -165,7 +171,7 @@ public static class ContextPlanner
             }
         }
         var estimated = (characters + CharactersPerEstimatedToken - 1) / CharactersPerEstimatedToken
-            + (long)messages.Count * PerMessageTokenOverhead;
+            + (long)messages.Count * PerMessageTokenOverhead + pictures * ConversationPictures.EstimatedTokens;
         return estimated >= int.MaxValue ? int.MaxValue : (int)estimated;
     }
 

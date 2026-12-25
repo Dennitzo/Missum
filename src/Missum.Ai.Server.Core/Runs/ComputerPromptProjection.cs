@@ -59,13 +59,16 @@ internal static class ComputerPromptProjection
         "Kein Bild angehängt: Das ausgewählte Modell konnte Bilder in diesem Lauf nicht verarbeiten. Arbeite mit dem Seitenzustand "
         + "(elements, graphics, text) weiter und nenne im Ergebnis, was sich ohne Bild nicht prüfen ließ.";
 
-    /// <summary>Removes this run's pictures after the model failed on them; false when there is none to remove.</summary>
+    /// <summary>
+    /// Removes the pictures (screenshots of this run and pictures of the conversation) after the model failed on them;
+    /// false when there is none to remove.
+    /// </summary>
     internal static bool TryDropImages(IReadOnlyList<LmChatMessage> messages, string runId, out IReadOnlyList<LmChatMessage> result)
     {
         static bool Has(LmChatMessage message, string run) => message.ComputerObservationId is not null && message.ComputerObservationRunId == run;
-        result = messages;
-        if (!messages.Any(message => Has(message, runId))) return false;
-        result = messages.Select(message => Has(message, runId)
+        var dropped = ConversationPictures.TryDrop(messages, out result);
+        if (!messages.Any(message => Has(message, runId))) return dropped;
+        result = result.Select(message => Has(message, runId)
             ? message with { Content = UnprocessableImage, ComputerObservationId = null, ComputerObservationRunId = null, ComputerImage = null }
             : message).ToArray();
         return true;

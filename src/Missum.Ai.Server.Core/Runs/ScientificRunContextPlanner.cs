@@ -125,6 +125,10 @@ internal static class ScientificRunContextPlanner
                     messages[index] = messages[index] with { ReasoningContent = null };
                     changed = true;
                 }
+        // Old pictures weigh far more than any receipt, and their findings are already in the answers.
+        if (Tokens() is var used && used > budget
+            && ConversationPictures.TryDropOldest(messages, used - budget + budget / 4, UserProfileContext.LatestPromptIndex([.. messages])))
+            changed = true;
         // Retain citations and original dossiers until ordinary narration and
         // obsolete execution logs have been removed. No replacement claim or
         // invented semantic summary is inserted into the model's conversation.

@@ -68,16 +68,20 @@ internal static class UserProfileContext
     internal static void AppendTail(List<LmChatMessage> messages, UserProfileSection? section)
     {
         if (CreateTailMessage(section) is not { } tail) return;
-        var index = messages.FindLastIndex(static message => message.Role == "user"
+        var index = LatestPromptIndex(messages);
+        if (index < 0) return;
+        if (index > 0 && messages[index - 1].Content == tail.Content) return;
+        messages.Insert(index, tail);
+    }
+
+    /// <summary>The latest message the user wrote; memory, run data and instructions of Missum are no prompts.</summary>
+    internal static int LatestPromptIndex(List<LmChatMessage> messages) =>
+        messages.FindLastIndex(static message => message.Role == "user"
             && message.ComputerObservationId is null
             && !IsMemoryContext(message)
             && !ModelRuntimeClient.IsLanguageReminder(message)
             && !ContextPlanner.IsNativeRuntimeInstruction(message)
             && !ContextPlanner.IsRuntimeContext(message));
-        if (index < 0) return;
-        if (index > 0 && messages[index - 1].Content == tail.Content) return;
-        messages.Insert(index, tail);
-    }
 
     internal static bool IsMemoryContext(LmChatMessage message) =>
         string.Equals(message.Role, "user", StringComparison.OrdinalIgnoreCase)

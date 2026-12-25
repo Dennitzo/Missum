@@ -36,6 +36,14 @@ public sealed record LmChatMessage(
     // Ephemeral bytes are attached only immediately before a native model call.
     [System.Text.Json.Serialization.JsonIgnore]
     public byte[]? ComputerImage { get; init; }
+
+    /// <summary>Pictures the model looks at itself: attached by the user, or brought by this tool result.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ConversationPicture>? Pictures { get; init; }
+
+    // The bytes of Pictures in the same order (null: no longer available), only for one native model call.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<byte[]?>? PictureData { get; init; }
 }
 
 public sealed record LmToolCall(string Id, string Name, JsonElement Arguments);

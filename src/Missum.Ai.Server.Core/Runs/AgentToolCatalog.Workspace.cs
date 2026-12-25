@@ -12,7 +12,7 @@ public sealed partial class AgentToolCatalog
             """)),
         Client(WorkspaceTools.Open,
             "Öffne eine im ausgewählten Workspace erstellte Anwendung: relative HTML/PDF-Datei oder eine kompilierte EXE. "
-                + "Prüfe im Ergebnis opened/displayed. image.input windows/capture und media.analyze belegen nur den tatsächlich sichtbaren Fensterinhalt; "
+                + "Prüfe im Ergebnis opened/displayed. image.input windows/capture belegt nur den tatsächlich sichtbaren Fensterinhalt; "
                 + "ein Missum-Chat-Screenshot ist kein Beleg für eine Simulation. Vorhandene PNG-Plots kannst du mit image.input operation=file analysieren, "
                 + "ohne daraus ungeprüfte Eigenschaften einer HTML-Animation abzuleiten.",
             ToolRiskClass.Process, Parse("""
@@ -29,7 +29,8 @@ public sealed partial class AgentToolCatalog
         Client(WorkspaceTools.ImageInput,
             "Lade ein lokales Workspace-Bild (operation=file, path), auch einen vorhandenen PNG-Plot, oder erfasse das zur Aufgabe gehörende Anwendungsfenster. "
                 + "windows liefert aktuelle windowIds; capture benötigt eine solche windowId. Die Erfassung wechselt keine Missum-Ansicht. "
-                + "Anschließend media.analyze mit der erhaltenen uploadId aufrufen und nur dessen tatsächlich sichtbaren Bildinhalt als Beleg verwenden. "
+                + "Verarbeitet das ausgewählte Modell Bilder, liegt das Bild mit dem Ergebnis direkt im Gespräch: selbst ansehen und auswerten. Sonst nennt das Ergebnis media.analyze mit der uploadId als nächsten Schritt. "
+                + "Nur tatsächlich sichtbaren Bildinhalt als Beleg verwenden. "
                 + "Missum speichert Fensteraufnahmen und Bilder von außerhalb des Projekts im Projekt unter assets/images/ (projectPath im Ergebnis).",
             ToolRiskClass.ReadOnly, Parse("""
             {"type":"object","properties":{"operation":{"type":"string","enum":["file","windows","capture"]},"path":{"type":"string"},"windowId":{"type":"string"}},"required":["operation"],"additionalProperties":false}

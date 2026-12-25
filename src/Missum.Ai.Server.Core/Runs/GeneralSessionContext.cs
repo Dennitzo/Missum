@@ -1,6 +1,7 @@
 using Missum.Ai.Contracts;
 using Missum.Ai.Server.Core.Models;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Missum.Ai.Server.Core.Runs;
 
@@ -28,7 +29,7 @@ internal static class GeneralSessionContext
         // Stop during reasoning can leave no visible assistant message at all.
         // Do not invent one, and never recover hidden history over a user edit.
         var hasResponse = !string.IsNullOrWhiteSpace(previous.VisibleResponse);
-        if (!MatchesVisibleHistory(previous, historical, current, hasResponse)) return false;
+        if (!MatchesVisibleHistory(previous, WithoutUploadLines(historical), WithoutUploadLines(current), hasResponse)) return false;
 
         var saved = previous.Checkpoint.Messages;
         if (saved.Count == 0 || (!previous.WasInterrupted
@@ -57,6 +58,16 @@ internal static class GeneralSessionContext
             pending.Clear();
         }
     }
+
+    /// <summary>
+    /// The client's visible history is text only, while the message that came with an attachment also names its upload.
+    /// The saved conversation keeps both, including the pictures, so only the comparison leaves these lines out.
+    /// </summary>
+    private static LmChatMessage[] WithoutUploadLines(LmChatMessage[] messages) =>
+        messages.Select(static message => message is { Role: "user", Content: { } content }
+            ? message with { Content = UploadLine.Replace(content, string.Empty) } : message).ToArray();
+
+    private static readonly Regex UploadLine = new(@"(?:^|\r?\n)\[Temporärer Upload: [^\r\n]*\](?=\r?\n|$)", RegexOptions.CultureInvariant);
 
     private static bool MatchesVisibleHistory(GeneralSessionContextSnapshot previous,
         LmChatMessage[] historical, LmChatMessage[] current, bool hasResponse)
@@ -90,7 +101,8 @@ internal static class GeneralSessionContext
         (previous.ConversationProfile ?? ConversationProfile.General) == (current.ConversationProfile ?? ConversationProfile.General)
         && previous.SessionContext?.PreparedByAi != true && current.SessionContext?.PreparedByAi != true
         && Same(previous.DocumentContext, current.DocumentContext)
-        && Same(previous.UploadIds, current.UploadIds) && Same(previous.ArtifactIds, current.ArtifactIds)
+        // Attachments belong to the message they came with, not to the session: the next message has none or others.
+        && Same(previous.ArtifactIds, current.ArtifactIds)
         && Same(previous.AllowedServerTools, current.AllowedServerTools)
         && Same(previous.ClientCapabilities, current.ClientCapabilities)
         && Same(previous.ClientTools, current.ClientTools);

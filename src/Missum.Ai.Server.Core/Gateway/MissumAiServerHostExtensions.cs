@@ -58,7 +58,8 @@ public static class MissumAiServerHostExtensions
         services.AddSingleton(static provider => new ModelRuntimeClient(
             provider.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ModelRuntimeClient)),
             provider.GetRequiredService<IOptions<MissumAiServerOptions>>(),
-            provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ModelRuntimeClient>>()));
+            provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ModelRuntimeClient>>(),
+            provider.GetRequiredService<ArtifactService>()));
         services.AddHttpClient<WorkerApiClient>();
         services.AddSingleton<RunProcessor>();
         services.AddSingleton<ClientToolDeadlineService>();

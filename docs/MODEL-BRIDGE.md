@@ -74,7 +74,7 @@ Werkzeugnamen dürfen logisch geschrieben werden (`unreal.asset`, `coding.update
 bildet sie auf den Transportnamen der Anfrage ab (`missum_unreal_asset_a8fab9cb`) und lehnt
 Namen ab, die in dieser Anfrage nicht angeboten sind (`--force` sendet trotzdem).
 
-Bilder in einer Anfrage (Sichtprüfung über `media.analyze`, Computer-Use-Beobachtungen) legt
+Bilder in einer Anfrage (Anhänge und geladene Bilder im Gespräch, Computer-Use-Beobachtungen) legt
 die Brücke als Datei unter `state\images\` ab; in der Anfrage steht dann `bridge-image://…`.
 Die Datei mit dem Lesewerkzeug ansehen und die Bildfrage wie ein Vision-Modell beantworten.
 

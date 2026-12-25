@@ -78,7 +78,8 @@ public static class CompactAgentContextPolicy
         """;
 
     private const string GeneralVisual = """
-        Sichtprüfung: image.input, danach media.analyze mit konkreter Frage; nach visuellen Änderungen erneut.
+        Sichtprüfung: image.input lädt das Bild ins Gespräch; dort selbst ansehen, sonst media.analyze mit konkreter
+        Frage. Sichtbare Bilder nicht erneut laden, nach visuellen Änderungen neu prüfen.
         Behaupte Sichtbefunde nur aus Bildern. Upload-IDs aus aktuellen Nutzeranhängen oder erfolgreichen
         image.input-Ergebnissen dieses Laufs verwenden; historische Dateien mit image.input neu laden.
         Ohne Bild vorhandene Befunde nutzen, keine neue Sichtprüfung behaupten.
@@ -96,8 +97,8 @@ public static class CompactAgentContextPolicy
         """;
 
     private const string ReadOnlyVisual = """
-        Sichtprüfung: Upload-IDs aktueller Nutzeranhänge mit media.analyze und konkreter Frage prüfen. Behaupte
-        Sichtbefunde nur aus Bildern; ohne Bild vorhandene Befunde nutzen.
+        Sichtprüfung: Bilder im Gespräch direkt ansehen und auswerten; andere Nutzeranhänge über ihre Upload-ID mit
+        media.analyze und konkreter Frage prüfen. Behaupte Sichtbefunde nur aus Bildern; ohne Bild vorhandene Befunde nutzen.
         """;
 
     /// <summary>General rules without document.create or image.input, for runs lacking those tools.</summary>

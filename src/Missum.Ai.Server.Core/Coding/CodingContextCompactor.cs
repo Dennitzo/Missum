@@ -23,6 +23,7 @@ internal static partial class CodingContextCompactor
         belegte Erkenntnisse mit Dateipfaden, tatsächlich angewendete Änderungen, Ergebnisse ausgeführter Tests/Prozesse,
         Fehler, offene Aufgaben und den konkreten nächsten Schritt. Trenne Absichten strikt von bestätigten Werkzeugergebnissen.
         Bewahre wichtige frühere Zusammenfassungen. Vermeide unveränderte Dateiinhalte, ausführliche Logs und Wiederholungen.
+        Bilder sind danach nicht mehr sichtbar: Halte wichtige Befunde aus Bildern mit Dateiname und uploadId fest.
         Beende die Zusammenfassung mit einer eigenen Zeile "PROJEKTSTAND:" und darunter höchstens sechs Sätzen dauerhaftem
         Wissen für spätere Sitzungen desselben Projekts: erreichter Stand, Entscheidungen mit Grund, geprüfte Ergebnisse,
         erkannte Irrtümer und offene Punkte. Keine Laufdetails, keine Vermutungen.
@@ -82,6 +83,17 @@ internal static partial class CodingContextCompactor
             && messages[latestComputerImage - 2].ToolCalls is { Count: 1 } observationCalls
             && observationCalls[0].Name is "computer.observe" or "computer.act" && observationCalls[0].Id == observationCallId)
             firstOpen = Math.Min(firstOpen, latestComputerImage - 2);
+        // The same holds for pictures a tool result brought or the user attached: archived before the next model turn,
+        // nobody would ever have looked at them. The current request keeps its own pictures.
+        var lastAnswer = -1;
+        for (var index = messages.Count - 1; index >= 0 && lastAnswer < 0; index--)
+            if (messages[index].Role == "assistant") lastAnswer = index;
+        for (var index = lastAnswer + 1; index < messages.Count; index++)
+            if (index != currentRequestIndex && ConversationPictures.Count(messages[index]) > 0)
+            {
+                firstOpen = Math.Min(firstOpen, messages[index].Role == "tool" ? Math.Max(0, lastAnswer) : index);
+                break;
+            }
         var freshReadIds = ContextPlanner.FreshReadCallIds(messages);
         if (freshReadIds.Count > 0)
         {
@@ -119,6 +131,8 @@ internal static partial class CodingContextCompactor
         {
             transcript.Append('[').Append(message.Role).Append(' ').Append(message.ToolCallId).AppendLine("]");
             if (message.Content is { } content) transcript.AppendLine(content);
+            foreach (var picture in message.Pictures ?? [])
+                transcript.Append("[Bild: ").Append(picture.Name).Append(" (").Append(picture.UploadId).AppendLine("); nach der Verdichtung nicht mehr sichtbar]");
             foreach (var call in message.ToolCalls ?? [])
                 transcript.Append(call.Id).Append(' ').Append(call.Name).Append(' ').AppendLine(call.Arguments.GetRawText());
         }

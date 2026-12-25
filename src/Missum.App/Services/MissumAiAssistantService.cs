@@ -4363,7 +4363,7 @@ public sealed partial class MissumAiAssistantService(
                 BuiltInActionIds.WebSearch => "Websuche (web.search, web.fetch): recherchiere aktuelle Quellen und belege Aussagen mit ihnen",
                 BuiltInActionIds.DeepResearch => "Deep Research (web.deepResearch): gründliche, quellenbelegte Recherche",
                 BuiltInActionIds.CreateDocument => chatGpt ? null : "Dokumente erstellen: liefere das Ergebnis als Dokument",
-                BuiltInActionIds.ImageAnalysis => "Bildanalyse (media.analyze): werte angehängte Bilder aus",
+                BuiltInActionIds.ImageAnalysis => "Bildanalyse: werte angehängte Bilder aus; sichtbare direkt im Gespräch, andere mit media.analyze",
                 BuiltInActionIds.VideoAnalysis => "Videoanalyse (media.analyze): werte angehängte Videos aus",
                 BuiltInActionIds.AudioAnalysis => "Audioanalyse (media.analyze): werte angehängte Audioaufnahmen aus",
                 BuiltInActionIds.Lean => chatGpt ? null : "Lean 4 (math.formalProof): formalisiere und prüfe mathematische Aussagen, soweit das Werkzeug angeboten wird",

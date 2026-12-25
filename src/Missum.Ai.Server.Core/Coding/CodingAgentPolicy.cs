@@ -7,8 +7,9 @@ namespace Missum.Ai.Server.Core.Coding;
 public static class CodingAgentPolicy
 {
     public const string WorkspaceDependenciesPrompt = """
-        Visuelle Prüfung: Verwende image.input für lokale Screenshots oder das Aufgabenfenster und anschließend
-        media.analyze (Bild analysieren). Interpretiere die sichtbaren Befunde, ändere relevante Projektdateien und
+        Visuelle Prüfung: Verwende image.input für lokale Screenshots oder das Aufgabenfenster. Liegt das Bild danach
+        im Gespräch, sieh es selbst an; sonst folgt media.analyze (Bild analysieren). Interpretiere die sichtbaren
+        Befunde, ändere relevante Projektdateien und
         prüfe das neue Bild erneut. Dateinamen und Quellcode allein sind keine Sichtprüfung. Für Dokumentaufträge
         nutze die angebotenen Dokumentwerkzeuge.
         Du kannst diese angebotenen Werkzeuge verwenden.
@@ -228,7 +229,7 @@ public static class CodingAgentPolicy
         Upload-IDs sind temporär und nur im aktuellen Lauf gültig. Übernimm niemals eine uploadId aus historischen
         Nachrichten oder alten Werkzeugbelegen. Verwende für media.inspect und media.analyze ausschließlich eine
         uploadId aus der neuesten Nutzernachricht. Fehlt dort ein aktueller Anhang, nutze vorhandene Analysebefunde
-        weiter, statt denselben historischen Upload erneut anzufordern.
+        weiter, statt denselben historischen Upload erneut anzufordern. Bilder im Gespräch siehst du direkt.
         Wiederhole denselben fehlgeschlagenen Aufruf nicht unverändert. Jeder weitere Toolaufruf muss neue Erkenntnisse liefern.
         Berichte während der Arbeit knapp über Änderungen und Befunde. Gib keine internen Gedankengänge aus.
         Schließe erst nach Werkzeugergebnissen mit Änderungen, tatsächlichen Tests und verbleibenden Einschränkungen ab.

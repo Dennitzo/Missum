@@ -6,6 +6,15 @@ namespace Missum.Ai.Server.Core.Models;
 public sealed partial class ModelRuntimeClient
 {
     internal const int VisionDiagnosticOutputTokens = 2048;
+    internal const int VisionStructuredReasoningTokens = 2048;
+    internal const string VisionOutputLimitNote = "[Am Ausgabelimit beendet; die Befunde bis hier gelten.]";
+
+    /// <summary>
+    /// Thinking of a separate vision request. It shares the output limit with the answer; without a budget of its own
+    /// it used up the whole limit, and the request was thrown away and repeated.
+    /// </summary>
+    internal static int VisionReasoningTokens(int imageCount) => Math.Min(1024, 512 + 128 * Math.Max(0, imageCount - 1));
+
     private static readonly string[] ScientificPlotKeywords =
     [
         "MISSUM_SCIENCE_PLOT_REVIEW", "plot", "diagramm", "chart", "achsen", "axis", "axes",

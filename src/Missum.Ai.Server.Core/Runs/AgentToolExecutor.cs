@@ -93,10 +93,21 @@ public sealed partial class AgentToolExecutor
         CancellationToken cancellationToken = default) =>
         ExecuteAsync(name, arguments, runId, selectedModelId, reasoningEffort, currentUploadIds, null, cancellationToken);
 
-    public async Task<AgentToolExecutionResult> ExecuteAsync(
+    public Task<AgentToolExecutionResult> ExecuteAsync(
         string name, JsonElement arguments, string runId, string? selectedModelId,
         string? reasoningEffort, IReadOnlyList<string>? currentUploadIds, string? runtimeInstanceId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ExecuteAsync(name, arguments, runId, selectedModelId, reasoningEffort, currentUploadIds, runtimeInstanceId,
+            shownPictures: null, cancellationToken);
+
+    /// <param name="shownPictures">
+    /// The pictures the conversation already shows, when its model looks at pictures itself: media.analyze then puts an
+    /// image into the conversation instead of asking the model about it in a separate request. Otherwise null.
+    /// </param>
+    internal async Task<AgentToolExecutionResult> ExecuteAsync(
+        string name, JsonElement arguments, string runId, string? selectedModelId,
+        string? reasoningEffort, IReadOnlyList<string>? currentUploadIds, string? runtimeInstanceId,
+        IReadOnlyList<ConversationPicture>? shownPictures, CancellationToken cancellationToken)
     {
         var mediaContext = new MediaOperationContext(selectedModelId);
         try
@@ -105,8 +116,8 @@ public sealed partial class AgentToolExecutor
             {
                 "web.search" => await SearchAsync(arguments, runId, cancellationToken).ConfigureAwait(false),
                 "web.fetch" => await FetchAsync(arguments, runId, cancellationToken).ConfigureAwait(false),
-                "media.inspect" => await InspectMediaAsync(arguments, runId, analyze: false, selectedModelId, reasoningEffort, currentUploadIds, runtimeInstanceId, mediaContext, cancellationToken).ConfigureAwait(false),
-                "media.analyze" => await InspectMediaAsync(arguments, runId, analyze: true, selectedModelId, reasoningEffort, currentUploadIds, runtimeInstanceId, mediaContext, cancellationToken).ConfigureAwait(false),
+                "media.inspect" => await InspectMediaAsync(arguments, runId, analyze: false, selectedModelId, reasoningEffort, currentUploadIds, runtimeInstanceId, null, mediaContext, cancellationToken).ConfigureAwait(false),
+                "media.analyze" => await InspectMediaAsync(arguments, runId, analyze: true, selectedModelId, reasoningEffort, currentUploadIds, runtimeInstanceId, shownPictures, mediaContext, cancellationToken).ConfigureAwait(false),
                 "image.generate" => await GenerateImagesAsync(arguments, runId, cancellationToken).ConfigureAwait(false),
                 "speech.synthesize" => await SynthesizeSpeechAsync(arguments, runId, cancellationToken).ConfigureAwait(false),
                 "math.evaluate" => EvaluateMath(arguments),
@@ -424,6 +435,7 @@ public sealed partial class AgentToolExecutor
         string? reasoningEffort,
         IReadOnlyList<string>? currentUploadIds,
         string? runtimeInstanceId,
+        IReadOnlyList<ConversationPicture>? shownPictures,
         MediaOperationContext context,
         CancellationToken cancellationToken)
     {
@@ -446,6 +458,9 @@ public sealed partial class AgentToolExecutor
             context.UploadId = uploadId;
             upload = currentUploads.Single(item => string.Equals(item.UploadId, fallbackId, StringComparison.Ordinal));
         }
+        if (analyze && shownPictures is not null && IsImage(upload))
+            return await ShowPicturesAsync(arguments, runId, upload, requestedUploadId, selectedModelId, shownPictures,
+                context, cancellationToken).ConfigureAwait(false);
         if (analyze && upload.MediaType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase))
         {
             // Reine Audiodateien benötigen weder FFmpeg-Frameextraktion noch ein
@@ -546,10 +561,10 @@ public sealed partial class AgentToolExecutor
                 var normalizedReference = await _workers.InspectMediaAsync(
                     new WorkerMediaRequest(referenceId, reference.MediaType), runId, reference.FileName, cancellationToken).ConfigureAwait(false);
                 context.Stage = "artifact_resolution";
-                imagePaths.Add(await ResolveVisionInputAsync(normalizedReference, cancellationToken).ConfigureAwait(false));
+                imagePaths.Add((await ResolveVisionInputAsync(normalizedReference, cancellationToken).ConfigureAwait(false)).Path);
                 referenceCount++;
             }
-            imagePaths.Add(await ResolveVisionInputAsync(processed, cancellationToken).ConfigureAwait(false));
+            imagePaths.Add((await ResolveVisionInputAsync(processed, cancellationToken).ConfigureAwait(false)).Path);
             // Further pictures of the same thing (other viewpoints, details) follow the inspected image
             // and are judged together with it: one request instead of one analysis per view.
             foreach (var additionalId in ReadUploadIds(arguments, "additionalUploadIds"))
@@ -564,7 +579,7 @@ public sealed partial class AgentToolExecutor
                 var normalizedAdditional = await _workers.InspectMediaAsync(
                     new WorkerMediaRequest(additionalId, additional.MediaType), runId, additional.FileName, cancellationToken).ConfigureAwait(false);
                 context.Stage = "artifact_resolution";
-                imagePaths.Add(await ResolveVisionInputAsync(normalizedAdditional, cancellationToken).ConfigureAwait(false));
+                imagePaths.Add((await ResolveVisionInputAsync(normalizedAdditional, cancellationToken).ConfigureAwait(false)).Path);
                 additionalCount++;
             }
         }
@@ -583,20 +598,6 @@ public sealed partial class AgentToolExecutor
                     imagePaths.Add(artifact.Path);
                 }
             }
-        }
-
-        async Task<string> ResolveVisionInputAsync(ProcessedMediaResult media, CancellationToken token)
-        {
-            var descriptor = media.Artifacts.FirstOrDefault(static item =>
-                    item.Metadata is not null
-                    && item.Metadata.TryGetValue("role", out var role)
-                    && string.Equals(role, "vision_input", StringComparison.Ordinal))
-                ?? media.Artifacts.FirstOrDefault(static item =>
-                    item.MediaType is "image/jpeg" or "image/png")
-                ?? throw new InvalidDataException("The media worker did not produce a decoded vision image.");
-            var artifact = await _artifacts.ResolveAsync(descriptor.ArtifactId, token).ConfigureAwait(false)
-                ?? throw new FileNotFoundException("Decoded vision image payload is missing.");
-            return artifact.Path;
         }
 
         if (imagePaths.Count == 0)
@@ -1462,7 +1463,14 @@ public sealed record AgentToolExecutionResult(
     string? ModelId = null,
     bool Succeeded = true,
     string? ErrorCode = null,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null)
+{
+    /// <summary>Pictures the model gets to see together with this result.</summary>
+    public IReadOnlyList<ConversationPicture>? Pictures { get; init; }
+
+    /// <summary>What the model reads instead of <see cref="Result"/> when the journal needs more than the model does.</summary>
+    public JsonElement? ModelResult { get; init; }
+}
 
 internal sealed record ResearchToolFailure(
     string ErrorCode,

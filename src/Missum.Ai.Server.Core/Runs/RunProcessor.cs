@@ -408,6 +408,13 @@ public sealed partial class RunProcessor : BackgroundService
                 cancellationToken).ConfigureAwait(false);
             _runtime.WriteLog("Information", "run.model.selected", $"Run {runId}: Modellrolle {selection.Role} gewählt.");
             await _repository.SaveCheckpointAsync(runId, checkpoint, cancellationToken).ConfigureAwait(false);
+            // The run is visible and saved by now: decoding the user's pictures may have to wait for the GPU lane.
+            if (await AttachPromptPicturesAsync(runId, selection.ModelId, request, checkpoint.Messages, contextLength,
+                cancellationToken).ConfigureAwait(false) is { } withPictures)
+            {
+                checkpoint = checkpoint with { Messages = withPictures };
+                await _repository.SaveCheckpointAsync(runId, checkpoint, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         checkpoint = CodingPlanFormat.UpgradeCheckpoint(checkpoint);
@@ -804,6 +811,10 @@ public sealed partial class RunProcessor : BackgroundService
                             CreateServerToolOperationId(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call.Id + ":sight"),
                             selection.ModelId, request.ReasoningEffort, request.UploadIds, request.Subagent?.RuntimeInstanceId,
                             cancellationToken).ConfigureAwait(false);
+                        // A picture the model loaded to look at comes with the result when the model sees it itself.
+                        (clientResult, var inputPictures) = await ShowInputPictureAsync(runId, call, clientResult,
+                            CreateServerToolOperationId(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call.Id + ":view"),
+                            selection.ModelId, request, messages, cancellationToken).ConfigureAwait(false);
                         var rawResult = SerializeClientToolResult(clientResult);
                         var observedCall = WithOperationIdentity(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call);
                         // Screen metadata belongs to a single observation, not to the
@@ -821,7 +832,7 @@ public sealed partial class RunProcessor : BackgroundService
                         // A web page state or a picture already shows the new state: no request to observe again.
                         if (computerRun && call.Name == "computer.act" && ComputerObservationGuard.NeedsInstruction(clientResult))
                             projectedResult = ComputerObservationGuard.WithInstruction(projectedResult);
-                        messages.Add(CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring));
+                        messages.Add(CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring) with { Pictures = inputPictures });
                         // The latest frame stays in the prompt until the next observation
                         // replaces it: the following turn then extends the cached prefix
                         // unchanged.
@@ -908,9 +919,13 @@ public sealed partial class RunProcessor : BackgroundService
                         }
                         else
                         {
+                            // A model that sees pictures gets them into its own conversation instead of a second-hand text.
+                            var shownPictures = tool.Name == "media.analyze"
+                                && await SeesPicturesAsync(runId, selection.ModelId, cancellationToken).ConfigureAwait(false)
+                                    ? ConversationPictures.Shown(messages) : null;
                             result = await _toolExecutor.ExecuteAsync(tool.Name, call.Arguments, runId,
                                 selection.ModelId, request.ReasoningEffort, request.UploadIds,
-                                request.Subagent?.RuntimeInstanceId, cancellationToken).ConfigureAwait(false);
+                                request.Subagent?.RuntimeInstanceId, shownPictures, cancellationToken).ConfigureAwait(false);
                         }
                         // Generated images belong to the open project: a fixed, readable path in assets/images/. Runs of
                         // the other modes with a project carry it as WorkspacePath instead of coding options.
@@ -958,10 +973,11 @@ public sealed partial class RunProcessor : BackgroundService
                             workingState = CodingWorkingStateReducer.ObserveToolResult(workingState, observedCall, rawResult);
                         if (workingState is not null && (tool.Name is SubagentToolNames.Wait or SubagentToolNames.Spawn) && result.Succeeded)
                             workingState = ScienceStagePolicy.ImportDelegatedEvidence(workingState, result.Result);
-                        var projectedResult = isCoding ? CodingLoopGuard.BoundToolResult(rawResult, call.Name) : rawResult;
+                        var projectedResult = result.ModelResult is { } modelResult ? modelResult.GetRawText()
+                            : isCoding ? CodingLoopGuard.BoundToolResult(rawResult, call.Name) : rawResult;
                         // Every dispatched call needs its matching model-context receipt,
                         // including plan acknowledgements that are not work evidence.
-                        messages.Add(CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring));
+                        messages.Add(CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring) with { Pictures = result.Pictures });
                         var deliveredSubagentRunId = DeliveredSubagentRunId(tool.Name, call.Arguments, result.Result);
                         if (deliveredSubagentRunId is not null && result.Succeeded
                             && !await _repository.HasConsumedSubagentResultAsync(runId, deliveredSubagentRunId, cancellationToken).ConfigureAwait(false))
@@ -1502,11 +1518,13 @@ public sealed partial class RunProcessor : BackgroundService
                                     InputTokenBudget: contextPlan.InputTokenBudget,
                                     CompactionPerformed: true), steeringCall.Token).ConfigureAwait(false);
                         }
-                        catch (ModelProviderRequestException failure) when (ModelRuntimeClient.IsNonFiniteOutput(failure)
+                        catch (HttpRequestException failure) when (ModelRuntimeClient.IsPictureFailure(failure)
                             && ComputerPromptProjection.TryDropImages(lastNativePrompt!, runId, out var withoutImages))
                         {
-                            // Repeating the picture fails the same way until its lifetime ends (30 minutes for each one).
-                            // The run goes on with the page text, and later observations bring no picture either.
+                            // Repeating the picture fails the same way until its lifetime ends (30 minutes for each one);
+                            // a picture of the conversation itself would never go away and block the whole session.
+                            // The run goes on with text, later observations bring no picture either, and media.analyze
+                            // asks in a request of its own again.
                             _ = _unprocessableImages.TryAdd((runId, selection.ModelId), true);
                             _runtime.WriteLog("Warning", "run.images_dropped",
                                 $"Run {runId}: {selection.ModelId} kann Bilder nicht verarbeiten und arbeitet ohne Bilder weiter: {failure.Message}");
@@ -2407,7 +2425,8 @@ public sealed partial class RunProcessor : BackgroundService
             foreach (var input in inputs)
             {
                 var steeringContext = string.IsNullOrWhiteSpace(input.ContextText) ? input.Text : input.Text + "\n\n" + input.ContextText;
-                messages.Add(new LmChatMessage("user", steeringContext));
+                messages.Add(await WithAttachedPicturesAsync(runId, selection.ModelId, input.UploadIds,
+                    new LmChatMessage("user", steeringContext), messages, contextLength, cancellationToken).ConfigureAwait(false));
                 request = request with { Messages = [.. request.Messages, new("user", [new("text", Text: steeringContext)])],
                     UploadIds = (request.UploadIds ?? []).Concat(input.UploadIds ?? []).Distinct(StringComparer.Ordinal).ToArray() };
                 appliedSteeringSequence = input.Sequence;

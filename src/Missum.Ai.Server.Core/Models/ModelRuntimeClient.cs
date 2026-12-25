@@ -40,6 +40,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
     private readonly HttpClient _httpClient;
     private readonly MissumAiServerOptions _options;
     private readonly ILogger<ModelRuntimeClient> _logger;
+    private readonly Storage.ArtifactService? _artifacts;
     private readonly SemaphoreSlim _modelGate = new(1, 1);
     private readonly SemaphoreSlim _turnGate = new(1, 1);
     private readonly SemaphoreSlim _subagentTurnGate = new(1, 1);
@@ -58,11 +59,13 @@ public sealed partial class ModelRuntimeClient : IDisposable
     public ModelRuntimeClient(
         HttpClient httpClient,
         IOptions<MissumAiServerOptions> options,
-        ILogger<ModelRuntimeClient> logger)
+        ILogger<ModelRuntimeClient> logger,
+        Storage.ArtifactService? artifacts = null)
     {
         _httpClient = httpClient;
         _options = options.Value;
         _logger = logger;
+        _artifacts = artifacts;
         _httpClient.BaseAddress = EnsureTrailingSlash(_options.ModelRuntimeUri);
         _httpClient.Timeout = Timeout.InfiniteTimeSpan;
     }
@@ -384,6 +387,11 @@ public sealed partial class ModelRuntimeClient : IDisposable
             {
                 await nativeProgress(new ModelRuntimeProgress("generationStarted"), cancellationToken).ConfigureAwait(false);
             }
+            // Every request of a conversation (turns, summaries, research phases) carries the same pictures at the
+            // same places: they are read here and nowhere else, so the evaluated prefix stays valid.
+            messages = await LoadPicturesAsync(preparation.InstanceId, messages, cancellationToken).ConfigureAwait(false);
+            var hasPictures = messages.Any(static message => message.ComputerImage is { Length: > 0 }
+                || message.PictureData?.Any(static bytes => bytes is not null) == true);
 
             var body = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -456,7 +464,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 maximumOutputTokens,
                 cancellationToken,
                 inferenceDispatched: () => inferenceIncomplete = true, compactAtThreshold: compactAtThreshold,
-                cachePrefill: string.IsNullOrEmpty(sessionCacheKey) || messages.Any(message => message.ComputerImage is { Length: > 0 }) ? null
+                allowMultimodalCountingFallback: hasPictures,
+                cachePrefill: string.IsNullOrEmpty(sessionCacheKey) || hasPictures ? null
                     : async (request, promptTokens, token) => prefill = await PrefillSessionCacheAsync(preparation.InstanceId, sessionCacheKey,
                         request, promptTokens, ReportProgressAsync, token).ConfigureAwait(false)).ConfigureAwait(false);
             inferenceIncomplete = false;
@@ -617,13 +626,15 @@ public sealed partial class ModelRuntimeClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         var result = await AnalyzeImagesResultAsync(modelId, prompt, imagePaths, reasoningEffort,
-            responseSchema: null, maximumOutputTokens: VisionDiagnosticOutputTokens, cancellationToken: cancellationToken,
+            responseSchema: null, maximumOutputTokens: VisionDiagnosticOutputTokens,
+            maximumReasoningTokens: VisionReasoningTokens(imagePaths.Count), cancellationToken: cancellationToken,
             runtimeInstanceId: runtimeInstanceId).ConfigureAwait(false);
-        if (string.Equals(result.FinishReason, "length", StringComparison.OrdinalIgnoreCase))
-            throw new ModelGenerationTerminatedException("vision_output_limit");
-        return string.IsNullOrWhiteSpace(result.Content)
-            ? throw new JsonException("Das Vision-Modell lieferte keine Textantwort.")
-            : result.Content;
+        var limited = string.Equals(result.FinishReason, "length", StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(result.Content))
+            throw limited ? new ModelGenerationTerminatedException("vision_output_limit")
+                : new JsonException("Das Vision-Modell lieferte keine Textantwort.");
+        // Findings written before the limit are findings. Asking again would cost a second full generation.
+        return limited ? result.Content.TrimEnd() + "\n\n" + VisionOutputLimitNote : result.Content;
     }
 
     public async Task<JsonElement> AnalyzeImagesStructuredAsync(
@@ -635,7 +646,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         var result = await AnalyzeImagesResultAsync(modelId, prompt, imagePaths, reasoningEffort,
-            responseSchema, maximumOutputTokens: 8192, cancellationToken: cancellationToken).ConfigureAwait(false);
+            responseSchema, maximumOutputTokens: 8192, maximumReasoningTokens: VisionStructuredReasoningTokens,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
         if (string.Equals(result.FinishReason, "length", StringComparison.OrdinalIgnoreCase))
             throw new ModelGenerationTerminatedException("vision_schema_output_limit");
         if (string.IsNullOrWhiteSpace(result.Content))
@@ -651,6 +663,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
         string? reasoningEffort,
         JsonElement? responseSchema,
         int maximumOutputTokens,
+        int maximumReasoningTokens,
         CancellationToken cancellationToken, string? runtimeInstanceId = null)
     {
         if (imagePaths.Count is < 1 or > 48)
@@ -707,7 +720,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
         var result = await CompleteStreamingChatWithBoundedRetryAsync(body,
             new Dictionary<string, string>(StringComparer.Ordinal), nativeProgress: null,
             structuredToolOnly: false, preparation.ContextLength, maximumOutputTokens,
-            cancellationToken, allowMultimodalCountingFallback: true).ConfigureAwait(false);
+            cancellationToken, allowMultimodalCountingFallback: true,
+            maximumReasoningTokens: maximumReasoningTokens).ConfigureAwait(false);
         return result;
         }
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
@@ -985,7 +999,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
         Action? inferenceDispatched = null,
         bool compactAtThreshold = false,
         bool allowMultimodalCountingFallback = false,
-        Func<Dictionary<string, object?>, int, CancellationToken, Task>? cachePrefill = null)
+        Func<Dictionary<string, object?>, int, CancellationToken, Task>? cachePrefill = null,
+        int? maximumReasoningTokens = null)
     {
         Exception? last = null;
         string? protocolRepairTool = null;
@@ -1004,7 +1019,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 var countingClock = Stopwatch.StartNew();
                 Dictionary<string, object?> requestBody;
                 int inputTokens;
-                try { (requestBody, inputTokens) = await ApplyTokenBudgetAsync(unbudgetedBody, contextLength, maximumOutputTokens, nativeProgress, compactAtThreshold, allowMultimodalCountingFallback, cancellationToken).ConfigureAwait(false); }
+                try { (requestBody, inputTokens) = await ApplyTokenBudgetAsync(unbudgetedBody, contextLength, maximumOutputTokens, nativeProgress, compactAtThreshold, allowMultimodalCountingFallback, maximumReasoningTokens, inferenceDispatched, cancellationToken).ConfigureAwait(false); }
                 finally { tokenCountingMilliseconds += countingClock.Elapsed.TotalMilliseconds; }
                 if (nativeProgress is not null)
                     await nativeProgress(new ModelRuntimeProgress("promptProcessing", PromptProgress: 0,
@@ -2126,6 +2141,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 new { type = "text", text = message.Content ?? "Aktuelle Computer-Beobachtung." },
                 new { type = "image_url", image_url = new { url = "data:image/png;base64," + Convert.ToBase64String(image) } }
             } };
+        if (message.Pictures is { Count: > 0 } && message.Role == "user")
+            return new { role = "user", content = PictureContent(message) };
         if (string.Equals(message.Role, "assistant", StringComparison.OrdinalIgnoreCase)
             && message.ToolCalls is { Count: > 0 })
         {

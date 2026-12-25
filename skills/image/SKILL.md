@@ -23,5 +23,5 @@ Bild bearbeiten:
 - format schneidet mittig zu. Reicht das Motiv dafür nicht, erzeuge es mit image.generate im Zielformat neu und
   verwende den bisherigen Prompt bzw. die Bildbeschreibung weiter.
 
-Prüfen: Ergebnis bei Bedarf mit image.input (operation=file) laden und mit media.analyze kontrollieren (Motiv,
-Schärfe, Format, Farben). Nenne Datei, Format und Auflösung der neuen Fassung.
+Prüfen: Ergebnis bei Bedarf mit image.input (operation=file) laden und im Bild kontrollieren (Motiv, Schärfe, Format,
+Farben); liegt das Bild danach nicht im Gespräch, mit media.analyze. Nenne Datei, Format und Auflösung der neuen Fassung.

@@ -35,7 +35,7 @@ public static class GeneralAgentPolicies
         """;
 
     private const string VisualCheck =
-        "- Für eine visuelle Prüfung: image.input lädt ein Projektbild oder erfasst das passende Fenster; danach media.analyze mit konkreter Prüffrage. Nach Änderungen erneut prüfen. Behaupte niemals Sichtbefunde allein aus Code oder Dateinamen.";
+        "- Für eine visuelle Prüfung: image.input lädt ein Projektbild oder erfasst das passende Fenster. Liegt das Bild danach im Gespräch, sieh es selbst an und werte es aus; sonst media.analyze mit konkreter Prüffrage. Nach Änderungen erneut prüfen. Behaupte niemals Sichtbefunde allein aus Code oder Dateinamen.";
 
     private const string DocumentTask =
         "- Für Dokumentaufträge nutze document.read/document.create und die verfügbaren Workspace-Werkzeuge direkt. Lies bestehende Inhalte, bearbeite oder erstelle das gewünschte Dokument und prüfe das tatsächliche Ergebnis.";
