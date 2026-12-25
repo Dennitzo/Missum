@@ -92,7 +92,8 @@ and MTP companion before considering a draft fallback.
 GPU placement is negotiated through the supervisor on port 8082 (router port
 plus one), advertised with the `missum-gpu-policy:single-preferred-v1` catalog tag.
 Before loading an unloaded model, Missum reads current physical GPU free memory.
-Weights (all GGUF shards and any projector) plus the configured VRAM reserve
+Weights (all GGUF shards and any projector, without lookup tables that llama.cpp
+keeps in host memory, such as Qwen4's lazy PLE) plus the configured VRAM reserve
 must fit before attempting physical GPU0 for the main agent. CUDA device indices are
 mapped using PCI bus order, independently of physical NVIDIA indices.
 

@@ -1452,7 +1452,8 @@ def measured_model_policy(model, profile, fit_target):
 def choose_single_gpu(model, devices, reserve_mib=2048):
     # This is only admission to a real full-context allocation trial, not a KV
     # memory estimate. Unknown architectures are validated by llama itself.
-    minimum = model_file_bytes(model) + int(reserve_mib) * 1024 ** 2
+    # Tables that stay in host memory never need room on a GPU.
+    minimum = model_file_bytes(model) - model_lazy_bytes(model) + int(reserve_mib) * 1024 ** 2
     candidates = [gpu for gpu in devices if gpu["index"] == 0 and gpu["free"] >= minimum]
     # The primary agent always owns physical GPU0 when a single device can
     # accommodate it. Secondary placement is explicit and never model-specific.

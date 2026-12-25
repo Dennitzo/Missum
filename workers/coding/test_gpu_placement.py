@@ -78,6 +78,17 @@ class GpuPlacementTests(unittest.TestCase):
         self.gpus[0]["free"] = 0
         self.assertIsNone(catalog.choose_single_gpu(self.model, self.gpus))
 
+    def test_tables_kept_in_host_memory_do_not_push_a_model_off_gpu_zero(self):
+        # Qwen4-35B-A3B Q8: 59 GiB of files, 20 GiB of them a lookup table that never reaches a GPU.
+        gib = 1024**3
+        with patch.object(catalog, "model_file_bytes", return_value=59 * gib), \
+                patch.object(catalog, "model_lazy_bytes", return_value=20 * gib):
+            self.assertEqual(catalog.choose_single_gpu(self.model, self.gpus), "CUDA0")
+            self.gpus[0]["free"] = 41 * gib
+            self.assertEqual(catalog.choose_single_gpu(self.model, self.gpus), "CUDA0")
+            self.gpus[0]["free"] -= 1
+            self.assertIsNone(catalog.choose_single_gpu(self.model, self.gpus))
+
     def test_other_models_choose_most_free_memory(self):
         self.model["id"] = "coding/new-future-model"
         self.assertEqual(catalog.choose_single_gpu(self.model, self.gpus), "CUDA0")
