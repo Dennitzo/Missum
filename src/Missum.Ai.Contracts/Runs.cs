@@ -278,6 +278,8 @@ public static class RunEventTypes
     public const string TextDelta = "text.delta";
     public const string ReasoningDelta = "reasoning.delta";
     public const string ServerToolStarted = "server_tool.started";
+    /// <summary>A server tool that runs in the background is further than before (<see cref="ServerToolProgressEvent"/>).</summary>
+    public const string ServerToolProgress = "server_tool.progress";
     public const string ServerToolCompleted = "server_tool.completed";
     public const string ClientToolProposed = "client_tool.proposed";
     public const string RunWaitingForClient = "run.waiting_for_client";

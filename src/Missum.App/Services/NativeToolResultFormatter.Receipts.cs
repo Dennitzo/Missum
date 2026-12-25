@@ -26,7 +26,13 @@ internal static partial class NativeToolResultFormatter
                 yield break;
             }
         }
-        if (Missum.Core.Coding.BackgroundProcessTools.IsDetachable(tool))
+        if (tool == Missum.Core.Coding.BackgroundProcessTools.ImageTool && status is "running" or "pending")
+        {
+            yield return new("Status", First(Text(output, "progress"), "Bild wird erstellt."), "text");
+            if (Text(input, "prompt") is { Length: > 0 } prompt) yield return new("Bildbeschreibung", prompt, "text");
+            yield break;
+        }
+        if (tool != Missum.Core.Coding.BackgroundProcessTools.ImageTool && Missum.Core.Coding.BackgroundProcessTools.IsDetachable(tool))
         {
             // Commands and other local processes: command, facts, readable output. Never the step's JSON detail.
             foreach (var block in ProcessReceipt(tool, input, output, status, failed, path)) yield return block;

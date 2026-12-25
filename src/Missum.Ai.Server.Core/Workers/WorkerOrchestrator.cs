@@ -20,6 +20,7 @@ public sealed partial class WorkerOrchestrator : IDisposable
     private readonly ArtifactService _artifacts;
     private readonly MissumAiServerOptions _options;
     private readonly ServerRuntimeState _runtime;
+    private readonly ServiceActivityTracker? _serviceActivities;
     private readonly SemaphoreSlim _resourceTransitionGate = new(1, 1);
     private readonly ConcurrentDictionary<string, SpeechSessionState> _speechSessions = new(StringComparer.Ordinal);
 
@@ -29,7 +30,8 @@ public sealed partial class WorkerOrchestrator : IDisposable
         GpuLeaseScheduler scheduler,
         ArtifactService artifacts,
         IOptions<MissumAiServerOptions> options,
-        ServerRuntimeState runtime)
+        ServerRuntimeState runtime,
+        ServiceActivityTracker? serviceActivities = null)
     {
         _workers = workers;
         _modelRuntime = modelRuntime;
@@ -37,6 +39,7 @@ public sealed partial class WorkerOrchestrator : IDisposable
         _artifacts = artifacts;
         _options = options.Value;
         _runtime = runtime;
+        _serviceActivities = serviceActivities;
     }
 
     public async Task<TranscriptionResponse> TranscribeAsync(
@@ -446,35 +449,6 @@ public sealed partial class WorkerOrchestrator : IDisposable
         catch (UnauthorizedAccessException) { }
     }
 
-    public async Task<IReadOnlyList<ArtifactDescriptor>> GenerateImagesAsync(
-        ImageGenerationRequest request,
-        string runId,
-        CancellationToken cancellationToken = default)
-    {
-        await using var lease = await _scheduler.AcquireAsync("image-generation", runId, cancellationToken).ConfigureAwait(false);
-        await PrepareWorkerAsync("image", cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var result = await _workers.GenerateImageAsync(request, cancellationToken).ConfigureAwait(false);
-            var artifacts = new List<ArtifactDescriptor>(result.Artifacts.Count);
-            foreach (var item in result.Artifacts)
-            {
-                artifacts.Add(await ImportAsync(
-                    item.RelativePath,
-                    item.FileName,
-                    item.MediaType,
-                    item.Metadata,
-                    cancellationToken).ConfigureAwait(false));
-            }
-
-            return artifacts;
-        }
-        finally
-        {
-            await TryReleaseWorkerAsync("image", CancellationToken.None).ConfigureAwait(false);
-        }
-    }
-
     public async Task<ProcessedMediaResult> InspectMediaAsync(
         WorkerMediaRequest request,
         string runId,
@@ -658,6 +632,7 @@ public sealed partial class WorkerOrchestrator : IDisposable
         }
         _speechSessions.Clear();
         _resourceTransitionGate.Dispose();
+        _imageGate.Dispose();
         _recognitionGate.Dispose();
     }
 

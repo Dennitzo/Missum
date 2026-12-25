@@ -906,7 +906,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     }
     private void OnAssistantPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
-        if (_activeResearchSessionId == _session || _activeLeanSession == _session || _activeSourcesSession == _session || _activeProcessesSession == _session
+        if (_activeResearchSessionId == _session || _activeLeanSession == _session || _activeSourcesSession == _session
             || _activeSubagentOverviewSession == _session || _activeWorkingPlanSession == _session || _activePlanModeTab is not null) return;
         // Only unhandled wheel input reaches this frame. Nested text/diff viewers
         // consume their own scrolling. The independent outputs sidebar never
@@ -1296,7 +1296,7 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         _hostSubscription.Dispose();
         _reasoningFlyout?.Hide(); _modelSelectionFlyout?.Hide();
         HideWorkingPlanView();
-        _disposed = true; _computerApprovals.Changed -= OnComputerApprovalsChanged; _settings.Changed -= OnReasoningVisibilityChanged; _draftTimer.Stop(); _renderTimer.Stop(); _processesClock?.Stop(); _microphone.TurnChanged -= OnTranscript; _lifetime.Cancel(); _lifetime.Dispose();
+        _disposed = true; _computerApprovals.Changed -= OnComputerApprovalsChanged; _settings.Changed -= OnReasoningVisibilityChanged; _draftTimer.Stop(); _renderTimer.Stop(); _microphone.TurnChanged -= OnTranscript; _lifetime.Cancel(); _lifetime.Dispose();
     }
 }
 

@@ -16,6 +16,7 @@ public sealed class BackgroundProcessTests : IDisposable
         ClientToolNames.CodingCommand, ClientToolNames.MathFormalProof, ClientToolNames.MathSymbolic, ClientToolNames.MathNumeric,
         ClientToolNames.MathSmt, ClientToolNames.ResearchCodeExecute, ClientToolNames.ResearchCodeTest,
         ClientToolNames.ResearchCodeBenchmark, ClientToolNames.SciencePublicationBuild,
+        BackgroundProcessTools.ImageTool,
     ];
     private static readonly string[] DotnetTestArguments = ["test", "My Project.sln", "--filter", "Name~A"];
     private static readonly string[] ScriptArguments = ["-File", "my script.ps1"];
@@ -406,6 +407,42 @@ public sealed class BackgroundProcessTests : IDisposable
         Assert.False(list.Observe(session, "message", Step("cmd", ClientToolNames.CodingCommand, "running", start.AddMinutes(1))));
         Assert.True(list.Observe(session, "message", Step("lean", ClientToolNames.MathFormalProof, "failed", start.AddMinutes(5))));
         Assert.Empty(list.Running(session));
+    }
+
+    [Fact]
+    public void AnImageShowsItsNameSizeAndHowFarItIs()
+    {
+        var session = Guid.NewGuid();
+        var start = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var list = new BackgroundProcessList();
+        JsonElement Image(string status, DateTimeOffset at, string? progress) => JsonSerializer.SerializeToElement(new
+        {
+            id = "image", tool = "image.generate", status, startedAt = start, updatedAt = at,
+            displayHeader = new { summary = AssistantToolStepHeaders.Summary("image.generate", JsonSerializer.SerializeToElement(
+                new { prompt = "Ein Käfer", name = "funkenkefer-front", width = 512, height = 512 }), default) },
+            outputJson = progress is null ? null : JsonSerializer.Serialize(new { progress }),
+        });
+        Assert.True(list.Observe(session, "message", Image("running", start, null)));
+        Assert.Equal("Bild erstellen: funkenkefer-front, 512 × 512", Assert.Single(list.Running(session)).Title);
+        Assert.True(list.Observe(session, "message", Image("running", start.AddSeconds(1), "wartet, bis das vorige Bild fertig ist")));
+        Assert.Equal("wartet, bis das vorige Bild fertig ist", Assert.Single(list.Running(session)).StatusText(start.AddSeconds(5)));
+        Assert.True(list.Observe(session, "message", Image("running", start.AddSeconds(2), "Schritt 3 von 8")));
+        Assert.Equal("läuft seit 0:30 · Schritt 3 von 8", Assert.Single(list.Running(session)).StatusText(start.AddSeconds(30)));
+        Assert.True(list.Observe(session, "message", Image("cancelled", start.AddSeconds(40), null)));
+        Assert.Empty(list.Running(session));
+    }
+
+    [Fact]
+    public void AStoppedImageIsNotAFailureAndTheEndOfTheRunDoesNotCompleteIt()
+    {
+        static string Status(object data) => MissumAiAssistantService.ServerToolStatus(JsonSerializer.SerializeToElement(data));
+        Assert.Equal("completed", Status(new { success = true }));
+        Assert.Equal("completed", Status(new { tool = "image.generate" }));
+        Assert.Equal("cancelled", Status(new { success = false, errorCode = "image.stopped" }));
+        Assert.Equal("failed", Status(new { success = false, errorCode = "image.timeout" }));
+        var open = new Missum.Core.Models.AssistantToolStep("image", "image.generate", "running", null);
+        Assert.Equal("interrupted", MissumAiAssistantService.CompleteOpenToolStep(open, "completed", null).Status);
+        Assert.Equal("cancelled", MissumAiAssistantService.CompleteOpenToolStep(open, "cancelled", null).Status);
     }
 
     [Fact]

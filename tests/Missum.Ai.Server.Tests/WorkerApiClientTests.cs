@@ -73,13 +73,9 @@ public sealed class WorkerApiClientTests
 
             await client.ReleaseAllAsync(exceptWorker: "speech");
 
+            // The image worker draws on the processor; freeing GPU memory for a model must not end its image.
             Assert.Collection(
                 handler.Requests.OrderBy(static request => request.Host),
-                request =>
-                {
-                    Assert.Equal("image.worker.test", request.Host);
-                    Assert.Equal("/release", request.Path);
-                },
                 request =>
                 {
                     Assert.Equal("media.worker.test", request.Host);

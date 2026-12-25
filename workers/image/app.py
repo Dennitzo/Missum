@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import http.client
 import json
 import os
+import re
 import secrets
 import subprocess
 import threading
@@ -30,6 +32,10 @@ SERVER_LOAD_TIMEOUT_SECONDS = max(60, int(os.environ.get("MISSUM_AI_IMAGE_LOAD_T
 SD_SERVER_PORT = int(os.environ.get("MISSUM_AI_SD_SERVER_PORT", "8090"))
 SD_SERVER_URL = f"http://127.0.0.1:{SD_SERVER_PORT}"
 PROCESS_GATE = threading.Lock()
+STEPS = 8
+IMAGE_TIMEOUT_SECONDS = 30 * 60
+# The program prints its sampling bar as "| 3/8 - 27.10s/it"; loading and decoding print bars of other lengths.
+STEP_PATTERN = re.compile(r"\|\s*(\d+)/(\d+)\s*-")
 
 
 class StrictModel(BaseModel):
@@ -50,6 +56,61 @@ class GenerateRequest(StrictModel):
         return self
 
 
+class Job:
+    """The drawing that runs right now: how far it is and whether it was stopped."""
+
+    def __init__(self) -> None:
+        self._gate = threading.Lock()
+        self._active = False
+        self._cancelled = False
+        self._phase = "loading"
+        self._image = 0
+        self._count = 0
+        self._step = 0
+
+    def begin(self, count: int) -> None:
+        with self._gate:
+            self._active, self._cancelled = True, False
+            self._phase, self._image, self._count, self._step = "loading", 1, count, 0
+
+    def image(self, index: int) -> None:
+        with self._gate:
+            self._phase, self._image, self._step = "drawing", index, 0
+
+    def end(self) -> None:
+        with self._gate:
+            self._active = False
+
+    def cancel(self) -> bool:
+        with self._gate:
+            if not self._active:
+                return False
+            self._cancelled = True
+            return True
+
+    @property
+    def cancelled(self) -> bool:
+        with self._gate:
+            return self._cancelled
+
+    def observe(self, line: str) -> None:
+        match = STEP_PATTERN.search(line)
+        if match is None or int(match[2]) != STEPS:
+            return
+        with self._gate:
+            if self._active and self._phase == "drawing":
+                self._step = max(self._step, min(STEPS, int(match[1])))
+
+    def progress(self) -> dict | None:
+        with self._gate:
+            if not self._active:
+                return None
+            return {
+                "phase": self._phase, "image": self._image, "count": self._count,
+                "step": self._step, "steps": STEPS,
+            }
+
+
 class SdServerRegistry:
     def __init__(self) -> None:
         self._gate = threading.RLock()
@@ -67,6 +128,7 @@ class SdServerRegistry:
                 "encoderAvailable": ENCODER.is_file(),
                 "modelLoaded": loaded,
                 "busy": PROCESS_GATE.locked(),
+                "progress": job.progress(),
                 "model": "Z-Image-Turbo Q4_K",
                 "lastUsedUnix": self._last_used,
                 "idleTtlSeconds": MODEL_TTL_SECONDS,
@@ -80,8 +142,7 @@ class SdServerRegistry:
                 self._last_used = time.time()
                 return
 
-            environment = os.environ.copy()
-            environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+            # Images are always drawn on the processor: the graphics cards belong to the language models.
             self._process = subprocess.Popen(
                 [
                     str(SD_SERVER),
@@ -92,13 +153,14 @@ class SdServerRegistry:
                     "--llm", str(ENCODER),
                     "--cfg-scale", "1.0",
                     "--diffusion-fa",
+                    "--backend", "cpu",
                 ],
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=environment,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
             )
             process = self._process
+        threading.Thread(target=_read_output, args=(process.stdout,), name="missum-ai-image-output", daemon=True).start()
 
         deadline = time.monotonic() + SERVER_LOAD_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
@@ -121,14 +183,17 @@ class SdServerRegistry:
             if self._is_loaded_unlocked():
                 self._last_used = time.time()
 
-    def release(self) -> None:
+    def release(self, immediately: bool = False) -> None:
         with self._gate:
             process = self._process
             self._process = None
             self._last_used = None
         if process is None or process.poll() is not None:
             return
-        process.terminate()
+        if immediately:
+            process.kill()
+        else:
+            process.terminate()
         try:
             process.wait(timeout=20)
         except subprocess.TimeoutExpired:
@@ -155,6 +220,7 @@ class SdServerRegistry:
         return False
 
 
+job = Job()
 runtime = SdServerRegistry()
 app = FastAPI(title="Missum AI Image Worker", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -193,19 +259,31 @@ def release() -> dict:
     return runtime.status()
 
 
+@app.post("/cancel")
+def cancel() -> dict:
+    """Ends the running drawing at once; /generate then answers with the images that were already finished."""
+    if job.cancel():
+        runtime.release(immediately=True)
+    return runtime.status()
+
+
 @app.post("/generate")
 def generate(request: GenerateRequest) -> dict:
     if not PROCESS_GATE.acquire(blocking=False):
         raise HTTPException(409, detail={"errorCode": "image.worker_busy"})
     started = time.monotonic()
     created_paths: list[Path] = []
+    results: list[dict] = []
+    job.begin(request.count)
     try:
         runtime.load()
         OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
-        results = []
         base_seed = request.seed if request.seed is not None else secrets.randbelow(2147483647)
         for index in range(request.count):
+            if job.cancelled:
+                break
             seed = base_seed + index
+            job.image(index + 1)
             response = _request_json(
                 "/sdapi/v1/txt2img",
                 {
@@ -213,14 +291,14 @@ def generate(request: GenerateRequest) -> dict:
                     "negative_prompt": "",
                     "width": request.width,
                     "height": request.height,
-                    "steps": 8,
+                    "steps": STEPS,
                     "cfg_scale": 1.0,
                     "seed": seed,
                     "batch_size": 1,
                     "sampler_name": "euler",
                     "scheduler": "simple",
                 },
-                timeout=30 * 60,
+                timeout=IMAGE_TIMEOUT_SECONDS,
             )
             encoded_images = response.get("images")
             if not isinstance(encoded_images, list) or not encoded_images:
@@ -251,28 +329,57 @@ def generate(request: GenerateRequest) -> dict:
                         "seed": str(seed),
                         "width": str(actual_width),
                         "height": str(actual_height),
-                        "steps": "8",
+                        "steps": str(STEPS),
                         "cfgScale": "1.0",
                     },
                 }
             )
         runtime.touch()
-        return {
-            "provider": "stable-diffusion.cpp server",
-            "model": "Z-Image-Turbo Q4_K",
-            "durationMilliseconds": round((time.monotonic() - started) * 1000),
-            "artifacts": results,
-        }
+        return _result(results, started)
     except HTTPException:
-        for path in created_paths:
-            path.unlink(missing_ok=True)
+        if job.cancelled:
+            return _result(results, started)
+        _discard(created_paths)
         raise
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exception:
-        for path in created_paths:
-            path.unlink(missing_ok=True)
-        raise HTTPException(502, detail={"errorCode": "image.generation_failed"}) from exception
+    except (OSError, http.client.HTTPException, json.JSONDecodeError) as exception:
+        if job.cancelled:
+            return _result(results, started)
+        _discard(created_paths)
+        # A drawing nobody waits for any more must not keep the processor busy.
+        runtime.release(immediately=True)
+        timed_out = isinstance(exception, TimeoutError) or isinstance(getattr(exception, "reason", None), TimeoutError)
+        raise HTTPException(502, detail={"errorCode": "image.timeout" if timed_out else "image.generation_failed"}) from exception
     finally:
+        job.end()
         PROCESS_GATE.release()
+
+
+def _result(results: list[dict], started: float) -> dict:
+    return {
+        "provider": "stable-diffusion.cpp server",
+        "model": "Z-Image-Turbo Q4_K",
+        "durationMilliseconds": round((time.monotonic() - started) * 1000),
+        "stopped": job.cancelled,
+        "artifacts": results,
+    }
+
+
+def _discard(paths: list[Path]) -> None:
+    for path in paths:
+        path.unlink(missing_ok=True)
+
+
+def _read_output(stream) -> None:
+    """Reads the program's output to its end: it carries the step counter and must never block the program."""
+    pending = ""
+    with stream:
+        while chunk := stream.read1(4096):
+            *lines, pending = re.split(r"[\r\n]", pending + chunk.decode("utf-8", "replace"))
+            for line in lines:
+                job.observe(line)
+            # The bar is redrawn in place, so its newest state usually has no line end yet.
+            job.observe(pending)
+            pending = pending[-4096:]
 
 
 def _request_json(path: str, body: dict | None = None, timeout: int = 30) -> dict:

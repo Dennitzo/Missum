@@ -5,10 +5,7 @@ internal static partial class NativeText
     private static readonly Dictionary<string, string> AdditionalEnglishStrings = new(StringComparer.Ordinal)
     {
         ["Modellinformationen werden geladen …"] = "Loading model information…",
-        ["1 laufender Hintergrundprozess · Übersicht öffnen"] = "1 running background process · Open overview",
-        ["Derzeit laufen keine Hintergrundprozesse."] = "No background processes are running.",
         ["In dieser Sitzung wurden noch keine Quellen verwendet."] = "No sources have been used in this session yet.",
-        ["Hintergrundprozesse-Tab schließen"] = "Close background processes tab",
         ["Öffnet ein Unreal-Projekt im Workspace und bearbeitet Blueprint-Graphen im Editor."] = "Open an Unreal project in the workspace and edit Blueprint graphs in the editor.",
         ["Findet offene Blender-Fenster. Startet zum Bearbeiten ein Workspace-Fenster mit Python-Unterstützung und prüft das Ergebnis mit einer Aufnahme."] = "Find open Blender windows. Start a workspace window with Python support and review the result from a capture.",
         ["AI-Modell und Dienste werden vorbereitet"] = "Preparing AI model and services",
@@ -204,6 +201,7 @@ internal static partial class NativeText
         ["Video analysieren"] = "Analyze video",
         ["Videodateien inhaltlich untersuchen"] = "Inspect video contents",
         ["Bild erstellen"] = "Generate image",
+        ["Bildbeschreibung"] = "Image description",
         ["Bild bearbeiten"] = "Edit image",
         ["Bilder aus einer Beschreibung erzeugen oder vorhandene Bilder bearbeiten: Upscale, Filter, Format und Auflösung"] =
             "Generate images from a description or edit existing images: upscale, filter, format and resolution",

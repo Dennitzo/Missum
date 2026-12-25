@@ -64,6 +64,8 @@ public sealed partial class AgentToolCatalog
             // observe and stop only the calling run's own background processes.
             names.UnionWith(BackgroundProcessPolicy.ToolNames);
         }
+        // An image is always drawn as a background process of the run, in every mode.
+        if (names.Contains(ImageJobService.ToolName)) names.UnionWith(BackgroundProcessPolicy.ToolNames);
         if (HasCapability(capabilities, "math.lean")) names.Add(ClientToolNames.MathFormalProof);
         // Claude Science builds its publication only through this tool; the app no longer renders it in the background.
         if (codingEnabled && ScienceSkill.Enabled(request)) names.Add(ClientToolNames.SciencePublicationBuild);
@@ -459,7 +461,10 @@ public sealed partial class AgentToolCatalog
                 """)),
             Server("media.inspect", "Extrahiere sichere Metadaten, Audio und zeitcodierte Frames eines Uploads.", ToolRiskClass.ReadOnly, MediaSchema()),
             Server("media.analyze", "Untersuche einen Bild- oder Video-Upload. Verarbeitet das ausgewählte Modell Bilder, liegt das tatsächliche Bild danach direkt im Gespräch und du beantwortest die konkrete Prüffrage selbst; sonst enthält das Ergebnis die Analyse eines Vision-Modells samt Modell-ID. Rufe Bilder, die du im Gespräch bereits siehst, nicht erneut auf. Trenne sichtbare Merkmale klar von Annahmen.", ToolRiskClass.ReadOnly, MediaSchema()),
-            Server("image.generate", "Bild erstellen mit Z-Image-Turbo. Einstellungen: format (Seitenverhältnis statt width/height), resolution (längste Kante 1024|2048|4096), "
+            Server("image.generate", "Bild erstellen mit Z-Image-Turbo. Das Bild entsteht im Hintergrund: Der Aufruf liefert sofort eine processId, arbeite parallel weiter und "
+                + "starte dasselbe Bild nicht erneut. Ein Bild mit 512 px dauert etwa 2 Minuten, größere deutlich länger; mehrere entstehen nacheinander. "
+                + "Zwischenstand process.status, Abbruch process.stop, zum Warten process.wait. Das Ergebnis mit Pfad und Größe kommt automatisch; "
+                + "binde das Bild erst dann ein. Einstellungen: format (Seitenverhältnis statt width/height), resolution (längste Kante 1024|2048|4096), "
                 + "upscale (2|4) und filter (grayscale|sepia|warm|cool|contrast|soft); setze nur, was Auftrag oder Nutzer verlangen. Über 1536 px, Upscale und Filter "
                 + "wendet Missum beim Speichern an. In einem Projekt legt Missum jedes Bild unter assets/images/ ab; der Pfad steht in projectFiles. "
                 + "Ein vorhandenes Projektbild bearbeitest du mit image.edit.", ToolRiskClass.ReadOnly, ImageSchema()),

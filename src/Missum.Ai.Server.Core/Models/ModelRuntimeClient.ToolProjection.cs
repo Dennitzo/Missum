@@ -140,7 +140,7 @@ public sealed partial class ModelRuntimeClient
         "web.deepResearch" => "Spezialisiertes Recherche-Werkzeug auf dem bereits gewählten Modell ausführen; kein Subagent und keine zusätzliche Modellinstanz. task mit Frage, Kontext und gewünschtem Ergebnis. Recherchiert Quellen, liest Originalstellen und erstellt eine begründete Synthese mit Belegen und Unsicherheiten. Quellenbewertung und passende Prüfwege anhand der Aufgabe wählen. Der Aufruf liefert nach Abschluss den Recherchebericht und Quellen zurück.",
         "media.inspect" => "Upload-Metadaten, Audio und zeitcodierte Frames extrahieren.",
         "media.analyze" => "Tatsächlichen Bild-/Video-Upload untersuchen; konkrete Prüffrage stellen. Das Ergebnis legt das Bild ins Gespräch (dann selbst auswerten) oder enthält die Analyse. Im Gespräch sichtbare Bilder nicht erneut aufrufen. Beobachtung und Annahme trennen.",
-        "image.generate" => "Bildartefakte mit dem lokalen Bildmodell erzeugen.",
+        "image.generate" => "Bild mit dem lokalen Bildmodell im Hintergrund erzeugen: liefert sofort eine processId. Parallel weiterarbeiten, dasselbe Bild nicht erneut starten; process.status/process.stop/process.wait. Pfad und Größe kommen automatisch, erst dann einbinden.",
         "speech.synthesize" => "Text vorlesen oder als Audioartefakt synthetisieren.",
         "math.evaluate" => "Skalar als [x]; add/subtract/multiply/divide verknüpfen left und right elementweise (ein Skalar wird verteilt). [a,b] sind zwei Werte, keine Faktorenkette. Mehrere Faktoren schrittweise mit Einzelwerten berechnen; dot ist das Skalarprodukt.",
         "context.embed" => "BGE-M3-Embeddings für begrenzte Textlisten.",

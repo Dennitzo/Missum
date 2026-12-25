@@ -45,6 +45,13 @@ public sealed class ProjectImageFilesTests
         Assert.Equal((1536, 896), settings.GenerationSize());
         Assert.Equal((576, 1024), new ImageSettings("9:16").GenerationSize());
         Assert.Equal((1024, 1024), new ImageSettings().GenerationSize());
+        static (int, int) Ordered(object arguments) => ImageSettings.GenerationSizeOf(JsonSerializer.SerializeToElement(arguments));
+        // A small size stays small when the model also names the format.
+        Assert.Equal((256, 256), Ordered(new { width = 256, height = 256, format = "1:1" }));
+        Assert.Equal((768, 448), Ordered(new { width = 768, height = 768, format = "16:9" }));
+        Assert.Equal((512, 320), Ordered(new { width = 512, height = 320 }));
+        Assert.Equal((1024, 1024), Ordered(new { width = 256, height = 256, resolution = 1024 }));
+        Assert.Equal((1024, 1024), Ordered(new { format = "1:1" }));
         Assert.True(settings.NeedsPostProcessing);
         Assert.False(new ImageSettings(Resolution: 1024).NeedsPostProcessing);
         var line = settings.ToPromptLine();

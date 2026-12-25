@@ -61,6 +61,7 @@ public static class MissumAiServerHostExtensions
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ModelRuntimeClient>>(),
             provider.GetRequiredService<ArtifactService>()));
         services.AddHttpClient<WorkerApiClient>();
+        services.AddSingleton<ImageJobService>();
         services.AddSingleton<RunProcessor>();
         services.AddSingleton<ClientToolDeadlineService>();
         if (includeHostedServices)
@@ -69,6 +70,7 @@ public static class MissumAiServerHostExtensions
             services.AddHostedService<SharedModelWarmupService>();
             services.AddHostedService(static provider => provider.GetRequiredService<RunProcessor>());
             services.AddHostedService(static provider => provider.GetRequiredService<ClientToolDeadlineService>());
+            services.AddHostedService(static provider => provider.GetRequiredService<ImageJobService>());
             services.AddHostedService<StorageCleanupService>();
             services.AddHostedService(static provider => provider.GetRequiredService<LiveCaptionService>());
         }

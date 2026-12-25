@@ -105,6 +105,9 @@ public static class AssistantToolStepHeaders
         if (tool is "subagent" or "subagent.spawn" or "subagent.wait")
             return OneLine(Text(output, "title", Text(input, "title", FirstLine(Text(input, "task", Text(output, "task"))))), 80);
 
+        if (tool == Coding.BackgroundProcessTools.ImageTool && Text(input, "prompt").Length > 0)
+            return Missum.Ai.Contracts.ImageSettings.DescribeOrder(input);
+
         var path = Text(output, "path", Text(output, "file", Text(input, "path")));
         if (path.Length == 0) path = fallbackPath ?? "";
         var target = path.Length > 0 ? path.Replace('\\', '/') : Text(input, "query", Text(input, "url"));

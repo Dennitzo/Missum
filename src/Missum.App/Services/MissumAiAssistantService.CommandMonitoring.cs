@@ -11,12 +11,33 @@ public sealed partial class MissumAiAssistantService
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, BackgroundProcessMonitor> _processMonitors = new(StringComparer.Ordinal);
 
     /// <summary>Ends one background process for the user; its run goes on. False when it no longer runs here.</summary>
-    internal async Task<bool> StopBackgroundProcessAsync(string stepId)
+    internal async Task<bool> StopBackgroundProcessAsync(string stepId, string tool)
     {
-        if (!_processMonitors.TryGetValue(stepId, out var monitor)) return false;
-        await monitor.StopByUserAsync().ConfigureAwait(false);
-        return true;
+        if (_processMonitors.TryGetValue(stepId, out var monitor))
+        {
+            await monitor.StopByUserAsync().ConfigureAwait(false);
+            return true;
+        }
+        if (tool != BackgroundProcessTools.ImageTool) return false;
+        // Not a process of this PC: the gateway draws images itself and knows them by the same id.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var client = await connection.CreateClientAsync(baseAddressOverride: null,
+            ensureProfileNativeRuntime: false, timeout.Token).ConfigureAwait(false);
+        if (stepId.EndsWith(DirectImageStepSuffix, StringComparison.Ordinal))
+        {
+            // "Bild erstellen" from the plus menu has no agent: the image is the whole run.
+            await client.CancelRunAsync(stepId[..^DirectImageStepSuffix.Length], timeout.Token).ConfigureAwait(false);
+            return true;
+        }
+        return await client.StopProcessAsync(stepId, BackgroundProcessMonitor.UserStoppedReason, timeout.Token).ConfigureAwait(false);
     }
+
+    private const string DirectImageStepSuffix = ":worker:" + BackgroundProcessTools.ImageTool;
+
+    /// <summary>State of a finished server tool step; an image that was stopped on purpose did not fail.</summary>
+    internal static string ServerToolStatus(System.Text.Json.JsonElement data) =>
+        !data.TryGetProperty("success", out var success) || success.ValueKind != System.Text.Json.JsonValueKind.False ? "completed"
+        : StringProperty(data, "errorCode") == "image.stopped" ? "cancelled" : "failed";
 
     /// <summary>
     /// Executes a detachable client tool (see <see cref="BackgroundProcessTools"/>) under process supervision:

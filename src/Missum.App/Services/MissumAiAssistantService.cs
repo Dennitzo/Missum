@@ -2753,14 +2753,19 @@ public sealed partial class MissumAiAssistantService(
                                 ?? StringProperty(item.Data, "tool"),
                             Model: model)).ConfigureAwait(false);
                         break;
+                    case RunEventTypes.ServerToolProgress:
+                        if (item.Data.Deserialize<ServerToolProgressEvent>(JsonOptions) is { } serverProgress
+                            && stream.ToolSteps.Find(serverProgress.CallId) is { Status: "running" })
+                            await RecordToolStepAsync(serverProgress.CallId, serverProgress.Tool, "running", serverProgress.Detail,
+                                outputJson: JsonSerializer.Serialize(new { progress = serverProgress.Detail }, JsonOptions)).ConfigureAwait(false);
+                        break;
                     case RunEventTypes.ServerToolCompleted:
                         if (IsDeepResearchInternalToolEvent(item, subagentStates.Values)) break;
                         var serverToolName = StringProperty(item.Data, "tool") ?? "web.search";
                         var serverStepId = StringProperty(item.Data, "callId") ?? StringProperty(item.Data, "toolCallId")
                             ?? assistant.ToolSteps?.LastOrDefault(step => step.Tool == serverToolName && step.Status == "running")?.Id
                             ?? ContinuationFallbackToolStepId(item.RunId, item.Id);
-                        await RecordToolStepAsync(serverStepId, serverToolName,
-                            item.Data.TryGetProperty("success", out var serverSuccess) && serverSuccess.ValueKind == JsonValueKind.False ? "failed" : "completed",
+                        await RecordToolStepAsync(serverStepId, serverToolName, ServerToolStatus(item.Data),
                             FormatToolResultDetail(item.Data.TryGetProperty("result", out var serverResult) ? serverResult : item.Data), appendResult: true,
                             outputJson: SerializeClientToolOutput(new ClientToolResult(serverStepId,
                                 item.Data.TryGetProperty("success", out var succeeded) && succeeded.ValueKind == JsonValueKind.False ? "failed" : "completed",
@@ -3251,7 +3256,8 @@ public sealed partial class MissumAiAssistantService(
     internal static AssistantToolStep CompleteOpenToolStep(AssistantToolStep step, string status, CodingCommandProgress? lastProgress) =>
         step with
         {
-            Status = step.Tool == "context.compact" && status == "completed" ? "interrupted" : status,
+            // The end of the run ends an image that is still being drawn; it was not completed.
+            Status = step.Tool is "context.compact" or BackgroundProcessTools.ImageTool && status == "completed" ? "interrupted" : status,
             OutputJson = CompleteToolOutput(step, status, lastProgress),
             CompletedAt = step.CompletedAt ?? DateTimeOffset.UtcNow,
             UpdatedAt = NextToolStepUpdate(step),

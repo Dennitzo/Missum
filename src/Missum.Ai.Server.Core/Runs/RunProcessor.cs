@@ -41,6 +41,7 @@ public sealed partial class RunProcessor : BackgroundService
     private readonly ServerRuntimeState _runtime;
     private readonly ScientificMetadataService _scientificMetadata;
     private readonly ComputerObservationStore _computerObservations;
+    private readonly ImageJobService? _imageJobs;
     private readonly Dictionary<string, CancellationTokenSource> _activeRuns = new(StringComparer.Ordinal);
     private readonly object _activeGate = new();
 
@@ -56,7 +57,8 @@ public sealed partial class RunProcessor : BackgroundService
         IOptions<MissumAiServerOptions> options,
         ServerRuntimeState runtime,
         ScientificMetadataService scientificMetadata,
-        ComputerObservationStore? computerObservations = null)
+        ComputerObservationStore? computerObservations = null,
+        ImageJobService? imageJobs = null)
     {
         _queue = queue;
         _repository = repository;
@@ -70,6 +72,7 @@ public sealed partial class RunProcessor : BackgroundService
         _runtime = runtime;
         _scientificMetadata = scientificMetadata;
         _computerObservations = computerObservations ?? new ComputerObservationStore();
+        _imageJobs = imageJobs;
     }
 
     public bool Cancel(string runId)
@@ -876,6 +879,16 @@ public sealed partial class RunProcessor : BackgroundService
                             RunEventTypes.ServerToolStarted,
                             new { tool = tool.Name, toolCallId = operationId, callId = operationId, target = serverToolTarget, arguments = call.Arguments },
                             cancellationToken).ConfigureAwait(false)) continue;
+                        if (tool.Name == ImageJobService.ToolName)
+                        {
+                            // Drawn on the processor beside the run: the agent gets the process id at once and works on.
+                            // The step stays open and gets its image and its end from the image job.
+                            await _repository.SaveImageJobAsync(runId, operationId, call.Arguments,
+                                BackgroundProcessPolicy.Describe(call), cancellationToken).ConfigureAwait(false);
+                            await ContinueInBackgroundAsync(operationId, call, DateTimeOffset.UtcNow).ConfigureAwait(false);
+                            _imageJobs?.Signal();
+                            continue;
+                        }
                         AgentToolExecutionResult result;
                         if (tool.Name == InlineAgentCatalog.RunTool)
                         {
@@ -927,10 +940,6 @@ public sealed partial class RunProcessor : BackgroundService
                                 selection.ModelId, request.ReasoningEffort, request.UploadIds,
                                 request.Subagent?.RuntimeInstanceId, shownPictures, cancellationToken).ConfigureAwait(false);
                         }
-                        // Generated images belong to the open project: a fixed, readable path in assets/images/. Runs of
-                        // the other modes with a project carry it as WorkspacePath instead of coding options.
-                        if (tool.Name == "image.generate" && !string.IsNullOrWhiteSpace(request.CodingOptions?.WorkspacePath ?? request.WorkspacePath))
-                            result = ProjectImageFiles.Assign(result, call.Arguments, DateTimeOffset.UtcNow);
                         foreach (var artifact in result.Artifacts)
                         {
                             await _repository.AppendEventAsync(
@@ -2067,11 +2076,13 @@ public sealed partial class RunProcessor : BackgroundService
         bool CanDetach(string toolName) => BackgroundProcessPolicy.IsDetachable(toolName)
             && availableTools.Any(static tool => tool.Name == BackgroundProcessPolicy.StatusTool);
 
-        async Task DetachPendingAsync(LmToolCall call)
+        Task DetachPendingAsync(LmToolCall call) => ContinueInBackgroundAsync(pendingProposalId!, call,
+            (pendingDetachAt ?? DateTimeOffset.UtcNow) - BackgroundProcessPolicy.DetachAfter);
+
+        async Task ContinueInBackgroundAsync(string processId, LmToolCall call, DateTimeOffset startedAt)
         {
-            var now = DateTimeOffset.UtcNow;
-            var process = new BackgroundProcessCheckpoint(pendingProposalId!, call, activeCallRound ?? roundCount, nextToolIndex,
-                (pendingDetachAt ?? now) - BackgroundProcessPolicy.DetachAfter, BackgroundProcessPolicy.Describe(call));
+            var process = new BackgroundProcessCheckpoint(processId, call, activeCallRound ?? roundCount, nextToolIndex,
+                startedAt, BackgroundProcessPolicy.Describe(call));
             backgroundProcesses.Add(process);
             // The interim receipt keeps native tool-call history complete. It is never
             // observed as work evidence; the final result arrives with the original identity.
@@ -2605,7 +2616,10 @@ public sealed partial class RunProcessor : BackgroundService
         var stepId = WorkerToolStepId(runId, "image.generate");
         await BeginWorkerRunAsync(runId, "image.generate", "Z-Image-Turbo Q4_K", stepId,
             JsonSerializer.SerializeToElement(request, MissumAiProtocol.CreateJsonOptions()), cancellationToken).ConfigureAwait(false);
-        var artifacts = await _workers.GenerateImagesAsync(request, runId, cancellationToken).ConfigureAwait(false);
+        var (artifacts, _) = await _workers.GenerateImagesAsync(request, runId, progress =>
+            _repository.TryAppendProgressEventAsync(runId, RunEventTypes.ServerToolProgress,
+                new ServerToolProgressEvent("image.generate", stepId, progress.Describe()), CancellationToken.None), cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         foreach (var artifact in artifacts)
         {
             await _repository.AppendEventAsync(runId, RunEventTypes.ArtifactCreated, artifact with { StepId = stepId }, cancellationToken).ConfigureAwait(false);

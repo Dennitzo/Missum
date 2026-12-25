@@ -101,13 +101,37 @@ public sealed record ImageSettings(string? Format = null, int? Resolution = null
     }
 
     /// <summary>The size the image model generates: the format, with the longest edge up to its 1536 px limit.</summary>
-    public (int Width, int Height) GenerationSize(int fallbackWidth = 1024, int fallbackHeight = 1024)
+    public (int Width, int Height) GenerationSize(int fallbackWidth = 1024, int fallbackHeight = 1024, int? orderedEdge = null)
     {
         if (Format is null && Resolution is null) return (fallbackWidth, fallbackHeight);
         var ratio = Format is null ? (double)fallbackWidth / fallbackHeight : Ratio(Format);
-        var longEdge = Math.Min(Resolution ?? 1024, GenerationLimit);
+        var longEdge = Math.Min(Resolution ?? orderedEdge ?? 1024, GenerationLimit);
         static int Snap(double value) => Math.Clamp((int)Math.Round(value / 64) * 64, 256, GenerationLimit);
         return ratio >= 1 ? (Snap(longEdge), Snap(longEdge / ratio)) : (Snap(longEdge * ratio), Snap(longEdge));
+    }
+
+    /// <summary>
+    /// The size one image.generate call orders. A given width/height sets the longest edge also beside a format, so
+    /// 256 × 256 with format 1:1 stays a small, quick image; only resolution overrides it.
+    /// </summary>
+    public static (int Width, int Height) GenerationSizeOf(JsonElement arguments)
+    {
+        int? Number(string name) => arguments.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
+        var (settings, width, height) = (FromArguments(arguments), Number("width"), Number("height"));
+        return settings.GenerationSize(width ?? 1024, height ?? 1024, width is null && height is null ? null : Math.Max(width ?? 0, height ?? 0));
+    }
+
+    /// <summary>One image.generate call in a line: its name (or the start of its prompt), size and number of images.</summary>
+    public static string DescribeOrder(JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object) return "";
+        string? Text(string name) => arguments.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()?.Trim() : null;
+        int Number(string name, int fallback) => arguments.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : fallback;
+        var title = Text("name") is { Length: > 0 } name ? name : (Text("prompt") ?? "").ReplaceLineEndings(" ");
+        if (title.Length > 60) title = title[..(char.IsHighSurrogate(title[59]) ? 59 : 60)].TrimEnd() + "…";
+        var (width, height) = GenerationSizeOf(arguments);
+        var count = Number("count", 1);
+        return string.Create(CultureInfo.InvariantCulture, $"{title}, {width} × {height}{(count > 1 ? $", {count} Bilder" : "")}");
     }
 
     /// <summary>The settings as artifact metadata, so Missum applies them when it saves the image.</summary>

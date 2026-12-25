@@ -194,6 +194,32 @@ public sealed class WorkerApiClient
             request,
             cancellationToken);
 
+    /// <summary>Ends the running drawing; a worker that is not reachable has none.</summary>
+    internal async Task TryCancelImageAsync()
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            _ = await SendAsync<JsonElement>("image", _options.ImageWorkerUri, "/cancel", body: null, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or IOException or JsonException) { }
+    }
+
+    /// <summary>The state of the running drawing, or null when none runs or the worker does not answer in time.</summary>
+    internal async Task<ImageDrawingProgress?> TryGetImageProgressAsync()
+    {
+        try
+        {
+            var status = await GetStatusAsync("image").ConfigureAwait(false);
+            return status.ValueKind == JsonValueKind.Object && status.TryGetProperty("progress", out var progress)
+                && progress.ValueKind == JsonValueKind.Object ? progress.Deserialize<ImageDrawingProgress>(_jsonOptions) : null;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or IOException or JsonException)
+        {
+            return null;
+        }
+    }
+
     public Task<WorkerMediaResult> InspectMediaAsync(
         WorkerMediaRequest request,
         CancellationToken cancellationToken = default) =>
@@ -206,11 +232,11 @@ public sealed class WorkerApiClient
 
     public async Task ReleaseAllAsync(string? exceptWorker, CancellationToken cancellationToken = default)
     {
+        // Not the image worker: it draws on the processor beside the models and a release would end its drawing.
         var definitions = new[]
         {
             (Name: "speech", Uri: _options.SpeechWorkerUri),
             (Name: "media", Uri: _options.MediaWorkerUri),
-            (Name: "image", Uri: _options.ImageWorkerUri),
         };
         foreach (var definition in definitions)
         {
@@ -386,7 +412,8 @@ public sealed record WorkerImageResult(
     string Provider,
     string Model,
     long DurationMilliseconds,
-    IReadOnlyList<WorkerArtifact> Artifacts);
+    IReadOnlyList<WorkerArtifact> Artifacts,
+    bool Stopped = false);
 
 public sealed record WorkerMediaRequest(
     string UploadId,

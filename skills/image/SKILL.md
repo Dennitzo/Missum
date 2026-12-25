@@ -15,6 +15,16 @@ Bild erzeugen:
   projectFiles. Genau diese relativen Pfade verwenden; nicht im Missum-Cache oder in Datenverzeichnissen suchen
   und nichts kopieren. Bilder nie ersetzen, nichts überschreiben, damit frühere Fassungen erhalten bleiben.
 
+Das Bild entsteht im Hintergrund auf dem Prozessor:
+- image.generate liefert sofort eine processId mit status=running. Das ist noch kein Bild. Arbeite währenddessen an
+  allem weiter, was das Bild nicht braucht, und starte dasselbe Bild nicht ein zweites Mal.
+- Dauer je Bild: 512 px etwa 2 Minuten, größere Bilder deutlich länger. Mehrere Bilder entstehen nacheinander. Wähle für
+  Entwürfe und kleine Texturen eine kleine Größe (width/height ab 256).
+- Zwischenstand mit process.status, nicht mehr gebrauchte oder falsch beauftragte Bilder mit process.stop beenden.
+- Das Ergebnis mit projectFiles kommt automatisch als spätere Nachricht. Binde das Bild erst dann mit genau diesem
+  Pfad ein; rate den Pfad nicht vorher. Brauchst du das Bild und ist sonst nichts mehr zu tun, rufe process.wait auf.
+  Beendest du den Lauf vorher, wird das Bild abgebrochen.
+
 Bild bearbeiten:
 - image.edit mit path des Bildes (relativ zum Projekt) und genau den gewünschten Einstellungen aufrufen; Missum legt
   eine neue Fassung unter assets/images/ an und meldet path, width und height. Das Original bleibt unverändert.

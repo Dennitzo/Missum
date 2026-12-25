@@ -442,15 +442,23 @@ public sealed partial record SubagentChatState(
                         StartedAt: item.CreatedAt, UpdatedAt: item.CreatedAt, AgentId: AgentId));
                 next = next with { RunStatus = "Werkzeug arbeitet" };
                 break;
+            case RunEventTypes.ServerToolProgress:
+                if (item.Data.Deserialize<ServerToolProgressEvent>(JsonOptions) is { } toolProgress
+                    && message.ToolSteps?.FirstOrDefault(step => step.Id == toolProgress.CallId) is { Status: "running" } progressing)
+                    message = AddStep(message, progressing with
+                    {
+                        Detail = toolProgress.Detail, UpdatedAt = item.CreatedAt,
+                        OutputJson = JsonSerializer.Serialize(new { progress = toolProgress.Detail }, JsonOptions),
+                    });
+                break;
             case RunEventTypes.ServerToolStarted:
             case RunEventTypes.ServerToolCompleted:
                 var tool = Text(item.Data, "tool") ?? "Werkzeug";
                 var idServer = Text(item.Data, "callId") ?? Text(item.Data, "toolCallId")
                     ?? message.ToolSteps?.LastOrDefault(step => step.Tool == tool && step.Status == "running")?.Id ?? $"{RunId}:{item.Id}";
                 var started = item.Type == RunEventTypes.ServerToolStarted;
-                var success = !item.Data.TryGetProperty("success", out var succeeded) || succeeded.ValueKind != JsonValueKind.False;
                 var result = item.Data.TryGetProperty("result", out var output) ? output : item.Data;
-                message = AddStep(message, new(idServer, tool, started ? "running" : success ? "completed" : "failed",
+                message = AddStep(message, new(idServer, tool, started ? "running" : MissumAiAssistantService.ServerToolStatus(item.Data),
                     started ? Text(item.Data, "target") : MissumAiAssistantService.FormatToolResultDetail(result),
                     InputJson: item.Data.TryGetProperty("arguments", out var input) ? input.GetRawText() : null,
                     OutputJson: started ? null : result.GetRawText(), Explanation: MissumAiAssistantService.DescribeServerTool(tool, Text(item.Data, "target")),

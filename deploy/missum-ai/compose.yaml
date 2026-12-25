@@ -214,9 +214,6 @@ services:
       MISSUM_AI_PRELOAD_IMAGE: "0"
       MISSUM_AI_MODEL_TTL_SECONDS: "600"
       MISSUM_AI_IMAGE_LOAD_TIMEOUT_SECONDS: "1200"
-      CUDA_VISIBLE_DEVICES: ${MISSUM_AI_IMAGE_CUDA_DEVICES:-1}
-      NVIDIA_VISIBLE_DEVICES: all
-    gpus: all
     shm_size: "2gb"
     mem_limit: 24g
     pids_limit: 256

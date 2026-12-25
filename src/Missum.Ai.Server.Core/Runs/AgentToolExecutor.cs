@@ -118,7 +118,6 @@ public sealed partial class AgentToolExecutor
                 "web.fetch" => await FetchAsync(arguments, runId, cancellationToken).ConfigureAwait(false),
                 "media.inspect" => await InspectMediaAsync(arguments, runId, analyze: false, selectedModelId, reasoningEffort, currentUploadIds, runtimeInstanceId, null, mediaContext, cancellationToken).ConfigureAwait(false),
                 "media.analyze" => await InspectMediaAsync(arguments, runId, analyze: true, selectedModelId, reasoningEffort, currentUploadIds, runtimeInstanceId, shownPictures, mediaContext, cancellationToken).ConfigureAwait(false),
-                "image.generate" => await GenerateImagesAsync(arguments, runId, cancellationToken).ConfigureAwait(false),
                 "speech.synthesize" => await SynthesizeSpeechAsync(arguments, runId, cancellationToken).ConfigureAwait(false),
                 "math.evaluate" => EvaluateMath(arguments),
                 AgentToolCatalog.SkillReadToolName => Result(AgentToolCatalog.ReadSkillFile(arguments)),
@@ -393,28 +392,31 @@ public sealed partial class AgentToolExecutor
         return Result(CreateTargetedFetchResult(response, arguments));
     }
 
-    private async Task<AgentToolExecutionResult> GenerateImagesAsync(
+    /// <summary>Draws the images of one image.generate call; only <see cref="ImageJobService"/> runs it.</summary>
+    internal async Task<(AgentToolExecutionResult Result, bool Stopped)> DrawImagesAsync(
         JsonElement arguments,
         string runId,
-        CancellationToken cancellationToken)
+        Func<ImageDrawingProgress, Task> progress,
+        CancellationToken stop)
     {
         // Format and Auflösung shape the generation; Upscale, Filter and sizes beyond the model limit are
         // carried as artifact metadata and applied by Missum when it saves the image.
         var settings = ImageSettings.FromArguments(arguments);
-        var (width, height) = settings.GenerationSize(GetInt(arguments, "width", 1024), GetInt(arguments, "height", 1024));
+        var (width, height) = ImageSettings.GenerationSizeOf(arguments);
         var request = new ImageGenerationRequest(
             arguments.GetProperty("prompt").GetString()!,
             width,
             height,
             GetNullableInt(arguments, "seed"),
             GetInt(arguments, "count", 1));
-        var artifacts = (await _workers.GenerateImagesAsync(request, runId, cancellationToken).ConfigureAwait(false))
+        var outcome = await _workers.GenerateImagesAsync(request, runId, progress, stop).ConfigureAwait(false);
+        var artifacts = outcome.Artifacts
             .Select(artifact => settings.IsEmpty ? artifact : artifact with
             {
                 Metadata = new Dictionary<string, string>(artifact.Metadata ?? new Dictionary<string, string>(), StringComparer.Ordinal)
                     .Concat(settings.Metadata()).GroupBy(static pair => pair.Key).ToDictionary(static group => group.Key, static group => group.Last().Value, StringComparer.Ordinal),
             }).ToList();
-        return Result(new
+        return (Result(new
         {
             provider = "stable-diffusion.cpp",
             model = "Z-Image-Turbo Q4_K",
@@ -424,7 +426,7 @@ public sealed partial class AgentToolExecutor
                 ? "Missum wendet " + settings.Describe() + " beim Speichern an; die gespeicherte Datei hat diese Einstellungen."
                 : null,
             artifacts,
-        }, artifacts);
+        }, artifacts), outcome.Stopped);
     }
 
     private async Task<AgentToolExecutionResult> InspectMediaAsync(

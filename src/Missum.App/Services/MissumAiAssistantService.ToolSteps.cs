@@ -340,6 +340,7 @@ public sealed partial class MissumAiAssistantService
         "web.search" => "Ich suche passende Quellen" + (target is null ? "." : ": " + target),
         "web.fetch" => "Ich lese die Quelle" + (target is null ? "." : ": " + target),
         "web.deepResearch" => "Ich recherchiere mehrere Quellen und prüfe ihre Belege.",
+        BackgroundProcessTools.ImageTool => "Ich erstelle ein Bild im Hintergrund.",
         "process.wait" => "Ich warte, bis ein Hintergrundprozess endet.",
         _ => "Ich führe " + tool + (target is null ? " aus." : " für „" + target + "“ aus."),
     };

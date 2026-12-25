@@ -9,6 +9,7 @@ namespace Missum.Core.Coding;
 /// <summary>
 /// Client tools whose local process can outlive the gateway's synchronous wait. The gateway detaches them
 /// as background processes; the app keeps uploading heartbeats and honours stop requests for all of them.
+/// The one exception is <see cref="ImageTool"/>: the gateway draws the images itself.
 /// </summary>
 public static class BackgroundProcessTools
 {
@@ -17,6 +18,8 @@ public static class BackgroundProcessTools
 
     /// <summary>Progress (and with it the gateway heartbeat) is uploaded at least this often.</summary>
     public static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(5);
+
+    public const string ImageTool = "image.generate";
 
     public static readonly FrozenSet<string> Names = new[]
     {
@@ -29,6 +32,7 @@ public static class BackgroundProcessTools
         ClientToolNames.ResearchCodeTest,
         ClientToolNames.ResearchCodeBenchmark,
         ClientToolNames.SciencePublicationBuild,
+        ImageTool,
     }.ToFrozenSet(StringComparer.Ordinal);
 
     public static bool IsDetachable(string? tool) => tool is not null && Names.Contains(tool);
@@ -45,6 +49,7 @@ public static class BackgroundProcessTools
         ClientToolNames.ResearchCodeTest => "Berechnung prüfen",
         ClientToolNames.ResearchCodeBenchmark => "Berechnung vergleichen",
         ClientToolNames.SciencePublicationBuild => "Publikation erzeugen",
+        ImageTool => "Bild erstellen",
         _ => tool,
     };
 

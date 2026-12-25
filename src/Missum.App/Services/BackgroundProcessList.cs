@@ -4,14 +4,18 @@ using Missum.Core.Coding;
 
 namespace Missum.App.Services;
 
-/// <summary>One running local process of a session, derived from its tool step.</summary>
+/// <summary>One running background process of a session, derived from its tool step. Images also tell how far they are.</summary>
 internal sealed record BackgroundProcessEntry(Guid SessionId, string MessageId, string StepId, string Tool,
-    string Summary, DateTimeOffset? StartedAt, DateTimeOffset UpdatedAt, string? AgentId)
+    string Summary, DateTimeOffset? StartedAt, DateTimeOffset UpdatedAt, string? AgentId, string Progress = "")
 {
+    /// <summary>An image that waits for an earlier one is not running yet.</summary>
+    public bool IsWaiting => Progress.StartsWith("wartet", StringComparison.Ordinal);
+
     /// <summary>Tool label plus command line, e.g. "Befehl: dotnet test Missum.sln".</summary>
     public string Title => Summary.Length > 0 ? BackgroundProcessTools.Label(Tool) + ": " + Summary : BackgroundProcessTools.Label(Tool);
 
-    public string StatusText(DateTimeOffset now) => BackgroundProcessTools.RunningSince(StartedAt, now);
+    public string StatusText(DateTimeOffset now) => IsWaiting ? Progress
+        : BackgroundProcessTools.RunningSince(StartedAt, now) + (Progress.Length > 0 ? " · " + Progress : "");
 }
 
 /// <summary>
@@ -44,10 +48,12 @@ internal sealed class BackgroundProcessList
         var header = step.TryGetProperty("displayHeader", out var display) && display.ValueKind == JsonValueKind.Object ? display : default;
         var summary = Text(header, "summary");
         if (summary.Length == 0 && step.TryGetProperty("inputJson", out var inputJson) && inputJson.ValueKind == JsonValueKind.String)
-            summary = CommandLine(inputJson.GetString());
+            summary = CommandLine(tool, inputJson.GetString());
+        var progress = tool == BackgroundProcessTools.ImageTool ? ImageProgress(step) : "";
+        if (progress.Length == 0 && _running.TryGetValue(key, out var shown)) progress = shown.Progress;
         agentId ??= Text(step, "agentId") is { Length: > 0 } stepAgent ? stepAgent : null;
         var entry = new BackgroundProcessEntry(sessionId, messageId, id, tool, summary,
-            Time(step, "startedAt") ?? (_running.TryGetValue(key, out var known) ? known.StartedAt : null), updatedAt, agentId);
+            Time(step, "startedAt") ?? (_running.TryGetValue(key, out var known) ? known.StartedAt : null), updatedAt, agentId, progress);
         if (_running.TryGetValue(key, out var existing) && existing == entry) return false;
         _running[key] = entry;
         return true;
@@ -96,13 +102,26 @@ internal sealed class BackgroundProcessList
         _running.Values.Where(entry => entry.SessionId == sessionId && (isActive?.Invoke(entry) ?? true))
             .OrderBy(entry => entry.StartedAt ?? DateTimeOffset.MaxValue).ThenBy(entry => entry.StepId, StringComparer.Ordinal).ToArray();
 
-    private static string CommandLine(string? inputJson)
+    private static string ImageProgress(JsonElement step)
+    {
+        var output = Text(step, "outputJson");
+        if (output.Length == 0) return "";
+        try
+        {
+            using var document = JsonDocument.Parse(output);
+            return Text(document.RootElement, "progress");
+        }
+        catch (JsonException) { return ""; }
+    }
+
+    private static string CommandLine(string tool, string? inputJson)
     {
         if (string.IsNullOrWhiteSpace(inputJson)) return "";
         try
         {
             using var document = JsonDocument.Parse(inputJson);
-            return BackgroundProcessTools.FormatCommandLine(document.RootElement);
+            return tool == BackgroundProcessTools.ImageTool ? Missum.Ai.Contracts.ImageSettings.DescribeOrder(document.RootElement)
+                : BackgroundProcessTools.FormatCommandLine(document.RootElement);
         }
         catch (JsonException) { return ""; }
     }

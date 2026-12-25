@@ -273,7 +273,8 @@ public sealed partial class RunRepository
     /// <summary>
     /// Safety net for <see cref="ClientProcessLimits"/>: a process whose own executor did not end it
     /// (older clients, tools without an internal deadline) is stopped through the normal stop receipt
-    /// once its reported runtime exceeds its limit plus a short grace period.
+    /// once its reported runtime exceeds its limit plus a short grace period. Images have their own limit per image;
+    /// their runtime here also counts the wait for earlier images.
     /// </summary>
     private static async Task<bool> ApplyRuntimeLimitStopAsync(SqliteConnection connection, SqliteTransaction transaction,
         string runId, ClientToolProgress progress, CancellationToken cancellationToken)
@@ -282,7 +283,8 @@ public sealed partial class RunRepository
         await using (var read = connection.CreateCommand())
         {
             read.Transaction = transaction;
-            read.CommandText = "SELECT json_extract(proposal_json,'$.arguments.timeoutSeconds') FROM client_tool_proposals WHERE run_id=$run AND proposal_id=$proposal;";
+            read.CommandText = "SELECT CASE WHEN name=$image THEN -1 ELSE json_extract(proposal_json,'$.arguments.timeoutSeconds') END FROM client_tool_proposals WHERE run_id=$run AND proposal_id=$proposal;";
+            read.Parameters.AddWithValue("$image", ImageJobService.ToolName);
             read.Parameters.AddWithValue("$run", runId);
             read.Parameters.AddWithValue("$proposal", progress.ProposalId);
             requested = await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) switch
@@ -292,6 +294,7 @@ public sealed partial class RunRepository
                 _ => 0,
             };
         }
+        if (requested == -1) return false;
         var limit = BackgroundProcessPolicy.RuntimeLimit(requested);
         if (progress.ElapsedMilliseconds <= (limit + BackgroundProcessPolicy.RuntimeLimitGrace).TotalMilliseconds) return false;
         await using var command = connection.CreateCommand();

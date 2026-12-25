@@ -340,7 +340,7 @@ function Read-EnvironmentFile {
 }
 
 # Same values as Write-MissumAiStackEnvironment (windows\common.ps1): existing settings such as a LAN
-# address are kept; a new installation is local-only. One GPU: speech and image share GPU 0.
+# address are kept; a new installation is local-only. One GPU: speech uses GPU 0; images are drawn on the processor.
 function Write-EnvironmentFile {
     param([string] $ImageVersion, [int] $GpuCount)
     $values = Read-EnvironmentFile
@@ -358,7 +358,6 @@ function Write-EnvironmentFile {
     if ($GpuCount -le 1) {
         $values['MISSUM_AI_SPEECH_CUDA_DEVICES'] = '0'
         $values['MISSUM_AI_SUPERTONIC_CUDA_DEVICE'] = '0'
-        $values['MISSUM_AI_IMAGE_CUDA_DEVICES'] = '0'
     }
     $content = ($values.Keys | Sort-Object | ForEach-Object { "$_=$($values[$_])" }) -join "`n"
     [IO.File]::WriteAllText($EnvironmentFile, $content + "`n", $Utf8)
