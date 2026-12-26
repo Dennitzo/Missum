@@ -334,7 +334,7 @@ public sealed partial class NativeAssistantPage
             _fileMutation = tool is "coding.write" or "coding.edit" or "coding.undo";
             _label = NativeText.Get(tool switch {
                 "subagent" => "Subagent", "subagent.wait" => "Subagent-Ergebnis",
-                Missum.Ai.Contracts.InlineAgents.SpawnTool or Missum.Ai.Contracts.InlineAgents.RunTool =>
+                Missum.Ai.Contracts.SubagentTools.Spawn or Missum.Ai.Contracts.FormerAgents.RunTool =>
                     SubagentPresentation.StepLabel(tool, S(ReadMetadata(S(step, "inputJson")), "agent")),
                 "coding.read" => "Datei lesen", "coding.write" or "coding.edit" or "coding.undo" => "Datei bearbeiten",
                 "coding.command" => "Befehl ausgeführt", "coding.list" => "Dateien aufgelistet", "coding.search" => "Dateien durchsucht",
@@ -390,7 +390,7 @@ public sealed partial class NativeAssistantPage
                 {
                     _filePath = header.FilePath ?? "";
                     _summary = tool == "coding.updatePlan" ? "" : header.Summary ?? "";
-                    if (tool is Missum.Ai.Contracts.InlineAgents.SpawnTool or Missum.Ai.Contracts.InlineAgents.RunTool)
+                    if (tool is Missum.Ai.Contracts.SubagentTools.Spawn or Missum.Ai.Contracts.FormerAgents.RunTool)
                     {
                         if (header.Agent is not null) _label = SubagentPresentation.StepLabel(tool, header.Agent);
                         AppendSummary(SubagentPresentation.StepFacts(tool, header.Agent, header.Access, header.Mode));
@@ -436,7 +436,8 @@ public sealed partial class NativeAssistantPage
             }
             _diff = diff;
             var input = ReadMetadata(S(step, "inputJson"));
-            _summary = AssistantToolStepHeaders.Summary(tool, input, output, _filePath);
+            // The Computer-Use receipt brings its own summary: why its last step failed.
+            _summary = tool == ComputerStepBundling.GroupTool ? S(step, "summary") : AssistantToolStepHeaders.Summary(tool, input, output, _filePath);
             AppendSummary(SubagentPresentation.StepFacts(tool, S(output, "agent", S(input, "agent")),
                 S(output, "access", S(input, "access")), S(output, "mode")));
             if (_details.Visibility == Visibility.Visible) RenderDetails();
@@ -567,7 +568,7 @@ public sealed partial class NativeAssistantPage
             }
             _details.Children.Add(new NativeToolResultView(NativeToolResultFormatter.Receipt(
                 tool, input, output, S(_step, "status"), _filePath, _diff, S(_step, "detail")), embedded: _detailsOnly));
-            if (tool is "subagent" or "subagent.spawn" or "subagent.wait" or Missum.Ai.Contracts.InlineAgents.RunTool)
+            if (tool is "subagent" or "subagent.spawn" or "subagent.wait" or Missum.Ai.Contracts.FormerAgents.RunTool)
             {
                 var agentId = S(output, "agentId", S(input, "agentId", S(_step, "agentId")));
                 if (agentId.Length > 0 && SubagentRequested is not null)

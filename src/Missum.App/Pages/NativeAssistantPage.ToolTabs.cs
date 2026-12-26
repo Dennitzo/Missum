@@ -22,7 +22,7 @@ public sealed partial class NativeAssistantPage
         var child = _subagents.Values.FirstOrDefault(item => item.SessionId == _session && item.Messages.ContainsKey(messageId));
         var owner = child?.Messages ?? _messages;
         if (!owner.TryGetValue(messageId, out var message)) return Task.CompletedTask;
-        var step = MessageSteps(message).FirstOrDefault(item => S(item, "id") == stepId);
+        var step = FindToolStep(message, stepId);
         if (step.ValueKind != JsonValueKind.Object) return Task.CompletedTask;
         if (S(step, "tool") == "coding.updatePlan" && Services.NativeWorkingPlanProjection.OpensCurrentPlan(step))
             return OpenWorkingPlanTabAsync(child?.AgentId);
@@ -37,6 +37,12 @@ public sealed partial class NativeAssistantPage
         ShowToolTab(tab);
         return Task.CompletedTask;
     }
+
+    /// <summary>The step of a tool tab: a stored one, or the receipt the chat makes of a run of Computer-Use steps.</summary>
+    private JsonElement FindToolStep(JsonElement message, string stepId) =>
+        (Services.ComputerStepBundling.IsGroup(stepId)
+            ? VisibleSteps(OrderNativeArtifactSteps(MessageSteps(message)), PlanDisplayContent(message)) : MessageSteps(message))
+        .FirstOrDefault(item => S(item, "id") == stepId);
 
     private NativeToolTab CreateToolTab(Guid sessionId, string messageId, string stepId, string? agentId)
     {
@@ -170,7 +176,7 @@ public sealed partial class NativeAssistantPage
         {
             var owner = tab.AgentId is { } agentId && _subagents.TryGetValue(agentId, out var child) ? child.Messages : _messages;
             if (!owner.TryGetValue(tab.MessageId, out var message)) continue;
-            var step = MessageSteps(message).FirstOrDefault(item => S(item, "id") == tab.StepId);
+            var step = FindToolStep(message, tab.StepId);
             if (step.ValueKind == JsonValueKind.Object) SetToolTabStep(tab, step);
         }
     }
@@ -211,6 +217,9 @@ public sealed partial class NativeAssistantPage
     private void SetToolTabStep(NativeToolTab tab, JsonElement incoming)
     {
         if (tab.Step.Equals(incoming)) return;
+        // A Computer-Use receipt is made anew on every look; the same text needs no new rendering.
+        if (Services.ComputerStepBundling.IsGroup(tab.StepId) && tab.Step.ValueKind == JsonValueKind.Object
+            && tab.Step.GetRawText() == incoming.GetRawText()) return;
         if (tab.Step.ValueKind == JsonValueKind.Object)
         {
             if (DateTimeOffset.TryParse(S(tab.Step, "updatedAt"), out var currentAt)

@@ -200,7 +200,7 @@ public sealed partial class NativeAssistantPage
     }
 
     // MISSUM_SMOKE_UI_COMPUTERUSE_ALLSTEPS=1 records every tool step, not only those of the tool under test.
-    // Inline agents (Computer-Use) act in their own tab: their steps count as the run's steps.
+    // A subagent's steps are in its own tab: they count as the run's steps.
     private IEnumerable<JsonElement> ComputerScenarioSteps() => _messages.Values
         .Concat(_subagents.Values.Where(child => child.SessionId == _session).SelectMany(child => child.Messages.Values))
         .SelectMany(MessageSteps).DistinctBy(item => S(item, "id"))

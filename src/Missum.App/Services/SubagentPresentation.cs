@@ -6,7 +6,7 @@ namespace Missum.App.Services;
 internal static class SubagentPresentation
 {
     internal static string KindLabel(string? kind) => kind == SubagentChatState.DeepResearchKind ? "Deep Research"
-        : InlineAgents.DisplayName(kind) ?? "Subagent";
+        : FormerAgents.DisplayName(kind) ?? "Subagent";
 
     internal static string? AccessLabel(string? access) => access switch
     {
@@ -33,11 +33,11 @@ internal static class SubagentPresentation
         _ => ("hat die Arbeit beendet", "has finished"),
     };
 
-    /// <summary>The name of an agent-starting tool step: the agent it starts.</summary>
-    internal static string StepLabel(string tool, string? agent) => InlineAgents.DisplayName(agent)
-        ?? (tool == InlineAgents.RunTool ? "Agent" : "Subagent");
+    /// <summary>The name of an agent-starting tool step; older chats also started agents for one kind of tool.</summary>
+    internal static string StepLabel(string tool, string? agent) => FormerAgents.DisplayName(agent)
+        ?? (tool == FormerAgents.RunTool ? "Agent" : "Subagent");
 
     /// <summary>Access and place of a subagent.spawn call for its header; empty for calls from before they existed.</summary>
-    internal static string StepFacts(string tool, string? agent, string? access, string? mode) => tool != InlineAgents.SpawnTool ? ""
-        : string.Join(" · ", new[] { InlineAgents.IsInline(agent) ? null : AccessLabel(access), ModeLabel(mode) }.OfType<string>());
+    internal static string StepFacts(string tool, string? agent, string? access, string? mode) => tool != SubagentTools.Spawn ? ""
+        : string.Join(" · ", new[] { FormerAgents.Contains(agent) ? null : AccessLabel(access), ModeLabel(mode) }.OfType<string>());
 }

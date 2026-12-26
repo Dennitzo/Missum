@@ -51,26 +51,25 @@ public sealed class SubagentPresentationTests
     }
 
     [Theory]
-    [InlineData("subagent", "read", "coding.read", ToolRiskClass.ReadOnly, true)]
-    [InlineData("subagent", "read", "coding.write", ToolRiskClass.LocalMutation, false)]
-    [InlineData("subagent", "read", "coding.command", ToolRiskClass.Process, false)]
-    [InlineData("subagent", "read+run", "coding.command", ToolRiskClass.Process, true)]
-    [InlineData("subagent", "read+run", "coding.edit", ToolRiskClass.LocalMutation, false)]
-    [InlineData("subagent", "edit", "coding.edit", ToolRiskClass.LocalMutation, true)]
-    [InlineData("subagent", "edit", "blender.edit", ToolRiskClass.LocalMutation, true)]
-    [InlineData("subagent", null, "coding.write", ToolRiskClass.LocalMutation, true)]
-    [InlineData("subagent", "edit", "computer.act", ToolRiskClass.LocalMutation, false)]
-    [InlineData("subagent", "edit", "selfImprovement.build", ToolRiskClass.Process, true)]
-    [InlineData("subagent", "read", "selfImprovement.build", ToolRiskClass.Process, false)]
-    [InlineData("subagent", "read", "selfImprovement.status", ToolRiskClass.ReadOnly, true)]
+    [InlineData("read", "coding.read", ToolRiskClass.ReadOnly, true)]
+    [InlineData("read", "coding.write", ToolRiskClass.LocalMutation, false)]
+    [InlineData("read", "coding.command", ToolRiskClass.Process, false)]
+    [InlineData("read+run", "coding.command", ToolRiskClass.Process, true)]
+    [InlineData("read+run", "coding.edit", ToolRiskClass.LocalMutation, false)]
+    [InlineData("edit", "coding.edit", ToolRiskClass.LocalMutation, true)]
+    [InlineData("edit", "blender.edit", ToolRiskClass.LocalMutation, true)]
+    [InlineData(null, "coding.write", ToolRiskClass.LocalMutation, true)]
+    [InlineData("edit", "computer.act", ToolRiskClass.LocalMutation, true)]
+    [InlineData("read", "computer.observe", ToolRiskClass.ReadOnly, false)]
+    [InlineData("edit", "selfImprovement.build", ToolRiskClass.Process, true)]
+    [InlineData("read", "selfImprovement.build", ToolRiskClass.Process, false)]
+    [InlineData("read", "selfImprovement.status", ToolRiskClass.ReadOnly, true)]
     // Only the main run replaces the running app.
-    [InlineData("subagent", "edit", "selfImprovement.apply", ToolRiskClass.Process, false)]
-    [InlineData("subagent", "edit", "selfimprovement.apply", ToolRiskClass.Process, false)]
-    [InlineData("computer-use", null, "computer.act", ToolRiskClass.LocalMutation, true)]
-    [InlineData("computer-use", null, "coding.write", ToolRiskClass.LocalMutation, false)]
-    public void LocalToolsOfASubagentAreCheckedBeforeTheyRun(string kind, string? access, string tool, ToolRiskClass risk, bool allowed)
+    [InlineData("edit", "selfImprovement.apply", ToolRiskClass.Process, false)]
+    [InlineData("edit", "selfimprovement.apply", ToolRiskClass.Process, false)]
+    public void LocalToolsOfASubagentAreCheckedBeforeTheyRun(string? access, string tool, ToolRiskClass risk, bool allowed)
     {
-        var refusal = MissumAiAssistantService.SubagentToolRefusal(kind, access, new ToolProposal("p", "run", tool,
+        var refusal = MissumAiAssistantService.SubagentToolRefusal(access, new ToolProposal("p", "run", tool,
             JsonSerializer.SerializeToElement(new { }), risk, "Test", DateTimeOffset.UtcNow.AddMinutes(1)));
         if (allowed) { Assert.Null(refusal); return; }
         Assert.Equal(("rejected", "subagent.access_denied"), (refusal!.Status, refusal.ErrorCode));
@@ -96,7 +95,7 @@ public sealed class SubagentPresentationTests
         try
         {
             File.WriteAllText(Path.Combine(workspace.CreateSubdirectory("src").FullName, "app.cs"), "");
-            var refusal = MissumAiAssistantService.SubagentToolRefusal("subagent", "edit", proposal, workspace.FullName);
+            var refusal = MissumAiAssistantService.SubagentToolRefusal("edit", proposal, workspace.FullName);
             Assert.Equal(refused ? "subagent.write_leased" : null, refusal?.ErrorCode);
         }
         finally { workspace.Delete(recursive: true); }

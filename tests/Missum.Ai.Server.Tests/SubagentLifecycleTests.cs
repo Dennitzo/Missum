@@ -518,48 +518,6 @@ public sealed partial class SubagentLifecycleTests
     }
 
     [Fact]
-    public async Task AStoppedComputerUseAgentContinuesWhenItsStartIsRepeatedWithResumeRunId()
-    {
-        using var gateway = new Gateway(copy: false);
-        gateway.Runtime.Respond = turn => turn.Body.Contains("MISSUM_SUBAGENT_FORTSETZUNG", StringComparison.Ordinal)
-            ? Text("BEFUND " + turn.Name) : Tool("computer.observe", new { });
-        var request = ComputerRequest() with { ClientCapabilities = ["workspace", "subagents"] };
-        var firstParent = (await gateway.Repository.CreateAsync(request, null)).Snapshot.RunId;
-        var start = gateway.Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
-            JsonSerializer.SerializeToElement(new { agent = InlineAgents.ComputerUse, task = "AUFTRAG-1" }), firstParent, "first", request,
-            Selection, gateway.Token);
-        var stopped = await gateway.ChildAsync(firstParent, "AUFTRAG-1");
-        _ = await gateway.ProposalAsync(stopped);
-        await gateway.Repository.CancelAsync(firstParent);
-        await gateway.Processor.CancelSubagentsForTerminalParentAsync(firstParent).WaitAsync(gateway.Token);
-        _ = await start;
-        // An ordinary child of the same run.
-        var (agentId, sessionId) = SubagentSession.Identify("general");
-        var generalRequest = SubagentSession.CreateRequest(request, "AUFTRAG-2", SubagentAccess.Read, firstParent, agentId, sessionId, Main, "general");
-        var general = (await gateway.Repository.CreateSubagentAsync(generalRequest,
-            SubagentSession.CreateCheckpoint(generalRequest, Selection, new AgentToolCatalog()), "general")).RunId;
-        await gateway.Repository.CancelAsync(general);
-
-        var parent = (await gateway.Repository.CreateAsync(request, null)).Snapshot.RunId;
-        var messages = new List<LmChatMessage> { new("user", "Fortsetzen") };
-        await gateway.Processor.AppendSubagentContinuationStateAsync(parent, firstParent, request, messages, gateway.Token);
-        Assert.Contains("\"agent\":\"computer-use\"", messages[0].Content);
-        var resumed = await ResumeAsync("AUFTRAG-1", stopped);
-        var refused = await ResumeAsync("AUFTRAG-2", general);
-
-        Assert.Equal(("completed", stopped), (resumed.Result.GetProperty("status").GetString(), resumed.Result.GetProperty("resumedFromRunId").GetString()));
-        var before = (await gateway.Repository.GetRequestAsync(stopped))!;
-        var after = (await gateway.Repository.GetRequestAsync(resumed.Result.GetProperty("runId").GetString()!))!;
-        Assert.Equal((before.SessionId, before.Subagent!.AgentId), (after.SessionId, after.Subagent!.AgentId));
-        Assert.Equal("subagent.continuation_agent_changed", refused.ErrorCode);
-        Assert.Single(await gateway.Repository.GetSubagentRunsAsync(parent));
-
-        Task<AgentToolExecutionResult> ResumeAsync(string task, string runId) => gateway.Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
-            JsonSerializer.SerializeToElement(new { agent = InlineAgents.ComputerUse, task, resumeRunId = runId }), parent, "resume-" + task, request,
-            Selection, gateway.Token);
-    }
-
-    [Fact]
     public async Task AResultWhoseDeliveryWasNotNotedBeforeARestartIsNotCollectedAgain()
     {
         using var gateway = new Gateway(copy: false);
@@ -695,114 +653,145 @@ public sealed partial class SubagentLifecycleTests
         Assert.All(refusals, item => Assert.Contains(childRunId, item.Data.GetProperty("message").GetString()));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AgentRunIsAwaitedAfterAPauseInsteadOfStartedTwice(bool endedMeanwhile)
+    [Fact]
+    public async Task AnAgentDrawsOnItsOwnGpuWhileTheOtherOneWorks()
     {
         using var gateway = new Gateway(copy: true);
-        var held = gateway.Runtime.Hold("AUFTRAG-1");
-        gateway.Runtime.Respond = turn => Text("BEFUND " + turn.Name);
-        var request = ComputerRequest();
-        var parent = (await gateway.Repository.CreateAsync(request, null)).Snapshot.RunId;
-        var arguments = JsonSerializer.SerializeToElement(new { agent = InlineAgents.ComputerUse, task = "AUFTRAG-1" });
-        var first = gateway.Processor.ExecuteInlineAgentAsync(arguments, parent, "agent-1", request, Selection, gateway.Token);
-        await gateway.Runtime.StartedAsync("AUFTRAG-1");
-        await gateway.Repository.RequestPauseAsync(parent);
-        var paused = (await first).Result;
-        Assert.Equal("running", paused.GetProperty("status").GetString());
-        if (endedMeanwhile)
+        gateway.Runtime.Respond = turn => turn.Name == "AUFTRAG-1"
+            ? turn.Number == 1 ? Tool("image.generate", new { prompt = "Ein Fuchs", name = "fuchs" }) : Text("BEFUND AUFTRAG-1")
+            : turn.Number switch
+            {
+                1 => Spawn("AUFTRAG-1", "edit"),
+                2 => Tool("coding.read", new { path = "warten.txt" }),
+                3 => Tool("image.generate", new { prompt = "Ein Luchs", name = "luchs" }),
+                4 => WaitFor(turn, "AUFTRAG-1"),
+                _ => Text("Fertig."),
+            };
+        var drawing = gateway.Runtime.HoldDrawing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await gateway.StartAsync();
+        var parent = await gateway.RunAsync("SITZUNG-A", Request("SITZUNG-A") with { AllowedServerTools = ["image.generate"] });
+        var child = await gateway.ChildAsync(parent, "AUFTRAG-1");
+        await gateway.Runtime.DrawingStarted.Task.WaitAsync(gateway.Token);
+        await gateway.AnswerAsync(await gateway.ProposalAsync(parent));
+        // The main agent has worked on beside the drawing; its own images wait for that one, and its model stays meanwhile.
+        await gateway.EventAsync(parent, RunEventTypes.ServerToolProgress);
+        Assert.Equal([(1, "Ein Fuchs", true, false)], gateway.Runtime.Drawings);
+        drawing.SetResult();
+        await gateway.UntilAsync(parent, RunState.Completed);
+
+        Assert.Equal([(1, "Ein Fuchs", true, false), (0, "Ein Luchs", false, true)], gateway.Runtime.Drawings);
+        Assert.All(gateway.Runtime.Turns, static turn => Assert.Equal(turn.Child ? Copy : Main, turn.Instance));
+        Assert.Equal([Copy, Main], gateway.Runtime.Flushed);
+        foreach (var (runId, name) in new[] { (child, "fuchs"), (parent, "luchs") })
         {
-            // Text that is being written is finished during the pause.
-            held.SetResult();
-            await gateway.UntilAsync(paused.GetProperty("runId").GetString()!, RunState.Completed);
+            var turns = gateway.Runtime.Turns.Where(turn => turn.Child == (runId == child)).ToArray();
+            AssertExtends(turns[^2], turns[^1]);
+            var artifact = Assert.Single(await gateway.Repository.GetEventsAfterAsync(runId, 0), static item => item.Type == RunEventTypes.ArtifactCreated);
+            Assert.Contains("assets/images/" + name, artifact.Data.GetRawText(), StringComparison.Ordinal);
         }
-        _ = await gateway.Repository.ResumeAsync(parent);
-
-        var second = gateway.Processor.ExecuteInlineAgentAsync(arguments, parent, "agent-2", request, Selection, gateway.Token);
-        if (!endedMeanwhile) held.SetResult();
-        var final = await second;
-
-        Assert.Equal("completed", final.Result.GetProperty("status").GetString());
-        Assert.Equal(paused.GetProperty("runId").GetString(), final.Result.GetProperty("runId").GetString());
         Assert.Single(await gateway.Repository.GetSubagentRunsAsync(parent));
-        Assert.Equal(0, gateway.RenewedPrompts);
     }
 
     [Fact]
-    public async Task AComputerUseAgentTheUserStopsEndsAloneAndTheMainAgentGoesOnWithoutIt()
+    public async Task AChildOnTheSharedModelDrawsWhileItsMainAgentWaitsAndBothGoOn()
     {
-        using var gateway = new Gateway(copy: true);
-        gateway.Runtime.Respond = static _ => Tool("computer.observe", new { });
-        var request = ComputerRequest() with { ClientCapabilities = ["workspace", "subagents"] };
-        var parent = (await gateway.Repository.CreateAsync(request, null)).Snapshot.RunId;
-        var start = gateway.Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
-            JsonSerializer.SerializeToElement(new { agent = InlineAgents.ComputerUse, task = "AUFTRAG-1" }), parent, "first", request,
-            Selection, gateway.Token);
-        var child = await gateway.ChildAsync(parent, "AUFTRAG-1");
-        _ = await gateway.ProposalAsync(child);
-        // What the cancel request with stop=subagent does.
-        Assert.True(await gateway.Repository.CancelAsync(child, RunProcessor.SubagentStoppedByUserCode, "user", gateway.Token));
-        _ = gateway.Processor.Cancel(child);
-        _ = await start;
-        var result = await gateway.WaitAsync(parent, JsonSerializer.SerializeToElement(new { runId = child }));
+        using var gateway = new Gateway(copy: false);
+        gateway.Runtime.Respond = turn => turn.Name == "AUFTRAG-1"
+            ? turn.Number == 1 ? Tool("image.generate", new { prompt = "Ein Fuchs", name = "fuchs" }) : Text("BEFUND AUFTRAG-1")
+            : turn.Number == 1 ? Spawn("AUFTRAG-1", "edit") : Text("Fertig.");
+        await gateway.StartAsync();
+        var parent = await gateway.RunAsync("SITZUNG-A", Request("SITZUNG-A") with { AllowedServerTools = ["image.generate"] });
+        await gateway.UntilAsync(parent, RunState.Completed);
 
-        Assert.Equal(("cancelled", RunProcessor.SubagentStoppedByUserCode, false), (result.Result.GetProperty("status").GetString(),
-            result.ErrorCode, result.Result.GetProperty("isRunning").GetBoolean()));
-        var instruction = result.Result.GetProperty("instruction").GetString();
-        Assert.Contains("Der Nutzer hat Computer-Use gestoppt", instruction);
-        Assert.Contains("Dein eigener Auftrag läuft weiter", instruction);
-        Assert.Contains("Starte Computer-Use nicht erneut", instruction);
-        Assert.False((await gateway.Repository.GetAsync(parent))!.State is RunState.Cancelled or RunState.Failed);
+        Assert.Equal([(0, "Ein Fuchs", false, false)], gateway.Runtime.Drawings);
+        var turns = gateway.Runtime.Turns.ToArray();
+        Assert.Equal(["SITZUNG-A", "AUFTRAG-1", "AUFTRAG-1", "SITZUNG-A"], turns.Select(static turn => turn.Name));
+        Assert.All(turns, static turn => Assert.Equal(Main, turn.Instance));
+        Assert.Contains("BEFUND AUFTRAG-1", turns[^1].Body);
     }
 
     [Theory]
-    [InlineData(false)]
     [InlineData(true)]
-    public async Task TheMainAgentFinishesOnceAfterTheUserStoppedItsComputerUseAgent(bool interruptedBeforeDeliveryWasNoted)
+    [InlineData(false)]
+    public async Task OnlyOneAgentUsesTheComputerAndTheOtherOneIsToldWhy(bool childFirst)
     {
-        using var gateway = new Gateway(copy: false);
-        gateway.Runtime.Respond = turn => turn.Child ? Tool("computer.observe", new { })
-            : turn.Number == 1 && !interruptedBeforeDeliveryWasNoted
-                ? Tool(SubagentToolNames.Spawn, new { agent = InlineAgents.ComputerUse, task = "AUFTRAG-1" }) : Text("Fertig.");
-        var request = ComputerRequest() with { ClientCapabilities = ["workspace", "subagents"] };
-        string parent;
-        if (interruptedBeforeDeliveryWasNoted)
+        using var gateway = new Gateway(copy: true);
+        gateway.Runtime.Respond = turn => (turn.Name, turn.Number) switch
         {
-            // The receipt is in the prompt, but the gateway stopped before it noted that.
-            parent = (await gateway.Repository.CreateAsync(request, null)).Snapshot.RunId;
-            var start = gateway.Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn,
-                JsonSerializer.SerializeToElement(new { agent = InlineAgents.ComputerUse, task = "AUFTRAG-1" }), parent, "first", request,
-                Selection, gateway.Token);
-            await StopAsync(parent);
-            var receipt = (await start).Result.GetRawText();
-            await gateway.Repository.SaveCheckpointAsync(parent, new([new("system", "Regeln"), new("user", "SITZUNG-A"),
-                new("assistant", null, ToolCalls: [new("call", SubagentToolNames.Spawn, JsonSerializer.SerializeToElement(new { task = "AUFTRAG-1" }))]),
-                new("tool", receipt, ToolCallId: "call")], 1, 0, 0, 0, SelectedModelId: Main));
-            await gateway.StartAsync();
-        }
-        else
+            ("AUFTRAG-1", 1) => Tool(ComputerUseTools.Observe, new { }),
+            ("AUFTRAG-1", _) => Text("BEFUND AUFTRAG-1"),
+            (_, 1) => Spawn("AUFTRAG-1", "edit"),
+            (_, 2) => childFirst ? Tool("coding.read", new { path = "warten.txt" }) : Tool(ComputerUseTools.Observe, new { }),
+            (_, 3) => childFirst ? Tool(ComputerUseTools.Observe, new { }) : WaitFor(turn, "AUFTRAG-1"),
+            (_, 4) when childFirst => WaitFor(turn, "AUFTRAG-1"),
+            (_, 5) => Tool(ComputerUseTools.Observe, new { }),
+            _ => Text("Fertig."),
+        };
+        var held = childFirst ? null : gateway.Runtime.Hold("AUFTRAG-1");
+        await gateway.StartAsync();
+        var parent = await gateway.RunAsync("SITZUNG-A", ComputerRequest() with { ClientCapabilities = ["workspace", "coding", "subagents"] });
+        var child = await gateway.ChildAsync(parent, "AUFTRAG-1");
+        var refused = childFirst ? parent : child;
+        // The first agent has the computer from its call on, and between its steps as well.
+        var step = await gateway.ProposalAsync(childFirst ? child : parent);
+        if (childFirst) await gateway.AnswerAsync(await gateway.ProposalAsync(parent));
+        else held!.SetResult();
+        RunEvent[] events = [], failures = [];
+        while (failures.Length == 0)
         {
-            await gateway.StartAsync();
-            parent = await gateway.RunAsync("SITZUNG-A", request);
-            await StopAsync(parent);
+            await Task.Delay(20, gateway.Token);
+            events = [.. await gateway.Repository.GetEventsAfterAsync(refused, 0)];
+            failures = [.. events.Where(static item => item.Type == RunEventTypes.ServerToolCompleted
+                && item.Data.GetProperty("tool").GetString() == ComputerUseTools.Observe)];
         }
 
+        // A failed step with its reason, and nothing has reached the app.
+        var failure = Assert.Single(failures).Data;
+        Assert.Equal((false, ComputerUseTools.InUseErrorCode), (failure.GetProperty("success").GetBoolean(),
+            failure.GetProperty("result").GetProperty("errorCode").GetString()));
+        var message = failure.GetProperty("result").GetProperty("error").GetString()!;
+        Assert.StartsWith("Computer-Use wird gerade von " + (childFirst ? "Subagent" : "dem Hauptagenten"), message, StringComparison.Ordinal);
+        Assert.Contains(childFirst ? "subagent.wait" : "versuche es danach erneut", message, StringComparison.Ordinal);
+        Assert.DoesNotContain(events, static item => item.Type == RunEventTypes.ClientToolProposed
+            && item.Data.GetProperty("name").GetString() == ComputerUseTools.Observe);
+
+        await gateway.AnswerAsync(step);
+        // The end of the first agent gives the computer back.
+        if (childFirst) await gateway.AnswerAsync(await gateway.ProposalAsync(parent, 2));
         await gateway.UntilAsync(parent, RunState.Completed);
+        Assert.Contains(gateway.Runtime.Turns, turn => turn.Child != childFirst && turn.Body.Contains("Computer-Use wird gerade von", StringComparison.Ordinal));
+    }
 
-        var turns = gateway.Runtime.Turns.Where(static turn => !turn.Child).ToArray();
-        Assert.Equal(interruptedBeforeDeliveryWasNoted ? 1 : 2, turns.Length);
-        Assert.Contains("Der Nutzer hat Computer-Use gestoppt", string.Concat(turns[^1].Messages.Select(static message => System.Text.RegularExpressions.Regex.Unescape(message))));
-        Assert.DoesNotContain("MISSUM_SUBAGENT_RESULTS", turns[^1].Body);
-        Assert.Single(await gateway.Repository.GetEventsAfterAsync(parent, 0), static item => item.Type == SubagentToolNames.ResultConsumedEvent);
+    /// <summary>A run that was stored by an earlier version, with the separate agents for Computer-Use and images.</summary>
+    [Theory]
+    [InlineData(FormerAgents.ComputerUse)]
+    [InlineData(FormerAgents.Image)]
+    public async Task AFormerAgentEndsAndTheCallerLearnsThatItHasTheToolsItself(string agent)
+    {
+        using var gateway = new Gateway(copy: true);
+        var parent = await gateway.ParentAsync("SITZUNG-A");
+        var stored = await gateway.Repository.CreateSubagentAsync(Request("ALT") with { Subagent = new(parent, "former", "AUFTRAG-1", "SITZUNG-A",
+            Specialization: agent) }, new([new("system", "Regeln"), new("user", "AUFTRAG-1")], 1, 0, 0, 0, SelectedModelId: Main), "former-operation");
 
-        async Task StopAsync(string owner)
-        {
-            var child = await gateway.ChildAsync(owner, "AUFTRAG-1");
-            _ = await gateway.ProposalAsync(child);
-            Assert.True(await gateway.Repository.CancelAsync(child, RunProcessor.SubagentStoppedByUserCode, "user", gateway.Token));
-            _ = gateway.Processor.Cancel(child);
-        }
+        var result = await gateway.WaitAsync(parent, JsonSerializer.SerializeToElement(new { runId = stored.RunId }));
+        var again = await gateway.Processor.ExecuteSubagentToolAsync(SubagentToolNames.Spawn, JsonSerializer.SerializeToElement(new
+            { task = "AUFTRAG-1", resumeRunId = stored.RunId }), parent, "resume", Request("SITZUNG-A"), Selection, gateway.Token);
+
+        Assert.Equal((RunState.Cancelled, RunProcessor.FormerAgentCode), await gateway.Repository.GetAsync(stored.RunId) is { } ended
+            ? (ended.State, ended.ErrorCode) : default);
+        Assert.Contains("rufst du jetzt selbst auf", result.Result.GetProperty("instruction").GetString(), StringComparison.Ordinal);
+        Assert.Equal(RunProcessor.FormerAgentCode, again.ErrorCode);
+        Assert.Empty(gateway.Runtime.Turns);
+    }
+
+    [Fact]
+    public void ResultsOfOneTurnStayTogetherBeforeThePictureOfTheFirst()
+    {
+        List<LmChatMessage> messages = [new("user", "Auftrag"), new("assistant", ToolCalls: [new("a", "computer.observe", default), new("b", "coding.read", default)])];
+        RunProcessor.AddToolResult(messages, new("tool", "1", ToolCallId: "a"));
+        messages.Add(new("user", "Bild"));
+        RunProcessor.AddToolResult(messages, new("tool", "2", ToolCallId: "b"));
+        Assert.Equal(["Auftrag", null, "1", "2", "Bild"], messages.Select(static message => message.Content));
     }
 
     [Theory]
@@ -1047,6 +1036,11 @@ public sealed partial class SubagentLifecycleTests
         /// <summary>An image occupies GPU 1: the copy is admitted again only when it is finished.</summary>
         internal volatile bool ImageDrawing;
         internal volatile int LostStatusRequests;
+        /// <summary>Keeps the first drawing going until it is set.</summary>
+        internal TaskCompletionSource? HoldDrawing { get; set; }
+        internal TaskCompletionSource DrawingStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /// <summary>Every image with its GPU and which language models were loaded meanwhile.</summary>
+        internal ConcurrentQueue<(int Gpu, string Prompt, bool MainLoaded, bool CopyLoaded)> Drawings { get; } = new();
         internal CancellationToken Token { get; set; }
         internal ConcurrentQueue<Turn> Turns { get; } = new();
         internal ConcurrentQueue<string> Discarded { get; } = new();
@@ -1103,8 +1097,31 @@ public sealed partial class SubagentLifecycleTests
                 case "/sessions/barrier": return Json(new { status = "idle" });
                 case "/release" or "/sessions/prepare": return Json(new { success = true });
                 case "/models/unload":
-                    if (body.Contains(Main, StringComparison.Ordinal)) { CopyLoaded = false; if (!body.Contains(Copy, StringComparison.Ordinal)) _loaded = ""; }
+                    if (body.Contains(Copy, StringComparison.Ordinal)) CopyLoaded = false;
+                    else _loaded = "";
                     return Json(new { success = true });
+                case "/images/plan":
+                {
+                    // Like the supervisor: the ordering agent gives up its own instance and GPU.
+                    using var order = JsonDocument.Parse(body);
+                    var onCopy = order.RootElement.GetProperty("instance").GetString() == Copy;
+                    return Json(new { modelId = "image/fixture~0123456789ab", displayName = "Bildmodell", gpuIndex = onCopy ? 1 : 0,
+                        unload = onCopy ? CopyLoaded ? new[] { Copy } : [] : _loaded.Length > 0 ? [_loaded] : [] });
+                }
+                case "/images/generate":
+                {
+                    using var order = JsonDocument.Parse(body);
+                    var gpu = order.RootElement.GetProperty("gpuIndex").GetInt32();
+                    var prompt = order.RootElement.GetProperty("images")[0].GetProperty("prompt").GetString()!;
+                    Drawings.Enqueue((gpu, prompt, _loaded == Main, CopyLoaded));
+                    DrawingStarted.TrySetResult();
+                    if (HoldDrawing is { } held) await held.Task.WaitAsync(cancellationToken);
+                    // The copy belongs to the loaded main model and returns with the end of the drawing.
+                    if (gpu == 1) CopyLoaded = _loaded == Main;
+                    return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { image = new { order = 0, number = 0, seed = 7,
+                        data = Convert.ToBase64String([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 4, 0, 0, 0, 4, 0, 8]) } })
+                        + "\n{\"finished\":true}\n", Encoding.UTF8, "application/x-ndjson") };
+                }
                 case "/models/load":
                     _loaded = body.Contains(Other, StringComparison.Ordinal) ? Other : Main;
                     return Json(new { success = true });
@@ -1135,7 +1152,7 @@ public sealed partial class SubagentLifecycleTests
             var instance = root.GetProperty("model").GetString()!;
             var messages = root.GetProperty("messages").EnumerateArray().Select(static message => message.Clone()).ToArray();
             var policy = string.Join("\n", messages.TakeWhile(static message => message.GetProperty("role").GetString() == "system").Select(static message => message.GetProperty("content").ToString()));
-            var child = policy.Contains("Subagent mit eigener Sitzung:", StringComparison.Ordinal) || policy.Contains("MISSUM_COMPUTER_SKILL_V2", StringComparison.Ordinal);
+            var child = policy.Contains("Subagent mit eigener Sitzung:", StringComparison.Ordinal);
             var name = messages.Where(static message => message.GetProperty("role").GetString() == "user")
                 .Select(message => Label().Match(message.GetProperty("content").ToString())).First(static match => match.Success).Value;
             var turn = new Turn(instance, child, name, _numbers.AddOrUpdate(name, 1, static (_, count) => count + 1),
@@ -1165,8 +1182,9 @@ public sealed partial class SubagentLifecycleTests
 
         private object Status()
         {
-            var primary = _loaded == Main;
-            var parallel = primary && CopyLoaded && !ImageDrawing;
+            // The copy goes on while its main model is away for an image.
+            var parallel = CopyLoaded && !ImageDrawing && _loaded is Main or "";
+            var primary = parallel || _loaded == Main;
             return new
             {
                 allowed = parallel, reason = !primary ? "subagent.primary_not_loaded" : parallel ? null

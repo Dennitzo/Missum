@@ -272,15 +272,15 @@ public sealed partial class NativeAssistantPage
         // A call that started an agent: the agent's lifecycle rows and tab stand for it, also while the call still
         // runs because the main agent waits for the result. The end row tells a failure but not its reason, so the
         // failed call of an ordinary subagent stays visible with its result, like a failed subagent.wait.
-        if (S(step, "tool") is Missum.Ai.Contracts.InlineAgents.SpawnTool or Missum.Ai.Contracts.InlineAgents.RunTool
-            && !(S(step, "tool") == Missum.Ai.Contracts.InlineAgents.SpawnTool && S(step, "status") == "failed"
-                && !Missum.Ai.Contracts.InlineAgents.IsInline(StartedAgent(step)))
+        if (S(step, "tool") is Missum.Ai.Contracts.SubagentTools.Spawn or Missum.Ai.Contracts.FormerAgents.RunTool
+            && !(S(step, "tool") == Missum.Ai.Contracts.SubagentTools.Spawn && S(step, "status") == "failed"
+                && !Missum.Ai.Contracts.FormerAgents.Contains(StartedAgent(step)))
             && S(step, "id") is { Length: > 0 } callId
             && receipts.Any(receipt => S(ToolStepView.ReadMetadata(S(receipt, "outputJson")), "originToolStepId") == callId)) return true;
-        // Computer-Use is hidden from the start of its call on and in every projection (compact headers carry no
-        // receipt yet). Only a refused or failed call, which never got an agent, stays visible.
-        if (S(step, "tool") == Missum.Ai.Contracts.InlineAgents.RunTool
-            || S(step, "tool") == Missum.Ai.Contracts.InlineAgents.SpawnTool && Missum.Ai.Contracts.InlineAgents.IsInline(StartedAgent(step)))
+        // Older chats: the call that started an agent for Computer-Use or images is hidden in every projection (compact
+        // headers carry no receipt yet). Only a refused or failed call, which never got an agent, stays visible.
+        if (S(step, "tool") == Missum.Ai.Contracts.FormerAgents.RunTool
+            || S(step, "tool") == Missum.Ai.Contracts.SubagentTools.Spawn && Missum.Ai.Contracts.FormerAgents.Contains(StartedAgent(step)))
             return S(step, "status") is not ("failed" or "denied" or "cancelled" or "interrupted");
         if (S(step, "tool") is not ("subagent.spawn" or "subagent.wait" or "subagent.resume")
             || S(step, "status") is "failed" or "denied" or "cancelled" or "interrupted") return false;

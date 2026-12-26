@@ -12,7 +12,7 @@ public sealed record ImageDrawingProgress(string Phase, int Image = 0, int Count
         "installing" => "Bildlaufzeit wird einmalig geladen (etwa 1 GB)",
         "waiting" => "wartet, bis das vorige Bild fertig ist",
         "drawing" => (Count > 1 ? $"Bild {Image} von {Count} · " : "") + $"Schritt {Math.Min(Step + 1, Steps)} von {Steps}",
-        _ => "Bildmodell wird geladen",
+        _ => Image > 1 ? $"Bild {Image} von {Count} · wird vorbereitet" : "Bildmodell wird geladen",
     };
 }
 

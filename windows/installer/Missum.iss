@@ -21,7 +21,7 @@
 #define StackTarget "{localappdata}\Missum\AiStack\" + ImageVersion
 ; Missum's managed llama.cpp folder (default of ASSISTANT_LLAMA_INSTALL_ROOT); the downloaded build is installed there.
 #define LlamaTarget "{localappdata}\Missum\NativeRuntime\llama.cpp"
-; Where the native supervisor looks for sd-cli.exe (workers\coding\image_runtime.py, find_cli).
+; Where the native supervisor looks for sd-server.exe (workers\coding\image_runtime.py, find_server).
 #define ImageTarget "{localappdata}\Missum\NativeRuntime\stable-diffusion.cpp"
 ; Tests of the installer UI may pass /DSetupScript=<stand-in script>; releases use the real one.
 #ifndef SetupScript

@@ -378,7 +378,7 @@ public sealed partial class MissumAiAssistantService
         if (!string.IsNullOrWhiteSpace(extension))
         {
             additional = additional.Where(id => id != extension).ToArray();
-            // "Bild erstellen" is an ordinary run whose model orders the image subagent (earlier runs drew directly).
+            // "Bild erstellen" is an ordinary run whose model orders the images (earlier runs drew directly).
             if (extension == BuiltInActionIds.GenerateImage && AssistantCoordinator.IsCodingAgentSession(session.ChatMode))
                 return AssistantCoordinator.CreateToolMatch("coding", "Fortsetzen") with { AdditionalActionIds = [extension, .. additional] };
             var match = AssistantCoordinator.CreateExtensionMatch(extension, "Fortsetzen") with

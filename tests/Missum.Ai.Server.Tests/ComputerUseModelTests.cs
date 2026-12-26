@@ -112,32 +112,16 @@ public sealed class ComputerUseModelTests
                 new("computer.act", "Act", ToolRiskClass.LocalMutation, schema, 300, 10000)]);
         var catalog = new AgentToolCatalog();
         var tools = catalog.GetAvailableTools(request);
-        // Desktop control runs through the main agent: it keeps its other tools and starts the Computer-Use agent; only
-        // that agent sees computer.observe and computer.act. A client without subagents gets agent.run for it.
-        Assert.DoesNotContain(tools, tool => tool.Name is "computer.observe" or "computer.act");
-        var run = Assert.Single(tools, tool => tool.Name == InlineAgentCatalog.RunTool);
-        Assert.Contains("computer-use", run.Schema.GetRawText());
-        Assert.Contains(tools, tool => tool.Name == "workspace.open");
-        Assert.Contains(catalog.GetAvailableTools(request with { ClientCapabilities = [] }), tool => tool.Name == InlineAgentCatalog.RunTool);
-        Assert.DoesNotContain(tools, tool => SubagentToolNames.All.Contains(tool.Name));
+        // The main agent uses the computer itself, next to its other tools and with or without subagents.
+        Assert.Equal(2, tools.Count(static tool => ComputerUseTools.Contains(tool.Name)));
+        Assert.Contains(tools, static tool => tool.Name == "workspace.open");
+        Assert.Contains(catalog.GetAvailableTools(request with { ClientCapabilities = [] }), static tool => tool.Name == ComputerUseTools.Act);
         var withSubagents = catalog.GetAvailableTools(request with { ClientCapabilities = [.. request.ClientCapabilities!, "subagents"] });
-        Assert.DoesNotContain(withSubagents, tool => tool.Name == InlineAgentCatalog.RunTool);
-        var spawn = Assert.Single(withSubagents, tool => tool.Name == SubagentToolNames.Spawn);
-        catalog.Validate(spawn, JsonSerializer.SerializeToElement(new { task = "Rechner öffnen", agent = InlineAgents.ComputerUse }));
-        Assert.Equal(tools.Select(static tool => tool.Name).Except([InlineAgentCatalog.RunTool]),
-            withSubagents.Select(static tool => tool.Name).Except(SubagentToolNames.All));
-        Assert.Equal("subagent.spawn (agent=computer-use)", InlineAgents.MainAgentToolName("computer.act"));
-        Assert.Equal("agent.run (agent=computer-use)", InlineAgents.MainAgentToolName("computer.act", subagentsOffered: false));
-        // An ordinary subagent never controls the computer, whatever its access level.
+        Assert.Equal(tools.Select(static tool => tool.Name), withSubagents.Select(static tool => tool.Name).Except(SubagentToolNames.All));
+        // So does a subagent that may change things; one that only looks at files does not.
         foreach (var access in SubagentAccess.All)
-            Assert.DoesNotContain(catalog.GetAvailableTools(request with { Subagent = new("parent", "agent", "Aufgabe", "session", Access: access) }),
-                tool => tool.Name is "computer.observe" or "computer.act" || tool.Name == InlineAgentCatalog.RunTool);
-        var child = InlineAgentCatalog.CreateChildRequest(request with { SessionId = Guid.NewGuid().ToString() }, InlineAgentCatalog.ComputerUse,
-            "Rechner öffnen", "run-parent", "computer-use-1", Guid.NewGuid().ToString(), "model", "operation-1");
-        Assert.Equal(["computer.act", "computer.observe"], catalog.GetAvailableTools(child).Select(static tool => tool.Name).Order().ToArray());
-        Assert.Equal("Rechner öffnen", Assert.Single(child.Messages).Content[0].Text);
-        Assert.True(InlineAgentCatalog.IsInline(child.Subagent));
-        Assert.Equal(GpuLeaseMode.Shared, RunProcessor.SubagentLeaseMode(child.Subagent));
+            Assert.Equal(access == SubagentAccess.Edit ? 2 : 0, catalog.GetAvailableTools(request with
+                { Subagent = new("parent", "agent", "Aufgabe", "session", Access: access) }).Count(static tool => ComputerUseTools.Contains(tool.Name)));
 
         var realRequest = request with { ProtocolVersion = MissumAiProtocol.Version,
             Messages = [new RunMessage("user", [new ContentPart("text", "Test")])],
@@ -195,29 +179,13 @@ public sealed class ComputerUseModelTests
     }
 
     [Fact]
-    public void ComputerUseAgentStartsWithItsCompleteGuideAndOnlyTheTaskDiffers()
-    {
-        var web = new RunRequest("1", RunMode.General, [], ClientCapabilities: ["documents"]);
-        var desktop = web with { ClientCapabilities = ["documents", InlineAgents.DesktopCapability] };
-        var webStart = InlineAgentCatalog.CreateInitialMessages(InlineAgentCatalog.ComputerUse, "Löse das Widget.", web);
-        var desktopStart = InlineAgentCatalog.CreateInitialMessages(InlineAgentCatalog.ComputerUse, "Löse das Widget.", desktop);
-        // The whole Computer-Use guide is there before the first step: no extra round when the first action runs.
-        Assert.Contains(webStart, message => message.Content?.StartsWith("MISSUM_COMPUTER_SKILL_V2\n", StringComparison.Ordinal) == true);
-        // Instructions and guide are the same with and without the desktop stage; only the task names it.
-        Assert.Equal(webStart[..^1].Select(static message => message.Content), desktopStart[..^1].Select(static message => message.Content));
-        Assert.Equal("Löse das Widget.", desktopStart[^1].Content);
-        Assert.StartsWith("Löse das Widget.", webStart[^1].Content, StringComparison.Ordinal);
-        Assert.Contains("nicht freigegeben", webStart[^1].Content, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void SelectingTheDesktopStageKeepsTheSessionToolList()
     {
         var schema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { }, additionalProperties = false });
         var previous = new RunRequest("1", RunMode.Coding, [], ClientCapabilities: ["coding", "documents"],
             ClientTools: [new("computer.observe", "Observe", ToolRiskClass.ReadOnly, schema, 300, 10000),
                 new("computer.act", "Act", ToolRiskClass.LocalMutation, schema, 300, 10000)]);
-        Assert.Equal(Signature(previous), Signature(previous with { ClientCapabilities = ["coding", "documents", InlineAgents.DesktopCapability] }));
+        Assert.Equal(Signature(previous), Signature(previous with { ClientCapabilities = ["coding", "documents", ComputerUseTools.DesktopCapability] }));
         Assert.NotEqual(Signature(previous), Signature(previous with { ClientTools = [] }));
 
         static string Signature(RunRequest request) => SessionPrompt.Signature(request, "coding", new AgentToolCatalog().GetAvailableTools(request),

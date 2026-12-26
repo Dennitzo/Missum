@@ -387,21 +387,17 @@ public sealed class ScienceSkillTests
     public void DelegatedProofHistoryKeepsTrustedKernelResultIndependentlyOfThePlan()
     {
         var state = Plan(Start(), "lean");
-        var result = JsonSerializer.SerializeToElement(new
+        var evidence = new LmChatMessage[]
         {
-            runId = "child",
-            completionEvidence = new LmChatMessage[]
-            {
-                new("assistant", ToolCalls: [new("child-proof", "math.formalProof", J("{}"))]),
-                new("tool", "{\"success\":true,\"formalVerification\":\"KernelAccepted\",\"axiomAudit\":\"passed\",\"source\":\"work/Proof.lean\"}", ToolCallId: "child-proof"),
-            },
-        }, MissumAiProtocol.CreateJsonOptions());
-        state = ScienceStagePolicy.ImportDelegatedEvidence(state, result);
+            new("assistant", ToolCalls: [new("child-proof", "math.formalProof", J("{}"))]),
+            new("tool", "{\"success\":true,\"formalVerification\":\"KernelAccepted\",\"axiomAudit\":\"passed\",\"source\":\"work/Proof.lean\"}", ToolCallId: "child-proof"),
+        };
+        state = ScienceStagePolicy.ImportDelegatedEvidence(state, "child", evidence);
         var receipt = Assert.Single(state.Evidence);
         Assert.True(receipt.FormalVerified);
         Assert.True(receipt.Historical);
         Assert.Equal("child", receipt.SourceRunId);
         Assert.Equal("in_progress", state.Plan[0].Status);
-        Assert.Equal(state.Evidence.Count, ScienceStagePolicy.ImportDelegatedEvidence(state, result).Evidence.Count);
+        Assert.Equal(state.Evidence.Count, ScienceStagePolicy.ImportDelegatedEvidence(state, "child", evidence).Evidence.Count);
     }
 }

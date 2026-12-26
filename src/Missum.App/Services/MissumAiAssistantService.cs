@@ -684,25 +684,9 @@ public sealed partial class MissumAiAssistantService(
     }
 
     /// <summary>Ends Computer-Use when this event of a subagent's run is its last one.</summary>
-    internal static void EndComputerUseWith(string eventType, string? agentKind, Action end)
+    internal static void EndComputerUseWith(string eventType, Action end)
     {
-        if (InlineAgents.IsInline(agentKind)
-            && eventType is RunEventTypes.RunCompleted or RunEventTypes.RunFailed or RunEventTypes.RunCancelled) end();
-    }
-
-    /// <summary>Whether this is the run of the main agent (Computer-Use without a subagent works in the main run itself).</summary>
-    internal bool IsMainRun(string serverRunId)
-    {
-        lock (_activeRunLock) return string.Equals(_activeServerRunId, serverRunId, StringComparison.Ordinal);
-    }
-
-    /// <summary>Ends one subagent; the gateway tells the waiting main agent that the user stopped it.</summary>
-    internal async Task StopSubagentAsync(string childRunId, CancellationToken cancellationToken)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        using var client = await CreateClientForActionAsync(null, timeout.Token).ConfigureAwait(false);
-        await client.StopSubagentAsync(childRunId, timeout.Token).ConfigureAwait(false);
+        if (eventType is RunEventTypes.RunCompleted or RunEventTypes.RunFailed or RunEventTypes.RunCancelled) end();
     }
 
     private async Task SetPendingRunCancellationAsync(string serverRunId, bool pending)
@@ -2427,13 +2411,12 @@ public sealed partial class MissumAiAssistantService(
                             item.Type == RunEventTypes.SubagentStarted);
                         if (!ReferenceEquals(observedChild, lifecycleChild)) await SaveSubagentAsync(observedChild).ConfigureAwait(false);
                         // Interrupted is no end yet: after a restart of the gateway the subagent continues in the same run.
-                        if (item.Type == RunEventTypes.SubagentCompleted && childInfo.State != RunState.Interrupted
-                            && observedChild.RunId == childInfo.RunId)
-                            await RecordSubagentEndAsync(observedChild, item.CreatedAt, SubagentEndOffset(item.CreatedAt)).ConfigureAwait(false);
-                        if (item.Type == RunEventTypes.SubagentStarted && InlineAgents.IsInline(observedChild.Kind))
-                            toolBroker.ShowComputerRun(localRun.SessionId, childInfo.RunId);
-                        if (item.Type == RunEventTypes.SubagentCompleted && InlineAgents.IsInline(observedChild.Kind))
+                        if (item.Type == RunEventTypes.SubagentCompleted && childInfo.State != RunState.Interrupted)
+                        {
                             toolBroker.EndComputerRun(localRun.SessionId, childInfo.RunId);
+                            if (observedChild.RunId == childInfo.RunId)
+                                await RecordSubagentEndAsync(observedChild, item.CreatedAt, SubagentEndOffset(item.CreatedAt)).ConfigureAwait(false);
+                        }
                         break;
                     case "subagent.continuationState":
                         if (item.RunId != localRun.ServerRunId)
@@ -2475,9 +2458,9 @@ public sealed partial class MissumAiAssistantService(
                             || !subagentStates.TryGetValue(childEvent.AgentId, out var childState) || childState.RunId != childEvent.RunId)
                             throw new InvalidDataException("Das Subagent-Ereignis gehört nicht zum delegierten Lauf.");
                         var childItem = childEvent.Event;
-                        // The desktop belongs to the subagent's own run: however it ends (finished, round limit, error,
+                        // Computer-Use belongs to the subagent's own run: however it ends (finished, round limit, error,
                         // stopped), Computer-Use ends with it and not only with the main run.
-                        EndComputerUseWith(childItem.Type, childState.Kind, () => toolBroker.EndComputerRun(localRun.SessionId, childEvent.RunId));
+                        EndComputerUseWith(childItem.Type, () => toolBroker.EndComputerRun(localRun.SessionId, childEvent.RunId));
                         if (childItem.Type == RunEventTypes.ServerToolCompleted && StringProperty(childItem.Data, "tool") == "web.fetch")
                         {
                             if (!isScienceRun) await PersistSubagentResearchProgressAsync(localRun, item, childState, cancellationToken).ConfigureAwait(false);
@@ -2510,9 +2493,6 @@ public sealed partial class MissumAiAssistantService(
                                 try
                                 {
                                     CodingCommandProgress? lastProgress = null;
-                                    // An inline agent (Computer-Use) works for the main agent with the main
-                                    // run's selected tools; every other subagent acts under its own id.
-                                    var childActor = InlineAgents.IsInline(childState.Kind) ? null : childEvent.AgentId;
                                     var result = await ExecuteClientToolOnceAsync(client, localRun, childItem, childProposal,
                                         progress => { lastProgress = progress; return pump.PostAsync(async () =>
                                         {
@@ -2524,12 +2504,11 @@ public sealed partial class MissumAiAssistantService(
                                                 new(childProposal.ProposalId, childProposal.Name, "running", FormatProgressOutputDetail(progress),
                                                     InputJson: childProposal.Arguments.GetRawText(), OutputJson: SerializeToolProgress(progress),
                                                     ContentOffset: old?.ContentOffset ?? current.AssistantMessage.Content.Length, UpdatedAt: at, AgentId: childEvent.AgentId)) }).ConfigureAwait(false);
-                                        }).AsTask(); }, evidenceStore, () => childClaimed.TrySetResult(), token, childActor,
+                                        }).AsTask(); }, evidenceStore, () => childClaimed.TrySetResult(), token, childEvent.AgentId,
                                         precedingToolSteps: childState.AssistantMessage.ToolSteps,
-                                        refusal: SubagentToolRefusal(childState.Kind, childState.Access, childProposal,
+                                        refusal: SubagentToolRefusal(childState.Access, childProposal,
                                             _codingWorkspaces.GetValueOrDefault(childItem.RunId) ?? localRun.WorkspacePath),
-                                        keepProjectUnchanged: childActor is not null
-                                            && SubagentAccess.Effective(childState.Access) != SubagentAccess.Edit).ConfigureAwait(false);
+                                        keepProjectUnchanged: SubagentAccess.Effective(childState.Access) != SubagentAccess.Edit).ConfigureAwait(false);
                                     await pump.PostAsync(async () =>
                                     {
                                         await RecordSubagentToolResultAsync(childEvent.AgentId, childProposal, result, lastProgress).ConfigureAwait(false);
@@ -3092,11 +3071,9 @@ public sealed partial class MissumAiAssistantService(
         }
         finally
         {
-            if (!streamDetached && AllowsComputerTools(localRun) && localRun.ServerRunId is { Length: > 0 } computerRunId)
-                toolBroker.EndComputerRun(localRun.SessionId, computerRunId);
-            if (!streamDetached)
-                foreach (var child in subagentStates.Values.Where(static child => InlineAgents.IsInline(child.Kind)))
-                    toolBroker.EndComputerRun(localRun.SessionId, child.RunId);
+            // A paused run continues later and then goes on with Computer-Use where it left off.
+            if (!streamDetached && !_pausedRuns.ContainsKey(localRun.Id))
+                toolBroker.EndComputerUse(localRun.SessionId, localRun.ServerRunId, subagentStates.Values.Select(static child => child.RunId));
             lock (_activeRunLock)
                 if (ReferenceEquals(_activeSteeringSink, steeringSink)) _activeSteeringSink = null;
             try { await pump.DisposeAsync().ConfigureAwait(false); }
@@ -3368,10 +3345,9 @@ public sealed partial class MissumAiAssistantService(
     /// The refusal of a tool call that does not belong to this subagent, null when it may run. The gateway offers and
     /// checks the tools of a subagent; this is the last check before something happens on this PC.
     /// </summary>
-    internal static ClientToolResult? SubagentToolRefusal(string? kind, string? access, ToolProposal proposal, string? workspace = null)
+    internal static ClientToolResult? SubagentToolRefusal(string? access, ToolProposal proposal, string? workspace = null)
     {
-        if (InlineAgents.IsInline(kind) ? InlineAgents.OwnerOf(proposal.Name) == kind
-            : SubagentAccess.AllowsTool(access, proposal.Name, proposal.RiskClass))
+        if (SubagentAccess.AllowsTool(access, proposal.Name, proposal.RiskClass))
             return proposal.Name == ClientToolNames.CodingUndo && ResetsFolder(proposal.Arguments, workspace)
                 ? new ClientToolResult(proposal.ProposalId, "rejected", JsonSerializer.SerializeToElement(new { failed = true }, JsonOptions),
                     "subagent.write_leased", "Ein Subagent darf keinen ganzen Ordner zurücksetzen, weil andere Agenten "
@@ -3379,11 +3355,10 @@ public sealed partial class MissumAiAssistantService(
                 : null;
         var level = SubagentAccess.Effective(access);
         return new ClientToolResult(proposal.ProposalId, "rejected",
-            JsonSerializer.SerializeToElement(new { failed = true, access = InlineAgents.IsInline(kind) ? null : level }, JsonOptions),
-            "subagent.access_denied", InlineAgents.IsInline(kind)
-                ? $"Das Werkzeug {proposal.Name} gehört nicht zu diesem Agenten und wurde nicht ausgeführt."
-                : $"Dieser Subagent hat den Zugriff access={level}; das Werkzeug {proposal.Name} gehört nicht dazu und wurde nicht ausgeführt. "
-                    + "Arbeite mit den angebotenen Werkzeugen weiter und nenne dem Hauptagenten im Ergebnis, was offen bleibt.");
+            JsonSerializer.SerializeToElement(new { failed = true, access = level }, JsonOptions),
+            "subagent.access_denied",
+            $"Dieser Subagent hat den Zugriff access={level}; das Werkzeug {proposal.Name} gehört nicht dazu und wurde nicht ausgeführt. "
+                + "Arbeite mit den angebotenen Werkzeugen weiter und nenne dem Hauptagenten im Ergebnis, was offen bleibt.");
     }
 
     /// <summary>True when coding.undo names no path or, resolved as on this PC, a folder: git then resets everything below it.</summary>
@@ -3447,15 +3422,6 @@ public sealed partial class MissumAiAssistantService(
                 proposal = proposal with { Arguments = CompleteReviewHash(proposal.Name, proposal.Arguments,
                     precedingToolSteps ?? [], localRun.CreatedAt) };
             if (refusal is not null) result = refusal;
-            else if (proposal.Name is "computer.observe" or "computer.act"
-                // Web pages belong to every run; whether a step may use the desktop (selected Computer-Use) or act in
-                // plan mode is decided per step when it runs.
-                && (researchActorAgentId is not null || !string.Equals(proposal.RunId, item.RunId, StringComparison.Ordinal)))
-            {
-                result = new ClientToolResult(proposal.ProposalId, "rejected",
-                    JsonSerializer.SerializeToElement(new { failed = true }, JsonOptions),
-                    "computer.action_not_selected", "Computer-Use ist für diesen Lauf nicht aktiviert.");
-            }
             else if (proposal.Name.StartsWith("blender.", StringComparison.Ordinal)
                 && (!UsesCodingAgent(localRun.Action) || !localRun.Selects("com.missum.blender/edit")))
             {
@@ -3968,7 +3934,7 @@ public sealed partial class MissumAiAssistantService(
         }
         var serverCapabilities = await client.GetCapabilitiesAsync(cancellationToken).ConfigureAwait(false);
         var compactContext = serverCapabilities.ContextProfiles?.Contains("compact-v1", StringComparer.Ordinal) == true;
-        var subagentsOffered = serverCapabilities.ServerTools.Contains(InlineAgents.SpawnTool, StringComparer.Ordinal);
+        var subagentsOffered = serverCapabilities.ServerTools.Contains(SubagentTools.Spawn, StringComparer.Ordinal);
         var userProfileSection = await ResolveUserProfileSectionAsync(codingSession, memoryNote, cancellationToken).ConfigureAwait(false);
         var action = trigger?.Trigger.Action;
         // ChatGPT: text, research and memory only. No file, workspace or desktop tools reach its runs,
@@ -3982,20 +3948,18 @@ public sealed partial class MissumAiAssistantService(
         // Computer-Use is part of every run's tool list, selected or not: its schema never changes, so the cached prompt
         // of a session stays valid. Selecting it only unlocks the desktop (capability computer.use).
         var extensionClientTools = ResolveExtensionClientTools(trigger, chatGpt: isChatGpt);
-        var selectedClientTools = extensionClientTools?.Where(tool => InlineAgents.OwnerOf(tool.Name) is null || desktopSelected).ToArray() ?? [];
+        var selectedClientTools = extensionClientTools?.Where(tool => !ComputerUseTools.Contains(tool.Name) || desktopSelected).ToArray() ?? [];
         if (selectedClientTools.Length > 0)
         {
             // A selected integration can unlock several tools for the same run (Blender: status,
             // scene read, scene edit, view capture). Name all of them so the model uses them.
-            // Computer-Use acts through its agent: the main agent only sees the tool that starts it.
-            var namedTools = selectedClientTools.Select(tool => InlineAgents.MainAgentToolName(tool.Name, subagentsOffered))
-                .Distinct(StringComparer.Ordinal).ToArray();
-            originalPrompt = SelectedToolsHint(namedTools, trigger?.Trigger.Description, action == PromptTriggerAction.PlanMode) + originalPrompt;
+            originalPrompt = SelectedToolsHint(selectedClientTools.Select(static tool => tool.Name).ToArray(),
+                trigger?.Trigger.Description, action == PromptTriggerAction.PlanMode) + originalPrompt;
         }
         // How Blender, Unreal, Computer-Use and documents are used comes from their skills (skills/):
         // the server lists them with the offered tools and adds the full text with the first call of one of them.
         if (action == PromptTriggerAction.DocumentCreate) originalPrompt = "Dokumentauftrag (Werkzeug „Dokumente erstellen“): " + originalPrompt;
-        if (AdditionalToolsHint(trigger, isChatGpt, subagentsOffered, action == PromptTriggerAction.PlanMode) is { } additionalTools) originalPrompt = additionalTools + "\n\n" + originalPrompt;
+        if (AdditionalToolsHint(trigger, isChatGpt, action == PromptTriggerAction.PlanMode) is { } additionalTools) originalPrompt = additionalTools + "\n\n" + originalPrompt;
         var isScienceSession = codingSession.ChatMode == ChatMode.ClaudeScience;
         var isPlanMode = action == PromptTriggerAction.PlanMode;
         var deepResearch = trigger?.DeepResearch == true;
@@ -4067,7 +4031,7 @@ public sealed partial class MissumAiAssistantService(
                 UploadIds: uploaded.Select(item => item.Upload.UploadId).ToArray(),
                 ClientCapabilities: codingConfiguration.Capabilities.Concat(WorkspaceClientCapabilities).Concat(researchSandbox is not null ? LeanClientCapabilities : Array.Empty<string>())
                     .Concat(subagentsOffered ? ["subagents"] : Array.Empty<string>())
-                    .Concat(computerUse ? [InlineAgents.DesktopCapability] : Array.Empty<string>()).Distinct().ToArray(),
+                    .Concat(computerUse ? [ComputerUseTools.DesktopCapability] : Array.Empty<string>()).Distinct().ToArray(),
                 Limits: CreateChatRunLimits(availableCodingModel.ContextTokens),
                 SessionId: sessionId.ToString("D"),
                 AllowedServerTools: GetAllowedServerTools(isScienceSession && !isPlanMode ? PromptTriggerAction.Coding : action),
@@ -4166,7 +4130,7 @@ public sealed partial class MissumAiAssistantService(
             subagentsOffered, researchSandbox is not null);
         // The desktop stage of Computer-Use: selected (or offered to a Codex run whose model can see) on this PC's gateway.
         if ((desktopSelected || computerTools) && ComputerLocalEndpoint.IsLocal(client.BaseAddress))
-            capabilities.Add(InlineAgents.DesktopCapability);
+            capabilities.Add(ComputerUseTools.DesktopCapability);
         var generalWorkspace = !isChatGpt && !string.IsNullOrWhiteSpace(codingSession.CodingWorkspacePath)
             && Directory.Exists(codingSession.CodingWorkspacePath)
             ? Path.GetFullPath(codingSession.CodingWorkspacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
@@ -4367,7 +4331,7 @@ public sealed partial class MissumAiAssistantService(
     /// Built-in tools selected next to the one that decided the run: the run already offers their server tools, the
     /// hint tells the model the owner wants them used for this order.
     /// </summary>
-    internal static string? AdditionalToolsHint(PromptTriggerMatch? trigger, bool chatGpt, bool subagentsOffered = true, bool planMode = false)
+    internal static string? AdditionalToolsHint(PromptTriggerMatch? trigger, bool chatGpt, bool planMode = false)
     {
         var hints = new List<string>();
         foreach (var actionId in trigger?.AdditionalActionIds ?? [])
@@ -4381,13 +4345,13 @@ public sealed partial class MissumAiAssistantService(
                 BuiltInActionIds.VideoAnalysis => "Videoanalyse (media.analyze): werte angehängte Videos aus",
                 BuiltInActionIds.AudioAnalysis => "Audioanalyse (media.analyze): werte angehängte Audioaufnahmen aus",
                 BuiltInActionIds.Lean => chatGpt ? null : "Lean 4 (math.formalProof): formalisiere und prüfe mathematische Aussagen, soweit das Werkzeug angeboten wird",
-                // The model orders the image subagent; the settings the owner names travel as arguments of that order.
+                // The settings the owner names travel as arguments of the order.
                 BuiltInActionIds.GenerateImage => chatGpt ? null
-                    : "Bild erstellen (image.generate): beauftrage damit den Bild-Subagenten. Nennt der Auftrag nur ein Motiv, ist genau "
-                        + "dieses Bild gewünscht. Soll sich ein angehängtes oder vorhandenes Bild ändern, gib es als referenceUploadIds mit; geht es "
+                    : "Bild erstellen (image.generate): Nennt der Auftrag nur ein Motiv, ist genau "
+                        + "dieses Bild gewünscht. Mehrere Bilder bestelle zusammen in einem Aufruf mit images, damit das Bildmodell nur einmal lädt. Soll sich ein angehängtes oder vorhandenes Bild ändern, gib es als referenceUploadIds mit; geht es "
                         + "nur um Format, Auflösung, Upscale oder Filter, nimm image.edit (Anhang: uploadId, Projektbild: path). Gib Angaben des Nutzers zu Format, Auflösung, "
                         + "Upscale und Filter als format, resolution, upscale und filter weiter und schreibe sie nicht in den prompt",
-                BuiltInActionIds.ComputerUse => $"Computer-Use ({(subagentsOffered ? InlineAgents.SpawnTool : InlineAgents.RunTool)} mit agent={InlineAgents.ComputerUse}): ein Agent sieht und bedient den Desktop und beliebige Programme",
+                BuiltInActionIds.ComputerUse => "Computer-Use (computer.observe, computer.act): sieh und bediene den Desktop und beliebige Programme",
                 _ => null,
             };
             if (hint is not null) hints.Add("- " + hint);
@@ -4937,7 +4901,7 @@ public sealed partial class MissumAiAssistantService(
         + "Unabhängige Subagenten kannst du im Planmodus jederzeit beauftragen (subagent.spawn mit access=\"read\"; sie sehen hier immer nur an und analysieren). "
         + "Nutze sie besonders, um umfangreiche Bereiche untersuchen oder deinen Planentwurf unbefangen prüfen zu lassen. Beschreibe die Teilaufgabe vollständig, "
         + "hole das Ergebnis mit subagent.wait ab, bewerte es kritisch und arbeite zutreffende Befunde in den Plan ein, bevor du ihn ausgibst. "
-        + "Webseiten darf ein Computer-Use-Agent ansehen (agent=\"" + InlineAgents.ComputerUse + "\"): öffnen, scrollen und lesen, keine Klicks oder Eingaben.\n"
+        + "Webseiten darfst du mit computer.observe und computer.act ansehen: öffnen, scrollen und lesen, keine Klicks oder Eingaben.\n"
         + "Entscheide vor der Antwort: Sind Entscheidungen zum Umfang, Ergebnis oder zu benötigten Nutzerdateien offen, gib zuerst ausschließlich einen questions-Block mit diesen Pflichtfragen aus, optional mit einer kurzen Einleitung. "
         + "Vergib eindeutige IDs, biete bei klaren Alternativen konkrete Auswahloptionen an und erlaube Freitext, wenn eigene Antworten sinnvoll sind. Formuliere noch keinen fertigen Plan. Ausgabeformat:\n"
         + "```assistant-plan\n{\"kind\":\"questions\",\"questions\":[{\"id\":\"q1\",\"text\":\"Frage\",\"options\":[{\"id\":\"a\",\"label\":\"Kurzer Name der Option\",\"description\":\"Auswirkung\",\"recommended\":true},{\"id\":\"b\",\"label\":\"Andere Option\",\"description\":\"Auswirkung\"}],\"allowFreeText\":true}]}\n```\n"

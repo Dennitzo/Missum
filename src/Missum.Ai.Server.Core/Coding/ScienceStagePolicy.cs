@@ -387,24 +387,19 @@ internal static class ScienceStagePolicy
         return false;
     }
 
-    internal static CodingWorkingState ImportDelegatedEvidence(CodingWorkingState state, JsonElement trustedResult)
+    internal static CodingWorkingState ImportDelegatedEvidence(CodingWorkingState state, string childRunId, IReadOnlyList<LmChatMessage> evidence)
     {
-        if (trustedResult.ValueKind != JsonValueKind.Object
-            || !trustedResult.TryGetProperty("completionEvidence", out var list) || list.ValueKind != JsonValueKind.Array
-            || !trustedResult.TryGetProperty("runId", out var run) || run.ValueKind != JsonValueKind.String) return state;
         var calls = new Dictionary<string, LmToolCall>(StringComparer.Ordinal);
         var child = CodingWorkingState.Create("Delegierte Belege") with { Science = new(ScienceSkill.Profile, []) };
-        foreach (var entry in list.EnumerateArray())
+        foreach (var message in evidence)
         {
-            var message = entry.Deserialize<LmChatMessage>(Missum.Ai.Contracts.MissumAiProtocol.CreateJsonOptions());
-            if (message is null) continue;
             foreach (var call in message.ToolCalls ?? []) calls[call.Id] = call;
             if (message.Role == "tool" && message.ToolCallId is { } id && calls.TryGetValue(id, out var completed))
                 child = CodingWorkingStateReducer.ObserveToolResult(child, completed, message.Content ?? "{}");
         }
         var existing = state.Evidence.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         var additions = child.Evidence.Where(item => item.Success && !existing.Contains(item.Id)).Select(item => item with
-        { SourceRunId = run.GetString(), Historical = true, Sequence = state.Sequence + 1 }).ToArray();
+        { SourceRunId = childRunId, Historical = true, Sequence = state.Sequence + 1 }).ToArray();
         if (additions.Length == 0) return state;
         return state with { Evidence = CodingWorkingStateReducer.KeepEvidence(state.Evidence.Concat(additions)), Sequence = state.Sequence + 1 };
 

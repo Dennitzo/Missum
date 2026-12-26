@@ -21,12 +21,12 @@ public sealed partial class RunProcessor
                 || origin != sourceParentRunId
                     && await _repository.HasConsumedSubagentResultAsync(sourceParentRunId, child.RunId, token).ConfigureAwait(false);
             if (child.State == RunState.Completed && consumed) continue;
-            var canResume = child.State is RunState.Cancelled or RunState.Interrupted or RunState.Failed;
+            var canResume = child.State is RunState.Cancelled or RunState.Interrupted or RunState.Failed
+                && !FormerAgents.Contains(childRequest.Subagent.Specialization);
             var info = new
             {
                 runId = child.RunId, agentId = childRequest.Subagent!.AgentId,
                 sourceParentRunId = origin,
-                agent = InlineAgentCatalog.For(childRequest.Subagent)?.Id ?? InlineAgents.General,
                 task = childRequest.Subagent.AssignedTask,
                 state = child.State.ToString().ToLowerInvariant(),
                 isRunning = child.State is RunState.Queued or RunState.Running or RunState.WaitingForClient,
@@ -52,7 +52,7 @@ public sealed partial class RunProcessor
             + "Die bisherige frühe Aufgabenverteilung ist bereits erfolgt; sie erzeugt beim Fortsetzen keine neue Pflichtdelegation. "
             + "Nimm zuerst die gespeicherten Ergebnisse oder noch benötigten ursprünglichen Teilaufgaben auf, statt Ersatzaufgaben zu erfinden. "
             + "Bei Fortsetzung des Auftrags nimm noch benötigte abgebrochene Teilaufgaben mit subagent.spawn wieder auf: "
-            + "agent und task bleiben wie geliefert, resumeRunId ist die alte runId. Der Gateway übernimmt den gespeicherten "
+            + "task bleibt wie geliefert, resumeRunId ist die alte runId. Der Gateway übernimmt den gespeicherten "
             + "eigenen Subagentenkontext und liefert eine neue runId; verwende danach nur diese für subagent.wait. "
             + "Erledigte Aufgaben nicht neu starten; noch nicht übernommene completed-Ergebnisse mit subagent.wait abrufen. "
             + "Eine neue oder geänderte Nutzeraufgabe ist maßgeblich; nicht mehr benötigte Altaufgaben nicht wiederbeleben. "

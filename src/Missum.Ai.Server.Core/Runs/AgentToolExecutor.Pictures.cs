@@ -154,38 +154,71 @@ public sealed partial class AgentToolExecutor
     }
 
     /// <summary>
-    /// The uploads an image.generate call wants to change. A mistyped id means the picture attached to the prompt when
-    /// there is exactly one, as in media.analyze.
+    /// The source pictures of one image.generate order: an upload, an image generated earlier (its project path or
+    /// artifactId), or the name of an earlier order of the same call. A mistyped id means the picture attached to the
+    /// prompt when there is exactly one, as in media.analyze.
     /// </summary>
-    internal async Task<IReadOnlyList<UploadCompleted>> ResolveImageReferencesAsync(JsonElement arguments,
+    internal async Task<IReadOnlyList<ImageReference>> ResolveImageReferencesAsync(IReadOnlyList<JsonElement> orders, int index,
         IReadOnlyList<string>? currentUploadIds, CancellationToken cancellationToken)
     {
-        var uploads = new List<UploadCompleted>();
-        foreach (var id in ReadReferenceUploadIds(arguments))
+        var references = new List<ImageReference>();
+        foreach (var id in ReadReferenceUploadIds(orders[index]))
         {
-            var upload = await _uploads.GetCompletedAsync(id, cancellationToken).ConfigureAwait(false);
-            if (upload is null)
-            {
-                var attached = new List<UploadCompleted>();
-                foreach (var candidate in (currentUploadIds ?? []).Distinct(StringComparer.Ordinal))
-                    if (await _uploads.GetCompletedAsync(candidate, cancellationToken).ConfigureAwait(false) is { } known && IsImage(known)) attached.Add(known);
-                if (attached.Count == 1) upload = attached[0];
-            }
-            if (upload is null || !IsImage(upload)) throw new ImageRuntimeException("image.reference_missing: " + id);
-            if (uploads.All(known => known.UploadId != upload.UploadId)) uploads.Add(upload);
+            var earlier = Enumerable.Range(0, index).LastOrDefault(item => IsNamed(orders[item], id), -1);
+            var reference = earlier >= 0 ? new ImageReference(id, Order: earlier) : await FindAsync(id).ConfigureAwait(false);
+            if (reference is null && Enumerable.Range(index, orders.Count - index).Any(item => IsNamed(orders[item], id)))
+                throw new ImageRuntimeException($"image.reference_order: {id}");
+            if (reference is null) throw new ImageRuntimeException("image.reference_missing: " + id);
+            if (references.All(known => known.Key != reference.Key)) references.Add(reference);
         }
-        return uploads;
+        return references;
+
+        static bool IsNamed(JsonElement order, string id) => order.TryGetProperty("name", out var name) && name.GetString() is { } text
+            && (string.Equals(text.Trim(), id.Trim(), StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ImageSettings.FileSlug(text, ""), id.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        async Task<ImageReference?> FindAsync(string id)
+        {
+            if (await _uploads.GetCompletedAsync(id, cancellationToken).ConfigureAwait(false) is { } upload)
+                return IsImage(upload) ? new(upload.UploadId, upload) : null;
+            var path = id.Trim().Replace('\\', '/');
+            var folder = path.LastIndexOf(ProjectImageFiles.Folder + "/", StringComparison.OrdinalIgnoreCase);
+            var artifact = folder >= 0
+                ? await _artifacts.FindByMetadataAsync(ProjectImageFiles.MetadataKey, path[folder..], cancellationToken).ConfigureAwait(false)
+                : await _artifacts.ResolveAsync(id, cancellationToken).ConfigureAwait(false);
+            if (artifact?.Descriptor.MediaType.StartsWith("image/", StringComparison.Ordinal) == true)
+                return new(artifact.Descriptor.ArtifactId, Artifact: artifact);
+            // A path names one certain file; another picture in its place would be wrong.
+            if (path.Contains('/', StringComparison.Ordinal)) return null;
+            var attached = new List<UploadCompleted>();
+            foreach (var candidate in (currentUploadIds ?? []).Distinct(StringComparer.Ordinal))
+                if (await _uploads.GetCompletedAsync(candidate, cancellationToken).ConfigureAwait(false) is { } known && IsImage(known)) attached.Add(known);
+            return attached.Count == 1 ? new(attached[0].UploadId, attached[0]) : null;
+        }
     }
 
-    /// <summary>The decoded picture of an upload, upright and in a format every program reads, with its size.</summary>
-    internal async Task<(byte[] Data, int Width, int Height)> ReadReferencePictureAsync(UploadCompleted upload, string runId,
+    internal async Task<ImageReference> ResolveGeneratedImageAsync(string artifactId, CancellationToken cancellationToken) =>
+        new(artifactId, Artifact: await _artifacts.ResolveAsync(artifactId, cancellationToken).ConfigureAwait(false)
+            ?? throw new ImageRuntimeException("image.reference_missing: " + artifactId));
+
+    /// <summary>The picture of a reference, upright and in a format every program reads, with its size when it is known.</summary>
+    internal async Task<(byte[] Data, (int Width, int Height)? Size)> ReadReferencePictureAsync(ImageReference reference, string runId,
         CancellationToken cancellationToken)
     {
+        if (reference.Artifact is { } artifact)
+        {
+            var data = await File.ReadAllBytesAsync(artifact.Path, cancellationToken).ConfigureAwait(false);
+            // Generated images are PNG files; their size stands at a fixed place.
+            return (data, data.Length > 24 && data[0] == 0x89 && data[1] == 0x50
+                ? (System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(16)), System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(20)))
+                : null);
+        }
+        var upload = reference.Upload!;
         var media = await _workers.InspectMediaAsync(new WorkerMediaRequest(upload.UploadId, upload.MediaType), runId,
             upload.FileName, cancellationToken).ConfigureAwait(false);
         var file = await ResolveVisionInputAsync(media, cancellationToken).ConfigureAwait(false);
         return (await File.ReadAllBytesAsync(file.Path, cancellationToken).ConfigureAwait(false),
-            media.Metadata.GetProperty("width").GetInt32(), media.Metadata.GetProperty("height").GetInt32());
+            (media.Metadata.GetProperty("width").GetInt32(), media.Metadata.GetProperty("height").GetInt32()));
     }
 
     private static ConversationPicture? Known(IEnumerable<ConversationPicture> pictures, UploadCompleted upload) =>
@@ -205,3 +238,6 @@ public sealed partial class AgentToolExecutor
             ?? throw new FileNotFoundException("Decoded vision image payload is missing.");
     }
 }
+
+/// <summary>A source picture of an image order: an upload, a generated image, or an earlier order (its index) of the same call.</summary>
+internal sealed record ImageReference(string Key, UploadCompleted? Upload = null, ArtifactFile? Artifact = null, int? Order = null);

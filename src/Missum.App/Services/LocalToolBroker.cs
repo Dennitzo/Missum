@@ -90,10 +90,8 @@ public sealed partial class LocalToolBroker(
             }
             if (proposal.Name is "computer.observe" or "computer.act")
             {
-                // Web pages in the Missum browser belong to every run; the desktop only to runs that selected
-                // Computer-Use (checked per step). Research actors work with their own tools.
-                if (researchActorAgentId is not null)
-                    throw new UnauthorizedAccessException("Computer-Use ist für Recherche-Teilagenten nicht freigegeben.");
+                // Web pages in the Missum browser belong to every run and to its editing subagents; the desktop only to
+                // runs that selected Computer-Use (checked per step).
                 proposal = proposal with { Arguments = WithoutEmptyFields(proposal.Arguments) };
                 ValidateProposal(proposal);
                 return await ExecuteComputerToolAsync(proposal, sessionId, gatewayOverride, computerUseEnabled || computerToolsAllowed,

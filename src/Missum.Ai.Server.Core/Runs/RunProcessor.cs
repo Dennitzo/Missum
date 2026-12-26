@@ -723,10 +723,15 @@ public sealed partial class RunProcessor : BackgroundService
                             CodingCommandGuard.ThrowIfIdle(call.Name, call.Arguments,
                                 backgroundProcesses.Any(static process => !process.Delivered)
                                 && availableTools.Any(static item => item.Name == BackgroundProcessPolicy.WaitTool));
-                        // Last, because an accepted write of a subagent claims its file.
-                        if (pendingProposalId is null && await SubagentWriteRefusalAsync(runId, request, call.Name, call.Arguments,
-                            cancellationToken).ConfigureAwait(false) is { } writeRefusal)
-                            throw new SubagentWriteConflictException(writeRefusal);
+                        // Last, because an accepted write of a subagent claims its file and an accepted Computer-Use call
+                        // takes the computer.
+                        if (pendingProposalId is null)
+                        {
+                            if (await SubagentWriteRefusalAsync(runId, request, call.Name, call.Arguments, cancellationToken)
+                                .ConfigureAwait(false) is { } writeRefusal) throw new SubagentWriteConflictException(writeRefusal);
+                            if (await ComputerUseRefusalAsync(runId, request, call.Name, cancellationToken)
+                                .ConfigureAwait(false) is { } computerRefusal) throw new ComputerInUseException(computerRefusal);
+                        }
                     }
                     catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or JsonException or AgentRunLimitException)
                     {
@@ -735,9 +740,13 @@ public sealed partial class RunProcessor : BackgroundService
                             AgentRunLimitException => "agent.repeated_tool_failure",
                             SubagentAccessDeniedException => SubagentAccessDeniedException.ErrorCode,
                             SubagentWriteConflictException => SubagentWriteConflictException.ErrorCode,
+                            ComputerInUseException => ComputerInUseException.ErrorCode,
                             _ => "agent.invalid_tool_call",
                         };
-                        await _repository.AppendEventAsync(runId, RunEventTypes.ModelGeneration,
+                        if (exception is ComputerInUseException)
+                            await ReportComputerInUseAsync(runId, CreateServerToolOperationId(runId, "main", activeCallRound ?? roundCount,
+                                nextToolIndex, call.Id), call, exception.Message, cancellationToken).ConfigureAwait(false);
+                        else await _repository.AppendEventAsync(runId, RunEventTypes.ModelGeneration,
                             new ModelGenerationEvent("toolRejected", ToolName: call.Name,
                                 FailureKind: rejectionCode, Message: exception.Message), cancellationToken).ConfigureAwait(false);
                         _runtime.WriteLog("Warning", rejectionCode, $"Werkzeug {call.Name} in Lauf {runId} abgelehnt: {exception.Message}");
@@ -749,9 +758,9 @@ public sealed partial class RunProcessor : BackgroundService
                             repair = CodingToolBatchRecovery.CreateRepairHint(call, messages),
                             toolHelp = compactContext ? RejectedToolHelp(call.Name, availableTools) : null,
                         }, MissumAiProtocol.CreateJsonOptions());
-                        messages.Add(CommandMonitoringPolicy.ToolResult(call, invalidReceipt, commandMonitoring));
-                        // A file of another agent is only taken for now: no failure that blocks the same call later.
-                        if (workingState is not null && exception is not SubagentWriteConflictException)
+                        AddToolResult(messages, CommandMonitoringPolicy.ToolResult(call, invalidReceipt, commandMonitoring));
+                        // A file or the computer is only taken for now: no failure that blocks the same call later.
+                        if (workingState is not null && exception is not (SubagentWriteConflictException or ComputerInUseException))
                             workingState = CodingWorkingStateReducer.ObserveToolResult(workingState, WithOperationIdentity(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call), invalidReceipt);
                         nextToolIndex++;
                         await SaveCheckpointAsync().ConfigureAwait(false);
@@ -832,7 +841,7 @@ public sealed partial class RunProcessor : BackgroundService
                         // A web page state or a picture already shows the new state: no request to observe again.
                         if (computerRun && call.Name == "computer.act" && ComputerObservationGuard.NeedsInstruction(clientResult))
                             projectedResult = ComputerObservationGuard.WithInstruction(projectedResult);
-                        messages.Add(CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring) with { Pictures = inputPictures });
+                        AddToolResult(messages, CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring) with { Pictures = inputPictures });
                         // The latest frame stays in the prompt until the next observation
                         // replaces it: the following turn then extends the cached prefix
                         // unchanged.
@@ -879,13 +888,9 @@ public sealed partial class RunProcessor : BackgroundService
                         AgentToolExecutionResult result;
                         if (tool.Name == ImageToolName)
                         {
-                            result = await ExecuteImageToolAsync(call.Arguments, runId, operationId, request, cancellationToken)
-                                .ConfigureAwait(false);
-                        }
-                        else if (tool.Name == InlineAgentCatalog.RunTool)
-                        {
-                            result = await ExecuteInlineAgentAsync(call.Arguments, runId, operationId, request,
-                                selection with { ContextLength = contextLength }, cancellationToken).ConfigureAwait(false);
+                            // Every image was announced when it was ready.
+                            result = await DrawImagesAsync(call.Arguments, runId, operationId, request, cancellationToken)
+                                .ConfigureAwait(false) with { Artifacts = [] };
                         }
                         else if (SubagentToolNames.All.Contains(tool.Name, StringComparer.Ordinal))
                         {
@@ -973,12 +978,12 @@ public sealed partial class RunProcessor : BackgroundService
                             && tool.Name != CodingWorkingStateTools.PlanTool)
                             workingState = CodingWorkingStateReducer.ObserveToolResult(workingState, observedCall, rawResult);
                         if (workingState is not null && (tool.Name is SubagentToolNames.Wait or SubagentToolNames.Spawn) && result.Succeeded)
-                            workingState = ScienceStagePolicy.ImportDelegatedEvidence(workingState, result.Result);
+                            workingState = await NoteSubagentEvidenceAsync(workingState, result.Result, cancellationToken).ConfigureAwait(false);
                         var projectedResult = result.ModelResult is { } modelResult ? modelResult.GetRawText()
                             : isCoding ? CodingLoopGuard.BoundToolResult(rawResult, call.Name) : rawResult;
                         // Every dispatched call needs its matching model-context receipt,
                         // including plan acknowledgements that are not work evidence.
-                        messages.Add(CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring) with { Pictures = result.Pictures });
+                        AddToolResult(messages, CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring) with { Pictures = result.Pictures });
                         var deliveredSubagentRunId = DeliveredSubagentRunId(tool.Name, call.Arguments, result.Result);
                         if (deliveredSubagentRunId is not null && result.Succeeded
                             && !await _repository.HasConsumedSubagentResultAsync(runId, deliveredSubagentRunId, cancellationToken).ConfigureAwait(false))
@@ -1677,7 +1682,7 @@ public sealed partial class RunProcessor : BackgroundService
             }
 
             if (response.ToolCalls.Count == 0 && request.Subagent is null
-                && await CollectOutstandingSubagentResultsAsync(runId, OffersSubagentWait(), cancellationToken).ConfigureAwait(false) is { Count: > 0 } delegatedResults)
+                && await CollectOutstandingSubagentResultsAsync(runId, cancellationToken).ConfigureAwait(false) is { Count: > 0 } delegatedResults)
             {
                 // Keep the streamed turn and its evaluated tail for KV continuity.
                 // Completion still requires incorporating the actual child results.
@@ -1692,7 +1697,7 @@ public sealed partial class RunProcessor : BackgroundService
                         : "Die delegierten Teilaufgaben sind beendet. ")
                     + "Verwende diese tatsächlichen Ergebnisse für deine abschließende Verarbeitung; "
                     + "wie du mit jedem umgehst, steht in seiner instruction:\n"
-                    + JsonSerializer.Serialize(delegatedResults.Select(ObserveDelegatedResult).ToArray(), MissumAiProtocol.CreateJsonOptions())));
+                    + await TakeDelegatedResultsAsync(delegatedResults).ConfigureAwait(false)));
                 foreach (var delegated in delegatedResults)
                 {
                     _ = AppendSubagentResultAcceptanceInstruction(messages, delegated, request);
@@ -2337,14 +2342,14 @@ public sealed partial class RunProcessor : BackgroundService
             if (request.Subagent is null && !string.Equals(next.ModelId, selection.ModelId, StringComparison.Ordinal))
             {
                 await CancelUnstartedSubagentsAsync(runId, cancellationToken).ConfigureAwait(false);
-                delegatedForModelSwitch = await CollectOutstandingSubagentResultsAsync(runId, OffersSubagentWait(), cancellationToken).ConfigureAwait(false);
+                delegatedForModelSwitch = await CollectOutstandingSubagentResultsAsync(runId, cancellationToken).ConfigureAwait(false);
                 // Paused for another session while a child still works with the current model: switch after the pause.
                 if (delegatedForModelSwitch.Any(IsRunningSubagentReceipt)) return;
                 if (delegatedForModelSwitch.Count > 0)
                 {
                     messages.Add(new LmChatMessage("user", SubagentToolNames.ResultContextMarker
                         + "Vor dem Modellwechsel abgeschlossene delegierte Ergebnisse; wie du mit jedem umgehst, steht in seiner instruction:\n"
-                        + JsonSerializer.Serialize(delegatedForModelSwitch.Select(ObserveDelegatedResult).ToArray(), MissumAiProtocol.CreateJsonOptions())));
+                        + await TakeDelegatedResultsAsync(delegatedForModelSwitch).ConfigureAwait(false)));
                     foreach (var delegated in delegatedForModelSwitch)
                     {
                         _ = AppendSubagentResultAcceptanceInstruction(messages, delegated, request);
@@ -2374,8 +2379,6 @@ public sealed partial class RunProcessor : BackgroundService
                     $"Ich arbeite jetzt mit {next.ModelId}. Reasoning: {request.ReasoningEffort ?? "Automatisch"}."), cancellationToken).ConfigureAwait(false);
         }
 
-        bool OffersSubagentWait() => availableTools.Any(static tool => tool.Name == SubagentToolNames.Wait);
-
         // Only children have a place; it is kept from turn to turn and found again after a pause.
         async Task PlaceAsync()
         {
@@ -2385,11 +2388,12 @@ public sealed partial class RunProcessor : BackgroundService
                     cancellationToken).ConfigureAwait(false);
         }
 
-        JsonElement ObserveDelegatedResult(JsonElement result)
+        async Task<string> TakeDelegatedResultsAsync(IReadOnlyList<JsonElement> results)
         {
-            if (workingState is null || IsRunningSubagentReceipt(result)) return result;
-            workingState = ScienceStagePolicy.ImportDelegatedEvidence(workingState, result);
-            return result;
+            foreach (var result in results)
+                if (workingState is not null)
+                    workingState = await NoteSubagentEvidenceAsync(workingState, result, cancellationToken).ConfigureAwait(false);
+            return JsonSerializer.Serialize(results, MissumAiProtocol.CreateJsonOptions());
         }
 
         async Task<bool> ApplySteeringAsync()
@@ -2610,11 +2614,9 @@ public sealed partial class RunProcessor : BackgroundService
         }, MissumAiProtocol.CreateJsonOptions());
         var stepId = WorkerToolStepId(runId, ImageToolName);
         await BeginWorkerRunAsync(runId, ImageToolName, "stable-diffusion.cpp", stepId, arguments, cancellationToken).ConfigureAwait(false);
-        var result = await DrawImageAsync(arguments, runId, request, stepId, runId, mainWaits: true, cancellationToken).ConfigureAwait(false);
+        var result = await DrawImagesAsync(arguments, runId, stepId, request, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (!result.Succeeded) throw new InvalidOperationException(result.ErrorMessage);
-        foreach (var artifact in result.Artifacts)
-            await _repository.AppendEventAsync(runId, RunEventTypes.ArtifactCreated, artifact with { StepId = stepId }, cancellationToken).ConfigureAwait(false);
         await CompleteWorkerRunAsync(runId, "Bildgenerierung", "stable-diffusion.cpp", result.Artifacts,
             ImageToolName, stepId, cancellationToken).ConfigureAwait(false);
     }
@@ -3035,13 +3037,6 @@ public sealed partial class RunProcessor : BackgroundService
         bool researchManagedByAgent = false,
         DateOnly? today = null)
     {
-        if (InlineAgentCatalog.For(request.Subagent) is { } agent)
-        {
-            // An agent with its own tools has its own short rules, and its task is the whole conversation.
-            var agentMessages = InlineAgentCatalog.CreateInitialMessages(agent, request.Subagent!.AssignedTask, request);
-            AgentNarrationPolicy.EnsureInstructions(agentMessages);
-            return agentMessages;
-        }
         var messages = new List<LmChatMessage>
         {
             new("system", contextProfileVersion == ToolContextProfiles.Current

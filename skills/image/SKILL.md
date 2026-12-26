@@ -8,6 +8,9 @@ nicht im prompt („16:9“ stünde sonst als Schrift im Bild; 4K ist resolution
 Gibt es einen genannten Wert nicht (z. B. 21:9 oder Upscale 3x), nimm den nächstliegenden und sage es dem Nutzer.
 
 Bild erzeugen:
+- Schreibe jeden prompt auf Englisch, auch wenn der Nutzer deutsch schreibt: Bildmodelle verstehen deutsche Wörter nur
+  teilweise, aus „Igel“ wird sonst ein anderes Tier („hedgehog“ stimmt). Gewünschte Schrift im Bild bleibt wörtlich in
+  ihrer Sprache, in Anführungszeichen. name und Antwort bleiben deutsch.
 - Kontext zuerst: Auftrag, Zielgruppe, vorhandene Farben und Bilder des Projekts. Daraus einen konkreten Prompt für
   image.generate bauen: Motiv, Bildaufbau, Stil, Licht, Farbwelt; keine Texte ins Bild, keine Marken oder Logos.
   Das Format gehört in format, nicht in width/height.
@@ -17,20 +20,30 @@ Bild erzeugen:
   projectFiles, Breite und Höhe der gespeicherten Datei unter size. Genau diese relativen Pfade verwenden; nicht im Missum-Cache oder in Datenverzeichnissen suchen
   und nichts kopieren. Bilder nie ersetzen, nichts überschreiben, damit frühere Fassungen erhalten bleiben.
 
-Das Bild zeichnet ein Bild-Subagent mit dem im Modellmenü gewählten Text-to-Image-Modell:
-- Ist eine GPU frei, liefert image.generate sofort status=started mit runId. Das ist noch kein Bild. Arbeite an allem
-  weiter, was das Bild nicht braucht, bestelle dasselbe Bild nicht erneut und hole es mit subagent.wait ab, sobald du
-  es brauchst.
-- Sonst wartest du im Aufruf und erhältst direkt das fertige Bild; ein geladenes Sprachmodell wird dafür bei Bedarf
-  entladen und danach wieder geladen.
-- Mehrere Aufträge zeichnen nacheinander (Warteschlange). Ein Bild mit 1024 px dauert meist unter einer Minute.
-- Binde das Bild erst mit genau dem Pfad aus projectFiles ein; rate den Pfad nicht vorher.
+Das Bild zeichnet das im Modellmenü gewählte Text-to-Image-Modell:
+- Du wartest im Aufruf und erhältst direkt die fertigen Bilder. Dein Sprachmodell wird dafür entladen und danach wieder
+  geladen; dein Gesprächsstand bleibt erhalten.
+- Binde das Bild erst mit genau dem Pfad aus projectFiles (bei images: projectFile) ein; rate den Pfad nicht vorher.
+- Ein Subagent mit vollem Zugriff bestellt seine Bilder selbst mit image.generate. Nenne ihm dafür Motive, Stil, Format
+  und Dateinamen im Auftrag; seine Bilder liegen danach ebenso unter assets/images/ im Projekt.
+
+Mehrere Bilder (Icons, Figuren, Galerie, Vorder- und Rückseiten): immer EIN Aufruf mit images, nie ein Aufruf je Bild:
+- Schreibe zuerst alle Bildbeschreibungen auf und bestelle sie dann zusammen. Das Bildmodell lädt so nur einmal; jeder
+  weitere Aufruf lädt es neu und entlädt dafür dein Sprachmodell.
+- images: [{"name":"fuchs-vorne","prompt":"…"},{"name":"fuchs-hinten","prompt":"Show the character of <Picture 1> from
+  behind, …","referenceUploadIds":["fuchs-vorne"]}]. Ein Eintrag darf auf dem name eines früheren aufbauen.
+- Einstellungen neben images (format, resolution, filter …) gelten für alle Einträge, ein prompt neben images wird an
+  jeden prompt angehängt (gemeinsamer Stil).
+- Soll jedes Bild geprüft werden: erst alle zusammen bestellen, dann alle ansehen, dann nur die durchgefallenen gesammelt
+  neu bestellen, samt den Bildern, die auf ihnen aufbauen.
+- Jedes fertige Bild liegt sofort im Projekt. Schlägt eines fehl, entstehen die übrigen; bestelle nur die fehlenden
+  erneut, wieder zusammen.
 
 Inhalt eines vorhandenen Bildes ändern (angehängtes Bild, Foto, Projektbild), z. B. Tag zu Nacht, Hintergrund, Stil:
 - image.generate mit referenceUploadIds aufrufen: bei einem angehängten Bild die uploadId aus der Zeile vor dem Bild, bei
-  einem Projektbild die uploadId aus image.input (operation=file). Das Bild nicht nur beschreiben und neu erzeugen:
+  einem erzeugten Bild dessen Pfad aus projectFiles, bei einem anderen Projektbild die uploadId aus image.input (operation=file). Das Bild nicht nur beschreiben und neu erzeugen:
   Ohne referenceUploadIds entsteht ein anderes Motiv.
-- Im prompt auf Englisch genau sagen, was sich ändert und was gleich bleibt, z. B. „Edit <Picture 1>. Turn the scene into
+- Im prompt genau sagen, was sich ändert und was gleich bleibt, z. B. „Edit <Picture 1>. Turn the scene into
   night with a full moon. Keep the boats, the quay and the composition unchanged.“ Weitere Vorlagen heißen <Picture 2> usw.
 - Ohne format behält das Ergebnis das Seitenverhältnis der Vorlage; bei einem anderen format ordnet das Bildmodell die
   Szene neu an (Ränder fallen weg oder kommen dazu).

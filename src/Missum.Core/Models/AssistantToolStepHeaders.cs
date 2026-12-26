@@ -3,19 +3,21 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Missum.Ai.Contracts;
 
 namespace Missum.Core.Models;
 
 /// <summary>Small display-only facts. Large tool inputs, outputs and code remain independently deferred.</summary>
 public sealed record ToolStepDisplayHeader(int Version = 1, string Summary = "", string FilePath = "",
     long? AddedLines = null, long? RemovedLines = null, string? PlanReceiptKind = null, long? SteeringSequence = null,
-    string? Agent = null, string? Access = null, string? Mode = null);
+    string? Agent = null, string? Access = null, string? Mode = null, int? ComputerActions = null, string? ComputerError = null);
 
 public static class AssistantToolStepHeaders
 {
     public const int CurrentVersion = 1;
     public const int MaximumSummaryCharacters = 320;
     public const int MaximumFilePathCharacters = 1024;
+    public const int MaximumComputerErrorCharacters = 800;
     private static readonly ConditionalWeakTable<AssistantToolStep, ToolStepDisplayHeader> Headers = new();
     private static readonly string[] PlanArrayFields =
         ["storedSteps", "storedAcceptanceCriteria", "steps", "acceptanceCriteria", "plan", "updatedSteps", "updatedAcceptanceCriteria"];
@@ -53,6 +55,11 @@ public static class AssistantToolStepHeaders
         if (step.Tool is "coding.write" or "coding.edit" or "coding.undo"
             && diff.Length > 0 && !Flag(output, "diffTruncated") && !Flag(output, "isBinary"))
             counts = UnifiedDiffCounts(diff);
+        // The chat shows a run of Computer-Use steps as one receipt, made from these headers alone.
+        if (ComputerUseTools.Contains(step.Tool))
+            return new(CurrentVersion, Summary(step.Tool, input, output),
+                ComputerActions: ComputerStepDescriptions.CountActions(step.Status, input, output),
+                ComputerError: OneLine(ComputerStepDescriptions.Failure(step.Status, output), MaximumComputerErrorCharacters) is { Length: > 0 } failure ? failure : null);
         return new(CurrentVersion, Summary(step.Tool, input, output, path),
             OneLine(path, MaximumFilePathCharacters), counts?.Added, counts?.Removed,
             step.Tool == "coding.updatePlan" ? GetPlanReceiptKind(step.Status, output, input) : null,
@@ -98,15 +105,13 @@ public static class AssistantToolStepHeaders
         }
         if (tool == "research.read") return "Hypothesen, offene Prüfungen und Publikationsstand";
         if (tool == "web.deepResearch") return OneLine(Text(input, "task"), 100);
-        // Computer-Use rows always say what they did: the action (or search) and the page or window it concerned.
-        if (ComputerStepDescriptions.IsComputerTool(tool))
-            return ComputerStepDescriptions.Describe(tool, input, output, withPage: false)
-                + (Text(output, "error") is { Length: > 0 } failure ? " · " + OneLine(failure, 100) : "");
+        if (ComputerUseTools.Contains(tool)) return ComputerStepDescriptions.Describe(tool, input, output);
         if (tool is "subagent" or "subagent.spawn" or "subagent.wait")
             return OneLine(Text(output, "title", Text(input, "title", FirstLine(Text(input, "task", Text(output, "task"))))), 80);
 
-        if (tool == Coding.BackgroundProcessTools.ImageTool && Text(input, "prompt").Length > 0)
-            return Missum.Ai.Contracts.ImageSettings.DescribeOrder(input);
+        if (tool == Coding.BackgroundProcessTools.ImageTool
+            && (Text(input, "prompt").Length > 0 || Property(input, "images").ValueKind == JsonValueKind.Array))
+            return ImageSettings.DescribeOrder(input);
 
         var path = Text(output, "path", Text(output, "file", Text(input, "path")));
         if (path.Length == 0) path = fallbackPath ?? "";

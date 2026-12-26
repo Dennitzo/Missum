@@ -253,7 +253,7 @@ public sealed class AssistantToolStepHeadersTests
     [InlineData("computer.act", """{"kind":"window","windowAction":"resize","width":1200,"height":800}""", "", "Fenstergröße ändern · 1200 × 800")]
     [InlineData("computer.act", """{"actions":[{"kind":"click","elementIndex":25},{"kind":"click","elementIndex":31},{"kind":"click","elementIndex":32},{"kind":"type","text":"x"},{"kind":"click","elementIndex":21}]}""", "",
         "5 Aktionen: Klick · Element 25, 31, 32; Text eingeben · „x“; Klick · Element 21")]
-    [InlineData("computer.act", """{"kind":"click","x":120,"y":40}""", """{"error":"Kein Fenster"}""", "Klick · 120, 40 · Kein Fenster")]
+    [InlineData("computer.act", """{"kind":"click","x":120,"y":40}""", """{"error":"Kein Fenster"}""", "Klick · 120, 40")]
     [InlineData("computer.observe", """{"query":"Spiegel"}""", "", "Seite durchsucht · „Spiegel“")]
     [InlineData("computer.observe", """{"query":"Andere Figur"}""", """{"surface":"web","search":{"query":"Andere Figur","found":"exact","hits":[{"i":42,"tag":"button","text":"Andere Figur"}]}}""", "Seite durchsucht · „Andere Figur“ · gefunden (Element 42)")]
     [InlineData("computer.observe", """{"query":"Geheim"}""", """{"surface":"web","search":{"found":"hidden","hits":[{"tag":"p","text":"Geheim","revealBy":{"i":7,"text":"Reiter"}}]}}""", "Seite durchsucht · „Geheim“ · verborgen (öffnen mit Element 7)")]
@@ -266,5 +266,25 @@ public sealed class AssistantToolStepHeadersTests
         var step = new AssistantToolStep("c", tool, output.Length == 0 ? "running" : "completed",
             InputJson: input, OutputJson: output.Length == 0 ? null : output);
         Assert.Equal(expected, AssistantToolStepHeaders.Create(step).Summary);
+    }
+
+    [Theory]
+    [InlineData("completed", """{"kind":"click"}""", """{"surface":"web"}""", 1, null)]
+    [InlineData("running", """{"actions":[{"kind":"click"},{"kind":"click"}]}""", "", 2, null)]
+    [InlineData("failed", """{"actions":[{"kind":"click"},{"kind":"click"},{"kind":"click"}]}""", """{"error":"Element fehlt","steps":[{},{}]}""", 2, "Element fehlt")]
+    [InlineData("failed", """{"actions":[{"kind":"click"},{"kind":"click"}]}""", """{"message":"Veraltete Beobachtung"}""", 1, "Veraltete Beobachtung")]
+    [InlineData("failed", "{}", """{"error":"Ein anderer Agent arbeitet am PC.","errorCode":"computer.in_use"}""", 0, "Ein anderer Agent arbeitet am PC.")]
+    public void ComputerUseHeadersCarryTheirActionsAndTheReasonOfAFailure(string status, string input, string output, int actions, string? error)
+    {
+        var header = AssistantToolStepHeaders.Create(new("c", "computer.act", status, InputJson: input, OutputJson: output.Length == 0 ? null : output));
+        Assert.Equal((actions, error), (header.ComputerActions, header.ComputerError));
+    }
+
+    [Fact]
+    public void AnImageBatchNamesItsImages()
+    {
+        var step = new AssistantToolStep("image", "image.generate", "running",
+            InputJson: """{"images":[{"prompt":"Ein Fuchs","name":"fuchs"},{"prompt":"Ein Dachs","name":"dachs"}]}""");
+        Assert.Contains("2 Bilder: fuchs, dachs", AssistantToolStepHeaders.Create(step).Summary, StringComparison.Ordinal);
     }
 }

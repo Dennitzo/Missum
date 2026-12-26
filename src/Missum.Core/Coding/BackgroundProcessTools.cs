@@ -18,7 +18,7 @@ public static class BackgroundProcessTools
     /// <summary>Progress (and with it the gateway heartbeat) is uploaded at least this often.</summary>
     public static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(5);
 
-    /// <summary>Not a process of this PC: an image subagent of the gateway draws the image.</summary>
+    /// <summary>Not a process of this PC: the gateway draws the images while the calling agent waits.</summary>
     public const string ImageTool = "image.generate";
 
     public static readonly FrozenSet<string> Names = new[]

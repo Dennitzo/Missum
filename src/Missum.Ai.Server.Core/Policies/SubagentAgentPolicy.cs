@@ -14,6 +14,7 @@ public static class SubagentAgentPolicy
         gelten auch für seine Befehle und sind eine Anweisung, keine technische Sperre. Ein unabhängiger Prüfer, der eigene
         Skripte ablegen soll, braucht ebenfalls edit: Nenne ihm erlaubte Pfade für die Skripte und schreibe dazu, dass er
         die geprüften Dateien nicht ändert, sondern seine Befunde meldet.
+        Computer-Use bedient immer nur ein Agent zur selben Zeit: Gibst du es an einen Subagenten ab, arbeite so lange ohne.
         Behandle das Ergebnis nach dem Auftrag, nicht nach access: Ausgeführte Arbeit übernimmst du samt Dateien, ohne
         erneute Ausführung, Dateiinventur oder Kontrollskript. Befunde aus Prüfungen, Analysen und Fehlersuchen bewertest du
         immer kritisch: Gleiche sie mit deinem Wissen aus dem Gespräch ab, überprüfe zweifelhafte Punkte, setze zutreffende
@@ -49,7 +50,7 @@ public static class SubagentAgentPolicy
     /// <summary>Main agent: findings of an editing subagent are weighed, work it carried out is taken over.</summary>
     public const string CompletedWork = "Der Subagent hat seine Teilaufgabe abgeschlossen. Behandle das Ergebnis nach dem Auftrag.\n"
         + ReviewFindings + "\n" + """
-        Hat der Subagent Arbeit ausgeführt, übernimm sie: Verwende die gelieferten Zahlen, Quellen, Prozessbelege und
+        Hat der Subagent Arbeit ausgeführt, übernimm sie: Verwende die gelieferten Zahlen, Quellen, Prüfergebnisse und
         erzeugten Artefakte unmittelbar für die weitere Verarbeitung. Erstelle dafür keine Dateiinventur der Child-Artefakte
         mit coding.list oder ähnlichen Werkzeugen. Lies deren Ergebnisdateien nicht erneut zur Existenz-, Inhalts-, Schema-
         oder Plausibilitätskontrolle und schreibe kein zusätzliches verify_artifacts.py oder anderes Kontrollskript.

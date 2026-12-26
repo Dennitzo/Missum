@@ -137,11 +137,11 @@ errors are not disguised as VRAM failures. No running model's placement is
 changed by catalog refresh. Decisions and failures are recorded in
 `%USERPROFILE%/.missum/native-runtime/gpu-placement.jsonl`.
 
-GPUs bridged into one linked WDDM adapter (NVLink/SLI) report the same,
-adapter-wide free memory for every GPU through NVML and CUDA, and miss other
-processes' allocations. There, the free memory of each GPU comes from Windows'
-`GPU Adapter Memory` counter of its own physical node. The first single-GPU load
-shows which node belongs to which GPU; until then every GPU is charged with the
+GPUs bridged into one linked WDDM adapter (NVLink/SLI) all report the same free
+memory through NVML and CUDA, that of one of them, whatever the others hold.
+There, the free memory of each GPU comes only from Windows' `GPU Adapter Memory`
+counter of its own physical node. The PCI bus shows which node belongs to which
+GPU, or else the first single-GPU load; until then every GPU is charged with the
 fullest node.
 
 Subagents use a separate router preset `<exact-native-model-id>@subagent` and
@@ -154,30 +154,30 @@ from full-attention KV allocations. With a multi-GPU parent, insufficient GPU1 V
 or a failed secondary allocation there is no replica, without a model-name
 blacklist. A secondary allocation never retries across both GPUs, and no other
 model is ever placed next to the main model on GPU1.
-Ordinary supervisor `/models/load` calls synchronously preload an eligible GPU1
-replica after the main model finishes loading, before returning success. Calling
-the same control endpoint for an already loaded main model also prepares a
-missing replica; an existing compatible pair is reused without resetting either
-slot or its KV state. The response retains the main model's `success`/`reused`
-fields and includes a `subagent` object with admission, load and reuse status.
-The replica stays resident while its main model is loaded; the gateway does not
-unload it after a delegation, and selecting another model unloads both.
-A blocked or failed secondary load leaves the main model available. A native
-secondary allocation failure is retained until an actual main-model unload/load;
-ordinary insufficient free VRAM is checked again on subsequent model reuse.
-An already resident replica with a different actual context is rejected without
-changing its placement, context or cache. Model refresh alone loads nothing.
+After the main model has loaded, the supervisor loads the replica in the background, so a
+subagent finds it ready and the main agent's first answer does not wait for it. The response of
+`/models/load` keeps the main model's `success`/`reused` fields and includes a `subagent`
+object with admission and load status. The replica stays resident while its main model is
+selected; the gateway does not unload it after a delegation, and selecting another model unloads
+both. A blocked or failed secondary load leaves the main model available. A native secondary
+allocation failure is retained until an actual main-model load; ordinary insufficient free VRAM
+is checked again when the next subagent starts. A main model that is loaded again with the same
+context (its agent has drawn an image on GPU0) returns beside its replica; with another context
+or on both GPUs the replica goes first and comes back with it. An already resident replica with a
+different actual context is rejected without changing its placement, context or cache. Model
+refresh alone loads nothing.
 
 A subagent is a session of its own with its own KV cache, not a branch of the main
 conversation. `POST /agents/status` (`{"model": "<id>"}`) names the instance it would use:
 
 | `executionMode` | When | `instanceId`, `gpuIndex` |
 | --- | --- | --- |
-| `parallel` | the replica is resident on GPU1 and keeps its context and free reserve | `<id>@subagent`, 1 |
-| `sequential` | the main model is loaded without a usable replica; `reason` says why (for example `subagent.copy_not_resident`) | `<id>`, 0 |
-| `unavailable` | the main model is not loaded (`subagent.primary_not_loaded`) | null |
+| `parallel` | the replica is resident on GPU1 with its context and free reserve (also while its main model is away for an image), or fits there (`resident` is false) | `<id>@subagent`, 1 |
+| `sequential` | the main model is loaded and there is no room for a replica; `reason` says why (for example `subagent.primary_uses_multiple_gpus`) | `<id>`, 0 |
+| `unavailable` | neither the main model nor its replica is loaded (`subagent.primary_not_loaded`) | null |
 
-`allowed` is true only for `parallel`. Neither this call nor `/agents/prepare` loads a model.
+`allowed` is true only for `parallel`. This call loads nothing; `/agents/prepare` waits for the
+replica and loads it when it is missing.
 In sequential mode the gateway runs the subagent's turns while the main agent waits; the
 main session is saved before the subagent takes the slot and restored afterwards.
 
@@ -206,8 +206,16 @@ Each instance has its own lock in the supervisor. Preparing, saving, prefilling,
 discarding a session holds only the lock of its instance, so a long prefill on GPU1 does not
 delay the main agent, and a `/models/load` for the model that is already loaded returns
 meanwhile. Loading, unloading, `/sessions/delete`, `/sessions/reset-epoch` and changed presets
-need both instances. They take both locks in one step and hold none while they wait. A stop
-saves the main session first and cancels a subagent preparation that is still running.
+need both instances. They take both locks in one step and hold none while they wait. While the
+weights of the replica are read, only its own lock stays held; a main model that returns beside its
+replica needs only the main lock. A stop saves the main session first and cancels a subagent
+preparation that is still running.
+
+`POST /images/plan` (`{"model", "instance"}`) names the GPU of the next images and the language
+model instances that make room for them (`unload`): always the own instance of the agent that
+orders them, given as `instance` for a subagent. The other agent keeps working. `POST
+/images/generate` draws there, waits until the memory of the drawing program is free again, and
+loads the replica again if it had to go.
 
 Run the real replica gate only after selecting a model on GPU0 with no active
 gateway/native generation:

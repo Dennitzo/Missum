@@ -29,7 +29,13 @@ internal static partial class NativeToolResultFormatter
         if (tool == Missum.Core.Coding.BackgroundProcessTools.ImageTool && status is "running" or "pending")
         {
             yield return new("Status", First(Text(output, "progress"), "Bild wird erstellt."), "text");
-            if (Text(input, "prompt") is { Length: > 0 } prompt) yield return new("Bildbeschreibung", prompt, "text");
+            if (Property(input, "images") is { ValueKind: JsonValueKind.Array } images)
+            {
+                var number = 0;
+                foreach (var image in images.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.Object))
+                    yield return new(First(Text(image, "name"), "Bild " + ++number), Text(image, "prompt"), "text");
+            }
+            else if (Text(input, "prompt") is { Length: > 0 } prompt) yield return new("Bildbeschreibung", prompt, "text");
             yield break;
         }
         if (Missum.Core.Coding.BackgroundProcessTools.IsDetachable(tool))
@@ -104,7 +110,7 @@ internal static partial class NativeToolResultFormatter
                     yield return new((failed ? "Gespeicherte " : "") + title, string.Join("\n", items.Select(item =>
                         (item.Status == "completed" ? "✓ " : item.Status == "in_progress" ? "◌ " : "○ ") + item.Title)), "text");
         }
-        else if (tool == Missum.Ai.Contracts.InlineAgents.SpawnTool)
+        else if (tool == Missum.Ai.Contracts.SubagentTools.Spawn)
         {
             foreach (var block in SubagentStartReceipt(input, output)) yield return block;
             foreach (var block in Essentials(output, errorsOnly: failed && Text(output, "result").Length == 0)) yield return block;
@@ -145,7 +151,7 @@ internal static partial class NativeToolResultFormatter
         if (First(Text(input, "task"), Text(output, "task")) is { Length: > 0 } task)
             yield return new(NativeText.Get("Auftrag"), task, "text");
         var agent = First(Text(output, "agent"), Text(input, "agent"));
-        var access = Missum.Ai.Contracts.InlineAgents.IsInline(agent) ? null
+        var access = Missum.Ai.Contracts.FormerAgents.Contains(agent) ? null
             : SubagentPresentation.AccessLabel(First(Text(output, "access"), Text(input, "access")));
         var facts = new List<string>();
         if (access is not null) facts.Add(NativeText.Get("Zugriff") + ": " + access);

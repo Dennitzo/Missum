@@ -1,8 +1,8 @@
 """Text-to-image models of the local catalog and the stable-diffusion.cpp processes that draw with them.
 
 An image model is a transformer GGUF plus companions (text encoder, VAE) that may live in other repositories of the
-same model directory. Each order starts one `sd-cli` process on one GPU; the model is loaded with that process and
-its memory is free again as soon as the process ends.
+same model directory. Each order starts one `sd-server` process on one GPU, which draws all images of the order with
+one load of the model; its memory is free again as soon as the process ends.
 """
 import base64
 import hashlib
@@ -10,10 +10,13 @@ import json
 import os
 import random
 import re
+import socket
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 # A further family needs its files, its sampler settings and nothing else.
@@ -32,7 +35,7 @@ FAMILIES = {
                    "--sigmas", "minimax-h3-image", "--rng", "cpu"),
         steps=6,
         # The same weights change source pictures; the prompt names them in the order of the options.
-        references=dict(flag="-r", name="<Picture {0}>"),
+        references="<Picture {0}>",
     ),
 }
 # Text encoders of image models are language model files but no chat models.
@@ -43,9 +46,9 @@ IMAGE_TIMEOUT_SECONDS = 60 * 60
 # Stands beside workers/ in the repository and in the support folder of the app.
 INSTALL_SCRIPT = Path(__file__).resolve().parents[2] / "windows" / "manage-image-runtime.ps1"
 INSTALL_RETRY_SECONDS = 15 * 60
-PNG_SIGNATURE = b"\x89PNG"
-# The program prints its sampling bar as "| 3/6 - 1.24s/it"; loading and decoding print bars of other lengths.
-STEP_PATTERN = re.compile(r"\|\s*(\d+)/(\d+)\s*-")
+START_TIMEOUT_SECONDS = 5 * 60
+# Should the supervisor be killed, a forgotten server gives its memory back by itself.
+IDLE_RELEASE_SECONDS = 120
 
 
 class ImageCancelled(RuntimeError):
@@ -94,13 +97,13 @@ def required_bytes(model):
     return max(transformer, (encoder.stat().st_size if encoder else 0) + 2 * 1024**3)
 
 
-def find_cli(llama_binary, environment=os.environ):
-    """The newest <NativeRuntime>/stable-diffusion.cpp/versions/<version>/sd-cli: next to the llama.cpp runtime, or in
+def find_server(llama_binary, environment=os.environ):
+    """The newest <NativeRuntime>/stable-diffusion.cpp/versions/<version>/sd-server: next to the llama.cpp runtime, or in
     Missum's own folder when a llama-server from elsewhere is used (windows/manage-image-runtime.ps1 installs it)."""
-    explicit = environment.get("MISSUM_SD_CLI", "").strip()
+    explicit = environment.get("MISSUM_SD_SERVER", "").strip()
     if explicit:
         return Path(explicit) if Path(explicit).is_file() else None
-    name = "sd-cli.exe" if os.name == "nt" else "sd-cli"
+    name = "sd-server.exe" if os.name == "nt" else "sd-server"
     folders = list(Path(llama_binary).parents) if llama_binary else []
     if environment.get("LOCALAPPDATA"):
         folders.append(Path(environment["LOCALAPPDATA"]) / "Missum" / "NativeRuntime")
@@ -115,7 +118,7 @@ def find_cli(llama_binary, environment=os.environ):
 
 
 class RuntimeInstaller:
-    """Installs sd-cli with INSTALL_SCRIPT: in the background as soon as an image model is there, at the latest when an
+    """Installs sd-server with INSTALL_SCRIPT: in the background as soon as an image model is there, at the latest when an
     image is ordered. The script outlives the supervisor and resumes an interrupted download."""
 
     def __init__(self, find, script=INSTALL_SCRIPT, run=subprocess.run):
@@ -174,100 +177,153 @@ def decode_console(data):
 
 def edit_prompt(definition, prompt, count):
     """An edit has to name its source pictures; a prompt that does not gets the first one as the picture to change."""
-    names = [definition["references"]["name"].format(index + 1) for index in range(count)]
+    names = [definition["references"].format(index + 1) for index in range(count)]
     if not names or any(name.lower() in prompt.lower() for name in names):
         return prompt
     return f"Edit {names[0]}" + (f", using {', '.join(names[1:])} as reference" if names[1:] else "") + ". " + prompt
 
 
-def command(cli, model, prompt_file, width, height, seed, output, references=()):
+class ImageServer:
+    """One `sd-server` with the model on one GPU. It loads the weights with its first image and keeps them."""
+
+    def __init__(self, binary, model, device_index, folder, popen=subprocess.Popen):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        self.address = f"http://127.0.0.1:{port}"
+        self.log = Path(folder) / "server.log"
+        definition = FAMILIES[model["family"]]
+        arguments = [str(binary), "--listen-ip", "127.0.0.1", "--listen-port", str(port), "--no-media-view",
+                     "--output-dir", str(Path(folder) / "output"), "--weight-residency-ttl", str(IDLE_RELEASE_SECONDS),
+                     "--diffusion-model", str(model["path"])]
+        for companion in definition["companions"]:
+            arguments += [companion["flag"], str(model["companions"][companion["key"]])]
+        with self.log.open("ab") as output:
+            self.process = popen(
+                arguments + list(definition["arguments"]) + ["--offload-to-cpu"], stdin=subprocess.DEVNULL, stdout=output,
+                stderr=subprocess.STDOUT, cwd=str(folder),
+                env=dict(os.environ, CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=str(device_index)),
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+
+    def alive(self):
+        return self.process.poll() is None
+
+    def call(self, path, body=None):
+        request = urllib.request.Request(self.address + path, None if body is None else json.dumps(body).encode(),
+                                         {"Content-Type": "application/json"})
+        try:
+            # The address is this computer; a configured proxy must not see it.
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=60) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            raise RuntimeError("stable-diffusion.cpp: " + error.read().decode("utf-8", errors="replace")[:500]) from error
+
+    def close(self):
+        if self.alive():
+            self.process.kill()
+        self.process.wait()
+
+    def tail(self):
+        lines = self.log.read_bytes()[-8192:].decode("utf-8", errors="replace").replace("\r", "\n").splitlines()
+        return " | ".join([line.strip() for line in lines if line.strip()][-4:])
+
+
+def draw(binary, model, device_index, orders, progress, cancelled, done, failed, log=None, server=ImageServer):
+    """Draws every order with one load of the model. `done(order, number, seed, png)` receives each image at once and
+    `failed(order, message)` an order that could not be drawn; the others go on. An entry of `references` is a picture
+    (bytes) or the index of an earlier order, whose first image is meant."""
     definition = FAMILIES[model["family"]]
-    arguments = [str(cli), "--diffusion-model", str(model["path"])]
-    for companion in definition["companions"]:
-        arguments += [companion["flag"], str(model["companions"][companion["key"]])]
-    return arguments + list(definition["arguments"]) + [
-        "--prompt-file", str(prompt_file), "-W", str(width), "-H", str(height), "--seed", str(seed), "-o", str(output), "--offload-to-cpu",
-        *(part for path in references for part in (definition["references"]["flag"], str(path)))]
+    total, image = sum(order["count"] for order in orders), 0
+    first_images, running = {}, None
+    with tempfile.TemporaryDirectory(prefix="missum-image-", ignore_cleanup_errors=True) as folder:
+        try:
+            for index, order in enumerate(orders):
+                try:
+                    pictures = []
+                    for reference in order.get("references") or []:
+                        if isinstance(reference, int) and reference not in first_images:
+                            raise ValueError("image.reference_failed")
+                        pictures.append(first_images[reference] if isinstance(reference, int) else reference)
+                    if pictures and not definition.get("references"):
+                        raise ValueError("image.references_unsupported")
+                    prompt = edit_prompt(definition, order["prompt"], len(pictures)) if pictures else order["prompt"]
+                    seed = random.randrange(0, 2**31) if order.get("seed") is None else order["seed"]
+                    for number in range(order["count"]):
+                        report = _reporter(progress, image + number + 1, total, definition["steps"])
+                        report("loading", 0)
+                        if running is None or not running.alive():
+                            if running is not None:
+                                running.close()
+                            running = server(binary, model, device_index, folder)
+                            _wait_until_ready(running, report, cancelled)
+                        image_seed = (seed + number) % 2**31
+                        data = _draw_one(running, dict(
+                            prompt=prompt, width=order["width"], height=order["height"], seed=image_seed,
+                            ref_images=[base64.b64encode(item).decode("ascii") for item in pictures]), report, cancelled)
+                        first_images.setdefault(index, data)
+                        done(index, number, image_seed, data)
+                except ImageCancelled:
+                    raise
+                except (ValueError, RuntimeError, OSError) as error:
+                    failed(index, str(error))
+                image += order["count"]
+        finally:
+            if running is not None:
+                running.close()
+                if log is not None:
+                    log(running.tail())
 
 
-def draw(cli, model, device_index, prompt, width, height, seed, count, progress, cancelled, log=None, popen=None, references=()):
-    """Draws `count` images one after another, from `references` (picture bytes) when there are any.
-    Returns [(seed, png bytes)]; raises ImageCancelled with what is done."""
-    definition = FAMILIES[model["family"]]
-    steps = definition["steps"]
-    if references and not definition.get("references"):
-        raise ValueError("image.references_unsupported")
-    environment = dict(os.environ, CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=str(device_index))
-    seed = random.randrange(0, 2**31) if seed is None else seed
-    images = []
-    with tempfile.TemporaryDirectory(prefix="missum-image-") as folder:
-        # A file instead of an argument: Windows limits a command line to 32,767 characters.
-        prompt_file = Path(folder) / "prompt.txt"
-        prompt_file.write_text(edit_prompt(definition, prompt, len(references)) if references else prompt, encoding="utf-8", newline="\n")
-        sources = []
-        for index, data in enumerate(references):
-            sources.append(Path(folder) / f"reference-{index + 1}{'.png' if data.startswith(PNG_SIGNATURE) else '.jpg'}")
-            sources[-1].write_bytes(data)
-        for index in range(count):
-            image_seed = (seed + index) % 2**31
-            output = Path(folder) / f"image-{index}.png"
-            progress(dict(phase="loading", image=index + 1, count=count, step=0, steps=steps))
-            _run(command(cli, model, prompt_file, width, height, image_seed, output, sources), environment, index, count, steps,
-                 progress, cancelled, images, log, popen or subprocess.Popen)
-            if not output.is_file():
-                raise RuntimeError("stable-diffusion.cpp finished without writing an image")
-            images.append((image_seed, output.read_bytes()))
-    return images
+def _reporter(progress, image, count, steps):
+    last = [None, 0.0]
+
+    def report(phase, step):
+        # A repeated line also shows a caller that went away.
+        if (phase, step) != last[0] or time.monotonic() - last[1] > 5:
+            last[:] = (phase, step), time.monotonic()
+            progress(dict(phase=phase, image=image, count=count, step=step, steps=steps))
+    return report
 
 
-def _run(arguments, environment, index, count, steps, progress, cancelled, images, log, popen):
-    process = popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-    tail = bytearray()
-    state = dict(step=0)
-
-    def read():
-        line = bytearray()
-        # Progress bars are redrawn with carriage returns, so lines end at either character.
-        while chunk := process.stdout.read(1):
-            if chunk not in (b"\r", b"\n"):
-                line.extend(chunk)
-                continue
-            if line:
-                tail.extend(line + b"\n")
-                del tail[:-8192]
-                match = STEP_PATTERN.search(line.decode("utf-8", errors="replace"))
-                if match and int(match[2]) == steps and int(match[1]) != state["step"]:
-                    state["step"] = int(match[1])
-                line.clear()
-
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
-    deadline = time.monotonic() + IMAGE_TIMEOUT_SECONDS
-    reported, last_report = -1, 0.0
-    try:
-        while process.poll() is None:
-            if cancelled():
-                raise ImageCancelled("image.cancelled")
+def _wait_until_ready(server, report, cancelled):
+    deadline = time.monotonic() + START_TIMEOUT_SECONDS
+    while True:
+        if cancelled():
+            raise ImageCancelled("image.cancelled")
+        if not server.alive():
+            raise RuntimeError("stable-diffusion.cpp failed: " + server.tail())
+        try:
+            server.call("/sdcpp/v1/capabilities")
+            return
+        except OSError:
             if time.monotonic() > deadline:
-                raise TimeoutError("image.timeout")
-            # A repeated line also shows a caller that went away.
-            if state["step"] != reported or time.monotonic() - last_report > 5:
-                reported, last_report = state["step"], time.monotonic()
-                progress(dict(phase="drawing" if reported else "loading", image=index + 1, count=count,
-                              step=reported, steps=steps))
-            time.sleep(0.2)
-    finally:
-        if process.poll() is None:
-            process.kill()
-        process.wait()
-        reader.join(timeout=5)
-        if log is not None:
-            log(bytes(tail).decode("utf-8", errors="replace"))
-    if process.returncode != 0:
-        lines = bytes(tail).decode("utf-8", errors="replace").strip().splitlines()
-        raise RuntimeError("stable-diffusion.cpp failed: " + " | ".join(lines[-4:]))
+                raise TimeoutError("image.timeout") from None
+        report("loading", 0)
+        time.sleep(0.2)
 
 
-def encode(images):
-    return [dict(seed=seed, mediaType="image/png", data=base64.b64encode(data).decode("ascii")) for seed, data in images]
+def _draw_one(server, body, report, cancelled):
+    job = server.call("/sdcpp/v1/img_gen", body)["id"]
+    deadline, step = time.monotonic() + IMAGE_TIMEOUT_SECONDS, 0
+    while True:
+        if cancelled():
+            raise ImageCancelled("image.cancelled")
+        try:
+            state = server.call("/sdcpp/v1/jobs/" + job)
+        except OSError:
+            if not server.alive():
+                raise RuntimeError("stable-diffusion.cpp failed: " + server.tail()) from None
+            state = {}
+        if state.get("status") == "completed":
+            return base64.b64decode(state["result"]["images"][0]["b64_json"])
+        if state.get("status") in ("failed", "cancelled"):
+            raise RuntimeError("stable-diffusion.cpp failed: " + str((state.get("error") or {}).get("message") or server.tail()))
+        if time.monotonic() > deadline:
+            # The next image must not wait behind this one.
+            server.close()
+            raise TimeoutError("image.timeout")
+        current = state.get("progress") or {}
+        if current.get("stage") == "sampling" and current.get("unit") == "steps":
+            step = current.get("completed") or step
+        report("drawing" if step else "loading", step)
+        time.sleep(0.2)

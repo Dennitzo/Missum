@@ -32,52 +32,61 @@ class ImageOrderTests(unittest.TestCase):
         write(self.snapshot / "minimax_h3_image_pruned-Q8_0.gguf")
         write(self.snapshot / "qwen3vl_32b_minimax_h3-Q4_K_M.gguf")
         write(self.snapshot / "vae/diffusion_pytorch_model.safetensors")
-        self.cli = write(self.root / "sd-cli.exe", 1)
+        self.cli = write(self.root / "sd-server.exe", 1)
         self.manager = catalog.GpuLoadManager(self.root, self.root / "models.ini", self.root, 8081)
         self.active = []
         self.manager.router = lambda path, body=None, timeout=15: dict(
             data=[dict(id=name, status=dict(value="loaded")) for name in self.active])
-        for name, value in (("find_cli", self.cli), ("required_bytes", 28 * GIB)):
+        for name, value in (("find_server", self.cli), ("required_bytes", 28 * GIB), ("gpu_inventory", self.gpus(46, 46))):
             patcher = patch.object(catalog, name, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def plan(self, free0, free1, model=None):
-        devices = [dict(index=0, device="CUDA0", free=free0 * GIB, total=48 * GIB),
-                   dict(index=1, device="CUDA1", free=free1 * GIB, total=48 * GIB)]
-        with patch.object(catalog, "gpu_inventory", return_value=devices):
-            plan = self.manager.image_plan(model)
-        return plan["mode"], plan["gpuIndex"], plan["needsUnload"], plan.get("releaseCopy")
+    @staticmethod
+    def gpus(free0, free1):
+        return [dict(index=0, device="CUDA0", free=free0 * GIB, total=48 * GIB),
+                dict(index=1, device="CUDA1", free=free1 * GIB, total=48 * GIB)]
 
-    def main(self, devices="CUDA0", copy=0):
-        self.active = ["main"] + (["main@subagent"] if copy else [])
+    def plan(self, instance=None, free=(8, 8)):
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus(*free)):
+            plan = self.manager.image_plan(None, instance)
+        return plan["gpuIndex"], plan["unload"]
+
+    def main(self, devices="CUDA0", *active):
+        self.active = list(active or ("main",))
         self.manager.placements = {"main": devices, "main@subagent": "CUDA1"}
-        self.manager.allocations = {"main@subagent": copy * GIB}
 
-    def test_the_image_draws_beside_the_main_model_when_the_second_gpu_is_free(self):
-        self.main()
-        self.assertEqual(("parallel", 1, False, None), self.plan(8, 46))
+    def test_each_agent_gives_up_its_own_model_and_the_other_one_stays(self):
+        self.main("CUDA0", "main", "main@subagent")
+        self.assertEqual((0, ["main"]), self.plan())
+        self.assertEqual((1, ["main@subagent"]), self.plan("main@subagent"))
+        # A subagent that shares the main model (which waits for it) gives up that one.
+        self.assertEqual((0, ["main"]), self.plan("main"))
+        # Its own model is away already: the image still stays off the GPU of the other agent.
+        self.main("CUDA0", "main@subagent")
+        self.assertEqual((0, []), self.plan(free=(46, 8)))
+        self.main("CUDA0", "main")
+        self.assertEqual((1, []), self.plan("main@subagent", free=(8, 46)))
 
-    def test_the_idle_copy_makes_room_and_the_main_model_stays(self):
-        self.main(copy=38)
-        self.assertEqual(("parallel", 1, False, "main@subagent"), self.plan(8, 8))
-        self.main(copy=12)
-        self.assertEqual(("parallel", 1, False, None), self.plan(8, 34))
-
-    def test_a_main_model_on_both_gpus_waits_and_is_unloaded_only_when_it_is_in_the_way(self):
+    def test_a_model_on_both_gpus_makes_room_and_only_the_gpus_it_really_took_count(self):
         self.main(None)
-        self.assertEqual(("sequential", 1, True, None), self.plan(10, 10))
-        self.assertEqual(("sequential", 1, False, None), self.plan(10, 34))
-
-    def test_a_main_model_without_a_fixed_gpu_counts_only_on_the_gpus_it_really_took(self):
-        self.main(None)
+        self.assertEqual((1, ["main"]), self.plan())
         self.manager.occupied = {"main": ["CUDA0"]}
-        self.assertEqual(("parallel", 1, False, None), self.plan(2, 45))
-        self.manager.occupied = {"main": ["CUDA0", "CUDA1"]}
-        self.assertEqual(("sequential", 1, False, None), self.plan(10, 34))
+        self.assertEqual((0, ["main"]), self.plan(free=(2, 45)))
 
-    def test_nothing_loaded_means_nothing_to_unload(self):
-        self.assertEqual(("parallel", 1, False, None), self.plan(46, 46))
+    def test_nothing_loaded_means_nothing_to_unload_and_the_emptier_gpu_draws(self):
+        self.assertEqual((1, []), self.plan(free=(46, 46)))
+        self.assertEqual((0, []), self.plan(free=(46, 30)))
+
+    def test_a_copy_that_came_back_makes_room_and_returns_after_the_image(self):
+        self.main("CUDA0", "main", "main@subagent")
+        steps = []
+        with patch.object(catalog, "draw", side_effect=lambda *_, **__: steps.append("draw")), patch.object(
+                self.manager.sessions, "save", side_effect=lambda name, _: steps.append("save " + name)), patch.object(
+                self.manager, "_unload_and_wait", side_effect=lambda names, _: steps.append("unload " + names[0])), patch.object(
+                self.manager, "_preload_copy", side_effect=lambda name: steps.append(("copy of", name, self.manager.image_gpu))):
+            self.manager.image_generate(dict(gpuIndex=1, images=[dict(prompt="Ein Käfer")]), lambda _: None, lambda: False, None, None)
+        self.assertEqual(["save main@subagent", "unload main@subagent", "draw", ("copy of", "main", None)], steps)
 
     def test_the_selected_model_draws_and_a_vanished_choice_falls_back_like_the_menu(self):
         small, large = self.manager.image_models()["models"]
@@ -99,16 +108,25 @@ class ImageOrderTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         prompt = "Käfer im Gras. " * 8000
         photo = bytes(range(256)) * 8192
-        body = json.dumps(dict(prompt=prompt, width=1024, height=1024, seed=2**31 - 1, gpuIndex=1,
-                               references=[base64.b64encode(photo).decode()])).encode()
-        with patch.object(catalog, "draw", side_effect=lambda *arguments, **options: seen.append((arguments[3], options["references"])) or [(1, b"png")]):
+        body = json.dumps(dict(gpuIndex=1, images=[
+            dict(prompt=prompt, width=1024, height=1024, seed=2**31 - 1, references=[base64.b64encode(photo).decode()]),
+            dict(prompt="again", references=[0])])).encode()
+
+        def draw(server, model, gpu, orders, progress, cancelled, done, failed, log):
+            seen.extend((order["prompt"], order["references"]) for order in orders)
+            done(0, 0, 1, b"png")
+            failed(1, "no memory")
+
+        with patch.object(catalog, "draw", side_effect=draw):
             request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/images/generate", body)
             with urllib.request.urlopen(request, timeout=30) as response:
                 lines = [json.loads(line) for line in response]
-        self.assertEqual([(prompt, [photo])], seen)
-        with self.assertRaisesRegex(ValueError, "image.invalid_reference"):
-            self.manager.image_generate(dict(prompt="x", references=["kein Bild"]), None, lambda: False)
-        self.assertEqual(1, len(lines[-1]["result"]["images"]))
+        self.assertEqual([(prompt, [photo]), ("again", [0])], seen)
+        self.assertEqual([dict(image=dict(order=0, number=0, seed=1, data=base64.b64encode(b"png").decode())),
+                          dict(failed=dict(order=1, message="no memory")), dict(finished=True)], lines[-3:])
+        for references in (["kein Bild"], [0]):
+            with self.assertRaisesRegex(ValueError, "image.invalid_reference"):
+                self.manager.image_generate(dict(images=[dict(prompt="x", references=references)]), None, lambda: False, None, None)
         self.assertIsNone(self.manager.image_gpu)
 
     def test_a_main_model_waits_for_the_drawing_before_it_is_placed(self):
@@ -130,13 +148,13 @@ class ImageOrderTests(unittest.TestCase):
 
     def test_stopping_the_supervisor_ends_the_drawing(self):
         def draw(*arguments, **_):
-            self.assertFalse(arguments[9]())
+            self.assertFalse(arguments[5]())
             (self.root / "stop.requested").write_text("stop")
-            if arguments[9]():
+            if arguments[5]():
                 raise ImageCancelled("image.cancelled")
 
         with patch.object(catalog, "draw", side_effect=draw), self.assertRaises(ImageCancelled):
-            self.manager.image_generate(dict(prompt="Ein Käfer"), lambda _: None, lambda: False)
+            self.manager.image_generate(dict(images=[dict(prompt="Ein Käfer")]), lambda _: None, lambda: False, None, None)
         self.assertIsNone(self.manager.image_gpu)
         self.assertTrue(self.manager.image_lock.acquire(blocking=False))
 
@@ -152,7 +170,7 @@ class RuntimeInstallerTests(unittest.TestCase):
         def run(arguments, **_):
             self.runs.append(arguments)
             if installs:
-                self.cli = Path("sd-cli.exe")
+                self.cli = Path("sd-server.exe")
             return subprocess.CompletedProcess(arguments, code, b"", error)
 
         return RuntimeInstaller(lambda: self.cli, self.script, run)
@@ -160,9 +178,9 @@ class RuntimeInstallerTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "installs a Windows build")
     def test_an_order_installs_the_missing_program_once_and_tells_that_it_does(self):
         installer, phases = self.installer(), []
-        self.assertEqual(Path("sd-cli.exe"), installer.wait(phases.append, lambda: False))
+        self.assertEqual(Path("sd-server.exe"), installer.wait(phases.append, lambda: False))
         installer.start()
-        self.assertEqual(Path("sd-cli.exe"), installer.wait(phases.append, lambda: False))
+        self.assertEqual(Path("sd-server.exe"), installer.wait(phases.append, lambda: False))
         self.assertEqual(1, len(self.runs))
         self.assertIn(str(self.script), self.runs[0])
         self.assertLessEqual({item["phase"] for item in phases}, {"installing"})

@@ -84,27 +84,18 @@ public sealed partial class AgentToolCatalog
             .OrderBy(static name => name, StringComparer.Ordinal)
             .Select(name => _tools[name])
             .ToList();
-        // Tools of an agent with its own tools (Computer-Use, ...) belong to that agent alone: the main
-        // agent starts it and gets its report instead of every single step.
-        var inlineAgents = InlineAgentCatalog.Available(request);
-        var subagent = IndependentSubagent(request);
+        // The main agent and a subagent call the client's tools (Computer-Use, extensions) themselves.
         foreach (var descriptor in request.ClientTools ?? [])
         {
-            if (InlineAgentCatalog.OwnsTool(inlineAgents, descriptor.Name)) continue;
-            if (subagent is not null && InlineAgents.OwnerOf(descriptor.Name) is not null) continue;
             if (IsReservedToolName(descriptor.Name)
                 || result.Any(tool => string.Equals(tool.Name, descriptor.Name, StringComparison.Ordinal)))
                 throw new ArgumentException($"Dynamic client tool collides with a reserved tool: {descriptor.Name}");
             result.Add(CreateDynamicClientTool(descriptor));
         }
-        result.AddRange(AgentTools(request, inlineAgents));
-        // An image is drawn by the image subagent; one that runs next to the main agent is collected with subagent.wait.
-        if (request.Subagent is null && result.Any(static tool => tool.Name == RunProcessor.ImageToolName)
-            && result.All(static tool => tool.Name != SubagentToolNames.Wait))
-            result.Add(WaitTool);
+        if (OffersSubagents(request)) result.AddRange([SpawnTool, WaitTool]);
         // A subagent gets a fixed list for its access level; the skills below follow from the tools that are left.
-        if (subagent is not null)
-            result.RemoveAll(tool => !SubagentAccess.AllowsTool(subagent.Access, tool.Name, tool.RiskClass));
+        if (request.Subagent is { } relation)
+            result.RemoveAll(tool => !SubagentAccess.AllowsTool(relation.Access, tool.Name, tool.RiskClass));
         // A loaded skill with reference files gets skill.read (its schema lists exactly those files).
         if (CreateSkillReadTool(result.Select(static tool => tool.Name)) is { } skillRead) result.Add(skillRead);
         // Delegated tools execute in the parent's local session/workspace. The
@@ -142,9 +133,9 @@ public sealed partial class AgentToolCatalog
     /// </summary>
     public static bool PlanModeAllowsTool(RunRequest request, AgentToolSpec tool) =>
         request.ConversationProfile != ConversationProfile.PlanMode
-        // Looking at web pages: the app allows only opening, scrolling and waiting there (computer.act), and the agent
-        // that does it keeps plan mode. Notes go to the memory, never to the project.
-        || tool.Name is "computer.act" or InlineAgentCatalog.RunTool or MemoryNoteToolContract.Name
+        // Looking at web pages: the app allows only opening, scrolling and waiting there (computer.act). Notes go to the
+        // memory, never to the project.
+        || tool.Name is ComputerUseTools.Act or MemoryNoteToolContract.Name
         || (tool.RiskClass == ToolRiskClass.ReadOnly
             && tool.Name is not ("image.generate" or "speech.synthesize" or "context.embed"));
 
@@ -207,7 +198,7 @@ public sealed partial class AgentToolCatalog
 
     public static bool IsReservedToolName(string? name) =>
         IsSelectorToolName(name) || name is not null && (name.StartsWith("research.", StringComparison.Ordinal)
-            || name == InlineAgentCatalog.RunTool || SubagentToolNames.All.Contains(name, StringComparer.Ordinal)
+            || SubagentToolNames.All.Contains(name, StringComparer.Ordinal)
             || CreateTools().ContainsKey(name));
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Validation intentionally stays on the catalog service API.")]
@@ -224,7 +215,7 @@ public sealed partial class AgentToolCatalog
         var allowed = tool.AllowedProperties;
         foreach (var property in arguments.EnumerateObject())
         {
-            if (!allowed.Contains(property.Name))
+            if (!allowed.Contains(property.Name) && !IsFormerSpawnArgument(tool.Name, property.Name))
             {
                 throw new ArgumentException($"Tool {tool.Name} received unknown property '{property.Name}'.");
             }
@@ -278,14 +269,8 @@ public sealed partial class AgentToolCatalog
         }
         switch (name)
         {
-            case InlineAgentCatalog.RunTool:
-                if (InlineAgentCatalog.Find(value.GetProperty("agent").GetString()) is null)
-                    throw new ArgumentException("agent.run kennt diesen Agenten nicht.");
-                RequireString(value, "task", 1, InlineAgentCatalog.MaximumTaskCharacters);
-                break;
             case SubagentToolNames.Spawn:
                 RequireString(value, "task", 1, SubagentToolNames.MaximumTaskCharacters);
-                OptionalEnum(value, "agent", SubagentToolNames.Agents);
                 OptionalEnum(value, "access", SubagentAccess.All);
                 OptionalString(value, "resumeRunId", 1, 128);
                 break;
@@ -414,16 +399,7 @@ public sealed partial class AgentToolCatalog
                 OptionalReferenceUploads(value, name);
                 break;
             case "image.generate":
-                RequireString(value, "prompt", 1, 131_072);
-                OptionalDimension(value, "width");
-                OptionalDimension(value, "height");
-                OptionalInteger(value, "seed", 0, int.MaxValue);
-                OptionalInteger(value, "count", 1, 4);
-                OptionalString(value, "name", 1, 80);
-                if (value.TryGetProperty(ImageSettings.References, out var pictures) && (pictures.ValueKind != JsonValueKind.Array
-                    || pictures.GetArrayLength() > 6 || pictures.EnumerateArray().Any(static id => id.ValueKind != JsonValueKind.String)))
-                    throw new ArgumentException("referenceUploadIds muss eine Liste mit bis zu sechs uploadIds sein.");
-                ImageSettings.Validate(value);
+                ValidateImageOrder(value);
                 break;
             case "math.evaluate":
                 var operation = RequireString(value, "operation", 1, 32);
@@ -466,13 +442,22 @@ public sealed partial class AgentToolCatalog
                 """)),
             Server("media.inspect", "Extrahiere sichere Metadaten, Audio und zeitcodierte Frames eines Uploads.", ToolRiskClass.ReadOnly, MediaSchema()),
             Server("media.analyze", "Untersuche einen Bild- oder Video-Upload. Verarbeitet das ausgewählte Modell Bilder, liegt das tatsächliche Bild danach direkt im Gespräch und du beantwortest die konkrete Prüffrage selbst; sonst enthält das Ergebnis die Analyse eines Vision-Modells samt Modell-ID. Rufe Bilder, die du im Gespräch bereits siehst, nicht erneut auf. Trenne sichtbare Merkmale klar von Annahmen.", ToolRiskClass.ReadOnly, MediaSchema()),
-            Server("image.generate", "Bild erstellen mit dem ausgewählten Text-to-Image-Modell. Ein Bild-Subagent zeichnet: Ist eine GPU frei, liefert der Aufruf sofort eine runId; "
-                + "arbeite parallel weiter und hole das Ergebnis mit subagent.wait ab. Sonst wartet der Aufruf und liefert das fertige Bild. Starte dasselbe Bild nicht erneut. "
-                + "Beschreibe Motiv, Stil und gewünschte Schrift im prompt ausführlich. Einstellungen: format (Seitenverhältnis statt width/height), resolution (längste Kante 1024|2048|4096), "
-                + "upscale (2|4) und filter (grayscale|sepia|warm|cool|contrast|soft); setze nur, was Auftrag oder Nutzer verlangen. Über 1536 px, Upscale und Filter "
-                + "wendet Missum beim Speichern an. In einem Projekt legt Missum jedes Bild unter assets/images/ ab; der Pfad steht in projectFiles. "
-                + "Soll sich der Inhalt eines vorhandenen Bildes ändern (Anhang, Foto, Projektbild), nenne es in referenceUploadIds und beschreibe im prompt auf Englisch die Änderung und was gleich bleibt; "
-                + "ohne format behält das Ergebnis das Seitenverhältnis der Vorlage. Nur Format, Auflösung, Upscale oder Filter eines vorhandenen Bildes änderst du mit image.edit.", ToolRiskClass.ReadOnly, ImageSchema()),
+            Server("image.generate", "Bilder erstellen oder verändern mit dem ausgewählten Text-to-Image-Modell. Du bestellst sie selbst und erhältst mit dem Ergebnis die fertigen Bilder.\n"
+                + "ABLAUF: Während gezeichnet wird, ist dein eigenes Modell entladen; danach lädt es wieder und du machst an derselben Stelle weiter. Ein anderer Agent arbeitet solange weiter.\n"
+                + "MEHRERE BILDER: Bestelle alle Bilder, deren Beschreibung du schon kennst, in EINEM Aufruf mit images (je Eintrag prompt, name und eigene Einstellungen, beliebig viele). "
+                + "Die Modelle wechseln dann nur einmal; jeder weitere Aufruf kostet den Wechsel erneut. "
+                + "Einstellungen neben images gelten für alle Einträge; ein prompt neben images wird an jeden prompt angehängt (gemeinsamer Stil). "
+                + "Baut ein Bild auf einem anderen desselben Aufrufs auf (z. B. Rückseite nach Vorderseite), nenne in referenceUploadIds den name des früheren Eintrags. "
+                + "Schlägt ein Bild fehl, entstehen die übrigen trotzdem. "
+                + "PRÜFEN: Auch wenn jedes Bild geprüft werden soll, bestelle erst alle zusammen und sieh sie dir danach nacheinander an. Bestelle dann nur die durchgefallenen neu, wieder in einem Aufruf, samt den Bildern, die auf ihnen aufbauen.\n"
+                + "EIN BILD: prompt und name direkt angeben.\n"
+                + "SPEICHERORT: In einem Projekt speichert Missum unter assets/images/; der genaue Pfad steht im Ergebnis (projectFiles, bei images je Bild projectFile).\n"
+                + "PROMPT: Schreibe jeden prompt auf Englisch, auch wenn der Nutzer deutsch schreibt; Bildmodelle verstehen deutsche Wörter nur teilweise und zeichnen sonst ein falsches Motiv. "
+                + "Beschreibe Motiv, Stil und Licht ausführlich. Gewünschte Schrift im Bild bleibt wörtlich in ihrer Sprache, in Anführungszeichen.\n"
+                + "ANGABEN: format (Seitenverhältnis statt width/height), resolution (längste Kante 1024|2048|4096), "
+                + "upscale (2|4) und filter (grayscale|sepia|warm|cool|contrast|soft) nur, wenn Auftrag oder Nutzer sie verlangen, und nie im prompt.\n"
+                + "VORHANDENES BILD ÄNDERN: in referenceUploadIds nennen (uploadId eines Anhangs oder Projektpfad eines in dieser Sitzung erzeugten oder geladenen Bildes) und im prompt "
+                + "die Änderung und was gleich bleibt beschreiben; ohne format bleibt das Seitenverhältnis. Nur Format, Auflösung, Upscale oder Filter ändert image.edit.", ToolRiskClass.ReadOnly, ImageSchema()),
             Server("math.evaluate", "Führe deterministische skalare, Vektor- oder Matrixoperationen ohne Skriptausführung aus. Skalare sind Ein-Element-Arrays [x]. add/subtract/multiply/divide verknüpfen left und right elementweise; ein Skalar wird auf die Gegenseite verteilt. Ein Array [a,b] ist keine Faktorenkette. Mehrere Faktoren deshalb schrittweise mit Einzelwerten berechnen. dot bildet das Skalarprodukt.", ToolRiskClass.ReadOnly, MathSchema()),
             Server("context.embed", "Erzeuge BGE-M3-Embeddings für begrenzte Textlisten.", ToolRiskClass.ReadOnly, ArraySchema("inputs")),
             Server("context.retrieve", "Ordne Dokumenttexte über BGE-M3 semantisch zu einer Anfrage.", ToolRiskClass.ReadOnly, RetrieveSchema()),
@@ -524,9 +509,15 @@ public sealed partial class AgentToolCatalog
         {"type":"object","properties":{"operation":{"type":"string","enum":["create","appendSection","replaceSection"]},"reference":{"type":"string","description":"Beim Erstellen ein Dateiname, beim Bearbeiten die documentId des Sitzungsdokuments. Importierte Binärdateien sind nur lesbar."},"format":{"type":"string","enum":["markdown","text","docx","pdf","xlsx","pptx"]},"sectionId":{"type":"string","description":"Stabile eindeutige Abschnitts-ID. XLSX: ein Arbeitsblatt je Abschnitt. PPTX: eine Folie je Abschnitt."},"heading":{"type":"string","description":"Abschnittstitel, XLSX-Blattname oder PPTX-Folientitel."},"content":{"type":"string","description":"Nur der neue oder geänderte Abschnitt als Markdown. Tabellen als Markdown-Tabelle oder tabgetrennte Zeilen. XLSX: Zahlen in invariantem Format, =Formeln werden erhalten und beim Öffnen neu berechnet; externe Datenformeln sind nicht erlaubt. PPTX: kurze Textabsätze, Listen oder eine Tabelle pro Folie; große Inhalte in mehrere Abschnitte aufteilen. Nie das gesamte bestehende Dokument erneut."}},"required":["operation","reference","format","sectionId","content"],"additionalProperties":false}
         """);
 
-    private static JsonElement ImageSchema() => Parse("""
-        {"type":"object","properties":{"prompt":{"type":"string"},"width":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"height":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"seed":{"type":"integer","minimum":0},"count":{"type":"integer","minimum":1,"maximum":4},"name":{"type":"string","description":"Kurzer, sprechender Dateiname ohne Endung (z. B. sommerfest-plakat); in Projekten speichert Missum das Bild unter assets/images/<name>-<zeit>.png"},"format":{"type":"string","enum":["1:1","4:5","3:2","16:9","9:16","3:1"],"description":"Seitenverhältnis; ersetzt width/height"},"resolution":{"type":"integer","enum":[1024,2048,4096],"description":"Längste Kante in Pixel"},"upscale":{"type":"integer","enum":[2,4]},"filter":{"type":"string","enum":["grayscale","sepia","warm","cool","contrast","soft"]},"referenceUploadIds":{"type":"array","maxItems":6,"items":{"type":"string"},"description":"Vorhandene Bilder, die das Bildmodell verändert: uploadId aus der Zeile vor dem angehängten Bild oder aus image.input (Projektbild). Im prompt heißen sie der Reihe nach <Picture 1>, <Picture 2>, z. B. Edit <Picture 1>. Turn day into night, keep everything else unchanged."}},"required":["prompt"],"additionalProperties":false}
-        """);
+    private static JsonElement ImageSchema()
+    {
+        const string order = """
+            "prompt":{"type":"string"},"name":{"type":"string","description":"Kurzer, sprechender Dateiname ohne Endung (z. B. sommerfest-plakat); gespeichert wird assets/images/<name>-<zeit>.png"},"format":{"type":"string","enum":["1:1","4:5","3:2","16:9","9:16","3:1"],"description":"Seitenverhältnis; ersetzt width/height"},"resolution":{"type":"integer","enum":[1024,2048,4096],"description":"Längste Kante in Pixel"},"upscale":{"type":"integer","enum":[2,4]},"filter":{"type":"string","enum":["grayscale","sepia","warm","cool","contrast","soft"]},"referenceUploadIds":{"type":"array","maxItems":6,"items":{"type":"string"},"description":"Vorlagen: uploadId, Projektpfad oder name eines früheren Eintrags aus images. Im prompt heißen sie der Reihe nach <Picture 1>, <Picture 2>, z. B. Edit <Picture 1>. Turn day into night, keep everything else unchanged."},"width":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"height":{"type":"integer","minimum":256,"maximum":1536,"multipleOf":64},"seed":{"type":"integer","minimum":0},"count":{"type":"integer","minimum":1,"maximum":4,"description":"Varianten desselben prompt"}
+            """;
+        return Parse($$$"""
+            {"type":"object","properties":{"images":{"type":"array","minItems":1,"description":"Mehrere Bilder in einem Auftrag; das Bildmodell wird nur einmal geladen. Ein Eintrag je Bild.","items":{"type":"object","properties":{ {{{order}}}},"required":["prompt","name"],"additionalProperties":false}},{{{order}}}},"required":[],"additionalProperties":false}
+            """);
+    }
 
     private static JsonElement MediaSchema() => Parse("""
         {"type":"object","properties":{"uploadId":{"type":"string","description":"Zu prüfendes Bild oder Video, etwa das aktuelle Renderbild."},"prompt":{"type":"string","description":"Konkrete Prüffrage: Ansicht, Anforderungen, Referenzmerkmale und zu vergleichende Bauteile."},"referenceUploadIds":{"type":"array","maxItems":6,"uniqueItems":true,"items":{"type":"string"},"description":"Nur Bilder: bis zu sechs Referenz-Uploads (Vorlagen, Fotos, Maßblätter), die Vision im selben Aufruf mit uploadId vergleicht. Die Antwort beschreibt jede Abweichung als konkrete Änderungsanweisung."},"additionalUploadIds":{"type":"array","maxItems":6,"uniqueItems":true,"items":{"type":"string"},"description":"Nur Bilder: bis zu sechs weitere Uploads derselben Sache (andere Blickwinkel, Ausschnitte), die Vision gemeinsam mit uploadId in einem Aufruf auswertet."},"detailWindows":{"type":"array","maxItems":3,"items":{"type":"object","properties":{"start":{"type":"number","minimum":0},"end":{"type":"number","exclusiveMinimum":0,"maximum":3600}},"required":["start","end"],"additionalProperties":false}}},"required":["uploadId"],"additionalProperties":false}
@@ -618,6 +609,43 @@ public sealed partial class AgentToolCatalog
             && (property.ValueKind != JsonValueKind.Number || !property.TryGetInt32(out var number) || number < minimum || number > maximum))
         {
             throw new ArgumentException($"Property '{name}' must be an integer between {minimum} and {maximum}.");
+        }
+    }
+
+    private static readonly HashSet<string> ImageOrderProperties = new(StringComparer.Ordinal)
+    {
+        "prompt", "width", "height", "seed", "count", "name", "format", "resolution", "upscale", "filter", ImageSettings.References,
+    };
+
+    private static void ValidateImageOrder(JsonElement value)
+    {
+        var batch = value.TryGetProperty(ImageSettings.Batch, out var images);
+        if (batch && (images.ValueKind != JsonValueKind.Array || images.GetArrayLength() == 0
+            || images.EnumerateArray().Any(static image => image.ValueKind != JsonValueKind.Object)))
+            throw new ArgumentException("images muss eine Liste von Bildaufträgen sein, je {prompt, name, …}.");
+        var number = 0;
+        foreach (var order in ImageSettings.Orders(value))
+        {
+            number++;
+            try
+            {
+                if (order.EnumerateObject().FirstOrDefault(static item => !ImageOrderProperties.Contains(item.Name)) is { Value.ValueKind: not JsonValueKind.Undefined } unknown)
+                    throw new ArgumentException($"Unbekannte Angabe {unknown.Name}.");
+                RequireString(order, "prompt", 1, 131_072);
+                OptionalDimension(order, "width");
+                OptionalDimension(order, "height");
+                OptionalInteger(order, "seed", 0, int.MaxValue);
+                OptionalInteger(order, "count", 1, 4);
+                OptionalString(order, "name", 1, 80);
+                if (order.TryGetProperty(ImageSettings.References, out var pictures) && (pictures.ValueKind != JsonValueKind.Array
+                    || pictures.GetArrayLength() > 6 || pictures.EnumerateArray().Any(static id => id.ValueKind != JsonValueKind.String)))
+                    throw new ArgumentException("referenceUploadIds muss eine Liste mit bis zu sechs Vorlagen sein.");
+                ImageSettings.Validate(order);
+            }
+            catch (ArgumentException exception) when (batch)
+            {
+                throw new ArgumentException($"images, Bild {number}: {exception.Message}");
+            }
         }
     }
 

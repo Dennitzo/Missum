@@ -187,7 +187,7 @@ public sealed partial class ModelRuntimeClient
         var body = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["messages"] = messages.Take(stable).Select(ToOpenAiMessage).ToArray(),
-            ["parallel_tool_calls"] = AllowsParallelToolCalls(request.ModelRole, request.Tools),
+            ["parallel_tool_calls"] = AllowsParallelToolCalls(request.ModelRole),
         };
         ApplyReasoningSettings(body, modelId, request.ModelRole, request.ReasoningEffort);
         if (request.Tools.Count > 0)
@@ -201,9 +201,7 @@ public sealed partial class ModelRuntimeClient
         return (key, body);
     }
 
-    private static bool AllowsParallelToolCalls(string modelRole, IReadOnlyList<LmToolDefinition> tools) =>
-        string.Equals(modelRole, "coding", StringComparison.Ordinal)
-        && !tools.Any(static tool => tool.Name is "computer.observe" or "computer.act");
+    private static bool AllowsParallelToolCalls(string modelRole) => string.Equals(modelRole, "coding", StringComparison.Ordinal);
 
     /// <summary>
     /// Drops the native session of a finished subagent and its snapshots on both instances; a session that may be

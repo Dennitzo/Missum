@@ -28,11 +28,10 @@ public sealed class ComputerToolBoundaryTests
             Assert.NotEqual("completed", result.Status);
             Assert.Contains("nicht freigegeben", result.Message ?? JsonSerializer.Serialize(result.Result));
         }
-        // Research actors never use Computer-Use.
-        var research = await broker.ExecuteForAgentAsync(Proposal("computer.act", new { kind = "navigate", url = "https://example.com" }, ToolRiskClass.LocalMutation),
-            Guid.NewGuid(), null, runAction: PromptTriggerAction.Coding, researchActorAgentId: "research-1");
-        Assert.Equal("failed", research.Status);
-        Assert.Contains("Recherche", research.Message);
+        // The same for a subagent: what counts is the selection of its chat, not which agent calls.
+        var child = await broker.ExecuteForAgentAsync(Proposal("computer.act", new { kind = "launch", target = "notepad" }, ToolRiskClass.LocalMutation),
+            Guid.NewGuid(), null, runAction: PromptTriggerAction.Coding, researchActorAgentId: "agent-1");
+        Assert.Contains("nicht freigegeben", child.Message ?? JsonSerializer.Serialize(child.Result));
     }
 
     [Fact]

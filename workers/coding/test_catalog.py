@@ -326,7 +326,7 @@ class CatalogTests(unittest.TestCase):
 
         class Manager:
             def __init__(self, root):
-                self.root, self.reloads = root, []
+                self.root, self.reloads, self.locks = root, [], catalog.InstanceLocks()
 
             def refresh(self):
                 return catalog.write_presets(self.root, target)

@@ -12,9 +12,9 @@ namespace Missum.Ai.Server.Core.Runs;
 /// of a pause holding nothing: it leaves the slot before the last two. The owner of the slot needs only the
 /// CodingSecondary lease, then the turn gate of GPU 1, then the short model gate, and its own client tools; never the
 /// run queue, its main agent or a GPU 0 resource. A sequential child needs the Shared lease and the turn gate of
-/// GPU 0, which its waiting main agent does not hold. Exclusive work takes GPU 0 before GPU 1 and waits there only
-/// for running turns. A drawing that needs the Exclusive lease owns the slot too, so no turn on the copy waits behind it.
-/// The spawn gate covers database work alone.
+/// GPU 0, which its waiting main agent does not hold. An agent that draws images waits for the one image gate holding
+/// no lease; then it needs only its own lease and turn gate, which it uses anyway. The spawn gate covers database work
+/// alone.
 /// </para>
 /// </summary>
 internal sealed class SubagentCoordinator
@@ -34,9 +34,6 @@ internal sealed class SubagentCoordinator
 
     /// <summary>Whether a further child would exceed the waiting line. A child that returns to it is never refused.</summary>
     internal bool IsQueueFull { get { lock (_gate) return _slot.Count > MaximumWaiting; } }
-
-    /// <summary>Whether any child works on GPU 1 or waits for it.</summary>
-    internal bool IsInUse { get { lock (_gate) return _slot.Count > 0; } }
 
     /// <summary>Joins the line for the copy, or keeps the place in it. Returns the number of children in front.</summary>
     internal int Enter(string runId)
@@ -87,7 +84,7 @@ internal sealed class SubagentCoordinator
     /// <summary>Records that the session of a child is ready on its instance.</summary>
     internal void Place(string runId, bool parallel) { lock (_gate) _placed[runId] = parallel; }
 
-    /// <summary>The instance the child worked on is gone; it keeps its place in the line and is placed again.</summary>
+    /// <summary>The instance of the child is gone for a while; the place in the line for the copy stays.</summary>
     internal void Unplace(string runId) { lock (_gate) _ = _placed.Remove(runId); }
 
     /// <summary>

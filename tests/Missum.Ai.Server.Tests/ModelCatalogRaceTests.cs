@@ -69,20 +69,13 @@ public sealed class ModelCatalogRaceTests
     [Theory]
     [InlineData("switch")]
     [InlineData("one")]
-    [InlineData("all")]
-    [InlineData("except")]
     public async Task StatusDuringOwnedTransitionChecksOnlyRouterAndReportsTheExactTransition(string operation)
     {
         using var handler = new CoordinatedHandler { HoldUnload = true };
         using var http = new HttpClient(handler);
         using var client = CreateClient(http);
-        Task transition = operation switch
-        {
-            "switch" => client.EnsureModelLoadedAsync(NextId, 16_384),
-            "one" => client.UnloadModelAsync(FirstId),
-            "all" => client.UnloadAllModelsAsync(),
-            _ => client.UnloadModelsExceptAsync([]),
-        };
+        Task transition = operation == "switch" ? client.EnsureModelLoadedAsync(NextId, 16_384)
+            : client.UnloadInstanceAsync(FirstId, CancellationToken.None);
         await handler.TransitionEntered.Task.WaitAsync(HangGuard.Limit);
         try
         {

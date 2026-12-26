@@ -75,10 +75,12 @@ public sealed partial class MissumAiAssistantService
             await runs.UpdateAsync(run.Id, run.ServerRunId, run.LastEventId, "cancelled", run.SelectedModel,
                 "client.run_cancelled", CancellationToken.None).ConfigureAwait(false);
             _pausedRuns.TryRemove(id, out _);
-            if (await chats.GetMessageAsync(run.AssistantMessageId, cancellationToken: CancellationToken.None).ConfigureAwait(false) is not { } message)
-                continue;
-            var subagents = SubagentChatState.Read([message], settings.DataDirectory).Where(static child => child.IsRunning)
+            var message = await chats.GetMessageAsync(run.AssistantMessageId, cancellationToken: CancellationToken.None).ConfigureAwait(false);
+            var subagents = (message is null ? [] : SubagentChatState.Read([message], settings.DataDirectory)).Where(static child => child.IsRunning)
                 .ToDictionary(static child => child.ReceiptId, StringComparer.Ordinal);
+            // Computer-Use had stayed open for the continuation.
+            toolBroker.EndComputerUse(sessionId, run.ServerRunId, subagents.Values.Select(static child => child.RunId));
+            if (message is null) continue;
             foreach (var step in (message.ToolSteps ?? []).Where(static step => step.Status == "running"))
             {
                 if (!subagents.TryGetValue(step.Id, out var child))

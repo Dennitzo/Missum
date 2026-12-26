@@ -1,4 +1,4 @@
-import io
+import base64
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,18 +15,36 @@ def write(path, size=2 * 1024 * 1024):
     return path
 
 
-class Process:
-    def __init__(self, arguments, **options):
-        self.arguments, self.environment, self.returncode = arguments, options["env"], None
-        self.stdout = io.BytesIO(b"loading\n|==| 1/6 - 1.2s/it\r|====| 6/6 - 1.2s/it\n")
-        Path(arguments[arguments.index("-o") + 1]).write_bytes(b"png")
+class Server:
+    """Stands in for one sd-server: answers each job at once with a picture named after its prompt."""
+    started = []
 
-    def poll(self):
-        self.returncode = 0
-        return 0
+    def __init__(self, binary, model, device_index, folder):
+        self.device_index, self.jobs, self.open = device_index, [], True
+        Server.started.append(self)
 
-    def wait(self):
-        return 0
+    def alive(self):
+        return self.open
+
+    def call(self, path, body=None):
+        if body is not None:
+            self.jobs.append(body)
+            return dict(id=str(len(self.jobs) - 1))
+        if path.endswith("capabilities"):
+            return {}
+        prompt = self.jobs[int(path.rsplit("/", 1)[1])]["prompt"]
+        if "crash" in prompt:
+            self.open = False
+            raise OSError("gone")
+        if "broken" in prompt:
+            return dict(status="failed", error=dict(message="no memory"))
+        return dict(status="completed", result=dict(images=[dict(b64_json=base64.b64encode(prompt.encode()).decode())]))
+
+    def close(self):
+        self.open = False
+
+    def tail(self):
+        return "last line"
 
 
 class ImageRuntimeTests(unittest.TestCase):
@@ -60,54 +78,70 @@ class ImageRuntimeTests(unittest.TestCase):
         model, = image_runtime.discover_image_models(self.root)
         self.assertEqual([], model["missing"])
         self.assertFalse(any("qwen3vl_32b_minimax" in str(item["path"]) for item in catalog.discover_models(self.root)))
-        started, progress = [], []
+        started = []
 
         def popen(arguments, **options):
-            started.append(Process(arguments, **options))
-            return started[-1]
+            started.append((arguments, options["env"]))
 
-        images = image_runtime.draw("sd-cli", model, 1, "a lighthouse", 1024, 768, 7, 2, progress.append,
-                                    lambda: False, popen=popen)
-        self.assertEqual([(7, b"png"), (8, b"png")], images)
-        self.assertEqual("1", started[0].environment["CUDA_VISIBLE_DEVICES"])
-        self.assertIn("--offload-to-cpu", started[0].arguments)
-        self.assertIn(str(model["companions"]["vae"]), started[0].arguments)
-        self.assertEqual("loading", progress[0]["phase"])
-        # The prompt goes through a file: a command line would cut a long one.
-        self.assertIn("--prompt-file", started[0].arguments)
-        self.assertNotIn("a lighthouse", started[0].arguments)
+        with tempfile.TemporaryDirectory() as folder:
+            image_runtime.ImageServer("sd-server", model, 1, folder, popen)
+        arguments, environment = started[0]
+        self.assertEqual("1", environment["CUDA_VISIBLE_DEVICES"])
+        self.assertIn("--offload-to-cpu", arguments)
+        self.assertIn(str(model["companions"]["vae"]), arguments)
+        self.assertEqual("127.0.0.1", arguments[arguments.index("--listen-ip") + 1])
 
-    def test_source_pictures_are_handed_over_and_named_in_the_prompt(self):
+    def draw(self, *orders, cancelled=lambda: False):
         self.companions()
         model, = image_runtime.discover_image_models(self.root)
-        seen = []
+        Server.started, images, failures, progress = [], [], {}, []
+        image_runtime.draw("sd-server", model, 1, [dict(dict(width=1024, height=768, seed=7, count=1), **order) for order in orders],
+                           progress.append, cancelled, lambda *image: images.append(image), failures.__setitem__, server=Server)
+        return images, failures, progress
 
-        def popen(arguments, **options):
-            pictures = [Path(arguments[index + 1]) for index, item in enumerate(arguments) if item == "-r"]
-            prompt = Path(arguments[arguments.index("--prompt-file") + 1]).read_text(encoding="utf-8")
-            seen.append(([(item.suffix, item.read_bytes()) for item in pictures], prompt))
-            return Process(arguments, **options)
+    def test_all_orders_are_drawn_with_one_load(self):
+        images, failures, progress = self.draw(dict(prompt="fox", count=2), dict(prompt="broken"), dict(prompt="badger"))
+        self.assertEqual([(0, 0, 7, b"fox"), (0, 1, 8, b"fox"), (2, 0, 7, b"badger")], images)
+        self.assertIn("no memory", failures[1])
+        server, = Server.started
+        self.assertFalse(server.open)
+        self.assertEqual([(1, 4), (2, 4), (3, 4), (4, 4)], [(item["image"], item["count"]) for item in progress if item["phase"] == "loading" and item["step"] == 0][-4:])
 
-        def draw(prompt, *pictures):
-            image_runtime.draw("sd-cli", model, 1, prompt, 1024, 768, 7, 1, lambda _: None, lambda: False,
-                               popen=popen, references=pictures)
-            return seen[-1]
+    def test_a_server_that_died_is_replaced_for_the_next_order(self):
+        images, failures, _ = self.draw(dict(prompt="crash"), dict(prompt="fox"))
+        self.assertEqual([1], [image[0] for image in images])
+        self.assertIn("last line", failures[0])
+        self.assertEqual(2, len(Server.started))
 
-        self.assertEqual(([(".jpg", b"photo")], "Edit <Picture 1>. Make it night"), draw("Make it night", b"photo"))
-        self.assertEqual("Put <picture 2> into <Picture 1>", draw("Put <picture 2> into <Picture 1>", b"room", b"\x89PNG chair")[1])
-        self.assertEqual([".jpg", ".png"], [suffix for suffix, _ in seen[-1][0]])
-        self.assertEqual("Edit <Picture 1>, using <Picture 2> as reference. Add the chair", draw("Add the chair", b"room", b"chair")[1])
-        self.assertEqual(([], "a lighthouse"), draw("a lighthouse"))
-        with patch.dict(image_runtime.FAMILIES["minimax-h3-image"], references=None), \
-                self.assertRaisesRegex(ValueError, "image.references_unsupported"):
-            draw("Make it night", b"photo")
+    def test_cancelling_ends_the_server(self):
+        with self.assertRaises(image_runtime.ImageCancelled):
+            self.draw(dict(prompt="fox"), cancelled=lambda: bool(Server.started))
+        self.assertFalse(Server.started[0].open)
+
+    def test_source_pictures_are_handed_over_and_named_in_the_prompt(self):
+        def job(prompt, *references):
+            self.draw(dict(prompt="first"), dict(prompt=prompt, references=list(references)))
+            body = Server.started[0].jobs[1]
+            return [base64.b64decode(item) for item in body["ref_images"]], body["prompt"]
+
+        self.assertEqual(([b"photo"], "Edit <Picture 1>. Make it night"), job("Make it night", b"photo"))
+        self.assertEqual("Put <picture 2> into <Picture 1>", job("Put <picture 2> into <Picture 1>", b"room", b"chair")[1])
+        self.assertEqual("Edit <Picture 1>, using <Picture 2> as reference. Add the chair", job("Add the chair", b"room", b"chair")[1])
+        self.assertEqual(([], "a lighthouse"), job("a lighthouse"))
+        # A number is the image of an earlier order; without it the dependent order fails alone.
+        self.assertEqual([b"first"], job("Make it night", 0)[0])
+        images, failures, _ = self.draw(dict(prompt="broken"), dict(prompt="night", references=[0]), dict(prompt="fox"))
+        self.assertEqual("image.reference_failed", failures[1])
+        self.assertEqual([2], [image[0] for image in images])
+        with patch.dict(image_runtime.FAMILIES["minimax-h3-image"], references=None):
+            self.assertIn("image.references_unsupported", self.draw(dict(prompt="night", references=[b"photo"]))[1][0])
 
     def test_runtime_is_found_next_to_llama(self):
         binary = write(self.root / "NativeRuntime/llama.cpp/versions/b1/llama-server.exe", 1)
-        self.assertIsNone(image_runtime.find_cli(binary, {}))
-        name = "sd-cli.exe" if image_runtime.os.name == "nt" else "sd-cli"
-        cli = write(self.root / "NativeRuntime/stable-diffusion.cpp/versions/v1" / name, 1)
-        self.assertEqual(cli, image_runtime.find_cli(binary, {}))
+        self.assertIsNone(image_runtime.find_server(binary, {}))
+        name = "sd-server.exe" if image_runtime.os.name == "nt" else "sd-server"
+        server = write(self.root / "NativeRuntime/stable-diffusion.cpp/versions/v1" / name, 1)
+        self.assertEqual(server, image_runtime.find_server(binary, {}))
 
 
 if __name__ == "__main__":

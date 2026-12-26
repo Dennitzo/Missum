@@ -45,6 +45,17 @@ public sealed partial class LocalToolBroker
     }
 
     /// <summary>
+    /// The order of a chat is over: Computer-Use ends for its main agent and its subagents. A stop by the user counted for
+    /// this order only.
+    /// </summary>
+    internal void EndComputerUse(Guid sessionId, string? mainRunId, IEnumerable<string> subagentRunIds)
+    {
+        foreach (var runId in subagentRunIds) EndComputerRun(sessionId, runId);
+        if (mainRunId is { Length: > 0 }) EndComputerRun(sessionId, mainRunId);
+        computerDesktop?.AllowAgain(sessionId);
+    }
+
+    /// <summary>
     /// The call without fields that say nothing: models fill unused optional fields with "", [] or null. An empty text
     /// stays, because it clears a field.
     /// </summary>
@@ -141,8 +152,8 @@ public sealed partial class LocalToolBroker
         try { return await ExecuteComputerStepsAsync(broker, proposal, sessionId, gatewayOverride, desktopAllowed, planMode, linked.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (linked.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            // Only Computer-Use ended, not the run: an ordinary refused step, so the main agent goes on.
-            throw new InvalidOperationException("Computer-Use wurde vom Nutzer gestoppt.");
+            // Only Computer-Use ended, not the run: an ordinary refused step, so the agent goes on.
+            throw new InvalidOperationException(ComputerDesktopBroker.StoppedByUserMessage);
         }
     }
 

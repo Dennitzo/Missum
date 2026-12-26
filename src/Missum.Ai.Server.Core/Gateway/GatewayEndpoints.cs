@@ -479,12 +479,7 @@ internal static partial class GatewayEndpoints
         var processor = context.RequestServices.GetRequiredService<RunProcessor>();
         // Persist cancellation before signalling the in-memory worker: it may be
         // between its last native error and scheduling a durable retry.
-        // A subagent the user stopped on purpose carries its own code: the main agent reads why it ended and goes on.
-        var stoppedSubagent = context.Request.Query["stop"] == MissumAiProtocol.SubagentStopValue
-            && await repository.GetRequestAsync(runId, context.RequestAborted).ConfigureAwait(false) is { Subagent: not null };
-        _ = stoppedSubagent
-            ? await repository.CancelAsync(runId, RunProcessor.SubagentStoppedByUserCode, "user", context.RequestAborted).ConfigureAwait(false)
-            : await repository.CancelAsync(runId, context.RequestAborted).ConfigureAwait(false);
+        _ = await repository.CancelAsync(runId, context.RequestAborted).ConfigureAwait(false);
         _ = processor.Cancel(runId);
 
         context.Response.StatusCode = StatusCodes.Status202Accepted;

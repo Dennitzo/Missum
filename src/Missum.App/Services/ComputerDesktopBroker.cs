@@ -75,6 +75,9 @@ public sealed class ComputerDesktopBroker : IDisposable
     /// </summary>
     internal static readonly TimeSpan ObservationLifetime = TimeSpan.FromMinutes(15);
 
+    internal const string StoppedByUserMessage = "Der Nutzer hat Computer-Use gestoppt. Für den Rest dieses Auftrags steht es weder "
+        + "dir noch anderen Agenten zur Verfügung: Arbeite ohne Computer-Use weiter und nenne am Ende, was dadurch offen bleibt.";
+
     private sealed class Session(Guid sessionId, string runId, IComputerForegroundMonitor monitor)
     {
         public Guid SessionId { get; } = sessionId;
@@ -95,6 +98,7 @@ public sealed class ComputerDesktopBroker : IDisposable
     private readonly Func<IComputerForegroundMonitor> _monitorFactory;
     private readonly ConcurrentDictionary<(Guid, string), Session> _sessions = new();
     private readonly HashSet<(Guid, string)> _endedRuns = [];
+    private readonly HashSet<Guid> _stoppedChats = [];
     private readonly object _lifecycle = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _disposed;
@@ -155,6 +159,7 @@ public sealed class ComputerDesktopBroker : IDisposable
         lock (_lifecycle)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_stoppedChats.Contains(sessionId)) throw new UnauthorizedAccessException(StoppedByUserMessage);
             if (_endedRuns.Contains((sessionId, runId)))
                 throw new UnauthorizedAccessException("Dieser Computerlauf wurde bereits beendet; ein neuer Lauf ist erforderlich.");
             _sessions.GetOrAdd((sessionId, runId), _ => new Session(sessionId, runId, _monitorFactory()));
@@ -278,6 +283,27 @@ public sealed class ComputerDesktopBroker : IDisposable
                 lock (_lifecycle)
                     BrowserClosed = Task.WhenAll(BrowserClosed, Task.Run(() => Browser.ReleaseAsync(sessionId, () => ReleaseFor(sessionId))));
         }
+    }
+
+    /// <summary>
+    /// The user stops Computer-Use: it ends at once for every agent of this chat and stays away until
+    /// <see cref="AllowAgain"/>. A run that has just ended leaves nothing to stop.
+    /// </summary>
+    public void Stop(Guid sessionId)
+    {
+        (Guid, string)[] working;
+        lock (_lifecycle)
+        {
+            working = [.. _sessions.Keys.Where(key => key.Item1 == sessionId)];
+            if (working.Length > 0) _stoppedChats.Add(sessionId);
+        }
+        foreach (var (session, runId) in working) End(session, runId);
+    }
+
+    /// <summary>The chat's next order may use Computer-Use again.</summary>
+    public void AllowAgain(Guid sessionId)
+    {
+        lock (_lifecycle) _stoppedChats.Remove(sessionId);
     }
 
     public void Dispose()

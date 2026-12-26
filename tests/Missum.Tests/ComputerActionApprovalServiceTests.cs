@@ -18,9 +18,32 @@ public sealed class ComputerActionApprovalServiceTests
         var session = Guid.NewGuid();
         desktop.Begin(session, "run-child");
         await approvals.ActivateAsync(session, "run-child", CancellationToken.None);
-        MissumAiAssistantService.EndComputerUseWith(lastEvent, "computer-use", () => { desktop.End(session, "run-child"); approvals.EndRun("run-child"); });
+        MissumAiAssistantService.EndComputerUseWith(lastEvent, () => { desktop.End(session, "run-child"); approvals.EndRun("run-child"); });
         Assert.Equal(ends ? null : "run-child", approvals.ActiveRunFor(session));
-        MissumAiAssistantService.EndComputerUseWith(lastEvent, "general", () => Assert.Fail("Ein anderer Subagent beendet Computer-Use nicht."));
+    }
+
+    [Fact]
+    public async Task TheStopButtonEndsComputerUseForEveryAgentOfTheChatUntilTheOrderIsOver()
+    {
+        var approvals = new ComputerActionApprovalService();
+        using var desktop = new ComputerDesktopBroker(approvals, null!, null, null);
+        Guid session = Guid.NewGuid(), other = Guid.NewGuid();
+        // A click after the last step has nothing to stop and holds nothing back.
+        desktop.Stop(session);
+        foreach (var run in new[] { "main", "child" })
+        {
+            desktop.Begin(session, run);
+            await approvals.ActivateAsync(session, run, CancellationToken.None);
+        }
+        desktop.Stop(session);
+        approvals.EndSession(session);
+
+        Assert.Null(approvals.ActiveRunFor(session));
+        foreach (var run in new[] { "main", "child", "next child" })
+            Assert.Equal(ComputerDesktopBroker.StoppedByUserMessage, Assert.Throws<UnauthorizedAccessException>(() => desktop.Begin(session, run)).Message);
+        desktop.Begin(other, "main of another chat");
+        desktop.AllowAgain(session);
+        desktop.Begin(session, "next order");
     }
 
     private static readonly string[] ComputerToolNames = ["computer.act", "computer.observe"];

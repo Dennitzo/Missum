@@ -1,3 +1,4 @@
+using Missum.Ai.Contracts;
 using Missum.Ai.Server.Core.Models;
 
 namespace Missum.Ai.Server.Core.Runs;
@@ -38,16 +39,13 @@ internal static class ComputerPromptProjection
         var replace = new HashSet<int>();
         foreach (var index in observations[..^1])
         {
-            if (index < 2) continue;
-            var receipt = messages[index - 1];
-            var assistant = messages[index - 2];
-            if (receipt.Role != "tool" || receipt.ToolCallId is null || assistant.Role != "assistant"
-                || assistant.ToolCalls is not { Count: 1 } calls || calls[0].Id != receipt.ToolCallId) continue;
-            // An observation goes as a whole; an action stays with its outcome and only loses its picture.
-            if (calls[0].Name == "computer.observe") { remove.Add(index - 2); remove.Add(index - 1); remove.Add(index); }
-            else if (calls[0].Name == "computer.act") replace.Add(index);
+            // An observation that was a turn of its own goes as a whole; an action, or a turn with several calls, stays
+            // with its outcome and only loses the picture.
+            if (index >= 2 && messages[index - 1] is { Role: "tool", ToolCallId: { } receipt }
+                && messages[index - 2] is { Role: "assistant", ToolCalls: [{ Name: ComputerUseTools.Observe } call] } && call.Id == receipt)
+                remove.UnionWith([index - 2, index - 1, index]);
+            else replace.Add(index);
         }
-        if (remove.Count == 0 && replace.Count == 0) return messages;
         dropped = true;
         return messages.Select((message, index) => replace.Contains(index)
                 ? message with { Content = DroppedActionImage, ComputerObservationId = null, ComputerObservationRunId = null }
@@ -74,7 +72,7 @@ internal static class ComputerPromptProjection
         return true;
     }
 
-    internal const string DroppedActionImage = "Älteres Bild nach einer Aktion entfernt.";
+    internal const string DroppedActionImage = "Älteres Bild entfernt; es gilt der neueste Zustand.";
 
     /// <summary>Content of a web page state that gave way to a newer one.</summary>
     internal const string StalePageState =

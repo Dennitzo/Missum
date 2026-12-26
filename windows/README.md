@@ -92,8 +92,8 @@ Opening Settings loads the model catalogs and reuses any running server.
 Images are drawn on Windows as well: `manage-image-runtime.ps1` installs a pinned
 stable-diffusion.cpp build (length and SHA-256 checked). The installer runs it for the
 component "Bildgenerierung"; otherwise the native supervisor runs it as soon as a complete
-Text-to-Image model from the Model Hub is installed. The supervisor starts one `sd-cli.exe`
-per order, so the image model occupies a GPU only while it draws.
+Text-to-Image model from the Model Hub is installed. The supervisor starts one `sd-server.exe`
+per order (it draws all images of the order with one load of the model), so the image model occupies a GPU only while it draws.
 
 The first time Missum needs the model catalog, it installs an embedded CPython
 runtime from python.org and verifies its SHA-256 hash. Initial setup needs an
@@ -109,7 +109,7 @@ provides the model catalog's Python interpreter and manages llama.cpp.
 |---|---|
 | Native model directory | `%USERPROFILE%\.cache\huggingface\hub` |
 | Native server executable | `<assistant-data-directory>\NativeRuntime\llama.cpp\versions\<tag>-<variant>\llama-server.exe` (e.g. `b13019-mix-d3b4684-cuda13-older`) |
-| Image program | `%LOCALAPPDATA%\Missum\NativeRuntime\stable-diffusion.cpp\versions\<release>\sd-cli.exe` |
+| Image program | `%LOCALAPPDATA%\Missum\NativeRuntime\stable-diffusion.cpp\versions\<release>\sd-server.exe` |
 | Python for the model catalog | `%LOCALAPPDATA%\Missum\NativeRuntime\Python\versions\3.14.10\python.exe` |
 | Native process data and logs | `%USERPROFILE%\.missum\native-runtime` |
 | Stack data (`DataRoot`) | `%PROGRAMDATA%\Missum-AI-Stack` |

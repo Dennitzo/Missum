@@ -183,12 +183,15 @@ public sealed partial class ModelRuntimeClient : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
         var loadTimeout = ModelLoadTimeout;
-        await _modelGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // A turn on the copy never loads or unloads anything, so it does not wait while the main model loads next to it.
+        var ownsModelGate = runtimeInstanceId?.EndsWith("@subagent", StringComparison.Ordinal) != true;
+        if (ownsModelGate) await _modelGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        string[] transition = [];
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(ModelLoadTimeout);
-            var runtimeModels = await GetRuntimeModelsAsync(timeout.Token).ConfigureAwait(false);
+            var runtimeModels = await GetRuntimeModelsAsync(timeout.Token, allowReload: ownsModelGate).ConfigureAwait(false);
             var selected = ResolveInstalledModel(runtimeModels, runtimeInstanceId ?? modelId)
                 ?? throw new FileNotFoundException($"Das lokale Modell '{modelId}' ist nicht installiert.");
             var requestedBase = ResolveInstalledModel(runtimeModels, modelId)?.Id;
@@ -223,7 +226,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
             var unloadingModels = runtimeModels.Where(model => model.Id != selected.Id
                 && model.State is "loaded" or "loading" or "sleeping"
                 && !(model.IsSubagent && model.BaseModelId == selected.Id)).ToArray();
-            BeginModelTransition(unloadingModels, selected.Id);
+            transition = [.. unloadingModels.Select(static model => model.Id), selected.Id];
+            BeginModelTransition(transition[..^1], selected.Id);
             if (loadingStarted is not null) await loadingStarted(cancellationToken).ConfigureAwait(false);
             // Change residency only when the selected model actually needs loading. A resumed tool round reuses it.
             foreach (var loaded in unloadingModels)
@@ -253,7 +257,14 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 throw new InvalidOperationException($"Das Laden des Modells '{modelId}' wurde durch die Verbindung zur nativen Runtime unterbrochen.", exception);
             throw new TimeoutException($"Das Modell '{modelId}' wurde nicht innerhalb von {loadTimeout.TotalMinutes:0} Minuten geladen.", exception);
         }
-        finally { EndModelTransition(); _modelGate.Release(); }
+        finally
+        {
+            if (ownsModelGate)
+            {
+                EndModelTransition(transition);
+                _modelGate.Release();
+            }
+        }
     }
 
     /// <summary>
@@ -261,8 +272,20 @@ public sealed partial class ModelRuntimeClient : IDisposable
     /// block, 258000 -> 258048), which otherwise re-reads the model folder, the GPUs and the subagent replica for nothing.
     /// </summary>
     private static bool NeedsAnotherContext(RuntimeModel loaded, int contextLength) =>
-        loaded.ManagedGpuPlacement && !loaded.IsSubagent && contextLength > 0
-        && !(loaded.LoadedContextLength >= contextLength && loaded.LoadedContextLength - contextLength < 1024);
+        loaded.ManagedGpuPlacement && !loaded.IsSubagent && contextLength > 0 && !HasContext(loaded, contextLength);
+
+    private static bool HasContext(RuntimeModel loaded, int contextLength) =>
+        loaded.LoadedContextLength >= contextLength && loaded.LoadedContextLength - contextLength < 1024;
+
+    /// <summary>
+    /// The main model returns to GPU 0 (its agent has drawn images there) while its copy keeps working on GPU 1.
+    /// </summary>
+    private bool ReturnsNextToItsCopy(RuntimeModel model, int contextLength)
+    {
+        lock (_cacheLock)
+            return contextLength > 0 && _runtimeCatalog.Values.Where(static item => item.State is "loaded" or "loading" or "sleeping")
+                .ToArray() is [{ IsSubagent: true } copy] && copy.BaseModelId == model.Id && HasContext(copy, contextLength);
+    }
 
     internal static TimeSpan ResolveModelLoadTimeout(RuntimeModel selected)
     {
@@ -273,45 +296,25 @@ public sealed partial class ModelRuntimeClient : IDisposable
         return selected.ManagedGpuPlacement ? Timeout.InfiniteTimeSpan : ModelLoadTimeout;
     }
 
-    public async Task<bool> UnloadModelAsync(string modelId, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Takes one instance off its GPU after its running turn; its session is saved first. The other instance may work or
+    /// load meanwhile, so this does not wait behind a model load (_modelGate).
+    /// </summary>
+    internal async Task UnloadInstanceAsync(string instanceId, CancellationToken cancellationToken)
     {
-        var turnGate = await AcquireTurnAsync(null, cancellationToken).ConfigureAwait(false);
+        var turnGate = await AcquireTurnAsync(instanceId, cancellationToken).ConfigureAwait(false);
+        BeginModelTransition([instanceId]);
         try
         {
-            await _modelGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                var model = ResolveInstalledModel(await GetRuntimeModelsAsync(cancellationToken).ConfigureAwait(false), modelId);
-                if (model is null || model.State is not ("loaded" or "loading" or "sleeping")) return false;
-                BeginModelTransition([model], null);
-                await UnloadRuntimeInstanceAsync(model.Id, cancellationToken, saveSession: model.State != "loading").ConfigureAwait(false);
-                return true;
-            }
-            finally { EndModelTransition(); _modelGate.Release(); }
+            var state = (await ReadRuntimeCatalogAsync(cancellationToken, allowReload: false).ConfigureAwait(false))
+                .FirstOrDefault(model => model.Id == instanceId)?.State;
+            if (state is "loaded" or "loading" or "sleeping")
+                await UnloadRuntimeInstanceAsync(instanceId, cancellationToken, saveSession: state != "loading").ConfigureAwait(false);
+            lock (_cacheLock)
+                if (_runtimeCatalog.TryGetValue(instanceId, out var known))
+                    _runtimeCatalog[instanceId] = known with { State = "unloaded", LoadedContextLength = 0 };
         }
-        finally { turnGate.Release(); }
-    }
-
-    public Task UnloadAllModelsAsync(CancellationToken cancellationToken = default) => UnloadModelsExceptAsync([], cancellationToken);
-
-    public async Task UnloadModelsExceptAsync(IReadOnlyCollection<string> preservedModelIds, CancellationToken cancellationToken = default)
-    {
-        var turnGate = await AcquireTurnAsync(null, cancellationToken).ConfigureAwait(false);
-        try
-        {
-            await _modelGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                var models = await GetRuntimeModelsAsync(cancellationToken).ConfigureAwait(false);
-                var preserved = preservedModelIds.Select(id => ResolveInstalledModel(models, id)?.Id).Where(static id => id is not null).ToHashSet(StringComparer.Ordinal);
-                var unloading = models.Where(model => model.State is "loaded" or "loading" or "sleeping" && !preserved.Contains(model.Id)).ToArray();
-                BeginModelTransition(unloading, null);
-                foreach (var model in unloading)
-                    await UnloadRuntimeInstanceAsync(model.Id, cancellationToken, saveSession: model.State != "loading").ConfigureAwait(false);
-            }
-            finally { EndModelTransition(); _modelGate.Release(); }
-        }
-        finally { turnGate.Release(); }
+        finally { EndModelTransition([instanceId]); turnGate.Release(); }
     }
 
     public Task<LmChatResult> CompleteChatAsync(
@@ -408,7 +411,7 @@ public sealed partial class ModelRuntimeClient : IDisposable
                 // Do not let llama.cpp choose another slot after a restart.
                 ["id_slot"] = 0,
                 ["stream_options"] = new { include_usage = true },
-                ["parallel_tool_calls"] = AllowsParallelToolCalls(modelRole, tools),
+                ["parallel_tool_calls"] = AllowsParallelToolCalls(modelRole),
             };
             ApplyModelSampling(body, modelId);
             if (responseSchema is { } schema)
@@ -750,6 +753,12 @@ public sealed partial class ModelRuntimeClient : IDisposable
         {
             if (models[index].State is not ("loaded" or "sleeping")) continue;
             var modelId = models[index].Id;
+            if (IsUnloading(modelId))
+            {
+                // The router lists it until its process has ended, but it no longer answers.
+                models[index] = models[index] with { State = "unloading", InstanceId = null, LoadedContextLength = 0 };
+                continue;
+            }
             try
             {
                 using var props = await _httpClient.GetAsync("props?model=" + Uri.EscapeDataString(modelId), cancellationToken).ConfigureAwait(false);
@@ -819,26 +828,31 @@ public sealed partial class ModelRuntimeClient : IDisposable
         }
     }
 
-    private void BeginModelTransition(IEnumerable<RuntimeModel> unloadingModels, string? loadingModelId)
+    /// <summary>Both instances can change at once: each operation adds and removes only its own models.</summary>
+    private void BeginModelTransition(IEnumerable<string> unloadingModelIds, string? loadingModelId = null)
     {
         lock (_cacheLock)
         {
-            _modelTransitions.Clear();
-            foreach (var model in unloadingModels) _modelTransitions[model.Id] = "unloading";
+            foreach (var id in unloadingModelIds) _modelTransitions[id] = "unloading";
             if (loadingModelId is not null) _modelTransitions[loadingModelId] = "loading";
             _cachedStatus = null;
             _cacheExpiresAt = default;
         }
     }
 
-    private void EndModelTransition()
+    private void EndModelTransition(IEnumerable<string> modelIds)
     {
         lock (_cacheLock)
         {
-            _modelTransitions.Clear();
+            foreach (var id in modelIds) _modelTransitions.Remove(id);
             _cachedStatus = null;
             _cacheExpiresAt = default;
         }
+    }
+
+    private bool IsUnloading(string modelId)
+    {
+        lock (_cacheLock) return _modelTransitions.TryGetValue(modelId, out var transition) && transition == "unloading";
     }
 
     private RuntimeModel[] ApplyTransitionStatus(RuntimeModel[] models)
@@ -2595,8 +2609,8 @@ public sealed partial class ModelRuntimeClient : IDisposable
         // Stateless/model-switch operations own both instances. A resident
         // primary turn only owns GPU0 and may overlap its child's GPU1 turn.
         // Another context reloads the copy as well, so that waits for the child's turn.
-        if (modelId is not null && TryGetRuntimeModel(modelId, out var model) && model.State is "loaded" or "sleeping"
-            && !NeedsAnotherContext(model, contextLength))
+        if (modelId is not null && TryGetRuntimeModel(modelId, out var model) && (model.State is "loaded" or "sleeping"
+            ? !NeedsAnotherContext(model, contextLength) : ReturnsNextToItsCopy(model, contextLength)))
             return new TurnLease(_turnGate);
         try
         {

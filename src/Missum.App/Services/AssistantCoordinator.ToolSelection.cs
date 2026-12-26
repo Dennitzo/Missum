@@ -15,7 +15,7 @@ public sealed partial class AssistantCoordinator
     /// Which selected tool decides the run, most decisive first. Plan mode and Deep Research shape the whole run;
     /// a program integration and desktop control need the agent run their tools are checked against; analyses frame
     /// a run that the remaining tools join. Image generation never decides: the model of the run reads the prompt and
-    /// orders the image subagent with image.generate.
+    /// orders the images with image.generate.
     /// </summary>
     private static int PrimaryRank(string actionId) => actionId switch
     {
@@ -140,7 +140,7 @@ public sealed partial class AssistantCoordinator
         // In Codex every selected tool joins the Codex run instead of replacing it: a lone web search, document,
         // analysis or Lean chip would otherwise become a plain run without project, code, desktop and browser
         // tools. Only plan mode keeps its own run. "Bild erstellen" joins in Claude Science as well: the model passes
-        // the format, resolution, upscale and filter named in the prompt on to the image subagent.
+        // the format, resolution, upscale and filter named in the prompt on to image.generate.
         if (match.Trigger.Action == PromptTriggerAction.ImageGeneration || session.ChatMode == ChatMode.Coding
             && match.Trigger.Action is not (PromptTriggerAction.Coding or PromptTriggerAction.PlanMode or PromptTriggerAction.Extension))
         {

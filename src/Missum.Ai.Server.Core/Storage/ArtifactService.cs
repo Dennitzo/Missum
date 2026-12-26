@@ -65,6 +65,21 @@ public sealed class ArtifactService
         return new ArtifactDescriptor(artifactId, fileName, mediaType, info.Length, sha, created, expires, metadata);
     }
 
+    /// <summary>The newest artifact whose metadata <paramref name="key"/> has this value, e.g. the project path of a generated image.</summary>
+    public async Task<ArtifactFile?> FindByMetadataAsync(string key, string value, CancellationToken cancellationToken = default)
+    {
+        string? artifactId;
+        await using (var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false))
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT artifact_id FROM artifacts WHERE json_extract(metadata_json, $key) = $value ORDER BY created_at DESC LIMIT 1;";
+            command.Parameters.AddWithValue("$key", "$." + key);
+            command.Parameters.AddWithValue("$value", value);
+            artifactId = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+        }
+        return artifactId is null ? null : await ResolveAsync(artifactId, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<ArtifactFile?> ResolveAsync(string artifactId, CancellationToken cancellationToken = default)
     {
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);

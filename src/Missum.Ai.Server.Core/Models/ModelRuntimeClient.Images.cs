@@ -5,13 +5,16 @@ using Missum.Ai.Contracts;
 namespace Missum.Ai.Server.Core.Models;
 
 /// <summary>
-/// Where the next image is drawn: "parallel" on a GPU without the main model, otherwise "sequential" while the main
-/// agent waits, after unloading the language models when <paramref name="NeedsUnload"/> says the memory is too small.
-/// <paramref name="ReleaseCopy"/> names the idle subagent copy that has to make room first.
+/// Where the next images are drawn. <paramref name="Unload"/> names the language model instances of the ordering agent,
+/// which make room first; the other agent keeps its instance.
 /// </summary>
-public sealed record ImagePlan(string ModelId, string DisplayName, string Mode, int GpuIndex, bool NeedsUnload, string? ReleaseCopy);
+public sealed record ImagePlan(string ModelId, string DisplayName, int GpuIndex, IReadOnlyList<string> Unload);
 
-public sealed record DrawnImage(int Seed, byte[] Data);
+/// <summary>One image to draw. A reference is a picture (byte[]) or the index (int) of an earlier order of the same call.</summary>
+public sealed record ImageOrder(string Prompt, int Width, int Height, int? Seed, int Count, IReadOnlyList<object> References);
+
+/// <summary>Image <paramref name="Number"/> (from 0) of the order at <paramref name="Order"/>.</summary>
+public sealed record DrawnImage(int Order, int Number, int Seed, byte[] Data);
 
 /// <summary>The native supervisor refused or failed an image order; <see cref="Code"/> starts its message.</summary>
 public sealed class ImageRuntimeException(string detail) : InvalidOperationException(detail)
@@ -43,61 +46,64 @@ public sealed partial class ModelRuntimeClient
         }
     }
 
-    public async Task<ImagePlan> PlanImageAsync(string? modelId, CancellationToken cancellationToken = default)
+    /// <param name="modelId">The image model the user selected, or null for the default.</param>
+    /// <param name="instanceId">The language model instance of the subagent that orders images; null for the main agent.</param>
+    public async Task<ImagePlan> PlanImageAsync(string? modelId, string? instanceId = null, CancellationToken cancellationToken = default)
     {
-        using var json = await PostImageControlAsync("/images/plan", new { model = modelId }, cancellationToken).ConfigureAwait(false);
+        var order = new { model = modelId, instance = instanceId };
+        JsonDocument answer;
+        try { answer = await PostImageControlAsync("/images/plan", order, cancellationToken).ConfigureAwait(false); }
+        catch (HttpRequestException exception) when (exception.StatusCode is null)
+        {
+            // A dropped connection says nothing about the order, and planning changes nothing: ask once more.
+            await Task.Delay(500, cancellationToken).ConfigureAwait(false);
+            answer = await PostImageControlAsync("/images/plan", order, cancellationToken).ConfigureAwait(false);
+        }
+        using var json = answer;
         var root = json.RootElement;
         return new(root.GetProperty("modelId").GetString()!, root.GetProperty("displayName").GetString()!,
-            root.GetProperty("mode").GetString()!, root.GetProperty("gpuIndex").GetInt32(),
-            root.GetProperty("needsUnload").GetBoolean(), root.TryGetProperty("releaseCopy", out var copy) ? copy.GetString() : null);
+            root.GetProperty("gpuIndex").GetInt32(), [.. root.GetProperty("unload").EnumerateArray().Select(static id => id.GetString()!)]);
     }
 
     /// <summary>
-    /// Draws on the planned GPU, from the <paramref name="references"/> when the order changes existing pictures.
-    /// Cancelling closes the request, which ends the drawing process at once.
+    /// Draws all orders on the planned GPU with one load of the model. Each image is handed over as soon as it is ready;
+    /// an order that fails is reported and the others go on. Cancelling closes the request, which ends the drawing at once.
     /// </summary>
-    public async Task<IReadOnlyList<DrawnImage>> GenerateImagesAsync(ImagePlan plan, string prompt, int width, int height,
-        int? seed, int count, Func<string, int, int, int, int, Task>? progress = null, IReadOnlyList<byte[]>? references = null,
+    public async Task GenerateImagesAsync(ImagePlan plan, IReadOnlyList<ImageOrder> orders, Func<DrawnImage, Task> drawn,
+        Func<int, ImageRuntimeException, Task> failed, Func<string, int, int, int, int, Task>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        using var response = await SendJsonAsync(HttpMethod.Post, ImageControlUri("/images/generate"),
-            new { model = plan.ModelId, prompt, width, height, seed, count, gpuIndex = plan.GpuIndex, references = references ?? [] }, cancellationToken,
-            bufferContent: true).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(orders);
+        ArgumentNullException.ThrowIfNull(drawn);
+        ArgumentNullException.ThrowIfNull(failed);
+        using var response = await SendJsonAsync(HttpMethod.Post, ImageControlUri("/images/generate"), new
+        {
+            model = plan.ModelId, gpuIndex = plan.GpuIndex,
+            images = orders.Select(static order => new
+            {
+                prompt = order.Prompt, width = order.Width, height = order.Height, seed = order.Seed, count = order.Count, references = order.References,
+            }),
+        }, cancellationToken, bufferContent: true).ConfigureAwait(false);
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false));
         while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
             using var json = JsonDocument.Parse(line);
             var root = json.RootElement;
             if (root.TryGetProperty("error", out var error)) throw new ImageRuntimeException(error.GetString() ?? "");
-            if (root.TryGetProperty("result", out var result))
-                return result.GetProperty("images").EnumerateArray().Select(static image =>
-                    new DrawnImage(image.GetProperty("seed").GetInt32(), image.GetProperty("data").GetBytesFromBase64())).ToArray();
-            if (progress is not null && root.TryGetProperty("progress", out var state))
+            if (root.TryGetProperty("finished", out _)) return;
+            if (root.TryGetProperty("image", out var image))
+                await drawn(new(Number(image, "order"), Number(image, "number"), Number(image, "seed"),
+                    image.GetProperty("data").GetBytesFromBase64())).ConfigureAwait(false);
+            else if (root.TryGetProperty("failed", out var failure))
+                await failed(Number(failure, "order"), new(failure.GetProperty("message").GetString() ?? "")).ConfigureAwait(false);
+            else if (progress is not null && root.TryGetProperty("progress", out var state))
                 await progress(state.GetProperty("phase").GetString()!, Number(state, "image"), Number(state, "count"),
                     Number(state, "step"), Number(state, "steps")).ConfigureAwait(false);
         }
         throw new HttpRequestException("Die Bildlaufzeit hat die Verbindung ohne Ergebnis geschlossen.");
 
         static int Number(JsonElement value, string name) => value.TryGetProperty(name, out var number) ? number.GetInt32() : 0;
-    }
-
-    /// <summary>
-    /// Frees the GPU 1 copy of a main model (named by either id) when no subagent needs it any more. <paramref name="stillIdle"/> is asked
-    /// again after the running turn of the copy, so a subagent that arrived meanwhile keeps it.
-    /// </summary>
-    public async Task ReleaseSubagentModelAsync(string modelId, Func<bool>? stillIdle = null, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
-        var copy = modelId.EndsWith("@subagent", StringComparison.Ordinal) ? modelId : modelId + "@subagent";
-        var turnLease = await AcquireTurnAsync(copy, cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (stillIdle?.Invoke() == false) return;
-            using var json = await PostImageControlAsync("/agents/release", new { model = copy[..^"@subagent".Length] }, cancellationToken).ConfigureAwait(false);
-            InvalidateStatus();
-        }
-        finally { turnLease.Release(); }
     }
 
     private async Task<JsonDocument> PostImageControlAsync(string path, object body, CancellationToken cancellationToken)

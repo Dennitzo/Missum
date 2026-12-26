@@ -1,3 +1,4 @@
+using Missum.Ai.Contracts;
 using Missum.Ai.Server.Core.Models;
 using Missum.Ai.Server.Core.Runs;
 using System.Text;
@@ -78,11 +79,13 @@ internal static partial class CodingContextCompactor
             .Select(item => item.index).DefaultIfEmpty(-1).Max();
         // Only while no model turn has answered it yet: an old observation must not pin everything after it
         // (a long run with one early observation could otherwise never compact).
-        if (latestComputerImage >= 2 && !messages.Skip(latestComputerImage + 1).Any(static message => message.Role == "assistant")
-            && messages[latestComputerImage - 1] is { Role: "tool", ToolCallId: { } observationCallId }
-            && messages[latestComputerImage - 2].ToolCalls is { Count: 1 } observationCalls
-            && observationCalls[0].Name is "computer.observe" or "computer.act" && observationCalls[0].Id == observationCallId)
-            firstOpen = Math.Min(firstOpen, latestComputerImage - 2);
+        if (latestComputerImage >= 2 && !messages.Skip(latestComputerImage + 1).Any(static message => message.Role == "assistant"))
+        {
+            var turn = latestComputerImage - 1;
+            while (turn >= 0 && messages[turn].Role != "assistant") turn--;
+            if (turn >= 0 && messages[turn].ToolCalls?.Any(static call => ComputerUseTools.Contains(call.Name)) == true)
+                firstOpen = Math.Min(firstOpen, turn);
+        }
         // The same holds for pictures a tool result brought or the user attached: archived before the next model turn,
         // nobody would ever have looked at them. The current request keeps its own pictures.
         var lastAnswer = -1;

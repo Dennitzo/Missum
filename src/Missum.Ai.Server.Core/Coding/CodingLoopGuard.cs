@@ -24,7 +24,7 @@ public static class CodingLoopGuard
         // it as well (one model instance, or a completed resume). The normal model-context
         // planner still handles actual context pressure after this handoff.
         if (toolName is "coding.read" or "coding.search" or CodingWorkingStateTools.PlanTool or CodingDeepResearchPipeline.ToolName
-            or SubagentToolNames.Wait or SubagentToolNames.Spawn or InlineAgentCatalog.RunTool) return value;
+            or SubagentToolNames.Wait or SubagentToolNames.Spawn or RunProcessor.ImageToolName) return value;
         // Process output (commands, Lean, numerics, builds) is the evidence the model
         // needs to diagnose failures; it is delivered complete, never as a console preview.
         if (BackgroundProcessPolicy.IsDetachable(toolName) || BackgroundProcessPolicy.IsProcessTool(toolName)) return value;
@@ -149,12 +149,12 @@ public static class CodingLoopGuard
         && !IsTemporaryRefusal(value);
 
     /// <summary>
-    /// A refusal that ends with the work of another agent (its file is free again, the line has room again), so the
-    /// same call may succeed later.
+    /// A refusal that ends with the work of another agent (its file or the computer is free again, the line has room
+    /// again), so the same call may succeed later.
     /// </summary>
     internal static bool IsTemporaryRefusal(JsonElement value) => value.ValueKind == JsonValueKind.Object
         && value.TryGetProperty("errorCode", out var code) && code.ValueKind == JsonValueKind.String
-        && code.GetString() is SubagentWriteConflictException.ErrorCode or SubagentToolNames.QueueFullCode;
+        && code.GetString() is SubagentWriteConflictException.ErrorCode or ComputerInUseException.ErrorCode or SubagentToolNames.QueueFullCode;
 
     private static bool IsInterimResult(JsonElement value) => value.ValueKind == JsonValueKind.Object
         && value.TryGetProperty("final", out var final) && final.ValueKind == JsonValueKind.False;

@@ -7,6 +7,23 @@ namespace Missum.Ai.Server.Core.Runs;
 
 public sealed partial class RunRepository
 {
+    /// <summary>The artifacts a tool step has already delivered to its run, oldest first.</summary>
+    internal async Task<IReadOnlyList<ArtifactDescriptor>> GetStepArtifactsAsync(string runId, string stepId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT data_json FROM run_events WHERE run_id = $run AND event_type = $type ORDER BY id;";
+        command.Parameters.AddWithValue("$run", runId);
+        command.Parameters.AddWithValue("$type", RunEventTypes.ArtifactCreated);
+        var artifacts = new List<ArtifactDescriptor>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            if (JsonSerializer.Deserialize<ArtifactDescriptor>(reader.GetString(0), _database.JsonOptions) is { } artifact && artifact.StepId == stepId)
+                artifacts.Add(artifact);
+        return artifacts;
+    }
+
     /// <summary>Reads one bounded SSE replay page without discarding later journal events.</summary>
     public async Task<IReadOnlyList<RunEvent>> GetEventsPageAfterAsync(
         string runId,
@@ -123,6 +140,11 @@ public sealed partial class RunRepository
         long lastEventId = 0,
         CancellationToken cancellationToken = default) =>
         ReadEventsByTypesAsync(runId, lastEventId, [RunEventTypes.ServerToolCompleted], cancellationToken);
+
+    /// <summary>The tool calls and server results of a run, without its streamed text.</summary>
+    internal Task<IReadOnlyList<RunEvent>> GetToolEventsAsync(string runId, CancellationToken cancellationToken = default) =>
+        ReadEventsByTypesAsync(runId, 0,
+            [RunEventTypes.ClientToolProposed, RunEventTypes.ServerToolStarted, RunEventTypes.ServerToolCompleted], cancellationToken);
 
     private async Task<IReadOnlyList<RunEvent>> ReadEventsByTypesAsync(
         string runId,

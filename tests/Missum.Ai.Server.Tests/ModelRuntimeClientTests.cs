@@ -391,12 +391,13 @@ public sealed class ModelRuntimeClientTests
     }
 
     [Fact]
-    public async Task ParallelPreparationDoesNotDelayTheMainAgentsTurnButExclusiveOperationsWaitForIt()
+    public async Task ParallelPreparationDoesNotDelayTheMainAgentsTurnAndTheCopyIsUnloadedAloneAfterIt()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new NativeRuntimeHandler
         {
+            LoadedCopyOf = NativeGeneralId,
             OnSubagentPrepare = async token =>
             {
                 entered.SetResult();
@@ -410,7 +411,8 @@ public sealed class ModelRuntimeClientTests
 
         await client.CompleteChatAsync("gpt-oss-120b", [new("user", "Hauptauftrag")], []).WaitAsync(HangGuard.Limit);
         Assert.Equal(1, handler.ChatAttempts);
-        var unload = client.UnloadAllModelsAsync();
+        // An image order of the subagent waits for the running work of its instance.
+        var unload = client.UnloadInstanceAsync(NativeGeneralId + "@subagent", CancellationToken.None);
         await Task.Delay(50);
         Assert.False(unload.IsCompleted);
         Assert.Empty(handler.ModelOperations);
@@ -418,7 +420,8 @@ public sealed class ModelRuntimeClientTests
         release.SetResult();
         await preparation.WaitAsync(HangGuard.Limit);
         await unload.WaitAsync(HangGuard.Limit);
-        Assert.NotEmpty(handler.ModelOperations);
+        // Only the instance of the agent that orders images; the main model stays.
+        Assert.Equal(["unload:" + NativeGeneralId + "@subagent"], handler.ModelOperations);
     }
 
     [Fact]
@@ -1807,6 +1810,7 @@ public sealed class ModelRuntimeClientTests
         public Action<string>? OnChatRequest { get; init; }
         public bool ManagedGpuRuntime { get; init; }
         public bool MuseRuntime { get; init; }
+        public string? LoadedCopyOf { get; set; }
         public int DelayedUnloadPolls { get; init; }
         public int CatalogReadsWhileUnloading { get; private set; }
 
@@ -1857,7 +1861,9 @@ public sealed class ModelRuntimeClientTests
                         Model("qwen3-coder-next"),
                         Model("qwen3-vl-30b-a3b-instruct"),
                         Model("text-embedding-bge-m3"),
-                    }.Concat(MuseRuntime ? [Model(NativeMuseName)] : []).ToArray(),
+                    }.Concat(MuseRuntime ? [Model(NativeMuseName)] : [])
+                        .Concat(LoadedCopyOf is { } main ? [new { id = main + "@subagent", status = new { value = "loaded" },
+                            tags = new[] { "missum-agent-instance:subagent", "missum-base-model:" + main } }] : []).ToArray(),
                 }));
             }
 
@@ -1874,6 +1880,11 @@ public sealed class ModelRuntimeClientTests
                 using var operation = JsonDocument.Parse(body);
                 var instance = operation.RootElement.GetProperty("model").GetString();
                 ModelOperations.Add("unload:" + instance);
+                if (LoadedCopyOf is { } main && instance == main + "@subagent")
+                {
+                    LoadedCopyOf = null;
+                    return Json("{\"success\":true}");
+                }
                 _remainingUnloadPolls = DelayedUnloadPolls;
                 if (_remainingUnloadPolls == 0) _loadedKey = null;
                 return Json("{\"success\":true}");

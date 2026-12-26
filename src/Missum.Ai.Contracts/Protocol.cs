@@ -7,8 +7,6 @@ public static class MissumAiProtocol
 {
     public const string Version = "1.0";
     public const string ApiPrefix = "/v1";
-    /// <summary>?stop= value of a cancel request with which the user ends one subagent while the main agent goes on.</summary>
-    public const string SubagentStopValue = "subagent";
     public const int UploadChunkSize = 8 * 1024 * 1024;
     public const long MaximumJsonBytes = 2L * 1024 * 1024;
     public const long MaximumToolResultTextBytes = 4L * 1024 * 1024;

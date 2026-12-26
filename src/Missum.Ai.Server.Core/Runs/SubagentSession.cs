@@ -14,10 +14,10 @@ namespace Missum.Ai.Server.Core.Runs;
 internal static class SubagentSession
 {
     /// <summary>Stable names of the child of one spawn operation; the same call after a restart finds its child again.</summary>
-    internal static (string AgentId, string SessionId) Identify(string operationId, string agent = "subagent")
+    internal static (string AgentId, string SessionId) Identify(string operationId)
     {
         var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(operationId))).ToLowerInvariant();
-        return (agent + "-" + identity[..16], new Guid(Convert.FromHexString(identity[..32])).ToString());
+        return ("subagent-" + identity[..16], new Guid(Convert.FromHexString(identity[..32])).ToString());
     }
 
     /// <summary>
@@ -33,7 +33,6 @@ internal static class SubagentSession
         PreferredCodingModelId = modelId,
         ClientCapabilities = (parent.ClientCapabilities ?? [])
             .Where(static capability => !string.Equals(capability, "subagents", StringComparison.OrdinalIgnoreCase)).ToArray(),
-        ClientTools = parent.ClientTools?.Where(static tool => InlineAgents.OwnerOf(tool.Name) is null).ToArray(),
         // These describe text inside the main agent's prompt. The documents themselves stay readable with the tools.
         DocumentContext = null,
         SessionContext = null,
@@ -55,7 +54,7 @@ internal static class SubagentSession
     /// </summary>
     internal static AgentRunCheckpoint CreateCheckpoint(RunRequest request, ModelSelection selection, AgentToolCatalog catalog)
     {
-        var relation = AgentToolCatalog.IndependentSubagent(request)
+        var relation = request.Subagent
             ?? throw new ArgumentException("A subagent session needs the relation to its main agent.", nameof(request));
         var available = catalog.GetAvailableTools(request);
         var messages = RunProcessor.CreateInitialMessages(request, selection.Role,

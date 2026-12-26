@@ -134,8 +134,10 @@ public sealed class WorkerArtifactAnchorTests
             if (path == "/release") return Json(new { released = true });
             if (path == "/status") return Json(new { progress = (object?)null });
             if (path == "/images/plan") return Json(new { modelId = "image/fixture~0123456789ab", displayName = "fixture",
-                mode = "sequential", gpuIndex = 0, needsUnload = false });
-            if (path == "/images/generate") return Json(new { result = new { images = new[] { new { seed = 1, data = Convert.ToBase64String(OriginalBytes) } } } });
+                gpuIndex = 0, unload = Array.Empty<string>() });
+            if (path == "/images/generate") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent(JsonSerializer.Serialize(new { image = new { order = 0, number = 0, seed = 1, data = Convert.ToBase64String(OriginalBytes) } })
+                + "\n{\"finished\":true}\n") });
             if (path == "/inspect") return Json(new { kind = "image", metadata = new { width = 4800, height = 2400 }, artifacts = new[]
             {
                 new { relativePath = "artifacts/worker/image-anchor-test/original.png", fileName = "original.png", mediaType = "image/png", role = "original" },

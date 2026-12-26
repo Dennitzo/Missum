@@ -1,19 +1,34 @@
 using System.Text;
 using System.Text.Json;
+using Missum.Ai.Contracts;
 
 namespace Missum.Core.Models;
 
 /// <summary>
-/// Short descriptions of Computer-Use steps (computer.observe / computer.act): the header of a single tool row (the
-/// agent tab) and the lines of the folded Computer-Use receipt in the chat. They come from the step's input, so a
-/// running step already says what it does; its result adds the page or window once it is there.
+/// Short descriptions of Computer-Use steps (computer.observe / computer.act): the lines of the Computer-Use receipt in
+/// the chat. They come from the step's input, so a running step already says what it does; its result adds the page or
+/// window once it is there.
 /// </summary>
 public static class ComputerStepDescriptions
 {
-    public static bool IsComputerTool(string tool) => tool is "computer.observe" or "computer.act";
+    /// <summary>
+    /// How many actions a call carried out (while it runs: how many it was given). A look at the screen counts as one; a
+    /// call that found the computer in use carried out none.
+    /// </summary>
+    public static int CountActions(string status, JsonElement input, JsonElement output)
+    {
+        if (Text(output, "errorCode") == ComputerUseTools.InUseErrorCode) return 0;
+        if (Property(output, "steps") is { ValueKind: JsonValueKind.Array } done) return done.GetArrayLength();
+        // Without the list of its steps a failed chain got no further than its first one.
+        return status is not ("failed" or "denied") && Property(input, "actions") is { ValueKind: JsonValueKind.Array } actions
+            ? actions.GetArrayLength() : 1;
+    }
 
-    /// <param name="withPage">Also name the page an action acted on (the folded receipt has no other context).</param>
-    public static string Describe(string tool, JsonElement input, JsonElement output, bool withPage = true)
+    /// <summary>Why a step failed, in the words the model was told; empty for a step that worked.</summary>
+    public static string Failure(string status, JsonElement output) => status is not ("failed" or "denied") ? ""
+        : Text(output, "error") is { Length: > 0 } error ? error : Text(output, "message");
+
+    public static string Describe(string tool, JsonElement input, JsonElement output)
     {
         // Receipts carry either the result itself or the tool envelope around it.
         if (Property(output, "surface").ValueKind == JsonValueKind.Undefined
@@ -25,25 +40,15 @@ public static class ComputerStepDescriptions
         {
             var picture = Property(input, "image").ValueKind == JsonValueKind.True ? " · mit Bild" : "";
             if (Text(input, "query") is { Length: > 0 } query)
-                return "Seite durchsucht · „" + OneLine(query, 60) + "“" + SearchOutcome(Property(output, "search")) + picture
-                    + (withPage ? pageSuffix : "");
+                return "Seite durchsucht · „" + OneLine(query, 60) + "“" + SearchOutcome(Property(output, "search")) + picture;
             if (web) return "Seite gelesen" + picture + pageSuffix;
             var window = Text(output, "foregroundTitle");
             return "Bildschirm beobachtet" + picture
                 + (window.Length > 0 ? " · " + OneLine(window, 80) : "");
         }
-        string described;
-        if (Property(input, "actions") is { ValueKind: JsonValueKind.Array } actions)
-            described = Batch(actions);
-        else
-        {
-            var kind = Text(input, "kind");
-            described = Action(input);
-            // Going back or forward is about the page it lands on.
-            if (kind is "back" or "forward") return described + pageSuffix;
-            if (kind == "navigate") return described;
-        }
-        return described + (withPage ? pageSuffix : "");
+        if (Property(input, "actions") is { ValueKind: JsonValueKind.Array } actions) return Batch(actions);
+        // Going back or forward is about the page it lands on.
+        return Action(input) + (Text(input, "kind") is "back" or "forward" ? pageSuffix : "");
     }
 
     /// <summary>What a page search found (nothing while it runs).</summary>

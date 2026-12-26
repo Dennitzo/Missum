@@ -10,7 +10,7 @@ public sealed partial class RunProcessor
 {
     /// <summary>Starts a new owned attempt from an authorized child's own durable history.</summary>
     private async Task<SubagentStart> ResumeSubagentAsync(JsonElement arguments, string parentRunId,
-        string operationId, RunRequest parentRequest, ModelSelection selection, InlineAgentDefinition? requestedAgent, bool parallel, CancellationToken token)
+        string operationId, RunRequest parentRequest, ModelSelection selection, bool parallel, CancellationToken token)
     {
         // The caller owns _subagentSpawnGate. Authorization is derived from
         // the parent's committed continuation state, never from model-supplied ownership.
@@ -22,13 +22,9 @@ public sealed partial class RunProcessor
         if (sourceRelation.Specialization == "deepResearch")
             return SubagentFailure("web.deepResearch.tool_only",
                 "Gespeicherte Recherche-Subagenten werden nicht fortgesetzt. Ihre Ergebnisse bleiben lesbar; neue Recherche erfolgt mit web.deepResearch als Werkzeug.");
-        // The stored specialization decides; "general" is also what a call without agent means.
-        if (requestedAgent is not null && requestedAgent.Id != sourceRelation.Specialization)
-            return SubagentFailure("subagent.continuation_agent_changed",
-                $"Dieser frühere Subagent ist kein {requestedAgent.DisplayName}-Agent. Setze ihn ohne agent fort; für {requestedAgent.DisplayName} ist ein eigener spawn ohne resumeRunId nötig.");
+        if (FormerAgents.Contains(sourceRelation.Specialization)) return SubagentFailure(FormerAgentCode, FormerAgentInstruction);
         // Plan mode only inspects; a resumed subagent keeps the access level it was started with.
         if (parentRequest.ConversationProfile == ConversationProfile.PlanMode
-            && sourceRelation.Specialization != InlineAgents.ComputerUse
             && SubagentAccess.Effective(sourceRelation.Access) != SubagentAccess.Read)
             return SubagentFailure("subagent.plan_mode_read_only",
                 "Im Planmodus werden nur lesende Subagenten fortgesetzt. Dieser arbeitete mit access=\"" + SubagentAccess.Effective(sourceRelation.Access)
@@ -53,9 +49,6 @@ public sealed partial class RunProcessor
         if (source.Snapshot.State is not (RunState.Cancelled or RunState.Interrupted or RunState.Failed))
             return SubagentFailure("subagent.source_still_running",
                 "Der ursprüngliche Subagent ist noch aktiv. Warte auf seinen tatsächlichen Endzustand; es wurde kein paralleler Fortsetzungsversuch gestartet.");
-        var inlineAgent = InlineAgentCatalog.Find(sourceRelation.Specialization);
-        if (inlineAgent is not null && !InlineAgentCatalog.Available(parentRequest).Contains(inlineAgent))
-            return SubagentFailure("agent.unavailable", "Dieser Agent ist für diesen Lauf nicht ausgewählt. Sein Stand bleibt gespeichert.");
         if (parallel && _subagents.IsQueueFull) return SubagentQueueFull();
         var sourceCheckpoint = await _repository.GetSubagentContinuationCheckpointAsync(sourceRunId, token).ConfigureAwait(false);
         if (sourceCheckpoint is null || sourceCheckpoint.Messages.Count == 0)
@@ -76,11 +69,8 @@ public sealed partial class RunProcessor
             + "eine Unterbrechung ist kein erfolgreicher Abschluss. Wiederhole keine erledigten Aufgaben oder vollständigen Texte. "
             + "Nutze die aktuell angebotenen Werkzeuge und Rechte. Liefere die noch offenen Ergebnisse an den aktuellen Hauptagenten."));
 
-        var childRequest = (inlineAgent is null
-            ? SubagentSession.CreateRequest(parentRequest, sourceRelation.AssignedTask, SubagentAccess.Effective(sourceRelation.Access),
-                parentRunId, sourceRelation.AgentId, source.Request.SessionId!, selection.ModelId, operationId)
-            : InlineAgentCatalog.CreateChildRequest(parentRequest, inlineAgent, sourceRelation.AssignedTask, parentRunId,
-                sourceRelation.AgentId, source.Request.SessionId!, selection.ModelId, operationId)) with
+        var childRequest = SubagentSession.CreateRequest(parentRequest, sourceRelation.AssignedTask, SubagentAccess.Effective(sourceRelation.Access),
+            parentRunId, sourceRelation.AgentId, source.Request.SessionId!, selection.ModelId, operationId) with
         {
             // Logical task history belongs to the child, not to the new parent; it keeps its stored access level and the
             // step that started it. Its next start applies the present rules and tools (SessionPrompt).

@@ -121,13 +121,11 @@ public sealed partial class ModelRuntimeClient
     private static string? CompactSubagentToolDescription(LmToolDefinition tool) => tool.Name switch
     {
         SubagentToolNames.Spawn => "Subagenten starten: arbeitet eigenständig in eigener Sitzung und kennt dein Gespräch nicht. task vollständig: Titelzeile, Ziel, Dateien/Pfade, bekannte Fakten, erwartetes Ergebnis. "
-            + "Ohne access arbeitet er wie du (edit): Dateien lesen, anlegen und ändern, Builds/Tests/Befehle ausführen; erlaubte Schreibpfade nennen, auch einem Prüfer für eigene Skripte. "
+            + "Ohne access arbeitet er wie du (edit): Dateien lesen, anlegen und ändern, Builds/Tests/Befehle ausführen, auch Computer-Use und image.generate, wenn du sie hast; erlaubte Schreibpfade nennen, auch einem Prüfer für eigene Skripte. "
             + "access nur setzen, wenn er bewusst keine Dateien anlegen oder ändern soll: read = nur ansehen und analysieren; read+run = zusätzlich Builds/Tests/Befehle (Befehle können Dateien verändern). "
             + "Kehrt sofort mit mode=parallel zurück (weiterarbeiten, Resultat mit subagent.wait) oder, wenn nur eine Modellinstanz geladen ist, mit dem fertigen Ergebnis mode=sequential. "
-            + "resumeRunId: abgebrochene eigene Aufgabe mit unverändertem task und gespeichertem Kontext fortsetzen; neue runId nutzen."
-            + AgentToolCatalog.DescribeAgents(tool.Parameters.GetProperty("properties").TryGetProperty("agent", out var agent)
-                && agent.TryGetProperty("enum", out var agents) ? agents.EnumerateArray().Select(static id => id.GetString()) : []),
-        SubagentToolNames.Wait => "Eigenen Subagenten abwarten und Ergebnis/Dateien/Belege erhalten. Ausgeführte Arbeit übernehmen, nicht wiederholen; Befunde aus Prüfung/Analyse/Fehlersuche kritisch bewerten und umsetzen. status=running: mit derselben runId erneut aufrufen. Nur offene Fehler bearbeiten.",
+            + "resumeRunId: abgebrochene eigene Aufgabe mit unverändertem task und gespeichertem Kontext fortsetzen; neue runId nutzen.",
+        SubagentToolNames.Wait => "Eigenen Subagenten abwarten und sein Ergebnis erhalten: Bericht und erzeugte Dateien, ohne seine einzelnen Schritte. Ausgeführte Arbeit übernehmen, nicht wiederholen; Befunde aus Prüfung/Analyse/Fehlersuche kritisch bewerten und umsetzen. status=running: mit derselben runId erneut aufrufen. Nur offene Fehler bearbeiten.",
         _ => null,
     };
 
@@ -140,7 +138,7 @@ public sealed partial class ModelRuntimeClient
         "web.deepResearch" => "Spezialisiertes Recherche-Werkzeug auf dem bereits gewählten Modell ausführen; kein Subagent und keine zusätzliche Modellinstanz. task mit Frage, Kontext und gewünschtem Ergebnis. Recherchiert Quellen, liest Originalstellen und erstellt eine begründete Synthese mit Belegen und Unsicherheiten. Quellenbewertung und passende Prüfwege anhand der Aufgabe wählen. Der Aufruf liefert nach Abschluss den Recherchebericht und Quellen zurück.",
         "media.inspect" => "Upload-Metadaten, Audio und zeitcodierte Frames extrahieren.",
         "media.analyze" => "Tatsächlichen Bild-/Video-Upload untersuchen; konkrete Prüffrage stellen. Das Ergebnis legt das Bild ins Gespräch (dann selbst auswerten) oder enthält die Analyse. Im Gespräch sichtbare Bilder nicht erneut aufrufen. Beobachtung und Annahme trennen.",
-        "image.generate" => "Bild mit dem ausgewählten Bildmodell erzeugen; ein Bild-Subagent zeichnet. status=started: runId, parallel weiterarbeiten, dasselbe Bild nicht erneut bestellen, subagent.wait wenn nur noch das Bild fehlt. Sonst kommt das fertige Bild direkt. Pfad aus projectFiles, erst dann einbinden. Inhalt eines vorhandenen Bildes ändern: referenceUploadIds + Änderung im prompt.",
+        "image.generate" => "Bilder erzeugen oder verändern; das Ergebnis enthält die fertigen Bilder. Jeden prompt auf Englisch schreiben (Bildmodelle verstehen Deutsch nur teilweise), Schrift im Bild wörtlich in Anführungszeichen. Während gezeichnet wird, ist dein Modell entladen, danach arbeitest du weiter. Mehrere Bilder immer in EINEM Aufruf mit images (je Eintrag prompt, name): jeder weitere Aufruf wechselt die Modelle erneut. Erst alle bestellen, dann alle prüfen, nur durchgefallene (samt darauf aufbauenden) gesammelt neu. Angaben neben images gelten für alle, prompt daneben als gemeinsamer Stil. referenceUploadIds: uploadId, Projektpfad oder name eines früheren Eintrags. Erst den Pfad aus projectFiles/projectFile einbinden.",
         "speech.synthesize" => "Text vorlesen oder als Audioartefakt synthetisieren.",
         "math.evaluate" => "Skalar als [x]; add/subtract/multiply/divide verknüpfen left und right elementweise (ein Skalar wird verteilt). [a,b] sind zwei Werte, keine Faktorenkette. Mehrere Faktoren schrittweise mit Einzelwerten berechnen; dot ist das Skalarprodukt.",
         "context.embed" => "BGE-M3-Embeddings für begrenzte Textlisten.",

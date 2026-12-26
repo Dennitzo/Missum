@@ -29,7 +29,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from image_runtime import (COMPANION_MODEL, ImageCancelled, RuntimeInstaller, discover_image_models, draw, encode, find_cli,
+from image_runtime import (COMPANION_MODEL, ImageCancelled, RuntimeInstaller, discover_image_models, draw, find_server,
                            required_bytes)
 from kv_measurements import KvMeasurements
 from projector_precision import prepare_copies, usable_projector
@@ -1125,7 +1125,9 @@ def refresh_catalog(manager, preset):
     if preset_signature(preset) == before:
         return False
     try:
-        manager.router("v1/models?reload=1", timeout=60)
+        # A reload starts an instance over that is still loading.
+        with manager.locks.exclusive():
+            manager.router("v1/models?reload=1", timeout=60)
     except (OSError, ValueError) as error:
         print(f"Native catalog reload failed: {error}", file=sys.stderr, flush=True)
     return True
@@ -1171,9 +1173,9 @@ def create_windows_job(process):
 def gpu_inventory():
     """Match CUDA's PCI_BUS_ID ordering to physical nvidia-smi indices.
 
-    GPUs of a linked WDDM adapter (NVLink/SLI bridge) all report the same adapter-wide free
-    memory through NVML, blind to the allocations of other processes. Their free memory then
-    comes from Windows' per-node counters instead (see apply_linked_adapter_memory).
+    GPUs of a linked WDDM adapter (NVLink/SLI bridge) all report the same free memory through
+    NVML, that of one of them. Their free memory then comes from Windows' per-node counters
+    instead (see apply_linked_adapter_memory).
     """
     try:
         result = subprocess.run(["nvidia-smi", "--query-gpu=index,pci.bus_id,memory.free,memory.total",
@@ -1322,10 +1324,11 @@ def _linked_group(usage, devices):
 
 
 def apply_linked_adapter_memory(devices, usage):
-    """Replace NVML's adapter-wide free memory by the usage of each GPU's own node.
+    """Replace NVML's free memory by the usage of each GPU's own node.
 
-    A GPU whose node is not known yet is charged with the fullest node, so admission stays
-    conservative until the first single-GPU load shows which node belongs to which GPU.
+    NVML reports one node for all GPUs of the adapter. With the subagent's copy on GPU1 it called an empty GPU0 full, and
+    a main model that returned after an image was spread over both GPUs. A GPU whose node is not known yet is charged
+    with the fullest one, so admission stays conservative until then.
     """
     nodes = _linked_group(usage, devices)
     if not nodes:
@@ -1334,18 +1337,22 @@ def apply_linked_adapter_memory(devices, usage):
     for gpu in devices:
         if "total" in gpu:
             node = _LINKED_NODES.get(gpu["device"])
-            used = usage[node] if node in nodes else fullest
-            gpu["free"] = min(gpu["free"], max(0, gpu["total"] - used))
+            gpu["free"] = (max(0, gpu["total"] - usage[node]) if node in nodes
+                           else min(gpu["free"], max(0, gpu["total"] - fullest)))
     return devices
 
 
 def learn_linked_node(device, before, after, devices):
-    """Remember the node a single-GPU load filled; with two GPUs the other node is the other GPU."""
+    """Remember the node a single-GPU load filled; with two GPUs the other node is the other GPU.
+
+    A known node stays: an image drawn meanwhile can fill the other GPU more than the load its own.
+    """
     nodes = _linked_group(after, devices)
     if not nodes or not device:
         return None
     growth = {name: after[name] - before.get(name, after[name]) for name in nodes}
-    node = max(growth, key=growth.get)
+    known = _LINKED_NODES.get(device)
+    node = known if known in nodes else max(growth, key=growth.get)
     if growth[node] < LINKED_NODE_MINIMUM_GROWTH:
         return None
     for other in [name for name, mapped in _LINKED_NODES.items() if mapped == node]:
@@ -1703,12 +1710,54 @@ def estimate_q8_session_bytes(metadata, tokens):
     return int((tokens * (per_token + 24) + recurrent) * 1.1) + 16 * 1024**2
 
 
+class CopyNotAdmittedError(ValueError):
+    """GPU1 cannot take the copy at the moment; the reason may be gone the next time."""
+
+
+class HeldLocks:
+    """The locks of one piece of work, which may give one back early and take it again."""
+
+    def __init__(self, locks):
+        self._locks, self._thread, self.names = locks, threading.get_ident(), ()
+
+    def take(self, names, check=None):
+        """Adds the missing ones of `names`; `check` runs repeatedly while waiting and ends the wait by raising."""
+        locks = self._locks
+        if locks.COPY in self.names and locks.MAIN in names and locks.MAIN not in self.names:
+            self.keep(())
+        with locks._changed:
+            owned = {name for name, holder in locks._holders.items() if holder[0] == self._thread}
+            if locks.COPY in owned and locks.MAIN in names and locks.MAIN not in owned:
+                raise RuntimeError("The main instance's lock must be taken before its copy's lock")
+            missing = [name for name in names if name not in self.names]
+            while any(name in locks._holders and name not in owned for name in missing):
+                if check is not None:
+                    check()
+                locks._changed.wait(None if check is None else 0.25)
+            for name in missing:
+                locks._holders.setdefault(name, [self._thread, 0])[1] += 1
+            self.names += tuple(missing)
+
+    def keep(self, names):
+        """Gives back every lock of this work except `names`."""
+        locks = self._locks
+        with locks._changed:
+            for name in self.names:
+                if name not in names:
+                    locks._holders[name][1] -= 1
+                    if not locks._holders[name][1]:
+                        del locks._holders[name]
+            self.names = tuple(name for name in self.names if name in names)
+            locks._changed.notify_all()
+
+
 class InstanceLocks:
     """One lock per native instance: the main instance on GPU0 and its copy on GPU1.
 
     Work on an instance's slot (prepare, save, prefill, ...) holds only the lock of that instance, so a long
     prefill on GPU1 never delays the main agent on GPU0 and the other way round. Whatever changes the instances
-    themselves (load, unload, delete, reset, presets) holds both.
+    themselves (load, unload, delete, reset, presets) holds both; while the weights of the copy are read, its own
+    lock is enough, and so is the main lock for a main model that returns beside its working copy.
 
     No deadlock is possible: exclusive() takes both locks in one step and holds none while it waits, and a thread
     that already has the copy's lock may not ask for the main lock (the order is always main, then copy).
@@ -1732,27 +1781,12 @@ class InstanceLocks:
 
     @contextmanager
     def _hold(self, names, check):
-        """`check` runs repeatedly while waiting and ends the wait by raising (the caller went away)."""
-        thread = threading.get_ident()
-        with self._changed:
-            owned = {name for name, holder in self._holders.items() if holder[0] == thread}
-            if self.COPY in owned and self.MAIN in names and self.MAIN not in owned:
-                raise RuntimeError("The main instance's lock must be taken before its copy's lock")
-            while any(name in self._holders and name not in owned for name in names):
-                if check is not None:
-                    check()
-                self._changed.wait(None if check is None else 0.25)
-            for name in names:
-                self._holders.setdefault(name, [thread, 0])[1] += 1
+        held = HeldLocks(self)
+        held.take(names, check)
         try:
-            yield
+            yield held
         finally:
-            with self._changed:
-                for name in names:
-                    self._holders[name][1] -= 1
-                    if not self._holders[name][1]:
-                        del self._holders[name]
-                self._changed.notify_all()
+            held.keep(())
 
 
 class GpuLoadManager:
@@ -1769,10 +1803,12 @@ class GpuLoadManager:
         # GPUs a model without a fixed one really took: llama.cpp puts it on one GPU when it fits there after all.
         self.occupied = {}
         self.agent_failures = {}
-        # One order draws at a time; its GPU takes no model copy meanwhile.
+        # One order draws at a time; its GPU takes no language model meanwhile.
         self.image_lock = threading.Lock()
         self.image_gpu = None
-        self.image_runtime = RuntimeInstaller(lambda: find_cli(self.binary))
+        # The latest background load of a GPU1 copy.
+        self.preload = None
+        self.image_runtime = RuntimeInstaller(lambda: find_server(self.binary))
         # Projections of llama-fit-params per load policy, and the free GPU memory measured
         # before the last main-model load (the placement plan's view while models are resident).
         self.projections = {}
@@ -1995,6 +2031,11 @@ class GpuLoadManager:
         with self.locks.exclusive():
             return write_presets(self.root, self.preset, **options)
 
+    def _active(self):
+        """The native instances that are loaded or loading, by name."""
+        return {item["id"]: item for item in self.router("v1/models")["data"]
+                if item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")}
+
     def _unload_and_wait(self, model_ids, message):
         for item in model_ids:
             self.router("models/unload", {"model": item})
@@ -2207,7 +2248,8 @@ class GpuLoadManager:
     def _secondary_agent_status(self, model_id, context_length=None):
         """Whether GPU1 can hold, or already holds, the exact copy of this main model.
 
-        `resident` tells the two apart: a load is admitted without a copy, a subagent only works on one.
+        `resident` tells the two apart: a load is admitted without a copy, a subagent only works on one. A copy goes on
+        working while its main model is away for an image or loads again.
         """
         model = self.session_model(model_id)
         base = model["id"]
@@ -2215,11 +2257,16 @@ class GpuLoadManager:
         result = dict(allowed=False, reason=None, modelId=base, instanceId=replica, gpuIndex=1, resident=False)
         if model["role"] == "embedding":
             return dict(result, reason="subagent.model_not_language")
-        current = self.router("v1/models")["data"]
-        active = [item for item in current if item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")]
-        parent = next((item for item in active if item["id"] == base
-                       and item.get("status", {}).get("value") in ("loaded", "sleeping")), None)
-        if parent is None:
+        active = self._active()
+        parent, existing = active.get(base), active.get(replica)
+        others = any(name not in (base, replica) for name in active)
+        if parent is None or parent["status"]["value"] == "loading":
+            context = self.policies.get(replica, {}).get("context")
+            gpu = next((item for item in gpu_inventory() if item["index"] == 1), None) if existing and not others else None
+            if gpu and type(context) is int and (context_length or 0) <= context:
+                status = self._existing_copy_status(result, model, existing, gpu, context)
+                if status["allowed"]:
+                    return status
             return dict(result, reason="subagent.primary_not_loaded")
         devices = gpu_inventory()
         primary_gpu = next((item for item in devices if item["index"] == 0), None)
@@ -2234,21 +2281,20 @@ class GpuLoadManager:
         residency_error = self._full_gpu_residency(parent, model, base)
         if residency_error:
             return dict(result, reason=residency_error)
-        if any(item["id"] not in (base, replica) for item in active):
+        if others:
             return dict(result, reason="subagent.other_model_resident")
         if base in self.agent_failures:
             return dict(result, reason=self.agent_failures[base])
         # Checked after everything that rules the copy out for good: this reason is worth waiting for.
         if self.image_gpu == 1:
             return dict(result, reason="subagent.gpu_busy_image")
-        existing = next((item for item in active if item["id"] == replica), None)
         props = self.router("props?model=" + urllib.parse.quote(base, safe=""))
         context = props.get("default_generation_settings", {}).get("n_ctx")
         if type(context) is not int or context < 2048:
             return dict(result, reason="subagent.context_unavailable")
         if context_length is not None and context_length > context:
             return dict(result, reason="subagent.context_too_large")
-        reserve = max(2048, int(self.fit_target)) * 1024**2
+        reserve = self._reserve_bytes()
         if primary_gpu["free"] < reserve:
             return dict(result, reason="subagent.primary_vram_insufficient", contextLength=context)
         host_free = available_host_memory()
@@ -2260,28 +2306,8 @@ class GpuLoadManager:
             return dict(result, reason="subagent.ram_unavailable")
         if host_free < host_required:
             return dict(result, reason="subagent.ram_insufficient")
-        if existing and existing.get("status", {}).get("value") in ("loaded", "sleeping"):
-            # Its model/KV/work buffers are already committed. Admission
-            # still requires *additional* free safety headroom, not enough
-            # free memory to allocate the same replica a second time.
-            result.update(requiredBytes=reserve, freeBytes=secondary_gpu["free"], resident=True)
-            child_device = self._argument(existing, "--device") or self.placements.get(replica)
-            child_split = self._argument(existing, "--split-mode") or self.policies.get(replica, {}).get("split")
-            if child_device != secondary_gpu["device"] or child_split != "none":
-                return dict(result, reason="subagent.secondary_not_gpu1")
-            child_props = self.router("props?model=" + urllib.parse.quote(replica, safe=""))
-            child_context = child_props.get("default_generation_settings", {}).get("n_ctx")
-            if type(child_context) is not int or child_context < 2048:
-                return dict(result, reason="subagent.context_unavailable")
-            if child_context != context:
-                return dict(result, reason="subagent.context_mismatch", contextLength=context,
-                            replicaContextLength=child_context)
-            if self._full_gpu_residency(existing, model, replica):
-                return dict(result, reason="subagent.secondary_offload_unknown")
-            if secondary_gpu["free"] < reserve:
-                return dict(result, reason="subagent.vram_insufficient", requiredBytes=reserve,
-                            freeBytes=secondary_gpu["free"])
-            return dict(result, allowed=True, contextLength=context)
+        if existing:
+            return self._existing_copy_status(result, model, existing, secondary_gpu, context)
         # The replica is an exact copy of the primary (same weights, context, cache types,
         # batches and draft), so what the finished primary load really took on GPU0 is what
         # the replica takes on GPU1. The header estimate only decides before that is measured:
@@ -2304,9 +2330,40 @@ class GpuLoadManager:
             return dict(result, reason="subagent.vram_insufficient")
         return dict(result, allowed=True)
 
+    def _reserve_bytes(self):
+        return max(2048, int(self.fit_target)) * 1024**2
+
+    def _existing_copy_status(self, result, model, existing, gpu, context):
+        """The same for a copy that is loaded or loading on GPU1.
+
+        Its model/KV/work buffers are already committed. Admission still requires *additional* free safety headroom,
+        not enough free memory to allocate the same replica a second time.
+        """
+        replica, reserve = existing["id"], self._reserve_bytes()
+        result = dict(result, contextLength=context, requiredBytes=reserve, freeBytes=gpu["free"])
+        if existing["status"]["value"] == "loading":
+            # agent_prepare waits for it.
+            return dict(result, allowed=True)
+        result["resident"] = True
+        device = self._argument(existing, "--device") or self.placements.get(replica)
+        split = self._argument(existing, "--split-mode") or self.policies.get(replica, {}).get("split")
+        if device != gpu["device"] or split != "none":
+            return dict(result, reason="subagent.secondary_not_gpu1")
+        props = self.router("props?model=" + urllib.parse.quote(replica, safe=""))
+        own_context = props.get("default_generation_settings", {}).get("n_ctx")
+        if type(own_context) is not int or own_context < 2048:
+            return dict(result, reason="subagent.context_unavailable")
+        if own_context != context:
+            return dict(result, reason="subagent.context_mismatch", replicaContextLength=own_context)
+        if self._full_gpu_residency(existing, model, replica):
+            return dict(result, reason="subagent.secondary_offload_unknown")
+        if gpu["free"] < reserve:
+            return dict(result, reason="subagent.vram_insufficient")
+        return dict(result, allowed=True)
+
     def agent_prepare(self, model_id, key, session_id=None, parent_session_id=None, prefix_key=None,
                       prefix_request=None, cancelled=None, instance_id=None, context_length=None):
-        """Prepare a subagent's own session on the instance agent_status names, loading the GPU1 copy first.
+        """Prepare a subagent's own session on the instance agent_status names, once the GPU1 copy is loaded.
 
         The caller may own the turn of one instance only and names it with `instance_id`. If the subagent
         belongs elsewhere by now, the answer is just the current status and no slot is touched.
@@ -2324,7 +2381,7 @@ class GpuLoadManager:
             if instance is None or instance_id not in (None, instance):
                 return availability
             if availability.get("resident") is False and instance.endswith("@subagent"):
-                self._load_copy(availability["modelId"], gone)
+                self._load_copy(availability["modelId"])
                 if not self.agent_status(model_id, context_length).get("resident", True):
                     raise RuntimeError("subagent.runtime_load_failed")
                 continue
@@ -2340,41 +2397,40 @@ class GpuLoadManager:
                 **{name: cache[name] for name in ("prefixStatus", "prefixTokens", "prefixEvaluatedTokens",
                                                   "prefixDetail", "detail") if name in cache})
 
-    def _subagent_summary(self, model_id):
-        """What a main load reports about the GPU1 copy. The copy is loaded only when a subagent starts."""
+    def _copy_state(self, model_id):
+        """What a main load reports about the GPU1 copy."""
         try:
             availability = self._secondary_agent_status(model_id)
-            resident = availability.pop("resident")
-            return dict(availability, loaded=resident and availability["allowed"], reused=False)
         except (OSError, RuntimeError, ValueError) as error:
             return dict(allowed=False, reason="subagent.status_unavailable", modelId=model_id,
-                        instanceId=model_id + "@subagent", gpuIndex=1, loaded=False, reused=False,
-                        detail=str(error)[-400:])
+                        instanceId=model_id + "@subagent", gpuIndex=1, loaded=False, detail=str(error)[-400:])
+        return dict(availability, loaded=availability.pop("resident") and availability["allowed"])
 
-    def _load_copy(self, model_id, cancelled):
-        """Loads the GPU1 copy for a starting subagent. A failed allocation stays until the main model is reloaded."""
+    def _preload_copy(self, model_id):
+        """Loads the GPU1 copy next to its main model, in the background.
+
+        A subagent then finds it ready, and the first answer of the main agent does not wait for it.
+        """
+        state = self._copy_state(model_id)
+        if state["allowed"] and not state["loaded"]:
+            self.preload = threading.Thread(target=self._load_copy, args=(model_id,), daemon=True)
+            self.preload.start()
+        return state
+
+    def _load_copy(self, model_id):
+        """Loads the GPU1 copy or waits for the load that is running.
+
+        The copy belongs to its main model: a subagent that goes away meanwhile does not stop it. A failed allocation
+        stays until the main model is reloaded.
+        """
         replica = model_id + "@subagent"
         try:
-            self.load(replica, cancelled=cancelled)
-        except PreparationCancelledError:
-            raise
+            self.load(replica, cancelled=self.stopping.is_set)
+        except (PreparationCancelledError, CopyNotAdmittedError):
+            pass
         except (OSError, RuntimeError, ValueError) as error:
             self.agent_failures.setdefault(model_id, "subagent.runtime_load_failed")
             self.record(replica, self.placements.get(replica), "load-failed", str(error)[-4000:])
-
-    def agent_release(self, model_id):
-        """Frees the GPU1 copy after the last subagent that used it."""
-        replica = model_id.removesuffix(SUBAGENT_SUFFIX) + SUBAGENT_SUFFIX
-        with self.locks.exclusive():
-            active = any(item["id"] == replica and item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")
-                         for item in self.router("v1/models")["data"])
-            if not active or any(slot.get("is_processing") for slot in self.sessions._slots(replica)):
-                return dict(released=False, instanceId=replica)
-            # A stopped child may be continued later from its snapshot.
-            self.sessions.save(replica, None)
-            self._unload_and_wait([replica], "The subagent copy is still unloading")
-            self.record(replica, self.placements.get(replica), "released")
-            return dict(released=True, instanceId=replica)
 
     def image_models(self):
         models = discover_image_models(self.root)
@@ -2396,69 +2452,116 @@ class GpuLoadManager:
             raise ValueError("image.model_incomplete: " + "; ".join((selected or models[0])["missing"]))
         return complete
 
-    def image_plan(self, model_id):
-        """Where the next order draws: "parallel" on a GPU without the main model, else "sequential" while the main
-        agent waits, unloading the language models first when the memory does not suffice (`needsUnload`)."""
+    def image_plan(self, model_id, instance=None):
+        """Where the next order draws and which language model instances make room first (`unload`).
+
+        An agent gives up its own instance and its GPU: a subagent the `instance` it works on, the main agent (None) the
+        main model. The other agent keeps working. A model on both GPUs, or none at all, leaves the choice of the GPU.
+        """
         model = self._image_model(model_id)
         devices = gpu_inventory()
         if not devices:
             raise ValueError("image.gpu_unavailable")
-        needed = required_bytes(model) + int(self.fit_target) * 1024**2
-        active = [item["id"] for item in self.router("v1/models")["data"]
-                  if item.get("status", {}).get("value") in ("loaded", "loading", "sleeping")]
-        main = [name for name in active if not name.endswith(SUBAGENT_SUFFIX)]
-        main_devices = {device for name in main
-                        for device in self.occupied.get(name) or str(self.placements.get(name) or "*").split(",")}
-        base = dict(modelId=model["id"], displayName=model["displayName"], requiredBytes=needed)
-        fitting = sorted((gpu for gpu in devices if gpu["free"] >= needed), key=lambda gpu: -gpu["index"])
-        for gpu in fitting:
-            if main and "*" not in main_devices and gpu["device"] not in main_devices:
-                return dict(base, mode="parallel", gpuIndex=gpu["index"], needsUnload=False)
-        if fitting:
-            return dict(base, mode="sequential" if main else "parallel", gpuIndex=fitting[0]["index"], needsUnload=False)
-        # Only the copy's GPU: releasing the copy is enough and the main model keeps working.
-        copy = next((name for name in active if name.endswith(SUBAGENT_SUFFIX)), None)
-        partner = next((gpu for gpu in devices if gpu["index"] == 1), None)
-        if copy and partner and partner["free"] + self.allocations.get(copy, 0) >= needed:
-            return dict(base, mode="parallel", gpuIndex=1, needsUnload=False, releaseCopy=copy)
-        target = max(devices, key=lambda gpu: (gpu.get("total", gpu["free"]), gpu["index"]))
-        return dict(base, mode="sequential", gpuIndex=target["index"], needsUnload=bool(active))
+        active = self._active()
+        on_copy = (instance or "").endswith(SUBAGENT_SUFFIX)
+        own = [name for name in active if name.endswith(SUBAGENT_SUFFIX) == on_copy]
 
-    def image_generate(self, body, progress, cancelled):
-        model = self._image_model(body.get("model"))
-        prompt, width, height = body.get("prompt"), body.get("width", 1024), body.get("height", 1024)
-        seed, count, gpu = body.get("seed"), body.get("count", 1), body.get("gpuIndex", 0)
+        def occupied(names):
+            # An instance without a known place may be on every GPU.
+            return {device for name in names for device in self.occupied.get(name)
+                    or (self.placements.get(name) or ",".join(gpu["device"] for gpu in devices)).split(",")}
+
+        mine, others = occupied(own), occupied(name for name in active if name not in own)
+        choices = ([gpu for gpu in devices if gpu["device"] in mine]
+                   or [gpu for gpu in devices if gpu["device"] not in others] or devices)
+        # What an own instance occupies is free by then; only without one does the free memory of the moment count.
+        target = max(choices, key=lambda gpu: (gpu.get("total", gpu["free"]), 0 if own else gpu["free"], gpu["index"]))
+        return dict(modelId=model["id"], displayName=model["displayName"], gpuIndex=target["index"], unload=own,
+                    requiredBytes=required_bytes(model) + int(self.fit_target) * 1024**2)
+
+    @staticmethod
+    def _gpu_free(index):
+        return next((gpu["free"] for gpu in gpu_inventory() if gpu["index"] == index), 0)
+
+    @staticmethod
+    def _image_order(order, index):
+        prompt, width, height = order.get("prompt"), order.get("width", 1024), order.get("height", 1024)
+        seed, count = order.get("seed"), order.get("count", 1)
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 131072:
             raise ValueError("image.invalid_prompt")
         if any(type(value) is not int or not 256 <= value <= 2048 or value % 64 for value in (width, height)):
             raise ValueError("image.invalid_size")
-        if type(count) is not int or not 1 <= count <= 4 or type(gpu) is not int or gpu < 0 \
+        if type(count) is not int or not 1 <= count <= 4 \
                 or seed is not None and (type(seed) is not int or not 0 <= seed < 2**31):
             raise ValueError("image.invalid_request")
-        try:
-            references = [base64.b64decode(item, validate=True) for item in body.get("references") or []]
-        except (TypeError, ValueError) as error:
-            raise ValueError("image.invalid_reference") from error
+        references = []
+        for item in order.get("references") or []:
+            # A number means the image of an earlier order of the same request.
+            if type(item) is int and 0 <= item < index:
+                references.append(item)
+                continue
+            try:
+                references.append(base64.b64decode(item, validate=True))
+            except (TypeError, ValueError) as error:
+                raise ValueError("image.invalid_reference") from error
+        return dict(prompt=prompt, width=width, height=height, seed=seed, count=count, references=references)
+
+    def image_generate(self, body, progress, cancelled, done, failed):
+        """Draws all `images` of one request with one load of the model; each one is handed over as soon as it is ready."""
+        model = self._image_model(body.get("model"))
+        gpu, orders = body.get("gpuIndex", 0), body.get("images")
+        if type(gpu) is not int or gpu < 0 or not isinstance(orders, list) or not orders \
+                or any(not isinstance(order, dict) for order in orders):
+            raise ValueError("image.invalid_request")
+        orders = [self._image_order(order, index) for index, order in enumerate(orders)]
 
         def stopped():
             # The drawing is a process of its own and must not outlive the supervisor.
             return cancelled() or (Path(self.state) / "stop.requested").exists()
 
-        cli = self.image_runtime.wait(progress, stopped)
-        while not self.image_lock.acquire(timeout=0.5):
+        def check():
             if stopped():
                 raise ImageCancelled("image.cancelled")
+
+        server = self.image_runtime.wait(progress, stopped)
+        while not self.image_lock.acquire(timeout=0.5):
+            check()
             progress(dict(phase="waiting"))
+        free = 0
         try:
-            self.image_gpu = gpu
+            self._take_gpu(gpu, check)
+            free = self._gpu_free(gpu)
             self.record(model["id"], f"CUDA{gpu}", "image-drawing")
-            images = draw(cli, model, gpu, prompt, width, height, seed, count, progress, stopped, references=references,
-                          log=lambda text: (self.state / "image.log").write_text(text, encoding="utf-8"))
+            draw(server, model, gpu, orders, progress, stopped, done, failed,
+                 log=lambda text: (self.state / "image.log").write_text(text, encoding="utf-8"))
             self.record(model["id"], f"CUDA{gpu}", "image-finished")
-            return dict(modelId=model["id"], displayName=model["displayName"], gpuIndex=gpu, images=encode(images))
         finally:
+            # Its memory returns a moment after the drawing process has ended. A main model that is placed before that
+            # would be spread over both GPUs for its whole session.
+            deadline = time.monotonic() + 15
+            while self._gpu_free(gpu) < free - 512 * 1024**2 and time.monotonic() < deadline:
+                time.sleep(0.25)
             self.image_gpu = None
             self.image_lock.release()
+            self._restore_copy()
+
+    def _take_gpu(self, gpu, check):
+        """From here on no language model is loaded onto this GPU; a copy that came back since the plan goes again."""
+        with self.locks.instance(SUBAGENT_SUFFIX if gpu == 1 else "", check):
+            for name in self._active() if gpu == 1 else ():
+                if name.endswith(SUBAGENT_SUFFIX):
+                    self.sessions.save(name, None)
+                    self._unload_and_wait([name], "The subagent copy is still unloading")
+            self.image_gpu = gpu
+
+    def _restore_copy(self):
+        """An image on GPU1 has taken the place of the copy; it comes back for the next turn of a subagent."""
+        try:
+            for name in self._active():
+                if not name.endswith(SUBAGENT_SUFFIX):
+                    self._preload_copy(name)
+        except (OSError, ValueError):
+            pass  # The runtime is gone; the next main load brings the copy back.
 
     def project_device_bytes(self, model, device, policy):
         """Device memory one instance of this load needs, projected before any weights are read.
@@ -2618,11 +2721,13 @@ class GpuLoadManager:
         reused = self._reuse_loaded(model_id, context_length, check)
         if reused is not None:
             return reused
-        with self.locks.exclusive(check):
+        with self._load_lock(model_id, context_length, check) as held:
             self._check_model_load_stopped()
-            # A drawing borrows its GPU for about a minute. A main model placed meanwhile would be spread over the GPUs
-            # or shortened for its whole session, so it waits; a copy is refused by its own admission.
-            while self.image_gpu is not None and not model_id.endswith(SUBAGENT_SUFFIX):
+            # A drawing borrows its GPU for a while. A main model placed meanwhile would be spread over the GPUs or
+            # shortened for its whole session, so it waits, unless it returns to GPU0 beside a drawing on GPU1. A copy is
+            # refused by its own admission.
+            while (self.image_gpu is not None and not model_id.endswith(SUBAGENT_SUFFIX)
+                   and (self.image_gpu == 0 or not self._returns_to_gpu0(model_id, context_length))):
                 check()
                 time.sleep(0.25)
             models = self.refresh()
@@ -2637,7 +2742,8 @@ class GpuLoadManager:
             replica = model.get("instance") == "subagent"
             base = model.get("baseModel", model_id)
             if any(item["id"] not in (base, base + "@subagent") for item in active):
-                raise ValueError("Unload the previous model before selecting GPU placement")
+                raise (CopyNotAdmittedError if replica else ValueError)(
+                    "Unload the previous model before selecting GPU placement")
             existing = next((item for item in active if item["id"] == model_id), None)
             if existing and context_length is not None and not replica and existing.get("status", {}).get("value") in ("loaded", "sleeping"):
                 if not self._has_context(model_id, context_length):
@@ -2664,13 +2770,12 @@ class GpuLoadManager:
                     raise RuntimeError("Native model load failed; see gpu-placement.jsonl and llama.stderr.log")
                 result = {"success": True, "reused": True}
                 if not replica:
-                    result["subagent"] = self._subagent_summary(base)
+                    result["subagent"] = self._preload_copy(base)
                 return result
             devices = gpu_inventory()
+            returns = self._returns_to_gpu0(base, context_length)
             if replica:
-                availability = self._secondary_agent_status(base)
-                if not availability["allowed"]:
-                    raise ValueError(availability["reason"])
+                self._require_admission(base)
                 device = next(item["device"] for item in devices if item["index"] == 1)
             else:
                 if not active:
@@ -2717,6 +2822,14 @@ class GpuLoadManager:
             for attempt in range(5 + max(0, len(candidates) - 1)):
                 # A failed attempt is retried only while someone still wants the model.
                 self._check_requester_gone(cancelled)
+                if replica and attempt:
+                    held.take((self.locks.MAIN, self.locks.COPY), check)
+                    self._require_admission(base)
+                if not replica and not (device and returns):
+                    # With another context or on both GPUs nothing stays beside the main model.
+                    held.take((self.locks.MAIN, self.locks.COPY), check)
+                    if self._clear_second_gpu(base + SUBAGENT_SUFFIX, check):
+                        devices = gpu_inventory()
                 policy, performance = self._load_policy(model, device, context_length, maximum, replica, base,
                                                         mtp_options, allow_performance, forced_policy, devices)
                 if attempt == 0:
@@ -2729,8 +2842,13 @@ class GpuLoadManager:
                 offsets = {log: log.stat().st_size if log.exists() else 0 for log in logs}
                 self.record(model_id, device, "loading")
                 self.occupied.pop(model_id, None)
-                nodes_before = linked_adapter_usage() if device else {}
+                # The first load has told the nodes apart; an image drawn on the other GPU would mislead a second look.
+                nodes_before = linked_adapter_usage() if device and not returns else {}
                 self.router("models/load", {"model": model_id})
+                if replica:
+                    # Reading the weights changes nothing for the main model, which works on meanwhile.
+                    held.keep((self.locks.COPY,))
+                started = time.monotonic()
                 # No fixed wall-clock limit for local weights: a slow drive keeps the load alive while it reads.
                 watch = ModelLoadWatch(model, self.load_progress)
                 while not watch.exceeded():
@@ -2773,10 +2891,12 @@ class GpuLoadManager:
                                          "draftTokens": mtp_draft_tokens()})
                         result = {"success": True, "device": device, "fallback": attempt > 0}
                         if not replica:
-                            result["subagent"] = self._subagent_summary(base)
+                            result["subagent"] = self._preload_copy(base)
                         return result
                     if status.get("failed") or status.get("value") == "failed":
                         break
+                    if replica and status.get("value") == "unloaded" and time.monotonic() - started > 2:
+                        raise PreparationCancelledError("The subagent copy was unloaded for another model")
                     time.sleep(0.25)
                 else:
                     try:
@@ -2873,8 +2993,48 @@ class GpuLoadManager:
                 return None
             result = {"success": True, "reused": True}
             if not replica:
-                result["subagent"] = self._subagent_summary(base)
+                result["subagent"] = self._copy_state(base)
             return result
+
+    def _clear_second_gpu(self, copy, check):
+        """Waits for a drawing there and unloads the copy, which comes back with its main model. False if it was clear."""
+        busy = self.image_gpu is not None
+        while self.image_gpu is not None:
+            check()
+            time.sleep(0.25)
+        if copy not in self._active():
+            return busy
+        while any(slot.get("is_processing") for slot in self.sessions._slots(copy)):
+            check()
+            time.sleep(0.25)
+        self.sessions.save(copy, None)
+        self._unload_and_wait([copy], "The subagent copy is still unloading")
+        return True
+
+    def _require_admission(self, base):
+        availability = self._secondary_agent_status(base)
+        if not availability["allowed"]:
+            raise CopyNotAdmittedError(availability["reason"])
+
+    def _returns_to_gpu0(self, model_id, context_length):
+        """Whether this main model last ran with this context on GPU0 alone, so that it goes back there."""
+        policy = self.policies.get(model_id, {})
+        return (context_length is not None and policy.get("context") == context_length and policy.get("split") == "none"
+                and bool(self.placements.get(model_id)))
+
+    @contextmanager
+    def _load_lock(self, model_id, context_length, check):
+        """Both locks: a load changes presets and placements. A main model that returns to GPU0 beside its loaded copy (an
+        image had taken its place) leaves the copy's lock free, so the subagent works on meanwhile."""
+        if not model_id.endswith(SUBAGENT_SUFFIX):
+            with self.locks.instance(model_id, check) as held:
+                active = self._active() if self._returns_to_gpu0(model_id, context_length) else {}
+                if list(active) == [model_id + SUBAGENT_SUFFIX] \
+                        and active[model_id + SUBAGENT_SUFFIX]["status"]["value"] != "loading":
+                    yield held
+                    return
+        with self.locks.exclusive(check) as held:
+            yield held
 
     @staticmethod
     def _check_requester_gone(cancelled):
@@ -2953,8 +3113,12 @@ def start_gpu_control(manager, host, port):
 
             try:
                 try:
-                    write(dict(result=manager.image_generate(body, lambda value: write(dict(progress=value)),
-                                                             self.client_disconnected)))
+                    manager.image_generate(
+                        body, lambda value: write(dict(progress=value)), self.client_disconnected,
+                        lambda order, number, seed, data: write(dict(image=dict(
+                            order=order, number=number, seed=seed, data=base64.b64encode(data).decode("ascii")))),
+                        lambda order, message: write(dict(failed=dict(order=order, message=message))))
+                    write(dict(finished=True))
                 except ImageCancelled:
                     raise
                 except Exception as error:
@@ -2967,7 +3131,7 @@ def start_gpu_control(manager, host, port):
                 length = int(self.headers.get("Content-Length", "0"))
                 if self.path not in ("/models/load", "/sessions/prepare", "/sessions/save", "/sessions/delete", "/sessions/prefill", "/sessions/barrier",
                                      "/sessions/reset-epoch", "/sessions/external", "/sessions/discard", "/placement/plan",
-                                     "/agents/status", "/agents/prepare", "/agents/release", "/images/models",
+                                     "/agents/status", "/agents/prepare", "/images/models",
                                      "/images/plan", "/images/generate") or not 0 < length <= (
                                          32 * 1024**2 if self.path in ("/sessions/prefill", "/agents/prepare")
                                          # An image order carries its source pictures.
@@ -3004,12 +3168,10 @@ def start_gpu_control(manager, host, port):
                         result = manager.session_delete(body.get("sessionIds", []), body.get("sessionKeys", []))
                 elif self.path == "/agents/status":
                     result = manager.agent_status(body["model"], body.get("contextLength"))
-                elif self.path == "/agents/release":
-                    result = manager.agent_release(body["model"])
                 elif self.path == "/images/models":
                     result = manager.image_models()
                 elif self.path == "/images/plan":
-                    result = manager.image_plan(body.get("model"))
+                    result = manager.image_plan(body.get("model"), body.get("instance"))
                 elif self.path == "/placement/plan":
                     result = manager.placement_plan(body["model"], body.get("contextLength"))
                 elif self.path == "/agents/prepare":

@@ -329,10 +329,6 @@ public sealed class MissumAiClient : IDisposable
     public Task CancelRunAsync(string runId, CancellationToken cancellationToken = default) =>
         PostCancelAsync($"v1/runs/{Uri.EscapeDataString(runId)}/cancel", cancellationToken);
 
-    /// <summary>Ends one subagent because the user stopped it; the main agent learns that and goes on without it.</summary>
-    public Task StopSubagentAsync(string runId, CancellationToken cancellationToken = default) =>
-        PostCancelAsync($"v1/runs/{Uri.EscapeDataString(runId)}/cancel?stop={MissumAiProtocol.SubagentStopValue}", cancellationToken);
-
     private async Task PostCancelAsync(string path, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

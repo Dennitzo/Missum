@@ -743,15 +743,6 @@ public sealed partial class AssistantCoordinator(
                         envelope.RequestId).ConfigureAwait(false);
                 }
                 break;
-            case "subagent.stop":
-            {
-                // Ends one subagent (Computer-Use, when the user needs the PC); the main agent goes on without it.
-                var stoppedRun = GetRequiredString(envelope.Payload, "runId", 200);
-                if (missumAi is null || missumAi.IsMainRun(stoppedRun))
-                    await CancelCurrentAsync(GetRequiredGuid(envelope.Payload, "sessionId")).ConfigureAwait(false);
-                else await missumAi.StopSubagentAsync(stoppedRun, cancellationToken).ConfigureAwait(false);
-                break;
-            }
             case "process.stop":
                 // Ends one background process; its run goes on with the partial output.
                 if (missumAi is null || !await missumAi.StopBackgroundProcessAsync(GetRequiredString(envelope.Payload, "stepId", 200)).ConfigureAwait(false))

@@ -177,7 +177,7 @@ public static class CompactAgentContextPolicy
         if (toolNames.Contains(SessionMemoryToolContract.Name, StringComparer.Ordinal)) sections.Add(GeneralAgentPolicies.SessionMemory);
         if (toolNames.Contains(MemoryNoteToolContract.Name, StringComparer.Ordinal)) sections.Add(GeneralAgentPolicies.MemoryNotes);
         if (request.Mode == RunMode.Coding) sections.Add(Coding);
-        if (AgentToolCatalog.IndependentSubagent(request) is { } subagent) sections.Add(SubagentAgentPolicy.Worker(subagent.Access, ScienceSkill.Enabled(request)));
+        if (request.Subagent is { } subagent) sections.Add(SubagentAgentPolicy.Worker(subagent.Access, ScienceSkill.Enabled(request)));
         else if (toolNames.Contains(SubagentToolNames.Spawn, StringComparer.Ordinal)) sections.Add(Delegation);
         return string.Join("\n\n", sections);
     }
@@ -195,7 +195,7 @@ public static class CompactAgentContextPolicy
         ArgumentNullException.ThrowIfNull(request);
         var projectId = request.ResearchOptions?.ProjectId;
         // A subagent's local tools work in the project of its main agent's session.
-        var projectSessionId = AgentToolCatalog.IndependentSubagent(request)?.ParentSessionId ?? request.SessionId;
+        var projectSessionId = request.Subagent?.ParentSessionId ?? request.SessionId;
         if (string.IsNullOrWhiteSpace(projectId) && !string.IsNullOrWhiteSpace(projectSessionId))
             projectId = "research-" + projectSessionId.Replace("-", "", StringComparison.Ordinal);
         return RuntimeMarker + "\n" + JsonSerializer.Serialize(new

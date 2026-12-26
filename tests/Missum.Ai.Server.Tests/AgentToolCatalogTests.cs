@@ -43,13 +43,13 @@ public sealed class AgentToolCatalogTests
         Assert.False(AgentToolCatalog.PlanModeAllowsTool(plan, catalog.Resolve("image.generate", planTools)));
         foreach (var mutating in planTools.Where(tool => tool.RiskClass != ToolRiskClass.ReadOnly))
         {
-            // Starting Computer-Use to look at pages and the owner's memory stay possible; the app checks each action.
-            Assert.Equal(mutating.Name is "computer.act" or "agent.run" or "memory.notes", AgentToolCatalog.PlanModeAllowsTool(plan, mutating));
+            // Computer-Use to look at pages and the owner's memory stay possible; the app checks each action.
+            Assert.Equal(mutating.Name is "computer.act" or "memory.notes", AgentToolCatalog.PlanModeAllowsTool(plan, mutating));
             Assert.True(AgentToolCatalog.PlanModeAllowsTool(coding, mutating));
         }
         Assert.Contains(planTools, tool => tool.RiskClass != ToolRiskClass.ReadOnly);
         Assert.Contains(planTools, static tool => tool.Name == "memory.notes");
-        Assert.Contains(planTools, static tool => tool.Name == "agent.run");
+        Assert.Contains(planTools, static tool => tool.Name == "computer.act");
 
         static ToolDescriptor Client(string name, ToolRiskClass risk) => new(name, name, risk,
             JsonSerializer.SerializeToElement(new { type = "object", properties = new { }, additionalProperties = false }), 300, 10000);

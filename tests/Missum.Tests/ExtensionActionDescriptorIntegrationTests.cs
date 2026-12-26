@@ -192,9 +192,7 @@ public sealed class ExtensionActionDescriptorIntegrationTests
         var together = (await PromptAsync(restarted))!;
         Assert.Equal(PromptTriggerAction.Coding, together.Trigger.Action);
         Assert.True(together.Selects(BuiltInActionIds.ComputerUse) && together.Selects(BuiltInActionIds.GenerateImage));
-        Assert.Contains("subagent.spawn mit agent=computer-use", MissumAiAssistantService.AdditionalToolsHint(together, chatGpt: false), StringComparison.Ordinal);
-        Assert.Contains("agent.run mit agent=computer-use",
-            MissumAiAssistantService.AdditionalToolsHint(together, chatGpt: false, subagentsOffered: false), StringComparison.Ordinal);
+        Assert.Contains("Computer-Use (computer.observe, computer.act)", MissumAiAssistantService.AdditionalToolsHint(together, chatGpt: false), StringComparison.Ordinal);
         foreach (var id in new[] { tool, BuiltInActionIds.CreateDocument, BuiltInActionIds.ComputerUse, BuiltInActionIds.GenerateImage })
             await SwitchAsync(restarted, id, false);
         await SwitchAsync(restarted, BuiltInActionIds.PlanMode, true);
@@ -204,7 +202,7 @@ public sealed class ExtensionActionDescriptorIntegrationTests
         Assert.Equal([BuiltInActionIds.WebSearch], await ChipsAsync(Start()));
     }
 
-    /// <summary>"Bild erstellen" chosen alone goes to the normal model, which orders the image subagent with the settings of the prompt.</summary>
+    /// <summary>"Bild erstellen" chosen alone goes to the normal model, which orders the image with the settings of the prompt.</summary>
     [Theory]
     [InlineData(ChatMode.Coding)]
     [InlineData(ChatMode.ClaudeScience)]
@@ -228,7 +226,7 @@ public sealed class ExtensionActionDescriptorIntegrationTests
         Assert.True(match.Selects(BuiltInActionIds.GenerateImage));
         Assert.Contains("image.generate", MissumAiAssistantService.GetAllowedServerTools(match.Trigger.Action, chatMode: mode));
         var hint = MissumAiAssistantService.AdditionalToolsHint(match, chatGpt: false)!;
-        foreach (var word in new[] { "image.generate", "image.edit", "Bild-Subagenten", "referenceUploadIds", "format, resolution, upscale und filter" })
+        foreach (var word in new[] { "image.generate", "image.edit", "referenceUploadIds", "format, resolution, upscale und filter" })
             Assert.Contains(word, hint, StringComparison.Ordinal);
 
         // A stopped order continues the same way, also one that an earlier version had drawn directly.

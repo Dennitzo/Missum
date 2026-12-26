@@ -296,7 +296,7 @@ internal static partial class NativeText
         ["Nachricht diktieren"] = "Dictate a message",
         ["Nachricht an alle Teilnehmer"] = "Message all participants",
         ["Computer-Use stoppen, der Lauf geht weiter"] = "Stop Computer Use; the run continues",
-        ["Beendet nur Computer-Use. Der Hauptagent arbeitet ohne Computer-Use weiter."] = "Ends only Computer Use. The main agent continues without it.",
+        ["Beendet nur Computer-Use. Die Agenten arbeiten ohne Computer-Use weiter."] = "Ends only Computer Use. The agents continue without it.",
         ["Anzeigen"] = "Show",
         ["Code kopieren"] = "Copy code",
         ["Code kopiert"] = "Code copied",

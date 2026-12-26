@@ -24,7 +24,7 @@ $Archives = @(
     [pscustomobject]@{ Name = 'sd-master-0a45f1e-bin-win-cuda12-x64.zip'; Length = 450331959L; Sha256 = 'b5af0f0f6ef5e758646ff217bada1ac2a922890c9ffab1871120efcd1a9f51c7' },
     [pscustomobject]@{ Name = 'cudart-sd-bin-win-cu12-x64.zip'; Length = 563452046L; Sha256 = 'fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d' }
 )
-$RequiredFiles = @('sd-cli.exe', 'ggml-cuda.dll', 'cudart64_12.dll')
+$RequiredFiles = @('sd-server.exe', 'ggml-cuda.dll', 'cudart64_12.dll')
 # Both archives (1.0 GB) and the unpacked build (1.4 GB) exist side by side for a moment.
 $RequiredSpace = 2600MB
 

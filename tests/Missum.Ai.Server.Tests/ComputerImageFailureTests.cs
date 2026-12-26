@@ -50,16 +50,13 @@ public sealed class ComputerImageFailureTests
 
         LmToolCall first = new("observe-1", "computer.observe", J("{}")), second = new("observe-2", "computer.observe", J("{}"));
         var schema = J("""{"type":"object","properties":{},"required":[],"additionalProperties":false}""");
-        var parent = new RunRequest(MissumAiProtocol.Version, RunMode.Coding, [new("user", [new("text", Text: "Prüfe die Seite.")])],
+        var request = new RunRequest(MissumAiProtocol.Version, RunMode.Coding, [new("user", [new("text", Text: "Prüfe die Seite.")])],
             ClientCapabilities: ["coding", "computer.use", "subagents"], AllowedServerTools: [], SessionId: Guid.NewGuid().ToString(),
             PreferredGeneralModelId: Model, PreferredCodingModelId: Model,
             ClientTools: [new("computer.observe", "Observe", ToolRiskClass.ReadOnly, schema, 300, 10000),
                 new("computer.act", "Act", ToolRiskClass.LocalMutation, schema, 300, 10000)],
             CodingOptions: new(WorkspacePath: context.Root, ContinueSessionContext: true),
             Limits: new(TimeoutSeconds: 0), ContextProfileVersion: "compact-v1", ReasoningEffort: "high");
-        var parentRun = (await repository.CreateAsync(parent, null)).Snapshot.RunId;
-        var request = InlineAgentCatalog.CreateChildRequest(parent, InlineAgentCatalog.ComputerUse, "Prüfe die Seite.", parentRun,
-            "computer-use-1", Guid.NewGuid().ToString(), Model, "operation-1");
         var run = (await repository.CreateAsync(request, null)).Snapshot.RunId;
         var messages = RunProcessor.CreateInitialMessages(request, "coding", [], "compact-v1").ToList();
         messages.Add(new("assistant", ToolCalls: [first, second]));

@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Missum.Ai.Contracts;
 
 namespace Missum.Ai.Server.Core.Runs;
@@ -18,38 +17,20 @@ internal static class ProjectImageFiles
     /// <summary>A readable file name: lower case ASCII words joined by hyphens, at most 48 characters.</summary>
     public static string Slug(string? name, string prompt) => ImageSettings.FileSlug(name, prompt);
 
-    /// <summary>The project paths for <paramref name="count"/> images generated at <paramref name="now"/>.</summary>
-    public static IReadOnlyList<string> Paths(string slug, int count, DateTimeOffset now, IReadOnlyList<string> extensions)
-    {
-        var stamp = now.ToUniversalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-        return [.. Enumerable.Range(0, count).Select(index =>
-            $"{Folder}/{slug}-{stamp}{(count > 1 ? "-" + (index + 1).ToString(CultureInfo.InvariantCulture) : "")}{extensions[index]}")];
-    }
+    public const string Note = "Missum speichert die Bilder im Projekt unter projectFiles. Binde sie mit genau diesen relativen Pfaden ein, "
+        + "überschreibe sie nicht und suche sie nicht im Missum-Cache.";
 
-    /// <summary>Adds the project paths to the artifacts and to the result the model reads.</summary>
-    public static AgentToolExecutionResult Assign(AgentToolExecutionResult result, JsonElement arguments, DateTimeOffset now)
+    /// <summary>The project path of image <paramref name="number"/> (from 0) of an order; never one that is already in <paramref name="used"/>.</summary>
+    public static string Next(JsonElement order, int number, DateTimeOffset now, ISet<string> used)
     {
-        ArgumentNullException.ThrowIfNull(result);
-        if (!result.Succeeded || result.Artifacts.Count == 0) return result;
-        var prompt = arguments.TryGetProperty("prompt", out var promptValue) && promptValue.ValueKind == JsonValueKind.String ? promptValue.GetString() ?? "" : "";
-        var name = arguments.TryGetProperty("name", out var nameValue) && nameValue.ValueKind == JsonValueKind.String ? nameValue.GetString() : null;
-        var extensions = result.Artifacts.Select(static artifact =>
-            Path.GetExtension(artifact.FileName) is { Length: > 1 } extension ? extension.ToLowerInvariant()
-            : artifact.MediaType.EndsWith("jpeg", StringComparison.OrdinalIgnoreCase) ? ".jpg" : ".png").ToList();
-        var paths = Paths(Slug(name, prompt), result.Artifacts.Count, now, extensions);
-        var artifacts = result.Artifacts.Select((artifact, index) =>
-        {
-            var metadata = new Dictionary<string, string>(artifact.Metadata ?? new Dictionary<string, string>(), StringComparer.Ordinal)
-            {
-                [MetadataKey] = paths[index],
-            };
-            return artifact with { Metadata = metadata };
-        }).ToList();
-        var output = JsonNode.Parse(result.Result.GetRawText()) as JsonObject ?? new JsonObject { ["result"] = JsonNode.Parse(result.Result.GetRawText()) };
-        output["projectFiles"] = new JsonArray([.. paths.Select(static path => (JsonNode?)JsonValue.Create(path))]);
-        output["projectNote"] = "Missum speichert die Bilder im Projekt unter projectFiles. Binde sie mit genau diesen relativen Pfaden ein, "
-            + "überschreibe sie nicht und suche sie nicht im Missum-Cache.";
-        using var document = JsonDocument.Parse(output.ToJsonString());
-        return result with { Result = document.RootElement.Clone(), Artifacts = artifacts };
+        ArgumentNullException.ThrowIfNull(used);
+        var name = order.TryGetProperty("name", out var nameValue) && nameValue.ValueKind == JsonValueKind.String ? nameValue.GetString() : null;
+        var several = order.TryGetProperty("count", out var count) && count.TryGetInt32(out var total) && total > 1;
+        var path = $"{Folder}/{Slug(name, order.GetProperty("prompt").GetString() ?? "")}-"
+            + now.ToUniversalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)
+            + (several ? "-" + (number + 1).ToString(CultureInfo.InvariantCulture) : "");
+        var free = path;
+        for (var next = 2; !used.Add(free + ".png"); next++) free = path + "-" + next.ToString(CultureInfo.InvariantCulture);
+        return free + ".png";
     }
 }

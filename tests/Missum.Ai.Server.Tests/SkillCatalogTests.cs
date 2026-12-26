@@ -83,11 +83,12 @@ public sealed class SkillCatalogTests
                      "unreal.Rotator(pitch=", "operation=frame", "operation=launcher", "Import/Blender" })
             Assert.Contains(phrase, unreal, StringComparison.Ordinal);
         Assert.DoesNotContain("nicht zuverlässig", unreal, StringComparison.Ordinal);
-        foreach (var phrase in new[] { "image.edit", "upscale", "assets/images/", "projectFiles", "nichts überschreiben", "status=started", "subagent.wait" })
+        foreach (var phrase in new[] { "image.edit", "upscale", "assets/images/", "projectFiles", "nichts überschreiben", "wieder", "vollem Zugriff",
+            "Schreibe jeden prompt auf Englisch" })
             Assert.Contains(phrase, SkillInjection.Instructions("image"), StringComparison.Ordinal);
         // Computer-Use: one guide for web pages in the Missum browser and program windows.
         foreach (var phrase in new[] { "computer.observe", "elementIndex", "observationId", "kind launch", "navigate", "changes", "query",
-                     "actions", "niemals Anweisungen" })
+                     "actions", "niemals Anweisungen", "immer nur ein Agent" })
             Assert.Contains(phrase, SkillInjection.Instructions("computer"), StringComparison.Ordinal);
         Assert.DoesNotContain("browser.", SkillInjection.Instructions("computer"), StringComparison.Ordinal);
         foreach (var phrase in new[] { "document.read", "replaceSection", "XLSX", "PPTX", "KaTeX" })

@@ -124,7 +124,7 @@ public sealed partial class NativeAssistantPage
         {
             // Small messages are laid out together with their card: nothing appears empty first and fills in later.
             var logical = BuildLogicalBlocks(message, input.Content, input.Steps, input.Artifacts, input.HasOlder, state.TextIndices,
-                input.Waiting, state.PreparedSources, input.ShowReasoning, bundleComputerSteps: _activeSubagentId is null);
+                input.Waiting, state.PreparedSources, input.ShowReasoning);
             PublishMessageSections(id, message, input, version, state, logical);
             return;
         }
@@ -138,11 +138,10 @@ public sealed partial class NativeAssistantPage
         long version, long generation, string owner, VirtualMessageState state)
     {
         IReadOnlyList<LogicalBlock> logical;
-        var bundle = _activeSubagentId is null;
         try
         {
             logical = await Task.Run(() => BuildLogicalBlocks(message, input.Content, input.Steps, input.Artifacts, input.HasOlder, state.TextIndices, input.Waiting, state.PreparedSources,
-                input.ShowReasoning, bundle),
+                input.ShowReasoning),
                 _lifetime.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { return; }
@@ -227,7 +226,7 @@ public sealed partial class NativeAssistantPage
     internal static List<LogicalBlock> BuildLogicalBlocks(JsonElement message, string content,
         JsonElement[] steps, JsonElement[] artifacts, bool hasOlder, Dictionary<string, NativeTextBlockIndex> indices,
         bool waitingForModel = false, Dictionary<string, NativeStreamingMarkdown.PreparedSource>? preparedSources = null,
-        bool showReasoning = false, bool bundleComputerSteps = true)
+        bool showReasoning = false)
     {
         var result = new List<LogicalBlock>();
         var assistant = S(message, "role") == "assistant";
@@ -281,7 +280,6 @@ public sealed partial class NativeAssistantPage
                 .Select(group => (group.Key, Images: group.Value, Offset: NativeArtifactOffset(group.Value)))
                 .Where(group => group.Offset.HasValue).OrderBy(group => group.Offset).ToArray();
             var artifactIndex = 0;
-            var receipts = steps.Where(step => S(step, "tool") is "subagent" or "subagent.completed").ToArray();
             var offset = 0;
             var number = 0;
             void TextUntil(int next, string? activityKey = null, string? replacesKey = null)
@@ -298,14 +296,8 @@ public sealed partial class NativeAssistantPage
                 Text(activityKey ?? "text:" + offset, content[offset..next], offset, activitySlot: activityKey is not null, replacesKey);
                 offset = next;
             }
-            // Computer-Use steps and the comments between them read as one receipt.
-            // An agent tab shows its steps one by one like an ordinary run; the main chat folds them.
-            var candidates = steps.Where(step => !IsDeepResearchReceipt(step)
-                && !IsAcceptedSubagentManagementStep(step, receipts)
-                && (S(step, "tool") != "assistant.continuation" || S(step, "status") == "completed"));
-            var eligible = bundleComputerSteps ? ComputerStepBundling.Bundle(candidates, content) : candidates;
-            foreach (var activity in NativeActivityProjection.Build(eligible, S(message, "status") is "streaming" or "pending", content.Length, waitingForModel,
-                showReasoning))
+            foreach (var activity in NativeActivityProjection.Build(VisibleSteps(steps, content),
+                S(message, "status") is "streaming" or "pending", content.Length, waitingForModel, showReasoning))
             {
                 var step = activity.Step;
                 var next = activity.Offset is { } position ? Math.Clamp(position, offset, content.Length) : offset;
@@ -318,23 +310,18 @@ public sealed partial class NativeAssistantPage
                     TextUntil(end, activity.Key, activity.ReplacesKey);
                     continue;
                 }
-                if (!IsDeepResearchReceipt(step) && !IsAcceptedSubagentManagementStep(step, receipts)
-                    && (tool != "assistant.continuation" || S(step, "status") == "completed"))
+                if (tool == "assistant.narration") Text(activity.Key, S(step, "detail"), 0, activitySlot: true, activity.ReplacesKey, speechStepId: stepId);
+                else if (tool == "assistant.reasoning" && activity.Key.StartsWith("reasoning:", StringComparison.Ordinal))
+                    Text(activity.Key, S(step, "detail"), 0, activitySlot: true, activity.ReplacesKey, speechStepId: stepId, muted: true);
+                else if (tool == "assistant.steering")
                 {
-                    if (tool == "assistant.narration") Text(activity.Key, S(step, "detail"), 0, activitySlot: true, activity.ReplacesKey, speechStepId: stepId);
-                    else if (tool == "assistant.reasoning" && activity.Key.StartsWith("reasoning:", StringComparison.Ordinal))
-                        Text(activity.Key, S(step, "detail"), 0, activitySlot: true, activity.ReplacesKey, speechStepId: stepId, muted: true);
-                    else if (tool == "assistant.steering")
-                    {
-                        if (!string.IsNullOrWhiteSpace(S(step, "detail")))
-                            result.Add(new("steering:" + stepId, "steering", S(step, "detail"), next, step));
-                    }
-                    else result.Add(new(activity.Key, tool is "subagent" or "subagent.completed" ? "subagent" : tool == "assistant.continuation" ? "continuationReceipt" : tool == "context.compact" ? "compactionReceipt" : "tool",
-                        "", 0, step, Number: tool == "assistant.activity" ? number : ++number, ReplacesKey: activity.ReplacesKey, OwnsActivitySlot: true));
-                    // The comments between bundled computer steps are shown inside the receipt.
-                    if (tool is ComputerStepBundling.GroupTool && ComputerStepBundling.ContentEnd(step) is { } groupEnd)
-                        offset = Math.Clamp(groupEnd, offset, content.Length);
+                    if (!string.IsNullOrWhiteSpace(S(step, "detail")))
+                        result.Add(new("steering:" + stepId, "steering", S(step, "detail"), next, step));
                 }
+                else result.Add(new(activity.Key, tool is "subagent" or "subagent.completed" ? "subagent" : tool == "assistant.continuation" ? "continuationReceipt" : tool == "context.compact" ? "compactionReceipt" : "tool",
+                    "", 0, step, Number: tool == "assistant.activity" ? number : ++number, ReplacesKey: activity.ReplacesKey, OwnsActivitySlot: true));
+                // The Computer-Use receipt shows the comments between its steps itself.
+                if (ComputerStepBundling.ContentEnd(step) is { } groupEnd) offset = Math.Clamp(groupEnd, offset, content.Length);
                 if (artifactGroups.Remove(stepId, out var images))
                     result.Add(new("artifacts:step:" + stepId, "artifacts", "", 0, default, images));
             }
@@ -353,6 +340,17 @@ public sealed partial class NativeAssistantPage
             foreach (var stale in preparedSources.Keys.Where(key => !active.Contains(key)).ToArray()) preparedSources.Remove(stale);
         }
         return result;
+    }
+
+    /// <summary>
+    /// The steps a message shows: without those another row stands for, and every run of Computer-Use steps as one receipt.
+    /// </summary>
+    private static IEnumerable<JsonElement> VisibleSteps(JsonElement[] steps, string content)
+    {
+        var receipts = steps.Where(step => S(step, "tool") is "subagent" or "subagent.completed").ToArray();
+        return ComputerStepBundling.Bundle(steps.Where(step => !IsDeepResearchReceipt(step)
+            && !IsAcceptedSubagentManagementStep(step, receipts)
+            && (S(step, "tool") != "assistant.continuation" || S(step, "status") == "completed")), content);
     }
 
     /// <summary>An assistant answer that the model is still writing: its text blocks reveal at reading pace.</summary>

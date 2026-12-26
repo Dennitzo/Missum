@@ -17,8 +17,8 @@ internal static class ScienceInitialPlanGuard
         && request.Subagent is null && request.ConversationProfile is not (ConversationProfile.ContextPreparation or ConversationProfile.PlanMode)
         // Desktop control (Computer-Use selected) works through its brokered tools; requiring coding.updatePlan there
         // would make such a run fail. Computer-Use for web pages comes with every run and changes nothing here.
-        && !(request.ClientTools?.Any(tool => tool.Name is "computer.observe" or "computer.act") == true
-            && request.ClientCapabilities?.Contains(InlineAgents.DesktopCapability, StringComparer.OrdinalIgnoreCase) == true);
+        && !(request.ClientTools?.Any(static tool => ComputerUseTools.Contains(tool.Name)) == true
+            && request.ClientCapabilities?.Contains(ComputerUseTools.DesktopCapability, StringComparer.OrdinalIgnoreCase) == true);
 
     internal static bool StartsWithPlan(IReadOnlyList<LmToolCall> calls) => calls.Count > 0
         && calls[0].Name == CodingWorkingStateTools.PlanTool;

@@ -76,7 +76,7 @@ public sealed class ChatGptModeTests
         // is a fixed part of every tool list: web pages work without a selection, the desktop stays locked.
         Assert.Equal(["computer.observe", "computer.act", SessionMemoryToolContract.Name],
             request.ClientTools!.Select(static tool => tool.Name));
-        Assert.DoesNotContain(InlineAgents.DesktopCapability, request.ClientCapabilities!);
+        Assert.DoesNotContain(ComputerUseTools.DesktopCapability, request.ClientCapabilities!);
         Assert.Equal(ToolRiskClass.ReadOnly, request.ClientTools!.Single(static tool => tool.Name == SessionMemoryToolContract.Name).RiskClass);
         // The project grouping itself is untouched.
         Assert.NotNull((await environment.Get<IChatRepository>().GetSessionAsync(session.Id))!.CodingWorkspacePath);

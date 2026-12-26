@@ -19,7 +19,7 @@ public sealed partial class NativeAssistantPage
 
     private static string ToolStepIconKey(string tool) => tool switch
     {
-        "subagent" or "subagent.completed" or "subagent.spawn" or "subagent.wait" or Missum.Ai.Contracts.InlineAgents.RunTool => "subagent",
+        "subagent" or "subagent.completed" or "subagent.spawn" or "subagent.wait" or Missum.Ai.Contracts.FormerAgents.RunTool => "subagent",
         "assistant.reasoning" or "assistant.progress" or "context.compact" => "research",
         "assistant.continuation" => "success",
         "coding.updatePlan" => "plan",

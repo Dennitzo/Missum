@@ -186,10 +186,10 @@ public sealed class ComputerBrowserTests
         };
         var bundled = Assert.Single(ComputerStepBundling.Bundle(steps, "").ToArray());
         Assert.Equal(ComputerStepBundling.GroupTool, bundled.GetProperty("tool").GetString());
-        Assert.Equal("Computer-Use · 4 Schritte", bundled.GetProperty("label").GetString());
+        Assert.Equal("Computer-Use · 4 Aktionen", bundled.GetProperty("label").GetString());
         var detail = bundled.GetProperty("detail").GetString()!;
         Assert.Contains("Geöffnet · https://example.com", detail);
-        Assert.Contains("Klick · Element 1 · IANA", detail);
+        Assert.Contains("2. **Klick · Element 1**", detail);
         Assert.Contains("Seite durchsucht", detail);
         Assert.Contains("Bildschirm beobachtet · Rechner", detail);
     }

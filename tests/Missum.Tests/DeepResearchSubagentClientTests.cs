@@ -91,43 +91,6 @@ public sealed class DeepResearchSubagentClientTests
         Assert.Equal(observations[0].GetProperty("planetIndex").GetInt32(), reloaded.GetProperty("planetIndex").GetInt32());
     }
 
-    [Theory]
-    [InlineData("computer-use", true)]
-    [InlineData("deepResearch", false)]
-    public async Task TheComputerUseBarShowsFromTheStartOfItsSubagentUntilItEnds(string specialization, bool shown)
-    {
-        await using var environment = await TestEnvironment.CreateAsync();
-        var chats = environment.Get<IChatRepository>();
-        var documents = environment.Get<IDocumentIngestor>();
-        var session = await chats.CreateSessionAsync("Computer-Use im Web");
-        await environment.Get<ISettingsStore>().SaveAsync(new AppSettings { ActiveSessionId = session.Id,
-            SelectedModel = "fixture/research", MissumAiServerUrl = "http://127.0.0.1:65000" });
-        using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
-        await settings.InitializeAsync();
-        using var connection = new MissumAiConnectionService(settings, NullLogger<MissumAiConnectionService>.Instance,
-            () => new GatewayHandler(session.Id, 0, specialization));
-        var approvals = new ComputerActionApprovalService();
-        var bar = new List<string?>();
-        approvals.Changed += () => bar.Add(approvals.ActiveRunFor(session.Id));
-        using var desktop = new ComputerDesktopBroker(approvals, null!, null, null);
-        var broker = new LocalToolBroker(connection, documents, null!, chats, computerDesktop: desktop, computerApproval: approvals);
-        using var microphone = new MicrophoneTranscriptionService(connection, settings, NullLogger<MicrophoneTranscriptionService>.Instance);
-        var recent = new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance);
-        using var service = new MissumAiAssistantService(connection, chats, environment.Get<IAssistantAttachmentRepository>(),
-            environment.Get<IChatArtifactRepository>(), environment.Get<IMissumAiRunRepository>(), environment.Get<IClientToolExecutionRepository>(),
-            environment.Get<IBinaryObjectStore>(), documents, new DocumentContextPreparationService(documents),
-            new SessionContextPreparationService(chats), broker, microphone, settings, recent, NullLogger<MissumAiAssistantService>.Instance);
-        var coordinator = new AssistantCoordinator(chats, documents, environment.Get<IContextAssembler>(), environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(), environment.Get<IConversationSnapshotRepository>(),
-            service, settings, recent);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await coordinator.HandleAsync(new(AssistantProtocol.ProtocolVersion, "chat.send", "computer-bar",
-            JsonSerializer.SerializeToElement(new { sessionId = session.Id, prompt = "Öffne die Seite." })), (_, _, _) => Task.CompletedTask, deadline.Token);
-        // No step on the desktop is needed for it: the agent may work on web pages only.
-        if (shown) Assert.Equal("run-research-real", bar[0]);
-        else Assert.DoesNotContain("run-research-real", bar);
-        Assert.Null(approvals.ActiveRunFor(session.Id));
-    }
-
     [Fact]
     public void TokenTicksDoNotRebuildRealResearchTranscriptButToolAndTextEventsDo()
     {
@@ -148,7 +111,7 @@ public sealed class DeepResearchSubagentClientTests
     private static RunEvent Event(long id, string type, object data) =>
         new(id, "child", type, At.AddSeconds(id), JsonSerializer.SerializeToElement(data, Json));
 
-    private sealed class GatewayHandler(Guid session, int gpuIndex, string specialization = "deepResearch") : HttpMessageHandler
+    private sealed class GatewayHandler(Guid session, int gpuIndex) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -164,7 +127,7 @@ public sealed class DeepResearchSubagentClientTests
                 var events = new List<RunEvent>();
                 void Add(string type, object data) => events.Add(new(events.Count + 1, "parent", type, At.AddSeconds(events.Count + 1), JsonSerializer.SerializeToElement(data, Json)));
                 var info = new SubagentRunEvent("parent", "run-research-real", "agent-research-real", "Originalquelle und Einschränkungen.", "fixture/research", RunState.Running,
-                    session.ToString("D"), Specialization: specialization, OriginToolStepId: "research-operation", GpuIndex: gpuIndex);
+                    session.ToString("D"), Specialization: "deepResearch", OriginToolStepId: "research-operation", GpuIndex: gpuIndex);
                 Add(RunEventTypes.ServerToolStarted, new { tool = "web.deepResearch", callId = "research-operation", arguments = new { task = info.Task } });
                 Add(RunEventTypes.SubagentStarted, info);
                 Add(RunEventTypes.SubagentEvent, new SubagentForwardedEvent(info.AgentId, "parent", info.RunId,

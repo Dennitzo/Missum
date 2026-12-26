@@ -117,6 +117,32 @@ public sealed record ImageSettings(string? Format = null, int? Resolution = null
     /// <summary>The argument of image.generate that names the uploads of the pictures to change.</summary>
     public const string References = "referenceUploadIds";
 
+    /// <summary>The argument of image.generate that orders several images at once.</summary>
+    public const string Batch = "images";
+
+    /// <summary>
+    /// The single images of one image.generate call. With "images" every entry is an order of its own: settings beside
+    /// the list apply to each entry that does not name them, and a prompt beside it is added to every prompt.
+    /// </summary>
+    public static IReadOnlyList<JsonElement> Orders(JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object || !arguments.TryGetProperty(Batch, out var images)
+            || images.ValueKind != JsonValueKind.Array || images.GetArrayLength() == 0) return [arguments];
+        var shared = arguments.EnumerateObject().Where(static item => item.Name is not (Batch or "name")).ToArray();
+        return [.. images.EnumerateArray().Select(image =>
+        {
+            var order = shared.ToDictionary(static item => item.Name, static item => item.Value, StringComparer.Ordinal);
+            if (image.ValueKind != JsonValueKind.Object) return image;
+            foreach (var item in image.EnumerateObject()) order[item.Name] = item.Value;
+            if (Text(image, "prompt") is { Length: > 0 } own && Text(arguments, "prompt") is { Length: > 0 } common)
+                order["prompt"] = JsonSerializer.SerializeToElement(own + "\n" + common);
+            return JsonSerializer.SerializeToElement(order);
+        })];
+
+        static string? Text(JsonElement value, string name) =>
+            value.TryGetProperty(name, out var text) && text.ValueKind == JsonValueKind.String ? text.GetString()?.Trim() : null;
+    }
+
     /// <summary>The largest centred area of an image with the aspect ratio of <paramref name="format"/>.</summary>
     public static (int Width, int Height) CropSize(int width, int height, string? format)
     {
@@ -149,6 +175,18 @@ public sealed record ImageSettings(string? Format = null, int? Resolution = null
     /// <summary>One image.generate call in a line: its name (or the start of its prompt), the size of the saved file and number of images.</summary>
     public static string DescribeOrder(JsonElement arguments)
     {
+        if (arguments.ValueKind != JsonValueKind.Object) return "";
+        var orders = Orders(arguments);
+        if (orders.Count > 1)
+        {
+            var names = orders.Select(static order => order.ValueKind == JsonValueKind.Object && order.TryGetProperty("name", out var name)
+                && name.ValueKind == JsonValueKind.String ? name.GetString()?.Trim() : null).Where(static name => !string.IsNullOrEmpty(name)).ToArray();
+            var total = orders.Sum(static order => order.ValueKind == JsonValueKind.Object && order.TryGetProperty("count", out var value)
+                && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : 1);
+            return total.ToString(CultureInfo.InvariantCulture) + " Bilder" + (names.Length == 0 ? ""
+                : ": " + string.Join(", ", names.Take(3)) + (names.Length > 3 ? " …" : ""));
+        }
+        arguments = orders[0];
         if (arguments.ValueKind != JsonValueKind.Object) return "";
         string? Text(string name) => arguments.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()?.Trim() : null;
         int Number(string name, int fallback) => arguments.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : fallback;

@@ -19,8 +19,7 @@ public sealed partial class NativeAssistantPage
         if (_disposed) return;
         var state = _computerApprovals.Snapshot();
         var pending = state.Pending?.SessionId == _session ? state.Pending : null;
-        var activeRun = _computerApprovals.ActiveRunFor(_session);
-        var active = activeRun is { Length: > 0 };
+        var active = _computerApprovals.ActiveRunFor(_session) is { Length: > 0 };
         ComputerControlHost.Children.Clear();
         ComputerControlStatusHost.Children.Clear();
         ComputerControlHost.Visibility = pending is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -41,10 +40,9 @@ public sealed partial class NativeAssistantPage
             }
             var stop = new Button { Content = NativeText.Get("Stoppen"), CornerRadius = new CornerRadius(8) };
             AutomationProperties.SetName(stop, NativeText.Get("Computer-Use stoppen, der Lauf geht weiter"));
-            ToolTipService.SetToolTip(stop, NativeText.Get("Beendet nur Computer-Use. Der Hauptagent arbeitet ohne Computer-Use weiter."));
-            var runId = activeRun ?? pending!.RunId;
+            ToolTipService.SetToolTip(stop, NativeText.Get("Beendet nur Computer-Use. Die Agenten arbeiten ohne Computer-Use weiter."));
             var session = _session;
-            stop.Click += async (_, _) => await StopComputerUseAsync(session, runId);
+            stop.Click += (_, _) => StopComputerUse(session);
             actions.Children.Add(stop);
             Grid.SetColumn(actions, 1); row.Children.Add(actions);
             ComputerControlStatusHost.Children.Add(new Border { Child = row, CornerRadius = new CornerRadius(12),
@@ -80,19 +78,22 @@ public sealed partial class NativeAssistantPage
 
     private Button ComputerDecisionButton(string marker, string text, PendingComputerApproval pending, ComputerActionDecision decision)
     {
-        return PlanOptionRow(marker, text, "", async () =>
+        return PlanOptionRow(marker, text, "", () =>
         {
-            if (_session != pending.SessionId || !_computerApprovals.Decide(pending.Id, pending.SessionId, pending.RunId, decision)) return;
-            if (decision == ComputerActionDecision.Cancel) await StopComputerUseAsync(pending.SessionId, pending.RunId);
+            if (_session == pending.SessionId && _computerApprovals.Decide(pending.Id, pending.SessionId, pending.RunId, decision)
+                && decision == ComputerActionDecision.Cancel) StopComputerUse(pending.SessionId);
+            return Task.CompletedTask;
         });
     }
 
-    /// <summary>Gives mouse and keyboard back at once and ends only the Computer-Use subagent; the main agent goes on.</summary>
-    private async Task StopComputerUseAsync(Guid sessionId, string runId)
+    /// <summary>
+    /// Gives mouse and keyboard back at once. Only Computer-Use ends: the main agent and its subagents finish the order
+    /// without it.
+    /// </summary>
+    private void StopComputerUse(Guid sessionId)
     {
-        App.Current.GetService<ComputerDesktopBroker>().End(sessionId, runId);
-        _computerApprovals.EndRun(runId);
-        await CommandAsync("subagent.stop", new { sessionId, runId });
+        App.Current.GetService<ComputerDesktopBroker>().Stop(sessionId);
+        _computerApprovals.EndSession(sessionId);
     }
 
     private static string DescribeComputerAction(ComputerApprovalRequest request)

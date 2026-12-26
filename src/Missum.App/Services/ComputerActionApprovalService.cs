@@ -8,8 +8,8 @@ public sealed class ComputerActionApprovalService : IComputerActionApproval
     private Guid _activeSession;
     private string? _activeRun;
     private readonly HashSet<string> _endedRuns = new(StringComparer.Ordinal);
-    // Runs of different sessions control the desktop side by side: each keeps its own status bar and stop control.
-    // Several Computer-Use agents of one session: the bar shows the newest and stays until the last one ends.
+    // Each session keeps its own status bar and stop control. The main agent and the subagents of a session use the
+    // computer in turn: the bar stays until the last of them ends.
     private readonly Dictionary<Guid, List<string>> _activeRuns = [];
 
     public event Action? Changed;
@@ -81,6 +81,14 @@ public sealed class ComputerActionApprovalService : IComputerActionApproval
         }
         completion?.TrySetResult(ComputerActionDecision.Cancel);
         NotifyChanged();
+    }
+
+    /// <summary>Ends Computer-Use of every agent of this session.</summary>
+    public void EndSession(Guid sessionId)
+    {
+        string[] runs;
+        lock (_gate) runs = [.. _activeRuns.GetValueOrDefault(sessionId) ?? []];
+        foreach (var runId in runs) EndRun(runId);
     }
 
     private async Task<ComputerActionDecision> AwaitDecisionAsync(PendingComputerApproval request, CancellationToken token)

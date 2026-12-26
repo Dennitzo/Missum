@@ -1,5 +1,12 @@
 namespace Missum.Ai.Contracts;
 
+/// <summary>The gateway tools with which the main agent starts a subagent and collects its result.</summary>
+public static class SubagentTools
+{
+    public const string Spawn = "subagent.spawn";
+    public const string Wait = "subagent.wait";
+}
+
 /// <summary>
 /// What a subagent with its own session may do. The main agent chooses the level in subagent.spawn; the gateway builds
 /// the child's fixed tool list from it and checks every call again, and the app checks a child's proposal with the
@@ -39,8 +46,7 @@ public static class SubagentAccess
     public static bool AllowsTool(string? access, string toolName, ToolRiskClass riskClass)
     {
         ArgumentNullException.ThrowIfNull(toolName);
-        if (toolName.StartsWith("subagent.", StringComparison.Ordinal) || toolName == InlineAgents.RunTool
-            || InlineAgents.OwnerOf(toolName) is not null
+        if (toolName.StartsWith("subagent.", StringComparison.Ordinal)
             || toolName is "selfImprovement.apply" or "selfimprovement.apply") return false;
         return Effective(access) switch
         {
@@ -51,9 +57,10 @@ public static class SubagentAccess
     }
 
     // Generated media and embeddings carry the read-only risk class but produce something instead of looking at it.
+    // Looking at the computer belongs to the agent that may also act on it.
     private static bool IsReadTool(string toolName, ToolRiskClass riskClass) => riskClass == ToolRiskClass.ReadOnly
         && !IsProcessTool(toolName)
-        && toolName is not ("image.generate" or "speech.synthesize" or "context.embed");
+        && toolName is not ("image.generate" or "speech.synthesize" or "context.embed" or ComputerUseTools.Observe);
 
     private static bool IsRunTool(string toolName) => IsProcessTool(toolName)
         || toolName is ClientToolNames.CodingCommand or ClientToolNames.MathSymbolic or ClientToolNames.MathNumeric

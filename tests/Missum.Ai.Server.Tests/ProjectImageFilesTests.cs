@@ -8,9 +8,6 @@ public sealed class ProjectImageFilesTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 29, 14, 5, 9, TimeSpan.Zero);
 
-    private static ArtifactDescriptor Artifact(string file) =>
-        new(Guid.NewGuid().ToString("N"), file, "image/png", 10, "abc", Now, Now.AddDays(1));
-
     [Theory]
     [InlineData(null, "Ein sonniges Café am Hafen mit Möwen", "sonniges-cafe-am-hafen-moewen")]
     [InlineData("Sommerfest Plakat", "egal", "sommerfest-plakat")]
@@ -19,19 +16,31 @@ public sealed class ProjectImageFilesTests
         Assert.Equal(expected, ProjectImageFiles.Slug(name, prompt));
 
     [Fact]
-    public void ImagesGetProjectPathsInTheResultAndMetadata()
+    public void EveryImageGetsItsOwnReadableProjectPath()
     {
-        var result = new AgentToolExecutionResult(JsonSerializer.SerializeToElement(new { provider = "sd" }),
-            [Artifact("a1b2.png"), Artifact("c3d4.png")]);
-        var arguments = JsonSerializer.SerializeToElement(new { prompt = "Leuchtturm bei Nacht", name = "leuchtturm" });
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string Next(object order, int number) => ProjectImageFiles.Next(JsonSerializer.SerializeToElement(order), number, Now, used);
 
-        var assigned = ProjectImageFiles.Assign(result, arguments, Now);
+        Assert.Equal("assets/images/fuchs-20261129-140509.png", Next(new { prompt = "Ein Fuchs", name = "fuchs" }, 0));
+        Assert.Equal("assets/images/fuchs-20261129-140509-2.png", Next(new { prompt = "Noch ein Fuchs", name = "Fuchs" }, 0));
+        Assert.Equal("assets/images/turm-20261129-140509-1.png", Next(new { prompt = "x", name = "turm", count = 2 }, 0));
+        Assert.Equal("assets/images/turm-20261129-140509-2.png", Next(new { prompt = "x", name = "turm", count = 2 }, 1));
+    }
 
-        Assert.Equal(["assets/images/leuchtturm-20261129-140509-1.png", "assets/images/leuchtturm-20261129-140509-2.png"],
-            assigned.Artifacts.Select(static artifact => artifact.Metadata![ProjectImageFiles.MetadataKey]));
-        Assert.Equal("sd", assigned.Result.GetProperty("provider").GetString());
-        Assert.Equal(2, assigned.Result.GetProperty("projectFiles").GetArrayLength());
-        Assert.Contains("Missum-Cache", assigned.Result.GetProperty("projectNote").GetString(), StringComparison.Ordinal);
+    [Fact]
+    public void ABatchSharesItsSettingsAndStyle()
+    {
+        var batch = JsonSerializer.SerializeToElement(new
+        {
+            prompt = "Aquarell", format = "1:1", filter = "warm",
+            images = new object[] { new { prompt = "Ein Fuchs", name = "fuchs" }, new { prompt = "Ein Dachs", name = "dachs", format = "16:9", count = 2 } },
+        });
+        var orders = ImageSettings.Orders(batch);
+        Assert.Equal(["Ein Fuchs\nAquarell", "Ein Dachs\nAquarell"], orders.Select(static order => order.GetProperty("prompt").GetString()!));
+        Assert.Equal([new("1:1", Filter: "warm"), new("16:9", Filter: "warm")], orders.Select(ImageSettings.FromArguments));
+        Assert.Equal("3 Bilder: fuchs, dachs", ImageSettings.DescribeOrder(batch));
+        var single = JsonSerializer.SerializeToElement(new { prompt = "Ein Fuchs" });
+        Assert.Equal(single.GetRawText(), Assert.Single(ImageSettings.Orders(single)).GetRawText());
     }
 
     [Fact]
@@ -83,6 +92,15 @@ public sealed class ProjectImageFilesTests
         Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(new { prompt = "x", name = "" })));
         catalog.Validate(tool, JsonSerializer.SerializeToElement(new { prompt = "x", format = "16:9", resolution = 4096, upscale = 2, filter = "warm" }));
         Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(new { prompt = "x", format = "5:4" })));
+        // Several images are one order, and the tool says so before the model calls it.
+        catalog.Validate(tool, JsonSerializer.SerializeToElement(new { filter = "warm", images = new[] { new { prompt = "Fuchs", name = "fuchs" }, new { prompt = "Dachs", name = "dachs" } } }));
+        var wrong = Assert.Throws<ArgumentException>(() => catalog.Validate(tool, JsonSerializer.SerializeToElement(
+            new { images = new object[] { new { prompt = "Fuchs", name = "fuchs" }, new { name = "dachs" } } })));
+        Assert.Contains("Bild 2", wrong.Message, StringComparison.Ordinal);
+        Assert.Contains("Die Modelle wechseln dann nur einmal", tool.Description, StringComparison.Ordinal);
+        // Image models only understand German in part: a German "Igel" does not become a hedgehog.
+        Assert.Contains("Schreibe jeden prompt auf Englisch", tool.Description, StringComparison.Ordinal);
+        Assert.Equal(JsonValueKind.Object, tool.Schema.GetProperty("properties").GetProperty("images").GetProperty("items").ValueKind);
         // image.edit is offered with a project folder and the client's image.edit capability.
         var withEdit = request with { ClientCapabilities = ["coding", "workspace", "image.edit"] };
         Assert.Contains(catalog.GetAvailableTools(withEdit), static spec => spec.Name == WorkspaceTools.ImageEdit);

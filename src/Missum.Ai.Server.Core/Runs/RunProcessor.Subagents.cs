@@ -13,16 +13,11 @@ public sealed partial class RunProcessor
     private const string SubagentModelSwitchInstruction =
         "Dieser Auftrag wurde wegen des Modellwechsels nicht gestartet. Beauftrage ihn mit einem neuen Aufruf erneut, falls er noch benötigt wird.";
 
-    /// <summary>The user stopped this subagent (the stop control of Computer-Use); the main agent goes on without it.</summary>
-    internal const string SubagentStoppedByUserCode = "subagent.stopped_by_user";
-    private const string SubagentStoppedByUserInstruction =
-        "Der Nutzer hat diesen Subagenten gestoppt. Er ist beendet und arbeitet nicht mehr. Dein eigener Auftrag läuft weiter: "
-        + "Nutze die vorhandenen Teilergebnisse und erledige die übrige Arbeit selbst mit deinen anderen Werkzeugen. "
-        + "Starte ihn nicht erneut und setze ihn nicht fort, außer der Nutzer bittet darum. Nenne in deiner Antwort, was dadurch offen geblieben ist.";
-    private const string ComputerUseStoppedByUserInstruction =
-        "Der Nutzer hat Computer-Use gestoppt, zum Beispiel weil er den PC gerade selbst braucht. Der Subagent ist beendet und arbeitet nicht mehr. "
-        + "Dein eigener Auftrag läuft weiter: Nutze seine vorhandenen Ergebnisse und erledige die übrige Arbeit ohne Computer-Use mit deinen anderen Werkzeugen. "
-        + "Starte Computer-Use nicht erneut und setze ihn nicht fort, außer der Nutzer bittet darum. Nenne in deiner Antwort, was dadurch offen oder ungeprüft geblieben ist.";
+    /// <summary>Computer-Use and images had agents of their own; now they are tools of every agent.</summary>
+    internal const string FormerAgentCode = "subagent.former_agent";
+    private const string FormerAgentInstruction =
+        "Diesen Sonder-Subagenten gibt es nicht mehr; er ist beendet und wird nicht fortgesetzt. Computer-Use und image.generate rufst du jetzt selbst auf, "
+        + "ebenso jeder Subagent mit access=edit. Übernimm vorhandene Ergebnisse, fertige Bilder liegen im Projekt, und erledige nur, was davon noch offen ist.";
 
     // Serializes finding, creating and registering a child; never held while a child runs, waits or is prepared.
     private readonly SemaphoreSlim _subagentSpawnGate = new(1, 1);
@@ -54,6 +49,7 @@ public sealed partial class RunProcessor
         lock (_activeGate)
             foreach (var child in _subagentRuns.Values) child.Cancellation.Dispose();
         _subagentSpawnGate.Dispose();
+        _imageGate.Dispose();
     }
 
     private static bool IsTerminalSubagentState(RunState state) => state is
@@ -112,22 +108,16 @@ public sealed partial class RunProcessor
             return SubagentFailure("subagent.recursion_denied", "Ein Subagent bearbeitet seinen Auftrag selbst und kann keine weiteren Subagenten starten.");
         if (toolName == SubagentToolNames.Wait)
             return await WaitForSubagentAsync(parentRunId, arguments.GetProperty("runId").GetString()!, cancellationToken).ConfigureAwait(false);
-        return await StartSubagentAsync(arguments, parentRunId, operationId, parentRequest, selection,
-            alwaysWait: false, cancellationToken).ConfigureAwait(false);
+        return await StartSubagentAsync(arguments, parentRunId, operationId, parentRequest, selection, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Starts a child or continues the one this call already started. With the copy of the main model it returns at
-    /// once; with one instance (and for agent.run) the main agent waits here, which is what lets the child work.
+    /// once; with one instance the main agent waits here, which is what lets the child work.
     /// </summary>
     private async Task<AgentToolExecutionResult> StartSubagentAsync(JsonElement arguments, string parentRunId, string operationId,
-        RunRequest parentRequest, ModelSelection selection, bool alwaysWait, CancellationToken cancellationToken)
+        RunRequest parentRequest, ModelSelection selection, CancellationToken cancellationToken)
     {
-        var requestedAgent = AgentToolCatalog.RequestedAgent(arguments);
-        var inlineAgent = InlineAgentCatalog.Find(requestedAgent);
-        if (requestedAgent != InlineAgents.General
-            && (inlineAgent is null || !InlineAgentCatalog.Available(parentRequest).Contains(inlineAgent)))
-            return SubagentFailure("agent.unavailable", "Dieser Agent ist für diesen Lauf nicht ausgewählt.");
         // Only decides whether this call waits. The child finds its place itself when it really starts.
         var availability = await _modelRuntime.GetSubagentAvailabilityAsync(selection.ModelId, selection.ContextLength, cancellationToken)
             .ConfigureAwait(false);
@@ -138,22 +128,18 @@ public sealed partial class RunProcessor
         await _subagentSpawnGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var task = arguments.GetProperty("task").GetString()!;
             if (await _repository.FindSubagentByOperationAsync(operationId, cancellationToken).ConfigureAwait(false) is { } previous)
                 start = new(previous, await _repository.GetRequestAsync(previous.RunId, cancellationToken).ConfigureAwait(false)
                     ?? throw new InvalidOperationException("Der Subagentenauftrag fehlt."));
             else if (arguments.TryGetProperty("resumeRunId", out _))
                 start = await ResumeSubagentAsync(arguments, parentRunId, operationId, parentRequest, selection,
-                    inlineAgent, parallel, cancellationToken).ConfigureAwait(false);
-            else if (parallel && !alwaysWait && _subagents.IsQueueFull)
+                    parallel, cancellationToken).ConfigureAwait(false);
+            else if (parallel && _subagents.IsQueueFull)
                 start = SubagentQueueFull();
-            else if (inlineAgent is not null)
-                start = await CreateInlineAgentAsync(inlineAgent, task, parentRunId, operationId, parentRequest, selection,
-                    reattach: alwaysWait, cancellationToken).ConfigureAwait(false);
             else
             {
                 var (agentId, childSessionId) = SubagentSession.Identify(operationId);
-                var childRequest = SubagentSession.CreateRequest(parentRequest, task, AgentToolCatalog.GrantedAccess(parentRequest, arguments),
+                var childRequest = SubagentSession.CreateRequest(parentRequest, arguments.GetProperty("task").GetString()!, AgentToolCatalog.GrantedAccess(parentRequest, arguments),
                     parentRunId, agentId, childSessionId, selection.ModelId, operationId);
                 start = new(await _repository.CreateSubagentAsync(childRequest, SubagentSession.CreateCheckpoint(childRequest, selection, _toolCatalog),
                     operationId, cancellationToken).ConfigureAwait(false), childRequest);
@@ -170,9 +156,9 @@ public sealed partial class RunProcessor
         if (start is not { Child: { } child, Request: { } request }) return start.Refusal!;
         if (!IsTerminalSubagentState(child.State))
         {
-            if (parallel && !alwaysWait) return SubagentStartedReceipt(child, request, ahead ?? 0, start.ResumedFrom);
+            if (parallel) return SubagentStartedReceipt(child, request, ahead ?? 0, start.ResumedFrom);
             if (!await AwaitSubagentAsync(parentRunId, child.RunId, request, cancellationToken).ConfigureAwait(false))
-                return WithResumedFrom(await SubagentStillRunningAsync(child.RunId, request, waitOffered: !alwaysWait, cancellationToken).ConfigureAwait(false), start.ResumedFrom);
+                return WithResumedFrom(await SubagentStillRunningAsync(child.RunId, request, cancellationToken).ConfigureAwait(false), start.ResumedFrom);
         }
         return WithResumedFrom(await ReadSubagentResultAsync(child.RunId, cancellationToken).ConfigureAwait(false), start.ResumedFrom);
     }
@@ -189,10 +175,6 @@ public sealed partial class RunProcessor
         return result with { Result = JsonSerializer.SerializeToElement(receipt, MissumAiProtocol.CreateJsonOptions()) };
     }
 
-    /// <summary>The access level told to the main agent; an agent with its own tools has none.</summary>
-    private static string? ReportedAccess(SubagentRunContext relation) =>
-        InlineAgentCatalog.IsInline(relation) ? null : SubagentAccess.Effective(relation.Access);
-
     /// <summary>Where a child works, as its tool results and lifecycle events tell it; null while it waits for its first place.</summary>
     private static string? SubagentMode(SubagentRunContext relation) => relation.Placement
         ?? (relation.GpuIndex == 0 ? SubagentPlacement.Sequential
@@ -204,7 +186,7 @@ public sealed partial class RunProcessor
         return new(relation.ParentRunId, child.RunId, relation.AgentId, relation.AssignedTask,
             child.SelectedModel ?? request.PreferredGeneralModelId ?? request.PreferredCodingModelId ?? "", child.State,
             request.SessionId, child.ErrorCode, relation.Specialization, relation.OriginToolStepId, relation.GpuIndex,
-            ReportedAccess(relation), SubagentMode(relation));
+            SubagentAccess.Effective(relation.Access), SubagentMode(relation));
     }
 
     /// <summary>
@@ -216,7 +198,7 @@ public sealed partial class RunProcessor
         // A wait that ended early for another session has delivered nothing yet.
         if (IsRunningSubagentReceipt(result)) return null;
         if (toolName == SubagentToolNames.Wait) return arguments.GetProperty("runId").GetString();
-        return toolName is SubagentToolNames.Spawn or InlineAgentCatalog.RunTool or ImageToolName && SubagentToolNames.IsEndedStatus(Text("status"))
+        return toolName == SubagentToolNames.Spawn && SubagentToolNames.IsEndedStatus(Text("status"))
             && Text("result") is not null ? Text("runId") : null;
 
         string? Text(string name) => result.ValueKind == JsonValueKind.Object && result.TryGetProperty(name, out var value)
@@ -234,7 +216,7 @@ public sealed partial class RunProcessor
             resumedFromRunId = resumedFrom,
             modelId = child.SelectedModel ?? request.PreferredGeneralModelId, gpuIndex = 1,
             task = request.Subagent.AssignedTask, sessionId = request.SessionId,
-            agent = request.Subagent.Specialization ?? InlineAgents.General, access = ReportedAccess(request.Subagent),
+            access = SubagentAccess.Effective(request.Subagent.Access),
             mode = SubagentPlacement.Parallel, queuedBehind = ahead > 0 ? ahead : (int?)null,
             instruction = (ahead > 0 ? $"Der Subagent beginnt, sobald {ahead} vor ihm eingereihte fertig sind. " : "")
                 + "Arbeite parallel an deiner eigenen Aufgabe. Hole dieses Ergebnis mit subagent.wait ab, sobald du es brauchst.",
@@ -281,6 +263,11 @@ public sealed partial class RunProcessor
                     await MarkCancelledAsync(runId).ConfigureAwait(false);
                     break;
                 }
+                if (FormerAgents.Contains(relation.Specialization))
+                {
+                    _ = await _repository.CancelAsync(runId, FormerAgentCode, "formerAgent", CancellationToken.None).ConfigureAwait(false);
+                    break;
+                }
                 if (await _repository.IsPauseRequestedAsync(runId, cancellation.Token).ConfigureAwait(false))
                 {
                     // Also a child that waits for its client gives the copy to the session that comes first now.
@@ -302,11 +289,6 @@ public sealed partial class RunProcessor
                 }
                 await _repository.UpdateStateAsync(runId, RunState.Running, checkpoint?.SelectedModelId,
                     cancellationToken: cancellation.Token).ConfigureAwait(false);
-                if (IsImageAgent(relation))
-                {
-                    await DrawSubagentAsync(runId, request, cancellation.Token).ConfigureAwait(false);
-                    break;
-                }
                 try { await ProcessAsync(runId, cancellation.Token).ConfigureAwait(false); }
                 catch (RunWaitingForClientException) { }
                 catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
@@ -342,30 +324,6 @@ public sealed partial class RunProcessor
             if (final is not null)
                 await _repository.EnsureSubagentLifecycleEventAsync(RunEventTypes.SubagentCompleted,
                     SubagentLifecycle(final, request)).ConfigureAwait(false);
-            // Last: unloading can wait for a prefill of the main agent, and nobody should wait for that to see the result.
-            await ReleaseSubagentCopyAsync(request).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>The GPU 1 copy is loaded when a subagent starts and unloaded when the last one in line has ended.</summary>
-    private async Task ReleaseSubagentCopyAsync(RunRequest request)
-    {
-        if (_subagents.IsInUse || _serviceStoppingToken.IsCancellationRequested) return;
-        // An image subagent uses no copy, but one that worked before it left the copy to the line that has ended now.
-        var instance = request.Subagent is { } relation && IsImageAgent(relation)
-            ? (await _repository.GetAsync(relation.ParentRunId).ConfigureAwait(false))?.SelectedModel + "@subagent"
-            : request.Subagent?.RuntimeInstanceId;
-        if (instance is null or "@subagent" || !instance.EndsWith("@subagent", StringComparison.Ordinal)) return;
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(_serviceStoppingToken);
-        limit.CancelAfter(TimeSpan.FromMinutes(2));
-        try
-        {
-            await _modelRuntime.ReleaseSubagentModelAsync(instance, () => !_subagents.IsInUse, limit.Token)
-                .ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            _runtime.WriteLog("Warning", "subagent.release_failed", "Die Modellkopie des Subagenten bleibt vorerst geladen: " + exception.Message);
         }
     }
 
@@ -479,22 +437,21 @@ public sealed partial class RunProcessor
         return true;
     }
 
-    private async Task<AgentToolExecutionResult> SubagentStillRunningAsync(string childRunId, RunRequest request, bool waitOffered,
+    private async Task<AgentToolExecutionResult> SubagentStillRunningAsync(string childRunId, RunRequest request,
         CancellationToken cancellationToken)
     {
         var relation = (await _repository.GetRequestAsync(childRunId, cancellationToken).ConfigureAwait(false) ?? request).Subagent!;
         return new(JsonSerializer.SerializeToElement(new
         {
             status = "running", runId = childRunId, agentId = relation.AgentId, isRunning = true,
-            agent = relation.Specialization ?? InlineAgents.General, access = ReportedAccess(relation),
+            access = SubagentAccess.Effective(relation.Access),
             mode = SubagentMode(relation) ?? (_subagents.Ahead(childRunId) is null ? SubagentPlacement.Sequential : SubagentPlacement.Parallel),
             instruction = "Der Hauptlauf pausiert für einen Prompt aus einer anderen Sitzung. Der Subagent ist noch nicht fertig. "
-                + (waitOffered ? "Rufe subagent.wait mit derselben runId erneut auf." : "Rufe agent.run mit unverändertem agent und task erneut auf; er arbeitet dann weiter."),
+                + "Rufe subagent.wait mit derselben runId erneut auf.",
         }, MissumAiProtocol.CreateJsonOptions()), []);
     }
 
-    private async Task<AgentToolExecutionResult> WaitForSubagentAsync(string parentRunId, string childRunId, CancellationToken cancellationToken,
-        bool waitOffered = true)
+    private async Task<AgentToolExecutionResult> WaitForSubagentAsync(string parentRunId, string childRunId, CancellationToken cancellationToken)
     {
         var request = await _repository.GetRequestAsync(childRunId, cancellationToken).ConfigureAwait(false);
         if (request?.Subagent is not { } relation)
@@ -510,7 +467,7 @@ public sealed partial class RunProcessor
                     + prior.Value.Snapshot.State + " und arbeitet nicht mehr. Nutze subagent.spawn mit unverändertem task und resumeRunId=" + childRunId + ".");
         }
         else if (!await AwaitSubagentAsync(parentRunId, childRunId, request, cancellationToken).ConfigureAwait(false))
-            return await SubagentStillRunningAsync(childRunId, request, waitOffered, cancellationToken).ConfigureAwait(false);
+            return await SubagentStillRunningAsync(childRunId, request, cancellationToken).ConfigureAwait(false);
         return await ReadSubagentResultAsync(childRunId, cancellationToken).ConfigureAwait(false);
     }
 
@@ -522,14 +479,8 @@ public sealed partial class RunProcessor
         var child = await _repository.GetAsync(childRunId, cancellationToken).ConfigureAwait(false);
         if (child is null || request?.Subagent is not { } relation)
             throw new InvalidOperationException("Der Subagentenlauf fehlt.");
-        if (IsImageAgent(relation))
-            return await ReadImageAgentResultAsync(child, relation, cancellationToken).ConfigureAwait(false);
-        if (InlineAgentCatalog.Find(relation.Specialization) is { } inlineAgent)
-            return await ReadInlineAgentResultAsync(child, relation, inlineAgent, cancellationToken).ConfigureAwait(false);
         var text = CodingTextReconciler.Project(await _repository.GetVisibleTextEventsAsync(childRunId, cancellationToken: cancellationToken).ConfigureAwait(false));
         var events = await _repository.GetEventsAfterAsync(childRunId, 0, cancellationToken).ConfigureAwait(false);
-        var completionEvidence = child.State == RunState.Completed
-            ? await ReadSubagentCompletionEvidenceAsync(childRunId, events, cancellationToken).ConfigureAwait(false) : [];
         var artifactIds = events.Where(static item => item.Type == RunEventTypes.ArtifactCreated)
             .Select(static item => item.Data.TryGetProperty("artifactId", out var id) ? id.GetString() : null)
             .Where(static id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToArray();
@@ -537,8 +488,8 @@ public sealed partial class RunProcessor
         {
             status = child.State == RunState.Completed ? "completed" : "failed",
             runId = childRunId, agentId = relation.AgentId, task = relation.AssignedTask,
-            agent = relation.Specialization ?? InlineAgents.General, access = ReportedAccess(relation), mode = SubagentMode(relation),
-            result = text, artifactIds, completionEvidence, errorCode = child.ErrorCode,
+            access = SubagentAccess.Effective(relation.Access), mode = SubagentMode(relation),
+            result = text, artifactIds, errorCode = child.ErrorCode,
             state = child.State.ToString().ToLowerInvariant(),
             scientificOutcome = ScienceSkill.Enabled(request)
                 ? events.LastOrDefault(item => item.Type == RunEventTypes.RunCompleted)?.Data.Deserialize<RunCompletedEvent>(MissumAiProtocol.CreateJsonOptions())?.ScientificOutcome : null,
@@ -548,20 +499,32 @@ public sealed partial class RunProcessor
                     ? "Der Teilauftrag ist technisch beendet. Übernimm seine tatsächlichen Belege ohne unnötige Wiederholung, prüfe die fachliche Zuordnung und beachte scientificOutcome sowie offene Punkte. Prüfbefunde bewertest du kritisch, bevor du sie umsetzt. Ein technischer Abschluss beweist keine fachliche Vollständigkeit."
                     : SubagentAgentPolicy.ResultInstruction(relation.Access)
                 : child.ErrorCode == SubagentModelSwitchCode ? SubagentModelSwitchInstruction
-                : child.ErrorCode == SubagentStoppedByUserCode ? SubagentStoppedByUserInstruction
+                : child.ErrorCode == FormerAgentCode ? FormerAgentInstruction
                 : "Die Teilaufgabe ist abgebrochen und arbeitet nicht mehr. Bewahre belegte Teilergebnisse und setze nur offene Arbeit mit subagent.spawn/resumeRunId fort.",
         }, MissumAiProtocol.CreateJsonOptions()), [], Succeeded: child.State == RunState.Completed,
             ErrorCode: child.State == RunState.Completed ? null : child.ErrorCode ?? "subagent.failed");
     }
 
-    private async Task<List<LmChatMessage>> ReadSubagentCompletionEvidenceAsync(string childRunId,
-        IReadOnlyList<RunEvent> events, CancellationToken cancellationToken)
+    /// <summary>
+    /// The main agent only gets the report of a child; the child's single tool steps stay in the child's own context.
+    /// What it really did is noted in the working state of the main run, where the Science checks look for proofs.
+    /// </summary>
+    internal async Task<CodingWorkingState> NoteSubagentEvidenceAsync(CodingWorkingState state, JsonElement receipt,
+        CancellationToken cancellationToken)
+    {
+        if (receipt.ValueKind != JsonValueKind.Object
+            || !receipt.TryGetProperty("status", out var status) || status.GetString() != "completed"
+            || !receipt.TryGetProperty("runId", out var id) || id.GetString() is not { } childRunId) return state;
+        return ScienceStagePolicy.ImportDelegatedEvidence(state, childRunId,
+            await ReadSubagentEvidenceAsync(childRunId, cancellationToken).ConfigureAwait(false));
+    }
+
+    private async Task<List<LmChatMessage>> ReadSubagentEvidenceAsync(string childRunId, CancellationToken cancellationToken)
     {
         var evidence = new List<LmChatMessage>();
         var serverCalls = new Dictionary<string, (string Tool, JsonElement Arguments)>(StringComparer.Ordinal);
-        foreach (var item in events)
+        foreach (var item in await _repository.GetToolEventsAsync(childRunId, cancellationToken).ConfigureAwait(false))
         {
-            if (item.RunId != childRunId) continue;
             if (item.Type == RunEventTypes.ClientToolProposed)
             {
                 var proposal = item.Data.Deserialize<ToolProposal>(MissumAiProtocol.CreateJsonOptions());
@@ -600,8 +563,7 @@ public sealed partial class RunProcessor
     /// The results the main agent has not taken over yet. When a prompt of another session comes first, children that
     /// still work are listed as running: waiting on would keep the run queue from the prompt they are paused for.
     /// </summary>
-    private async Task<IReadOnlyList<JsonElement>> CollectOutstandingSubagentResultsAsync(string parentRunId, bool waitOffered,
-        CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<JsonElement>> CollectOutstandingSubagentResultsAsync(string parentRunId, CancellationToken cancellationToken)
     {
         var children = await _repository.GetSubagentRunsAsync(parentRunId, cancellationToken: cancellationToken).ConfigureAwait(false);
         var results = new List<JsonElement>();
@@ -609,7 +571,7 @@ public sealed partial class RunProcessor
             // A gateway that stopped right after saving a receipt did not note its delivery; that is made up for here.
             if (!await _repository.HasConsumedSubagentResultAsync(parentRunId, child.RunId, cancellationToken).ConfigureAwait(false)
                 && !await _repository.TryConsumeSubagentResultAsync(parentRunId, child.RunId, cancellationToken).ConfigureAwait(false))
-                results.Add((await WaitForSubagentAsync(parentRunId, child.RunId, cancellationToken, waitOffered).ConfigureAwait(false)).Result);
+                results.Add((await WaitForSubagentAsync(parentRunId, child.RunId, cancellationToken).ConfigureAwait(false)).Result);
         return results;
     }
 
@@ -649,9 +611,6 @@ public sealed partial class RunProcessor
             || status.GetString() != "completed"
             || !result.TryGetProperty("runId", out var id) || id.ValueKind != JsonValueKind.String
             || string.IsNullOrWhiteSpace(id.GetString())) return false;
-        // An agent with its own tools reports what it did; how to use that report is part of its receipt.
-        if (result.TryGetProperty("agent", out var agent) && agent.ValueKind == JsonValueKind.String
-            && (agent.GetString() == ImageAgentName || InlineAgentCatalog.Find(agent.GetString()) is not null)) return false;
         var marker = "[MISSUM_SUBAGENT_RESULT_ACCEPTED:" + id.GetString() + "]\n";
         // Append after the authentic receipt, never rewrite the evaluated
         // system prefix. Persisted identity prevents reinjection on restart

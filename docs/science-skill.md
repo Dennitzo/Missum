@@ -34,8 +34,9 @@ require scientific judgement; the gate does not certify these semantically.
 
 New, unevaluated tool responses include host-owned evidence IDs and file bindings.
 Successful delegated evidence is imported from the authorized subagent's actual
-completion receipts, not from claims in its prose. The parent confirms bound files
-before using these receipts. Explicit `paths` bind numerical scripts/data and the
+completion receipts, not from claims in its prose. It is noted in the parent's
+working state; the parent's model itself only receives the subagent's report, never
+its single tool steps. The parent confirms bound files before using these receipts. Explicit `paths` bind numerical scripts/data and the
 publication; checked Lean sources and read sources bind automatically.
 
 Before a stage closes, the host refreshes only its bound paths through ordinary

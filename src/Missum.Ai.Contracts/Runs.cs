@@ -100,7 +100,7 @@ public sealed record SubagentRunContext(
     string? OriginToolStepId = null,
     int? GpuIndex = null,
     ResearchAutonomyLevel? ResearchAutonomy = null,
-    // One of SubagentAccess; null on children from before the access levels (full rights) and for inline agents.
+    // One of SubagentAccess; null on children from before the access levels (full rights) and on former agents.
     string? Access = null,
     // One of SubagentPlacement; null until the child has been placed.
     string? Placement = null);

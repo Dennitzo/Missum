@@ -606,16 +606,18 @@ public sealed partial class RunRepository
                 UPDATE client_tool_proposals AS proposal
                 SET expires_at = $unlimited,
                     proposal_json = json_set(proposal_json, '$.expiresAt', $unlimited)
-                WHERE ABS((julianday(expires_at) - julianday(created_at)) * 86400.0 - 3600) <= 2
-                  AND NOT EXISTS (SELECT 1 FROM client_tool_results result WHERE result.proposal_id = proposal.proposal_id)
-                  AND EXISTS (
-                    SELECT 1 FROM runs run
-                    JOIN run_checkpoints checkpoint ON checkpoint.run_id = run.run_id
-                    WHERE run.run_id = proposal.run_id
-                      AND run.mode IN ('General', 'Auto')
+                WHERE proposal_id IN (
+                    -- Starts from the few open runs: this runs with every tool call, and the table keeps all earlier ones.
+                    SELECT json_extract(checkpoint.checkpoint_json, '$.pendingProposalId')
+                    FROM runs run
+                    CROSS JOIN run_checkpoints checkpoint ON checkpoint.run_id = run.run_id
+                    WHERE run.mode IN ('General', 'Auto')
                       AND run.state IN ('Queued', 'Running', 'WaitingForClient')
-                      AND json_extract(checkpoint.checkpoint_json, '$.pendingProposalId') = proposal.proposal_id
                   )
+                  AND EXISTS (SELECT 1 FROM run_checkpoints checkpoint WHERE checkpoint.run_id = proposal.run_id
+                      AND json_extract(checkpoint.checkpoint_json, '$.pendingProposalId') = proposal.proposal_id)
+                  AND ABS((julianday(expires_at) - julianday(created_at)) * 86400.0 - 3600) <= 2
+                  AND NOT EXISTS (SELECT 1 FROM client_tool_results result WHERE result.proposal_id = proposal.proposal_id)
                 RETURNING run_id, proposal_id;
                 """;
             extend.Parameters.AddWithValue("$unlimited", MissumAiDatabase.FormatTimestamp(DateTimeOffset.MaxValue));

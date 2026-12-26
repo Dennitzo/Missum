@@ -59,8 +59,7 @@ public sealed partial record SubagentChatState(
 
     internal static SubagentChatState Create(SubagentRunEvent data, Guid session, DateTimeOffset at)
     {
-        // An inline agent's tab carries the agent's name; the main agent's task is its first prompt.
-        var title = InlineAgents.DisplayName(data.Specialization) ?? TaskTitle(data.Task);
+        var title = FormerAgents.DisplayName(data.Specialization) ?? TaskTitle(data.Task);
         return new(data.AgentId, data.RunId, data.ParentRunId, session, title, StateName(data.State),
             new(StableId(data.RunId + ":user"), session, ChatRole.User, data.Task, MessageStatus.Completed, at, at),
             new(StableId(data.RunId + ":assistant"), session, ChatRole.Assistant, "", MessageStatus.Streaming, at, at),

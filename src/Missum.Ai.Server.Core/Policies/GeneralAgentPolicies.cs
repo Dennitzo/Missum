@@ -139,14 +139,13 @@ public static class GeneralAgentPolicies
         """;
 
     /// <summary>
-    /// Local tool names that let a run work on files, projects or the desktop. Without any of them a
-    /// general run is the read-only ChatGPT mode, and the prompt drops the file and document rules.
+    /// Local tool names that let a run work on files or projects. Without any of them a general run is the read-only
+    /// ChatGPT mode, and the prompt drops the file and document rules. Computer-Use brings its own rules.
     /// </summary>
     internal static bool OffersLocalWork(RunRequest request, IReadOnlyList<string> effectiveTools) =>
         request.Mode == RunMode.Coding
         || effectiveTools.Any(static name => name.StartsWith("coding.", StringComparison.Ordinal)
             || name.StartsWith("workspace.", StringComparison.Ordinal)
-            || name.StartsWith("computer.", StringComparison.Ordinal)
             || name is ClientToolNames.DocumentCreate or WorkspaceTools.ImageInput or WorkspaceTools.ImageEdit or ClientToolNames.MathFormalProof);
 
     /// <summary>
