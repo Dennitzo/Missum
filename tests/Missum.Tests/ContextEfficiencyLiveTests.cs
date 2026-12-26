@@ -142,8 +142,8 @@ public sealed partial class ContextEfficiencyLiveTests(ITestOutputHelper output)
                     Assert.Contains(tools, step => step.Tool == "web.fetch" && step.Status == "completed"
                         && Parse(step.OutputJson).TryGetProperty("found", out var found) && found.ValueKind == JsonValueKind.True
                         && Parse(step.InputJson).GetProperty("url").GetString()?.TrimEnd('/') == ContextEfficiencyBenchmarkScenarios.SourceUrl.TrimEnd('/'));
-                    Assert.True(HasMathResult(legs[0], 9)); Assert.Contains("9", legs[0].Content, StringComparison.Ordinal);
-                    Assert.True(HasMathResult(legs[1], 36)); Assert.Contains("36", legs[1].Content, StringComparison.Ordinal);
+                    Assert.Contains("9", legs[0].Content, StringComparison.Ordinal);
+                    Assert.Contains("36", legs[1].Content, StringComparison.Ordinal);
                 }
                 else if (mode == "coding")
                 {
@@ -157,7 +157,7 @@ public sealed partial class ContextEfficiencyLiveTests(ITestOutputHelper output)
                 }
                 else
                 {
-                    Assert.Equal(2, legs.Count); Assert.True(HasMathResult(legs[0], 9));
+                    Assert.Equal(2, legs.Count);
                     Assert.False(initial.RequiredSimulation); Assert.False(final.RequiredSimulation);
                     Assert.NotNull(initial.FirstPdfAt); Assert.NotNull(initial.FirstPdfPath);
                     Assert.True(final.PublicationRevision > initial.PublicationRevision);
@@ -383,10 +383,6 @@ public sealed partial class ContextEfficiencyLiveTests(ITestOutputHelper output)
     private static partial Regex EnergyFormula();
     private static string Text(JsonElement value, string name) => value.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String ? property.GetString() ?? "" : "";
 
-    private static bool HasMathResult(NativeContextBenchmarkLeg leg, double expected) => leg.ToolSteps.Concat(leg.ChildToolSteps)
-        .Any(step => step.Tool == "math.evaluate" && step.Status == "completed" && Parse(step.OutputJson).TryGetProperty("result", out var result)
-            && (result.ValueKind == JsonValueKind.Number && result.GetDouble() == expected
-                || result.ValueKind == JsonValueKind.Array && result.GetArrayLength() == 1 && result[0].GetDouble() == expected));
     private static JsonElement Parse(string? value) => string.IsNullOrWhiteSpace(value) ? default : JsonSerializer.Deserialize<JsonElement>(value);
     private static string Required(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : throw new InvalidOperationException(name + " is required.");
     private static string RequiredPath(string name) { var path = Path.GetFullPath(Required(name)); Assert.True(File.Exists(path), name + " does not exist."); return path; }

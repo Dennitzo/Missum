@@ -146,6 +146,8 @@ public sealed partial class NativeAssistantPage
 
     private sealed class ToolStepView : Grid
     {
+        /// <summary>Where the title begins: after the padding, the icon and the gap to it.</summary>
+        internal const double TitleOffset = 28;
         internal Func<Task<bool>>? LoadDetails { get; set; }
         internal ScrollViewer? ScrollOwner { get; set; }
         internal Func<bool>? PinSelection { get; set; }
@@ -360,7 +362,11 @@ public sealed partial class NativeAssistantPage
                     "cancelled" or "interrupted" => "Fortsetzung abgebrochen", _ => "Fortsetzung wird vorbereitet",
                 },
                 "web.search" => "Websuche", "web.fetch" => "Webseite lesen", "web.deepResearch" => "Deep Research",
-                "image.generate" => "Bild erstellen", "image.edit" => "Bild bearbeiten",
+                "image.generate" => "Bild erstellen", "image.edit" => "Bild bearbeiten", "video.generate" => "Video erstellen",
+                "media.analyze" or "media.inspect" => "Medien analysieren", "image.input" => "Medien laden",
+                "computer.observe" or "computer.act" => "Computer-Use",
+                Missum.Ai.Contracts.MemoryNoteToolContract.Name => "Gedächtnis",
+                Missum.Ai.Contracts.SessionMemoryToolContract.Name => "Frühere Chats durchsuchen",
                 _ => S(step, "label", tool) });
             _running = S(step, "status") is "running" or "pending";
             var iconKey = ToolStepIconKey(tool);
@@ -436,8 +442,9 @@ public sealed partial class NativeAssistantPage
             }
             _diff = diff;
             var input = ReadMetadata(S(step, "inputJson"));
-            // The Computer-Use receipt brings its own summary: why its last step failed.
-            _summary = tool == ComputerStepBundling.GroupTool ? S(step, "summary") : AssistantToolStepHeaders.Summary(tool, input, output, _filePath);
+            // A receipt made of several steps brings its own summary.
+            _summary = MediaStepBundling.IsJoined(step) ? S(step, "summary")
+                : AssistantToolStepHeaders.Summary(tool, input, output, _filePath);
             AppendSummary(SubagentPresentation.StepFacts(tool, S(output, "agent", S(input, "agent")),
                 S(output, "access", S(input, "access")), S(output, "mode")));
             if (_details.Visibility == Visibility.Visible) RenderDetails();
@@ -488,7 +495,10 @@ public sealed partial class NativeAssistantPage
         {
             var expanded = _details.Visibility == Visibility.Visible;
             var isPlan = S(_step, "tool") == "coding.updatePlan";
-            _title.Text = _label + (!isPlan && _summary.Length > 0 ? " · " + _summary : "");
+            // A Computer-Use row is often longer than the window is wide: that its step failed stands where it is always seen.
+            var failed = S(_step, "status") is "failed" or "denied" or "cancelled" or "interrupted";
+            var failedFirst = failed && S(_step, "tool") is "computer.observe" or "computer.act";
+            _title.Text = _label + (failedFirst ? " · " + _status.Text : "") + (!isPlan && _summary.Length > 0 ? " · " + _summary : "");
             var research = S(_step, "tool") == "web.deepResearch";
             _compactIcon.Visibility = research ? Visibility.Collapsed : Visibility.Visible;
             if (research)
@@ -505,9 +515,8 @@ public sealed partial class NativeAssistantPage
                 if (presentation is not null) _title.Text = presentation.Title;
             }
             else if (_researchIcon is not null) _researchIcon.Visibility = Visibility.Collapsed;
-            if (_running) _title.Text += " …";
-            if (!isPlan && S(_step, "tool") != "context.compact"
-                && S(_step, "status") is "failed" or "denied" or "cancelled" or "interrupted") _title.Text += " · " + _status.Text;
+            if (_running && !_title.Text.EndsWith('…')) _title.Text += " …";
+            if (failed && !failedFirst && !isPlan && S(_step, "tool") != "context.compact") _title.Text += " · " + _status.Text;
             _counts.Visibility = _fileMutation && _hasCounts ? Visibility.Visible : Visibility.Collapsed;
             _title.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
             _title.Foreground = ThemeBrush("MissumMutedTextBrush", 160);
@@ -537,7 +546,7 @@ public sealed partial class NativeAssistantPage
             if (IsTrue(_step, "detailsDeferred")) { _ = LoadDetailsAsync(); return; }
             if (!_detailsDirty) return;
             _detailsDirty = false;
-            if (_reasoning || S(_step, "tool") is "assistant.continuation" or ComputerStepBundling.GroupTool)
+            if (_reasoning || S(_step, "tool") == "assistant.continuation")
             {
                 var text = S(_step, "detail", S(_step, "explanation"));
                 if (text.Length > 8192 && ScrollOwner is { } scroll)
@@ -566,8 +575,10 @@ public sealed partial class NativeAssistantPage
                 _ = LoadDetailsAsync(force: true);
                 return;
             }
-            _details.Children.Add(new NativeToolResultView(NativeToolResultFormatter.Receipt(
-                tool, input, output, S(_step, "status"), _filePath, _diff, S(_step, "detail")), embedded: _detailsOnly));
+            _details.Children.Add(new NativeToolResultView(MediaStepBundling.IsJoined(_step)
+                ? MediaStepBundling.Shown(_step).SelectMany(static part => NativeToolResultFormatter.Receipt(S(part, "tool"),
+                    ReadMetadata(S(part, "inputJson")), ReadMetadata(S(part, "outputJson")), S(part, "status"), detail: S(part, "detail")))
+                : NativeToolResultFormatter.Receipt(tool, input, output, S(_step, "status"), _filePath, _diff, S(_step, "detail")), embedded: _detailsOnly));
             if (tool is "subagent" or "subagent.spawn" or "subagent.wait" or Missum.Ai.Contracts.FormerAgents.RunTool)
             {
                 var agentId = S(output, "agentId", S(input, "agentId", S(_step, "agentId")));

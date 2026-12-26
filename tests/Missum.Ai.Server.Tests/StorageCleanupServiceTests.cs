@@ -7,6 +7,42 @@ namespace Missum.Ai.Server.Tests;
 
 public sealed class StorageCleanupServiceTests
 {
+    [Fact]
+    public async Task AnUploadThatARunStartsToUseDuringTheCleanupStays()
+    {
+        using var context = new TestServerContext();
+        string[] uploads = [.. Enumerable.Range(0, 2).Select(_ => "upload-" + Guid.NewGuid().ToString("N"))];
+        foreach (var id in uploads)
+        {
+            Directory.CreateDirectory(Path.Combine(context.Options.UploadDirectory, id));
+            await using var connection = await context.Database.OpenConnectionAsync();
+            await using var insert = connection.CreateCommand();
+            insert.CommandText = """
+                INSERT INTO uploads(upload_id, file_name, media_type, total_length, total_sha256, chunk_size, chunk_count, state, created_at, expires_at)
+                VALUES($id, 'clip.mp4', 'video/mp4', 5, 'a', 5, 1, 'complete', $expired, $expired);
+                """;
+            insert.Parameters.AddWithValue("$id", id);
+            insert.Parameters.AddWithValue("$expired",
+                Missum.Ai.Server.Core.Data.MissumAiDatabase.FormatTimestamp(DateTimeOffset.UtcNow.AddMinutes(-1)));
+            _ = await insert.ExecuteNonQueryAsync();
+        }
+
+        Task cleaning;
+        using (await context.Database.EnterMaintenanceAsync(CancellationToken.None))
+        {
+            // The search needs neither the gate nor a write lock, so the run below is stored after it.
+            cleaning = new StorageCleanupService(context.Database, context.WrappedOptions).CleanupExpiredAsync();
+            await Task.Delay(100);
+            _ = await new RunRepository(context.Database, new RunEventNotifier()).CreateAsync(new RunRequest(
+                MissumAiProtocol.Version, RunMode.Coding, [new RunMessage("user", [new ContentPart("text", Text: "Task")])],
+                UploadIds: [uploads[0]]), null);
+        }
+        await cleaning;
+
+        Assert.True(Directory.Exists(Path.Combine(context.Options.UploadDirectory, uploads[0])));
+        Assert.False(Directory.Exists(Path.Combine(context.Options.UploadDirectory, uploads[1])));
+    }
+
     [Theory]
     [InlineData("Running", false)]
     [InlineData("Completed", false)]

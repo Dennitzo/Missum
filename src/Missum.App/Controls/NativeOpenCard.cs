@@ -56,14 +56,14 @@ internal static class NativeOpenCard
 
     /// <summary>
     /// The card surface around any content row, with the single hover effect. Unframed it has neither border nor
-    /// background: the clickable head of a larger card.
+    /// background: the clickable head of a larger card. A picture that fills the card gets the tint on top of it.
     /// </summary>
-    internal static Button Surface(FrameworkElement row, string name, Action click, bool framed = true)
+    internal static Button Surface(FrameworkElement row, string name, Action click, bool framed = true, double radius = Radius, bool tintOnTop = false)
     {
         // The single hover effect: a tint of the text color over the whole card, faded in and out.
         var hover = new Border
         {
-            CornerRadius = new CornerRadius(Radius - 1),
+            CornerRadius = new CornerRadius(radius - 1),
             Background = HoverTint(),
             Opacity = 0,
             IsHitTestVisible = false,
@@ -71,8 +71,8 @@ internal static class NativeOpenCard
         };
         // Transparent, not null: the whole card is hit-testable, also the empty space between the texts and „Öffnen“.
         var content = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        content.Children.Add(hover);
-        content.Children.Add(row);
+        content.Children.Add(tintOnTop ? row : hover);
+        content.Children.Add(tintOnTop ? hover : row);
 
         var button = new Button
         {
@@ -81,7 +81,7 @@ internal static class NativeOpenCard
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(Radius),
+            CornerRadius = new CornerRadius(radius),
             BorderThickness = new Thickness(framed ? 1 : 0),
             BorderBrush = NativeThemeBrushes.Resource("MissumStrokeBrush", 55),
             Background = framed ? NativeThemeBrushes.Resource("MissumLayerBrush", 33) : new SolidColorBrush(Microsoft.UI.Colors.Transparent),

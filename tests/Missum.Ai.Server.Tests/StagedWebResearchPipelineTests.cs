@@ -284,14 +284,14 @@ public sealed class StagedWebResearchPipelineTests
         var catalog = new AgentToolCatalog();
         var tools = catalog.GetAvailableTools(CreateRequest() with
         {
-            AllowedServerTools = ["web.search", "web.fetch", "math.evaluate"],
+            AllowedServerTools = ["web.search", "web.fetch", "context.retrieve"],
         });
 
         var mainTools = StagedWebResearchPipeline.RemoveFromMainAgentTools(tools);
 
         Assert.DoesNotContain(mainTools, static tool => tool.Name == "web.search");
         Assert.DoesNotContain(mainTools, static tool => tool.Name == "web.fetch");
-        Assert.Contains(mainTools, static tool => tool.Name == "math.evaluate");
+        Assert.Contains(mainTools, static tool => tool.Name == "context.retrieve");
     }
 
     [Fact]

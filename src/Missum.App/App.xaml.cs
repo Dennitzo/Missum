@@ -181,7 +181,8 @@ public partial class App : Application
                         using var client = await provider.GetRequiredService<MissumAiConnectionService>().CreateClientAsync(cancellationToken).ConfigureAwait(false);
                         var catalog = await client.GetCodingModelsAsync(cancellationToken).ConfigureAwait(false);
                         var status = await client.GetModelStatusAsync(cancellationToken).ConfigureAwait(false);
-                        return catalog.Models.Select(model => model.Id).Concat(status.ImageModels?.Select(model => model.Id) ?? []).ToList();
+                        return catalog.Models.Select(model => model.Id).Concat(status.ImageModels?.Select(model => model.Id) ?? [])
+                            .Concat(status.VideoModels?.Select(model => model.Id) ?? []).ToList();
                     },
                     versionReplaced: async (folder, oldIds, newId, cancellationToken) =>
                     {

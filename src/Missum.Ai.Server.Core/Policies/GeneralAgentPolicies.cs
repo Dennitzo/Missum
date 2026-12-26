@@ -35,7 +35,7 @@ public static class GeneralAgentPolicies
         """;
 
     private const string VisualCheck =
-        "- Für eine visuelle Prüfung: image.input lädt ein Projektbild oder erfasst das passende Fenster. Liegt das Bild danach im Gespräch, sieh es selbst an und werte es aus; sonst media.analyze mit konkreter Prüffrage. Nach Änderungen erneut prüfen. Behaupte niemals Sichtbefunde allein aus Code oder Dateinamen.";
+        "- Für eine visuelle Prüfung: media.analyze zeigt dir Bilder, Videos und Tonaufnahmen des Projekts und offene Programmfenster (window:<Titel>). Nenne alle Dateien eines Schritts zusammen in files und stelle eine konkrete Prüffrage. Liegt ein Bild danach im Gespräch, sieh es selbst an und werte es aus. Nach Änderungen erneut prüfen. Behaupte niemals Sichtbefunde allein aus Code oder Dateinamen.";
 
     private const string DocumentTask =
         "- Für Dokumentaufträge nutze document.read/document.create und die verfügbaren Workspace-Werkzeuge direkt. Lies bestehende Inhalte, bearbeite oder erstelle das gewünschte Dokument und prüfe das tatsächliche Ergebnis.";
@@ -146,7 +146,8 @@ public static class GeneralAgentPolicies
         request.Mode == RunMode.Coding
         || effectiveTools.Any(static name => name.StartsWith("coding.", StringComparison.Ordinal)
             || name.StartsWith("workspace.", StringComparison.Ordinal)
-            || name is ClientToolNames.DocumentCreate or WorkspaceTools.ImageInput or WorkspaceTools.ImageEdit or ClientToolNames.MathFormalProof);
+            || name is ClientToolNames.DocumentCreate or WorkspaceTools.ImageEdit or ClientToolNames.MathFormalProof)
+        || AgentToolCatalog.LoadsMedia(request) && effectiveTools.Contains(MediaFiles.ToolName, StringComparer.Ordinal);
 
     /// <summary>
     /// A conversation without local tools that is no canonical research run: the app's ChatGPT mode,
@@ -167,7 +168,7 @@ public static class GeneralAgentPolicies
         if (localWork)
         {
             var project = LocalProjectWork;
-            if (Offers(WorkspaceTools.ImageInput)) project += "\n" + VisualCheck;
+            if (AgentToolCatalog.LoadsMedia(request) && Offers(MediaFiles.ToolName)) project += "\n" + VisualCheck;
             if (Offers(ClientToolNames.DocumentCreate)) project += "\n" + DocumentTask;
             sections.Add(project);
         }
@@ -183,7 +184,6 @@ public static class GeneralAgentPolicies
         return string.Join("\n\n", sections);
     }
 
-    public const string DefaultTranscriptAnalysis = "Analysiere das Transkript anhand seines Inhalts. Fasse die wichtigsten Aussagen zusammen, erkläre relevante Zusammenhänge und benenne Unklarheiten.";
     public const string DefaultMediaAnalysis = "Analysiere den tatsächlichen Inhalt dieses Mediums. Beschreibe relevante Beobachtungen, trenne sie von Schlussfolgerungen und benenne Unsicherheiten.";
 
     /// <summary>Task-specific observations, distinct from interpretation and numerical proof.</summary>
@@ -228,7 +228,13 @@ public static class GeneralAgentPolicies
         + $"{viewCount} Bilder derselben Sache in fester Reihenfolge (Bild 1 bis Bild {viewCount}: andere Blickwinkel, Abstände oder Ausschnitte). "
         + "Werte sie gemeinsam aus: Was ein Bild verdeckt, kann ein anderes zeigen. Nenne bei jedem Befund die Bildnummer "
         + "und sage ausdrücklich, wenn sich zwei Bilder widersprechen oder etwas in keinem Bild beurteilbar ist.";
-    public const string DefaultVideoAnalysis = "Analysiere die sichtbaren Vorgänge und vorhandenen Audioinhalte dieses Videos. Fasse die relevanten Beobachtungen zusammen und benenne Unsicherheiten.";
+    /// <summary>Prepended to media.analyze prompts of a video: its pictures alone do not say when they were taken.</summary>
+    public static string VideoFramesInstruction(IReadOnlyList<string> seconds) =>
+        $"Die {seconds.Count} Bilder sind Einzelbilder eines Videos, in dieser Reihenfolge bei {string.Join(", ", seconds.Select(static second => second + " s"))}. "
+        + "Werte sie gemeinsam aus und lies Bewegung und Veränderung daraus ab, wie sich dasselbe von Bild zu Bild unterscheidet.";
+    /// <summary>Appended to media.analyze prompts of a video: asked for its sound, the model otherwise makes one up from the pictures.</summary>
+    public const string VideoSoundInstruction =
+        "Vom Ton des Videos erreicht dich höchstens erkannte Sprache. Musik und Geräusche hörst du nicht: Sage das, statt sie zu beschreiben.";
 
     public const string FinalResponseContract = """
         Antwortvertrag für die abschließende Modellantwort:

@@ -34,7 +34,7 @@ public static class ContextEfficiencyBenchmarkScenarios
     public static string Prompt(string mode) => mode switch
     {
         "general" => "Lies die offizielle BIPM-Seite " + SourceUrl + ". Erkläre danach in höchstens 100 Wörtern "
-            + "die SI-Einheit der Masse, nenne die gelesene Quelle und berechne mit dem Werkzeug math.evaluate "
+            + "die SI-Einheit der Masse, nenne die gelesene Quelle und berechne "
             + "die kinetische Energie E=0.5*m*v*v für m=2 kg und v=3 m/s. Nenne Ergebnis und Einheit.",
         "coding" => "Lies calculator.py und test_calculator.py im ausgewählten Workspace. Behebe den konkreten Fehler "
             + "in add(a,b) durch Bearbeiten von calculator.py. Verändere die vorhandenen Tests nicht. Führe danach "
@@ -42,7 +42,7 @@ public static class ContextEfficiencyBenchmarkScenarios
         "science" => "Erstelle eine kurze wissenschaftliche Publikation mit dem Titel Kinetische Energie. "
             + "Ziel sind genau zwei vollständige Abschnitte: Grundlagen und Herleitung. Erkläre E=1/2*m*v^2, "
             + "die SI-Dimension kg*m^2/s^2=J, Symbolbedeutungen und die nichtrelativistischen Modellgrenzen. "
-            + "Rechne m=2 kg und v=3 m/s mit dem Werkzeug math.evaluate aus und übernimm das gemessene Ergebnis. "
+            + "Rechne das Beispiel m=2 kg und v=3 m/s aus und übernimm das Ergebnis. "
             + "Dokumentiere diese Ziele als erforderlich mit Methode derivation und den fertig bearbeiteten Abschnitten "
             + "im kanonischen Forschungszustand; etwa 180 bis 250 Wörter, eine abgesetzte Gleichung und eine Einheitenliste. "
             + "Eine numerische Simulation und Literaturrecherche sind für diesen rein theoretischen Auftrag nicht erforderlich. "
@@ -63,7 +63,7 @@ public static class ContextEfficiencyBenchmarkScenarios
     public static string Followup(string mode) => mode switch
     {
         "general" => "Nutze die soeben ermittelte Masse und ändere ausschließlich die Geschwindigkeit auf 6 m/s. "
-            + "Berechne die neue kinetische Energie mit math.evaluate und erkläre in einem Satz den Faktor gegenüber zuvor.",
+            + "Berechne die neue kinetische Energie und erkläre in einem Satz den Faktor gegenüber zuvor.",
         "science" => "Setze das gespeicherte Forschungsprojekt fort. Ergänze ausschließlich im bestehenden Grundlagenabschnitt "
             + "einen Satz zur Gültigkeitsgrenze v deutlich kleiner als Lichtgeschwindigkeit. Erhalte die übrigen Abschnitte, "
             + "die Einheiten und das berechnete Beispiel 9 J. Keine erneute Quellenrecherche oder Berechnung; "
@@ -89,9 +89,9 @@ public static class ContextEfficiencyBenchmarkScenarios
     public static string AcceptanceHash(string mode) => Hash(JsonSerializer.Serialize(new
     {
         protocol = "missum.context-efficiency.acceptance.v1", mode, checks = RequiredChecks(mode),
-        expected = mode == "general" ? "fetched BIPM source; real math 9 then 36 J; complete visible answers"
+        expected = mode == "general" ? "fetched BIPM source; 9 then 36 J; complete visible answers"
             : mode == "coding" ? "changed add implementation; tests byte-identical; actual independent unittest 3/3"
-            : "two canonical sections, SI units, real math 9 J, current non-placeholder PDF; persisted client restart continuation; no required simulation",
+            : "two canonical sections, SI units, 9 J, current non-placeholder PDF; persisted client restart continuation; no required simulation",
     }));
 
     public static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));

@@ -194,6 +194,14 @@ public sealed class WorkerApiClient
             request,
             cancellationToken);
 
+    /// <summary>Turns videos into one MP4 and draws a sheet with some of its frames.</summary>
+    public Task<WorkerMediaResult> EncodeVideoAsync(WorkerEncodeRequest request, CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerMediaResult>("media", _options.MediaWorkerUri, "/encode", request, cancellationToken);
+
+    /// <summary>An image, or the last frame of a video, upright and on request in exactly the given size.</summary>
+    public Task<WorkerMediaResult> GetStillAsync(WorkerStillRequest request, CancellationToken cancellationToken = default) =>
+        SendAsync<WorkerMediaResult>("media", _options.MediaWorkerUri, "/still", request, cancellationToken);
+
     public async Task ReleaseAllAsync(string? exceptWorker, CancellationToken cancellationToken = default)
     {
         // Not the image worker: it draws on the processor beside the models and a release would end its drawing.
@@ -353,7 +361,9 @@ public sealed record WorkerArtifact(
     string? Role = null,
     double? TimecodeSeconds = null,
     string? Group = null,
-    IReadOnlyDictionary<string, string>? Metadata = null);
+    IReadOnlyDictionary<string, string>? Metadata = null,
+    double? UntilSeconds = null,
+    IReadOnlyList<double>? Times = null);
 
 public sealed record WorkerSpeechResult(
     string RelativePath,
@@ -371,12 +381,21 @@ public sealed record WorkerSpeechSessionSnapshot(
     double? CreatedAtUnix = null,
     double? LastUsedUnix = null);
 
+/// <param name="Start">Only from this second of a video.</param>
+/// <param name="End">Only up to this second; null for all of it.</param>
+/// <param name="MaximumPictures">How many pictures of a video there is room for; the worker takes no more than it needs.</param>
 public sealed record WorkerMediaRequest(
     string UploadId,
     string MediaType,
-    IReadOnlyList<WorkerTimeWindow>? DetailWindows = null);
+    double Start = 0,
+    double? End = null,
+    int MaximumPictures = 12);
 
-public sealed record WorkerTimeWindow(double Start, double End);
+/// <param name="Sources">Paths below the shared data directory, in playing order.</param>
+public sealed record WorkerEncodeRequest(IReadOnlyList<string> Sources, int Width, int Height, int Fps, bool Sound);
+
+/// <param name="Source">Path below the shared data directory.</param>
+public sealed record WorkerStillRequest(string Source, bool Video, int? Width = null, int? Height = null);
 
 public sealed record WorkerMediaResult(
     string Kind,

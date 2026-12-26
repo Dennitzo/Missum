@@ -65,7 +65,8 @@ public static partial class ModelHubCatalogId
         var safe = Unsafe().Replace(name, "_");
         if (safe.Length > 160) safe = safe[..160];
         var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(relative))).ToLowerInvariant()[..12];
-        return (ModelHubImageModels.IsImageRepository(repo) ? "image/" : "coding/") + safe + "~" + digest;
+        var kind = ModelHubMediaModels.IsSupported(repo) ? ModelHubMediaModels.KindOf(repo) : null;
+        return kind switch { HubMediaKind.Image => "image/", HubMediaKind.Video => "video/", _ => "coding/" } + safe + "~" + digest;
     }
 
     /// <summary>True when the gateway's model folder scans this download folder.</summary>

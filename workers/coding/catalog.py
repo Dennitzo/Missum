@@ -2437,31 +2437,36 @@ class GpuLoadManager:
         # A complete model can draw soon: get the program for it now instead of with the first order.
         if any(not model["missing"] for model in models):
             self.image_runtime.start()
-        return dict(models=[{key: model[key] for key in ("id", "displayName", "family", "missing")} for model in models])
 
-    def _image_model(self, model_id):
+        def listed(kind):
+            return [{key: model[key] for key in ("id", "displayName", "family", "missing")}
+                    for model in models if model["kind"] == kind]
+
+        return dict(models=listed("image"), videos=listed("video"))
+
+    def _image_model(self, model_id, kind="image"):
         """The selected model when it is complete, else the first complete one: the choice the app's menu shows."""
-        models = discover_image_models(self.root)
+        models = [model for model in discover_image_models(self.root) if model["kind"] == kind]
         if not models:
-            raise ValueError("image.model_missing")
+            raise ValueError(kind + ".model_missing")
         selected = next((item for item in models if item["id"] == model_id), None)
         if selected and not selected["missing"]:
             return selected
         complete = next((item for item in models if not item["missing"]), None)
         if complete is None:
-            raise ValueError("image.model_incomplete: " + "; ".join((selected or models[0])["missing"]))
+            raise ValueError(kind + ".model_incomplete: " + "; ".join((selected or models[0])["missing"]))
         return complete
 
-    def image_plan(self, model_id, instance=None):
-        """Where the next order draws and which language model instances make room first (`unload`).
+    def image_plan(self, model_id, instance=None, kind="image"):
+        """Where the next order draws (images or videos) and which language model instances make room first (`unload`).
 
         An agent gives up its own instance and its GPU: a subagent the `instance` it works on, the main agent (None) the
         main model. The other agent keeps working. A model on both GPUs, or none at all, leaves the choice of the GPU.
         """
-        model = self._image_model(model_id)
+        model = self._image_model(model_id, kind)
         devices = gpu_inventory()
         if not devices:
-            raise ValueError("image.gpu_unavailable")
+            raise ValueError(kind + ".gpu_unavailable")
         active = self._active()
         on_copy = (instance or "").endswith(SUBAGENT_SUFFIX)
         own = [name for name in active if name.endswith(SUBAGENT_SUFFIX) == on_copy]
@@ -2506,14 +2511,39 @@ class GpuLoadManager:
                 raise ValueError("image.invalid_reference") from error
         return dict(prompt=prompt, width=width, height=height, seed=seed, count=count, references=references)
 
-    def image_generate(self, body, progress, cancelled, done, failed):
-        """Draws all `images` of one request with one load of the model; each one is handed over as soon as it is ready."""
-        model = self._image_model(body.get("model"))
-        gpu, orders = body.get("gpuIndex", 0), body.get("images")
+    @staticmethod
+    def _video_order(order, index):
+        prompt, seed, sizes = order.get("prompt"), order.get("seed"), (order.get("width"), order.get("height"))
+        frames, fps = order.get("frames"), order.get("fps", 24)
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 131072:
+            raise ValueError("video.invalid_prompt")
+        if any(type(value) is not int or not 256 <= value <= 2560 or value % 64 for value in sizes):
+            raise ValueError("video.invalid_size")
+        if type(frames) is not int or not 9 <= frames <= 481 or frames % 8 != 1 or type(fps) is not int or not 8 <= fps <= 60 \
+                or seed is not None and (type(seed) is not int or not 0 <= seed < 2**31):
+            raise ValueError("video.invalid_request")
+        ends = []
+        for item in (order.get("startImage"), order.get("endImage")):
+            # A number means the last frame of an earlier video of the same request.
+            if item is None or type(item) is int and 0 <= item < index:
+                ends.append(item)
+                continue
+            try:
+                ends.append(base64.b64decode(item, validate=True))
+            except (TypeError, ValueError) as error:
+                raise ValueError("video.invalid_reference") from error
+        return dict(prompt=prompt, width=sizes[0], height=sizes[1], seed=seed, frames=frames, fps=fps, count=1, references=ends)
+
+    def image_generate(self, body, progress, cancelled, done, failed, kind="image"):
+        """Draws all `images` (or `videos`) of one request with one load of the model; each one is handed over as soon as
+        it is ready."""
+        model = self._image_model(body.get("model"), kind)
+        gpu, orders = body.get("gpuIndex", 0), body.get(kind + "s")
         if type(gpu) is not int or gpu < 0 or not isinstance(orders, list) or not orders \
                 or any(not isinstance(order, dict) for order in orders):
-            raise ValueError("image.invalid_request")
-        orders = [self._image_order(order, index) for index, order in enumerate(orders)]
+            raise ValueError(kind + ".invalid_request")
+        check_order = self._image_order if kind == "image" else self._video_order
+        orders = [check_order(order, index) for index, order in enumerate(orders)]
 
         def stopped():
             # The drawing is a process of its own and must not outlive the supervisor.
@@ -2531,10 +2561,10 @@ class GpuLoadManager:
         try:
             self._take_gpu(gpu, check)
             free = self._gpu_free(gpu)
-            self.record(model["id"], f"CUDA{gpu}", "image-drawing")
-            draw(server, model, gpu, orders, progress, stopped, done, failed,
+            self.record(model["id"], f"CUDA{gpu}", kind + "-drawing")
+            draw(server, model, gpu, orders, progress, stopped, done, failed, memory=free,
                  log=lambda text: (self.state / "image.log").write_text(text, encoding="utf-8"))
-            self.record(model["id"], f"CUDA{gpu}", "image-finished")
+            self.record(model["id"], f"CUDA{gpu}", kind + "-finished")
         finally:
             # Its memory returns a moment after the drawing process has ended. A main model that is placed before that
             # would be spread over both GPUs for its whole session.
@@ -3098,7 +3128,7 @@ def start_gpu_control(manager, host, port):
             except PreparationCancelledError:
                 pass
 
-        def stream_image(self, body):
+        def stream_image(self, body, kind):
             # One line per step and one final line; the drawing stops as soon as the caller closes the request.
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
@@ -3111,13 +3141,20 @@ def start_gpu_control(manager, host, port):
                 except OSError as error:
                     raise ImageCancelled("image.cancelled") from error
 
+            def hand_over(order, number, seed, data):
+                if kind == "image":
+                    write(dict(image=dict(order=order, number=number, seed=seed, data=base64.b64encode(data).decode("ascii"))))
+                    return
+                # A video has hundreds of megabytes: its length first, then its bytes line by line.
+                write(dict(video=dict(order=order, seed=seed, length=len(data))))
+                for start in range(0, len(data), 3 * 2**18):
+                    write(dict(data=base64.b64encode(data[start:start + 3 * 2**18]).decode("ascii")))
+
             try:
                 try:
                     manager.image_generate(
-                        body, lambda value: write(dict(progress=value)), self.client_disconnected,
-                        lambda order, number, seed, data: write(dict(image=dict(
-                            order=order, number=number, seed=seed, data=base64.b64encode(data).decode("ascii")))),
-                        lambda order, message: write(dict(failed=dict(order=order, message=message))))
+                        body, lambda value: write(dict(progress=value)), self.client_disconnected, hand_over,
+                        lambda order, message: write(dict(failed=dict(order=order, message=message))), kind)
                     write(dict(finished=True))
                 except ImageCancelled:
                     raise
@@ -3132,10 +3169,10 @@ def start_gpu_control(manager, host, port):
                 if self.path not in ("/models/load", "/sessions/prepare", "/sessions/save", "/sessions/delete", "/sessions/prefill", "/sessions/barrier",
                                      "/sessions/reset-epoch", "/sessions/external", "/sessions/discard", "/placement/plan",
                                      "/agents/status", "/agents/prepare", "/images/models",
-                                     "/images/plan", "/images/generate") or not 0 < length <= (
+                                     "/images/plan", "/images/generate", "/videos/plan", "/videos/generate") or not 0 < length <= (
                                          32 * 1024**2 if self.path in ("/sessions/prefill", "/agents/prepare")
-                                         # An image order carries its source pictures.
-                                         else 256 * 1024**2 if self.path == "/images/generate"
+                                         # An image or video order carries its source pictures.
+                                         else 256 * 1024**2 if self.path in ("/images/generate", "/videos/generate")
                                          else 1024**2 if self.path == "/sessions/delete" else 8192):
                     raise ValueError("Invalid GPU control request")
                 body = json.loads(self.rfile.read(length))
@@ -3144,8 +3181,8 @@ def start_gpu_control(manager, host, port):
                         raise ValueError("Invalid prefill model")
                     self.stream_prefill(body)
                     return
-                if self.path == "/images/generate":
-                    self.stream_image(body)
+                if self.path in ("/images/generate", "/videos/generate"):
+                    self.stream_image(body, "image" if self.path.startswith("/images/") else "video")
                     return
                 if self.path.startswith("/sessions/"):
                     if self.path == "/sessions/prepare":
@@ -3170,8 +3207,9 @@ def start_gpu_control(manager, host, port):
                     result = manager.agent_status(body["model"], body.get("contextLength"))
                 elif self.path == "/images/models":
                     result = manager.image_models()
-                elif self.path == "/images/plan":
-                    result = manager.image_plan(body.get("model"), body.get("instance"))
+                elif self.path in ("/images/plan", "/videos/plan"):
+                    result = manager.image_plan(body.get("model"), body.get("instance"),
+                                                "image" if self.path.startswith("/images/") else "video")
                 elif self.path == "/placement/plan":
                     result = manager.placement_plan(body["model"], body.get("contextLength"))
                 elif self.path == "/agents/prepare":

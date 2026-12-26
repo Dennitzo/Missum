@@ -15,7 +15,8 @@ internal sealed record ComputerWebAction(string Kind, int? ElementIndex = null, 
 /// <summary>What closes when a run is done with the Missum browser.</summary>
 internal enum ComputerBrowserRelease { None, Tab, Browser }
 
-internal sealed record ComputerWebStepResult(string Kind, bool Success, string Message);
+/// <param name="Element">The name of the element the step acted on.</param>
+internal sealed record ComputerWebStepResult(string Kind, bool Success, string Message, string? Element = null);
 
 /// <summary>
 /// The state the model gets after a web observation or action: the complete page state (<c>page</c>) or only what
@@ -147,7 +148,7 @@ internal sealed partial class ComputerBrowser : IAsyncDisposable
                         : await PerformAsync(tab, action, token).ConfigureAwait(false);
                 }
                 catch (InvalidOperationException exception) { (success, message) = (false, exception.Message); }
-                steps.Add(new(action.Kind, success, message));
+                steps.Add(new(action.Kind, success, message, NameOf(tab, action.ElementIndex)));
                 mayNavigate |= action.Kind is "navigate" or "click" or "double_click" or "back" or "forward"
                     || action.Submit || action.Key?.EndsWith("enter", StringComparison.Ordinal) == true;
                 if (!success) break;
@@ -293,6 +294,11 @@ internal sealed partial class ComputerBrowser : IAsyncDisposable
         }
         finally { _gate.Release(); }
     }
+
+    /// <summary>What the model knows an element of the page by; null for one without a label.</summary>
+    private static string? NameOf(Tab tab, int? index) => index is null || tab.Baseline?["elements"] is not JsonArray elements ? null
+        : elements.OfType<JsonObject>().FirstOrDefault(item => item["i"]?.GetValue<int>() == index) is { } element
+            ? (element["text"] ?? element["placeholder"])?.GetValue<string>() : null;
 
     /// <summary>Remembers the snapshot as the state the model knows and returns what the model gets.</summary>
     private static ComputerWebState Remember(Tab tab, string runId, JsonObject snapshot, bool complete, string? notice = null)

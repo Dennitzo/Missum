@@ -267,6 +267,35 @@ public sealed class UploadService
             record.ExpiresAt);
     }
 
+    /// <summary>
+    /// A copy of a file the gateway has already, for the workers, which read uploads only: a generated video, for example.
+    /// </summary>
+    internal async Task<UploadCompleted> ImportAsync(ArtifactFile file, CancellationToken cancellationToken = default)
+    {
+        var (descriptor, uploadId, now) = (file.Descriptor, $"upload-{Guid.NewGuid():N}", DateTimeOffset.UtcNow);
+        var target = Path.Combine(Directory.CreateDirectory(Path.Combine(_options.UploadDirectory, uploadId)).FullName, "payload.bin");
+        await using (var input = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true))
+        await using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+            await input.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
+        await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO uploads(
+                upload_id, file_name, media_type, total_length, total_sha256,
+                chunk_size, chunk_count, state, created_at, expires_at)
+            VALUES($id, $name, $media, $length, $sha, $length, 1, 'complete', $created, $expires);
+            """;
+        command.Parameters.AddWithValue("$id", uploadId);
+        command.Parameters.AddWithValue("$name", descriptor.FileName);
+        command.Parameters.AddWithValue("$media", descriptor.MediaType);
+        command.Parameters.AddWithValue("$length", descriptor.Length);
+        command.Parameters.AddWithValue("$sha", descriptor.Sha256);
+        command.Parameters.AddWithValue("$created", MissumAiDatabase.FormatTimestamp(now));
+        command.Parameters.AddWithValue("$expires", MissumAiDatabase.FormatTimestamp(now.AddHours(2)));
+        _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        return new(uploadId, descriptor.FileName, descriptor.MediaType, descriptor.Length, descriptor.Sha256, now.AddHours(2));
+    }
+
     private static void ValidateManifest(UploadManifest manifest)
     {
         ArgumentNullException.ThrowIfNull(manifest);

@@ -234,6 +234,23 @@ public sealed class ComputerDesktopBrokerTests
     }
 
     [Fact]
+    public async Task ARunThatSaidHowItCountsCoordinatesNeedNotRepeatIt()
+    {
+        var platform = new FakePlatform();
+        using var broker = new ComputerDesktopBroker(new FakeApproval(), platform);
+        broker.Begin(Session, Run);
+        await broker.ObserveAsync(Session, Run);
+        await broker.ExecuteAsync(Session, Run, new("", "click", X: 500, Y: 500, CoordinateSpace: "normalized1000"));
+        await broker.ExecuteAsync(Session, Run, new("", "right_click", X: 250, Y: 500));
+        var again = platform.Actions[^1];
+        Assert.Equal((platform.Actions[0].X / 2, platform.Actions[0].Y, "pixels"), (again.X, again.Y, again.CoordinateSpace));
+        // The run's own word counts, not another run's.
+        broker.Begin(Session, "run-2");
+        await broker.ObserveAsync(Session, "run-2");
+        await Assert.ThrowsAsync<ArgumentException>(() => broker.ExecuteAsync(Session, "run-2", new("", "click", X: 1, Y: 1)));
+    }
+
+    [Fact]
     public void RejectsUnknownCoordinateSpacesInsteadOfGuessing()
     {
         var frame = new ComputerObservation("frame", [], "image/png", 100, 50, 0, 0, 100, 50, "", 0, []);
@@ -307,6 +324,153 @@ public sealed class ComputerDesktopBrokerTests
         var next = await broker.ObserveAsync(Session, Run);
         await Assert.ThrowsAsync<InvalidOperationException>(() => broker.ExecuteAsync(Session, Run,
             new(next.ObservationId, "focus", WindowId: "window-unknown")));
+    }
+
+    [Fact]
+    public async Task AnActionWithoutAnObservationMeansTheLatestOne()
+    {
+        var platform = new FakePlatform();
+        using var broker = new ComputerDesktopBroker(new FakeApproval(), platform);
+        broker.Begin(Session, Run);
+        // Elements and coordinates need a picture they refer to; a window is named by its id.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => broker.ExecuteAsync(Session, Run, new("", "click", X: 1, Y: 1, CoordinateSpace: "pixels")));
+        Assert.Equal("completed", (await broker.ExecuteAsync(Session, Run, new("", "window", WindowId: "window-1", WindowAction: "maximize"))).Status);
+        Assert.Equal("completed", (await broker.ExecuteAsync(Session, Run, new("", "focus", WindowId: "window-1"))).Status);
+        await broker.ObserveAsync(Session, Run);
+        Assert.Equal("completed", (await broker.ExecuteAsync(Session, Run, new("", "click", X: 1, Y: 1, CoordinateSpace: "pixels"))).Status);
+        Assert.Equal(["window", "focus", "click"], platform.Actions.Select(static action => action.Kind));
+    }
+
+    [Fact]
+    public async Task AScrollWithoutAPlaceGoesOnWhereTheRunScrolledLast()
+    {
+        var window = new ComputerWindow("window-1", "Liste", 42, 1, 0, 0, 100, 50);
+        var platform = new FakePlatform { Foreground = window, Region = new(0, 0, 100, 50) };
+        using var broker = new ComputerDesktopBroker(new FakeApproval(), platform);
+        broker.Begin(Session, Run);
+        await broker.ObserveAsync(Session, Run);
+        async Task<(double?, double?, int?)> Scroll(ComputerAction action)
+        {
+            Assert.Equal("completed", (await broker.ExecuteAsync(Session, Run, action)).Status);
+            var done = platform.Actions[^1];
+            return (done.X, done.Y, done.ScrollY);
+        }
+        // The middle of the window, three notches down; then the place of the last scroll.
+        Assert.Equal((50d, 25d, 360), await Scroll(new("", "scroll")));
+        Assert.Equal((80d, 10d, 5000), await Scroll(new("", "scroll", X: 80, Y: 10, ScrollY: 5000, CoordinateSpace: "pixels")));
+        Assert.Equal((80d, 10d, -120), await Scroll(new("", "scroll", ScrollY: -120)));
+        // One turn of the wheel holds no larger number.
+        Assert.Equal((80d, 10d, 32_000), await Scroll(new("", "scroll", ScrollY: 1_000_000)));
+        // Another window has its own middle.
+        platform.Foreground = window with { Id = "window-2" };
+        await broker.ObserveAsync(Session, Run);
+        Assert.Equal((50d, 25d, 120), await Scroll(new("", "scroll", ScrollY: 120)));
+        // On a picture of the whole screen nobody knows what is meant.
+        platform.Region = null;
+        await broker.ObserveAsync(Session, Run);
+        await Assert.ThrowsAsync<ArgumentException>(() => broker.ExecuteAsync(Session, Run, new("", "scroll", ScrollY: 120)));
+    }
+
+    [Fact]
+    public async Task ScrollingAListTellsThatItsEntriesHaveNames()
+    {
+        var platform = new FakePlatform { Target = new("Artikel", null, ScrolledList: true) };
+        using var broker = new ComputerDesktopBroker(new FakeApproval(), platform);
+        broker.Begin(Session, Run);
+        var frame = await broker.ObserveAsync(Session, Run);
+        var result = await broker.ExecuteAsync(Session, Run, new(frame.ObservationId, "scroll", X: 1, Y: 1, ScrollY: 120, CoordinateSpace: "pixels"));
+        Assert.Contains("select mit elementIndex der Liste", result.Message, StringComparison.Ordinal);
+        Assert.Equal("Aktion ausgeführt.", ComputerDesktopBroker.ForReader(result.Message));
+    }
+
+    [Fact]
+    public async Task TextForAPlaceGoesThereAndNotToWhateverHasTheFocus()
+    {
+        var platform = new FakePlatform();
+        using var broker = new ComputerDesktopBroker(new FakeApproval(), platform);
+        broker.Begin(Session, Run);
+        await broker.ObserveAsync(Session, Run);
+        await broker.ExecuteAsync(Session, Run, new("", "type", X: 1, Y: 1, Text: "Ada", CoordinateSpace: "pixels"));
+        Assert.Equal([("click", 1d, null), ("type", null, "Ada")], platform.Actions.Select(done => (done.Kind, done.X, done.Text)));
+        // Outside of the picture there is nothing to type into.
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => broker.ExecuteAsync(Session, Run,
+            new("", "type", X: 100_000, Y: 1, Text: "Ada", CoordinateSpace: "pixels")));
+        Assert.Equal(2, platform.Actions.Count);
+    }
+
+    [Fact]
+    public void TypedTextGoesToTheWindowTheAgentClickedNotToTheOneThatWasInFront()
+    {
+        var front = new ComputerWindow("window-1", "Vorn", 1, 1, 0, 0, 100, 50);
+        var clicked = new ComputerWindow("window-2", "Angeklickt", 2, 1, 0, 0, 100, 50);
+        var taken = DateTimeOffset.UtcNow;
+        ComputerFrame Frame(ComputerImageRegion? region) => new(new("frame", [], "image/png", 100, 50, 0, 0, 100, 50, "", 0, [], region),
+            [], front, 0, null, taken, Subject: front);
+        // The whole desktop: what was clicked since the picture counts, an older click does not.
+        Assert.Equal(clicked, WindowsComputerDesktopPlatform.TypingTarget(Frame(null), clicked, taken.AddSeconds(3)));
+        Assert.Equal(front, WindowsComputerDesktopPlatform.TypingTarget(Frame(null), clicked, taken.AddSeconds(-3)));
+        Assert.Equal(front, WindowsComputerDesktopPlatform.TypingTarget(Frame(null), null, taken.AddSeconds(3)));
+        // One window: always that window.
+        Assert.Equal(front, WindowsComputerDesktopPlatform.TypingTarget(Frame(new(0, 0, 100, 50)), clicked, taken.AddSeconds(3)));
+    }
+
+    [Fact]
+    public async Task ALongTextIsNeverTypedKeyByKey()
+    {
+        var platform = new FakePlatform();
+        using var broker = new ComputerDesktopBroker(new FakeApproval(), platform);
+        broker.Begin(Session, Run);
+        await broker.ObserveAsync(Session, Run);
+        // Typing holds the user's mouse and keyboard: beyond a few seconds nothing is typed at all.
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => broker.ExecuteAsync(Session, Run,
+            new("", "type", Text: new string('a', ComputerDesktopBroker.MaximumTypedCharacters + 1))));
+        Assert.Contains("set_value", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(platform.Actions);
+        await broker.ExecuteAsync(Session, Run, new("", "type", Text: new string('a', ComputerDesktopBroker.MaximumTypedCharacters)));
+        Assert.Single(platform.Actions);
+    }
+
+    [Fact]
+    public async Task WaitingTellsWhatHappenedMeanwhile()
+    {
+        var platform = new FakePlatform();
+        using var broker = new ComputerDesktopBroker(new FakeApproval(), platform);
+        broker.Begin(Session, Run);
+        Assert.Null((await broker.ExecuteAsync(Session, Run, new("", "wait"))).After);
+        Assert.Equal(2, platform.Actions[^1].WaitSeconds);
+        await broker.ObserveAsync(Session, Run);
+        var result = await broker.ExecuteAsync(Session, Run, new("", "wait", Seconds: 45));
+        Assert.Equal(("45 s gewartet.", "Test"), (result.Outcome, result.After?.ForegroundTitle));
+        Assert.Equal(45, platform.Actions[^1].WaitSeconds);
+    }
+
+    [Theory]
+    [InlineData(1, "Spedition", false)]
+    [InlineData(null, "Spedition", true)]
+    [InlineData(1, " ", true)]
+    public async Task SelectNamesAListAndItsOption(int? element, string option, bool rejected)
+    {
+        var platform = new FakePlatform { Targets = [new(1, new("ComboBox", "Versandart", null, true, 10, 10, 20, 10, ComputerUiSource.Window), 5, 5, 10, 5)] };
+        using var broker = new ComputerDesktopBroker(new FakeApproval(), platform);
+        broker.Begin(Session, Run);
+        var frame = await broker.ObserveAsync(Session, Run);
+        var refused = await Record.ExceptionAsync(() => broker.ExecuteAsync(Session, Run, new(frame.ObservationId, "select", ElementIndex: element, Text: option)));
+        Assert.Equal(rejected, refused is ArgumentException);
+        Assert.Equal(rejected ? 0 : 1, platform.Actions.Count);
+    }
+
+    [Fact]
+    public async Task AResultNamesTheControlAndWhatItHoldsNow()
+    {
+        var platform = new FakePlatform { Target = new("Expressversand", "„Expressversand“ ist jetzt an.") };
+        using var broker = new ComputerDesktopBroker(new FakeApproval(), platform);
+        broker.Begin(Session, Run);
+        var frame = await broker.ObserveAsync(Session, Run);
+        var result = await broker.ExecuteAsync(Session, Run, new(frame.ObservationId, "click", X: 1, Y: 1, CoordinateSpace: "pixels"));
+        Assert.Equal(("Expressversand", "„Expressversand“ ist jetzt an."), (result.Target, result.Outcome));
+        Assert.StartsWith("Aktion ausgeführt. „Expressversand“ ist jetzt an. ", result.Message);
+        // The advice at the end is for the model only.
+        Assert.Equal("Aktion ausgeführt. „Expressversand“ ist jetzt an.", ComputerDesktopBroker.ForReader(result.Message));
     }
 
     [Theory]
@@ -384,6 +548,8 @@ public sealed class ComputerDesktopBrokerTests
         public ComputerElement? FocusedElement { get; set; }
         public ComputerElement InspectedElement { get; set; } = new("Example", 50000, 42, true, false);
         public nint FocusHandle { get; set; }
+        public ComputerTargetState? Target { get; set; }
+        public ComputerImageRegion? Region { get; set; }
         public Action? OnCapture { get; set; }
         public Action? OnExecute { get; set; }
         public List<ComputerAction> Actions { get; } = [];
@@ -392,13 +558,14 @@ public sealed class ComputerDesktopBrokerTests
             Captures++;
             OnCapture?.Invoke();
             var view = new ComputerObservation(Guid.NewGuid().ToString("N"), [1, 2, 3], "image/png", 100, 50,
-                -1920, 0, 3840, 1080, "Test", 42, Windows);
-            return Task.FromResult(new ComputerFrame(view, [], Foreground, FocusHandle, FocusedElement, DateTimeOffset.UtcNow - Age, Targets: Targets));
+                -1920, 0, 3840, 1080, "Test", 42, Windows, Region);
+            return Task.FromResult(new ComputerFrame(view, [], Foreground, FocusHandle, FocusedElement, DateTimeOffset.UtcNow - Age, Targets: Targets, Subject: Foreground));
         }
         public Task ExecuteAsync(ComputerFrame frame, ComputerAction action, bool approved, CancellationToken cancellationToken)
         { OnExecute?.Invoke(); cancellationToken.ThrowIfCancellationRequested(); Actions.Add(action); return Task.CompletedTask; }
         public Task<ComputerElement> InspectAsync(ComputerFrame frame, ComputerAction action, CancellationToken cancellationToken) =>
             Task.FromResult(InspectedElement);
+        public Task<ComputerTargetState?> DescribeTargetAsync(ComputerFrame frame, ComputerAction action, CancellationToken cancellationToken) => Task.FromResult(Target);
         public Task<ComputerAfter?> DescribeAsync(ComputerFrame frame, CancellationToken cancellationToken) =>
             Task.FromResult<ComputerAfter?>(new("Test", "test", [], [], null));
     }

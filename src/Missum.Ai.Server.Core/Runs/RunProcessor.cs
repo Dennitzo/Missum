@@ -188,12 +188,6 @@ public sealed partial class RunProcessor : BackgroundService
             return;
         }
 
-        if (request.Workload?.Kind == RunWorkloadKind.MediaAnalysis)
-        {
-            await ProcessMediaAnalysisAsync(runId, request.Workload, request.PreferredGeneralModelId, request.ReasoningEffort, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
         await ProcessConversationAsync(runId, request, cancellationToken).ConfigureAwait(false);
     }
 
@@ -428,7 +422,7 @@ public sealed partial class RunProcessor : BackgroundService
             checkpoint = checkpoint with { PreserveSessionPromptPrefix = false };
         RetiredRepositoryInstructions.RemoveFrom(messages, originalUserTexts);
         if (ScienceSkill.Enabled(request)) ScienceSkill.RemoveRetiredStartupInstructions(messages, originalUserTexts);
-        // A continued chat gets the index of the skills its tools bring (Bild erstellen, Unreal Engine, Blender,
+        // A continued chat gets the index of the skills its tools bring (Bild erstellen, Video erstellen, Unreal Engine, Blender,
         // Lean-Beweis, ...); a full text follows with the first call of one of the skill's tools.
         SkillInjection.Ensure(messages, availableTools.Select(static tool => tool.Name));
         // One complete list from the first round to the last, also when the chat continues later.
@@ -441,7 +435,7 @@ public sealed partial class RunProcessor : BackgroundService
         var toolCallCount = checkpoint.ToolCallCount;
         var inputTokens = checkpoint.InputTokens;
         var outputTokens = checkpoint.OutputTokens;
-        var activeCalls = checkpoint.ActiveToolCalls?.ToArray();
+        var activeCalls = checkpoint.ActiveToolCalls?.Select(MediaToolCalls.Current).ToArray();
         var nextToolIndex = checkpoint.NextToolIndex;
         var pendingProposalId = checkpoint.PendingProposalId;
         var pendingToolCallId = checkpoint.PendingToolCallId;
@@ -652,6 +646,36 @@ public sealed partial class RunProcessor : BackgroundService
             }
         }
 
+        // Asks the app to run a tool. False when the run goes on at once: it was steered, or the result is already there.
+        async Task<bool> ProposeAsync(AgentToolSpec tool, JsonElement arguments, string callId)
+        {
+            var proposal = new ToolProposal(
+                $"proposal-{Guid.NewGuid():N}",
+                runId,
+                tool.Name,
+                arguments.Clone(),
+                tool.RiskClass,
+                CreateProposalSummary(tool, arguments),
+                DateTimeOffset.MaxValue);
+            await _repository.SaveToolProposalAsync(proposal, cancellationToken).ConfigureAwait(false);
+            pendingProposalId = proposal.ProposalId;
+            pendingToolCallId = callId;
+            // Quick processes keep returning synchronously; a longer one is detached
+            // into the background by the gateway sweep after this grace period.
+            pendingDetachAt = CanDetach(tool.Name) ? DateTimeOffset.UtcNow + BackgroundProcessPolicy.DetachAfter : null;
+            await SaveCheckpointAsync().ConfigureAwait(false);
+            if (await _repository.EnsureClientToolProposedEventAsync(runId, proposal.ProposalId, cancellationToken).ConfigureAwait(false) is null)
+            {
+                pendingProposalId = null;
+                pendingToolCallId = null;
+                pendingDetachAt = null;
+                return false;
+            }
+            // A fast client can answer before the suspension commits. Its result then
+            // prevented WaitingForClient; collect it now instead of stalling the run.
+            return await _repository.GetClientToolResultAsync(proposal.ProposalId, cancellationToken).ConfigureAwait(false) is null;
+        }
+
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -692,6 +716,8 @@ public sealed partial class RunProcessor : BackgroundService
                         ? CodingPlanProgressGuard.RestoreHiddenPlanCall(activeCalls[nextToolIndex], workingState)
                         : activeCalls[nextToolIndex];
                     activeCalls[nextToolIndex] = call;
+                    // Files a turn names one by one are loaded and looked at together, in one step.
+                    (call, var joinedCalls) = MediaToolCalls.Join(activeCalls, nextToolIndex);
                     AgentToolSpec tool;
                     try
                     {
@@ -762,10 +788,70 @@ public sealed partial class RunProcessor : BackgroundService
                         // A file or the computer is only taken for now: no failure that blocks the same call later.
                         if (workingState is not null && exception is not (SubagentWriteConflictException or ComputerInUseException))
                             workingState = CodingWorkingStateReducer.ObserveToolResult(workingState, WithOperationIdentity(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call), invalidReceipt);
+                        AnswerJoinedCalls(executed: false);
                         nextToolIndex++;
                         await SaveCheckpointAsync().ConfigureAwait(false);
                         continue;
                     }
+
+                    var operationId = CreateServerToolOperationId(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call.Id);
+                    var serverToolTarget = CreateServerToolTarget(tool.Name, call.Arguments);
+                    IReadOnlyList<MediaFiles.Loaded> loadedMedia = [];
+                    var dispatched = false;
+                    // Files of the project and program windows are on the user's computer: the app loads all of them at once
+                    // for the step that is already visible.
+                    if (TakesFiles(tool.Name) && _toolCatalog.MediaLoader(request) is { } loader
+                        && await _toolExecutor.PathsToLoadAsync(tool.Name, call.Arguments, request.UploadIds, cancellationToken).ConfigureAwait(false)
+                            is { Count: > 0 } paths)
+                    {
+                        if (string.IsNullOrWhiteSpace(pendingProposalId))
+                        {
+                            if (!await JournalDispatchAsync().ConfigureAwait(false)) continue;
+                            if (await ProposeAsync(loader, MediaFiles.LoadArguments(paths), call.Id).ConfigureAwait(false))
+                                throw new RunWaitingForClientException();
+                        }
+                        ClientToolResult? loadedFiles = null;
+                        try
+                        {
+                            if (pendingProposalId is not null)
+                                loadedFiles = await GetClientToolResultOrSuspendAsync(runId, pendingProposalId, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (RunSteeringBoundaryException) { }
+                        // The stored checkpoint keeps the proposal until the result is saved: a restart finds the files loaded.
+                        pendingProposalId = null;
+                        pendingToolCallId = null;
+                        pendingDetachAt = null;
+                        if (loadedFiles is not null)
+                            await _repository.UpdateStateAsync(runId, RunState.Running, selection.ModelId, cancellationToken: cancellationToken)
+                                .ConfigureAwait(false);
+                        if (loadedFiles is null || await _repository.HasPendingSteeringAsync(runId, cancellationToken).ConfigureAwait(false))
+                        {
+                            // The user wrote something meanwhile: the visible step ends here, before anything was looked at or drawn.
+                            const string steered = "Durch eine neue Nachricht nicht mehr ausgeführt.";
+                            await JournalResultAsync(success: false, "run.steered", steered,
+                                JsonSerializer.SerializeToElement(new { status = "not_executed", message = steered })).ConfigureAwait(false);
+                            continue;
+                        }
+                        loadedMedia = LoadedMedia(loadedFiles, paths);
+                        dispatched = true;
+                    }
+
+                    // Every call of the model gets its own result, also one whose files another call has brought along.
+                    void AnswerJoinedCalls(bool executed)
+                    {
+                        foreach (var joined in joinedCalls)
+                            AddToolResult(messages, CommandMonitoringPolicy.ToolResult(joined, MediaToolCalls.JoinedResult(executed), commandMonitoring));
+                        nextToolIndex += joinedCalls.Count;
+                    }
+
+                    Task<bool> JournalDispatchAsync() => _repository.TryJournalToolDispatchAsync(runId, RunEventTypes.ServerToolStarted,
+                        new { tool = tool.Name, toolCallId = operationId, callId = operationId, target = serverToolTarget, arguments = call.Arguments },
+                        cancellationToken);
+
+                    Task JournalResultAsync(bool success, string? errorCode, string? errorMessage, JsonElement receipt) =>
+                        _repository.AppendEventAsync(runId, RunEventTypes.ServerToolCompleted,
+                            new { tool = tool.Name, toolCallId = operationId, callId = operationId, target = serverToolTarget, success, errorCode, errorMessage, result = receipt },
+                            cancellationToken);
 
                     if (!string.IsNullOrWhiteSpace(pendingProposalId))
                     {
@@ -820,10 +906,6 @@ public sealed partial class RunProcessor : BackgroundService
                             CreateServerToolOperationId(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call.Id + ":sight"),
                             selection.ModelId, request.ReasoningEffort, request.UploadIds, request.Subagent?.RuntimeInstanceId,
                             cancellationToken).ConfigureAwait(false);
-                        // A picture the model loaded to look at comes with the result when the model sees it itself.
-                        (clientResult, var inputPictures) = await ShowInputPictureAsync(runId, call, clientResult,
-                            CreateServerToolOperationId(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call.Id + ":view"),
-                            selection.ModelId, request, messages, cancellationToken).ConfigureAwait(false);
                         var rawResult = SerializeClientToolResult(clientResult);
                         var observedCall = WithOperationIdentity(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call);
                         // Screen metadata belongs to a single observation, not to the
@@ -832,6 +914,9 @@ public sealed partial class RunProcessor : BackgroundService
                         if (workingState is not null && call.Name is not ("computer.observe" or "computer.act"))
                             workingState = CodingWorkingStateReducer.ObserveToolResult(workingState, observedCall, rawResult);
                         var projectedResult = LeanResultProjection.Apply(rawResult, call.Name);
+                        // Hints of a program integration name the tools of the version it was written for.
+                        if (request.ClientTools?.Any(item => item.Name == call.Name) == true && !ComputerUseTools.Contains(call.Name))
+                            projectedResult = MediaToolCalls.Present(projectedResult);
                         if (isCoding) projectedResult = CodingLoopGuard.BoundToolResult(projectedResult, call.Name);
                         // An identical repeat of a read still in context costs a full prefill for nothing.
                         if (isCoding) projectedResult = CodingReadDeduplicator.Apply(messages, call, projectedResult);
@@ -841,7 +926,7 @@ public sealed partial class RunProcessor : BackgroundService
                         // A web page state or a picture already shows the new state: no request to observe again.
                         if (computerRun && call.Name == "computer.act" && ComputerObservationGuard.NeedsInstruction(clientResult))
                             projectedResult = ComputerObservationGuard.WithInstruction(projectedResult);
-                        AddToolResult(messages, CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring) with { Pictures = inputPictures });
+                        AddToolResult(messages, CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring));
                         // The latest frame stays in the prompt until the next observation
                         // replaces it: the following turn then extends the cached prefix
                         // unchanged.
@@ -878,18 +963,20 @@ public sealed partial class RunProcessor : BackgroundService
 
                     if (tool.ServerSide)
                     {
-                        var serverToolTarget = CreateServerToolTarget(tool.Name, call.Arguments);
-                        var operationId = CreateServerToolOperationId(runId, "main", activeCallRound ?? roundCount, nextToolIndex, call.Id);
-                        if (!await _repository.TryJournalToolDispatchAsync(
-                            runId,
-                            RunEventTypes.ServerToolStarted,
-                            new { tool = tool.Name, toolCallId = operationId, callId = operationId, target = serverToolTarget, arguments = call.Arguments },
-                            cancellationToken).ConfigureAwait(false)) continue;
+                        if (!dispatched && !await JournalDispatchAsync().ConfigureAwait(false)) continue;
                         AgentToolExecutionResult result;
                         if (tool.Name == ImageToolName)
                         {
                             // Every image was announced when it was ready.
-                            result = await DrawImagesAsync(call.Arguments, runId, operationId, request, cancellationToken)
+                            result = await DrawImagesAsync(call.Arguments, runId, operationId, request, loadedMedia, cancellationToken)
+                                .ConfigureAwait(false) with { Artifacts = [] };
+                        }
+                        else if (tool.Name == VideoToolName)
+                        {
+                            // As with attached pictures, a quarter of the context is for the sheets that show the videos.
+                            var sheets = await SeesPicturesAsync(runId, selection.ModelId, cancellationToken).ConfigureAwait(false)
+                                ? Math.Max(1, contextLength / 4 / ConversationPictures.EstimatedTokens) : 0;
+                            result = await DrawVideosAsync(call.Arguments, runId, operationId, request, sheets, loadedMedia, cancellationToken)
                                 .ConfigureAwait(false) with { Artifacts = [] };
                         }
                         else if (SubagentToolNames.All.Contains(tool.Name, StringComparer.Ordinal))
@@ -930,12 +1017,12 @@ public sealed partial class RunProcessor : BackgroundService
                         else
                         {
                             // A model that sees pictures gets them into its own conversation instead of a second-hand text.
-                            var shownPictures = tool.Name == "media.analyze"
-                                && await SeesPicturesAsync(runId, selection.ModelId, cancellationToken).ConfigureAwait(false)
-                                    ? ConversationPictures.Shown(messages) : null;
+                            var conversation = tool.Name != MediaFiles.ToolName ? null : new MediaConversation(
+                                await SeesPicturesAsync(runId, selection.ModelId, cancellationToken).ConfigureAwait(false)
+                                    ? ConversationPictures.Shown(messages) : null, contextLength, loadedMedia);
                             result = await _toolExecutor.ExecuteAsync(tool.Name, call.Arguments, runId,
                                 selection.ModelId, request.ReasoningEffort, request.UploadIds,
-                                request.Subagent?.RuntimeInstanceId, shownPictures, cancellationToken).ConfigureAwait(false);
+                                request.Subagent?.RuntimeInstanceId, conversation, cancellationToken).ConfigureAwait(false);
                         }
                         foreach (var artifact in result.Artifacts)
                         {
@@ -945,21 +1032,7 @@ public sealed partial class RunProcessor : BackgroundService
                                 artifact with { StepId = operationId },
                                 cancellationToken).ConfigureAwait(false);
                         }
-                        await _repository.AppendEventAsync(
-                            runId,
-                            RunEventTypes.ServerToolCompleted,
-                            new
-                            {
-                                tool = tool.Name,
-                                toolCallId = operationId,
-                                callId = operationId,
-                                target = serverToolTarget,
-                                success = result.Succeeded,
-                                errorCode = result.ErrorCode,
-                                errorMessage = result.ErrorMessage,
-                                result = result.Result,
-                            },
-                            cancellationToken).ConfigureAwait(false);
+                        await JournalResultAsync(result.Succeeded, result.ErrorCode, result.ErrorMessage, result.Result).ConfigureAwait(false);
                         if (!result.Succeeded)
                         {
                             _runtime.WriteLog(
@@ -984,6 +1057,7 @@ public sealed partial class RunProcessor : BackgroundService
                         // Every dispatched call needs its matching model-context receipt,
                         // including plan acknowledgements that are not work evidence.
                         AddToolResult(messages, CommandMonitoringPolicy.ToolResult(call, projectedResult, commandMonitoring) with { Pictures = result.Pictures });
+                        AnswerJoinedCalls(executed: true);
                         var deliveredSubagentRunId = DeliveredSubagentRunId(tool.Name, call.Arguments, result.Result);
                         if (deliveredSubagentRunId is not null && result.Succeeded
                             && !await _repository.HasConsumedSubagentResultAsync(runId, deliveredSubagentRunId, cancellationToken).ConfigureAwait(false))
@@ -1012,32 +1086,7 @@ public sealed partial class RunProcessor : BackgroundService
                         continue;
                     }
 
-                    var proposal = new ToolProposal(
-                        $"proposal-{Guid.NewGuid():N}",
-                        runId,
-                        tool.Name,
-                        call.Arguments.Clone(),
-                        tool.RiskClass,
-                        CreateProposalSummary(tool, call.Arguments),
-                        DateTimeOffset.MaxValue);
-                    await _repository.SaveToolProposalAsync(proposal, cancellationToken).ConfigureAwait(false);
-                    pendingProposalId = proposal.ProposalId;
-                    pendingToolCallId = call.Id;
-                    // Quick processes keep returning synchronously; a longer one is detached
-                    // into the background by the gateway sweep after this grace period.
-                    pendingDetachAt = CanDetach(tool.Name) ? DateTimeOffset.UtcNow + BackgroundProcessPolicy.DetachAfter : null;
-                    await SaveCheckpointAsync().ConfigureAwait(false);
-                    if (await _repository.EnsureClientToolProposedEventAsync(runId, proposal.ProposalId, cancellationToken).ConfigureAwait(false) is null)
-                    {
-                        pendingProposalId = null;
-                        pendingToolCallId = null;
-                        pendingDetachAt = null;
-                        continue;
-                    }
-                    // A fast client can answer before the suspension commits. Its result then
-                    // prevented WaitingForClient; collect it now instead of stalling the run.
-                    if (await _repository.GetClientToolResultAsync(proposal.ProposalId, cancellationToken).ConfigureAwait(false) is not null)
-                        continue;
+                    if (!await ProposeAsync(tool, call.Arguments, call.Id).ConfigureAwait(false)) continue;
                     throw new RunWaitingForClientException();
                 }
 
@@ -1723,11 +1772,13 @@ public sealed partial class RunProcessor : BackgroundService
                 await SaveCheckpointAsync().ConfigureAwait(false);
                 throw new AgentRunLimitException(codingBudget.FailureMessage(roundCount, toolCallCount));
             }
+            // A run that began before image.input became a part of media.analyze still has the former tool.
+            response = response with { ToolCalls = MediaToolCalls.Current(response.ToolCalls) };
             // A first turn may bring its plan together with other calls: the plan is stored first, then they run.
             if (initialSciencePlanRequired) response = response with { ToolCalls = ScienceInitialPlanGuard.PlanFirst(response.ToolCalls) };
             if (response.ToolCalls.Count > 0 && SkillInjection.Unread(messages, response.ToolCalls, availableTools) is { Count: > 0 } unread)
             {
-                // The first changing call of a skill waits for its text: no effect without the skill's rules. The
+                // The first changing call of a skill and the first video wait for its text: no effect without the skill's rules. The
                 // text follows before the next turn (AppendCalled), and the model repeats the call. A plan update of
                 // the same turn needs no rules and is stored.
                 var planCalls = response.ToolCalls.Where(static call => call.Name == CodingWorkingStateTools.PlanTool).ToArray();
@@ -2614,75 +2665,12 @@ public sealed partial class RunProcessor : BackgroundService
         }, MissumAiProtocol.CreateJsonOptions());
         var stepId = WorkerToolStepId(runId, ImageToolName);
         await BeginWorkerRunAsync(runId, ImageToolName, "stable-diffusion.cpp", stepId, arguments, cancellationToken).ConfigureAwait(false);
-        var result = await DrawImagesAsync(arguments, runId, stepId, request, cancellationToken).ConfigureAwait(false);
+        var result = await DrawImagesAsync(arguments, runId, stepId, request, loaded: [], cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (!result.Succeeded) throw new InvalidOperationException(result.ErrorMessage);
         await CompleteWorkerRunAsync(runId, "Bildgenerierung", "stable-diffusion.cpp", result.Artifacts,
             ImageToolName, stepId, cancellationToken).ConfigureAwait(false);
     }
-
-    private async Task ProcessMediaAnalysisAsync(
-        string runId,
-        RunWorkload workload,
-        string? selectedModelId,
-        string? reasoningEffort,
-        CancellationToken cancellationToken)
-    {
-        var uploadId = workload.UploadId ?? throw new InvalidOperationException("Media upload ID is missing.");
-        if (workload.Options is null || !workload.Options.TryGetValue("mediaType", out var mediaType))
-        {
-            throw new InvalidOperationException("Media type is missing.");
-        }
-
-        var arguments = JsonSerializer.SerializeToElement(
-            new
-            {
-                uploadId,
-                prompt = workload.Prompt ?? GeneralAgentPolicies.DefaultMediaAnalysis,
-                detailWindows = workload.DetailWindows,
-            },
-            MissumAiProtocol.CreateJsonOptions());
-        var stepId = WorkerToolStepId(runId, "media.analyze");
-        await BeginWorkerRunAsync(runId, "media.analyze", "Missum Media Pipeline", stepId,
-            arguments, cancellationToken).ConfigureAwait(false);
-        var result = await _toolExecutor.ExecuteAsync(
-            "media.analyze",
-            arguments,
-            runId,
-            selectedModelId, reasoningEffort, cancellationToken).ConfigureAwait(false);
-        await _repository.AppendEventAsync(
-            runId,
-            RunEventTypes.ServerToolCompleted,
-            new { tool = "media.analyze", callId = stepId, toolCallId = stepId, success = result.Succeeded, errorCode = result.ErrorCode,
-                errorMessage = result.ErrorMessage, result = result.Result },
-            cancellationToken).ConfigureAwait(false);
-        if (!result.Succeeded)
-        {
-            await MarkFailedAsync(runId, new ExplicitMediaAnalysisFailedException(
-                result.ErrorCode ?? "media.analysis_unavailable", result.ErrorMessage ?? "Die Medienanalyse ist fehlgeschlagen.")).ConfigureAwait(false);
-            return;
-        }
-        var visibleArtifacts = result.Artifacts.Where(IsVisibleArtifact).ToArray();
-        foreach (var artifact in visibleArtifacts)
-        {
-            await _repository.AppendEventAsync(runId, RunEventTypes.ArtifactCreated, artifact with { StepId = stepId }, cancellationToken).ConfigureAwait(false);
-        }
-
-        await CompleteWorkerRunAsync(
-            runId,
-            "Medienanalyse",
-            result.ModelId ?? "Missum Media Pipeline",
-            visibleArtifacts,
-            "media.analyze", stepId,
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    private static bool IsVisibleArtifact(ArtifactDescriptor artifact) =>
-        artifact.Metadata?.GetValueOrDefault("role") != "vision_input"
-        && (artifact.Metadata?.GetValueOrDefault("role") == "original"
-            || artifact.Metadata is null
-            || !artifact.Metadata.TryGetValue("visibility", out var visibility)
-            || !string.Equals(visibility, "internal", StringComparison.OrdinalIgnoreCase));
 
     private async Task BeginWorkerRunAsync(
         string runId,
@@ -3240,6 +3228,7 @@ public sealed partial class RunProcessor : BackgroundService
             ClientToolNames.CodingSearchHistory => "Ich suche im Verlauf dieser Sitzung nach „" + StringArgument(arguments, "query") + "“.",
             ClientToolNames.CodingSearchKnowledge => "Ich suche in den Dokumenten dieser Sitzung nach „" + StringArgument(arguments, "query") + "“.",
             ClientToolNames.CodingRenderHtml => "Ich öffne die vorgeschlagene HTML-Vorschau.",
+            WorkspaceTools.ImageInput => "Ich lade " + string.Join(", ", MediaFiles.Orders(arguments).Select(static order => MediaFiles.Describe(order.File))) + ".",
             ClientToolNames.SciencePublicationBuild => arguments.TryGetProperty("checkOnly", out var check) && check.ValueKind == JsonValueKind.True
                 ? "Ich prüfe die Publikation." : "Ich erzeuge die Publikation als PDF.",
             _ => null,
@@ -3264,6 +3253,8 @@ public sealed partial class RunProcessor : BackgroundService
             "web.search" => StringArgument(arguments, "query"),
             "web.fetch" => StringArgument(arguments, "url"),
             CodingDeepResearchPipeline.ToolName => StringArgument(arguments, "task"),
+            MediaFiles.ToolName => string.Join(", ", MediaFiles.Orders(arguments).Select(static order => order.File)
+                .Where(static file => !MediaFiles.IsId(file)).Select(MediaFiles.Describe).Distinct()),
             _ => null,
         };
         if (string.IsNullOrWhiteSpace(value))
@@ -3353,7 +3344,6 @@ public sealed partial class RunProcessor : BackgroundService
             : RunMode.Auto;
         var failure = exception switch
         {
-            ExplicitMediaAnalysisFailedException media => (Code: media.ErrorCode, Message: media.Message, Retryable: true),
             CodingInvalidToolLoopException invalidTools => (
                 Code: "agent.invalid_tool_loop",
                 Message: invalidTools.Message,
@@ -3458,11 +3448,6 @@ public sealed partial class RunProcessor : BackgroundService
         if (string.IsNullOrWhiteSpace(detail)) return genericMessage;
         var bounded = detail[..Math.Min(detail.Length, 1_000)];
         return string.Concat(bounded.Select(static character => char.IsControl(character) ? ' ' : character)).Trim();
-    }
-
-    private sealed class ExplicitMediaAnalysisFailedException(string errorCode, string message) : InvalidOperationException(message)
-    {
-        internal string ErrorCode { get; } = errorCode;
     }
 
     private static AgentFinalResponse ParseFinalResponse(string generated, RunRequest request)

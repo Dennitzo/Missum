@@ -114,19 +114,21 @@ public static class ModelFitEstimator
         capacity.FixedBytes + capacity.BytesPerToken * Math.Min(DefaultContext, capacity.MaxContext);
 
     /// <summary>
-    /// An image model draws on one GPU: its transformer plus the sampling buffers, while the text encoder waits in
-    /// system memory between its turns (as image_runtime.py required_bytes estimates it).
+    /// An image or video model draws on one GPU: its transformer plus the sampling buffers, while the text encoder
+    /// waits in system memory between its turns (as image_runtime.py required_bytes estimates it).
     /// </summary>
-    public static ModelFit Image(HubQuantization quantization, SystemResourceSnapshot system)
+    public static ModelFit Media(HubMediaKind kind, HubQuantization quantization, SystemResourceSnapshot system)
     {
-        var encoder = quantization.Companions.Where(c => c.Path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)).Sum(c => c.Size);
-        var needed = Math.Max(quantization.ModelBytes + 8 * Gib, encoder + 2 * Gib);
+        var video = kind == HubMediaKind.Video;
+        var name = video ? "Videomodell" : "Bildmodell";
+        var encoder = quantization.Companions.Select(c => c.Size).DefaultIfEmpty().Max();
+        var needed = Math.Max(quantization.ModelBytes + (video ? 12 : 8) * Gib, encoder + 2 * Gib);
         var largest = system.Gpus.Count == 0 ? 0 : system.Gpus.Max(g => g.TotalBytes);
         return needed <= largest
             ? new(ModelFitLevel.SingleGpu, needed, needed, 0, 1, "Passt in VRAM",
-                $"Bildmodell: braucht etwa {ModelHubFormat.Gigabytes(needed)} auf einer GPU; ein geladenes Sprachmodell weicht dafür, wenn es eng wird.")
+                $"{name}: braucht etwa {ModelHubFormat.Gigabytes(needed)} auf einer GPU; ein geladenes Sprachmodell weicht dafür, wenn es eng wird.")
             : new(ModelFitLevel.Insufficient, needed, largest, needed - largest, system.Gpus.Count, "Zu groß",
-                $"Bildmodell: braucht etwa {ModelHubFormat.Gigabytes(needed)} auf einer GPU.");
+                $"{name}: braucht etwa {ModelHubFormat.Gigabytes(needed)} auf einer GPU.");
     }
 
     public static ModelFit Estimate(HubQuantization quantization, long? parameters, SystemResourceSnapshot system)

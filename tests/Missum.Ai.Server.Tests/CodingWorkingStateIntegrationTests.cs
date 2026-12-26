@@ -1311,13 +1311,13 @@ public sealed class CodingWorkingStateIntegrationTests
     public async Task GeneralLegacySelectedToolRemainsSelectedWhenReasoningOnlyTurnIsRetried()
     {
         using var harness = new Harness();
-        var request = GeneralRecoveryRequest(RunMode.Auto, null) with { ClientCapabilities = ["visual-tools"] };
+        var request = GeneralRecoveryRequest(RunMode.Auto, null) with { ClientCapabilities = ["documentIo"] };
         var run = (await harness.Repository.CreateAsync(request, null)).Snapshot.RunId;
-        await harness.Repository.SaveCheckpointAsync(run, new([new("user", "Prüfe das Bild.")],
-            0, 0, 0, 0, SelectedToolName: WorkspaceTools.ImageInput, SelectedModelId: NativeHandler.ModelId, PlanFormatVersion: CodingPlanFormat.CurrentVersion));
+        await harness.Repository.SaveCheckpointAsync(run, new([new("user", "Lies den Bericht.")],
+            0, 0, 0, 0, SelectedToolName: ClientToolNames.DocumentRead, SelectedModelId: NativeHandler.ModelId, PlanFormatVersion: CodingPlanFormat.CurrentVersion));
         harness.Handler.CompletionOverride = (attempt, _) => Task.FromResult(attempt == 1
             ? NativeHandler.EmptyResponse(reasoning: true, streaming: true)
-            : harness.Handler.ToolResponse("actual-image", WorkspaceTools.ImageInput, new { operation = "file", path = "test.png" }));
+            : harness.Handler.ToolResponse("actual-document", ClientToolNames.DocumentRead, new { scope = "session", mode = "outline", reference = "bericht.docx" }));
 
         await harness.TickAsync(run);
 
@@ -1326,7 +1326,7 @@ public sealed class CodingWorkingStateIntegrationTests
         Assert.All(harness.Handler.Requests, body => Assert.Equal("required", body.GetProperty("tool_choice").GetString()));
         var events = await harness.Repository.GetEventsAfterAsync(run, 0);
         var proposal = Assert.Single(events, item => item.Type == RunEventTypes.ClientToolProposed);
-        Assert.Equal(WorkspaceTools.ImageInput, proposal.Data.GetProperty("name").GetString());
+        Assert.Equal(ClientToolNames.DocumentRead, proposal.Data.GetProperty("name").GetString());
         Assert.DoesNotContain(events, item => item.Type == RunEventTypes.RunFailed);
         Assert.Equal(0, (await harness.Repository.GetCheckpointAsync(run))!.EmptyResponseRetryCount);
     }
@@ -1678,30 +1678,6 @@ public sealed class CodingWorkingStateIntegrationTests
         Assert.DoesNotContain(await harness.Repository.GetEventsAfterAsync(run, 0), item => item.Type == RunEventTypes.RunCompleted);
         await Assert.ThrowsAsync<AgentRunLimitException>(() => harness.TickAsync(run));
         Assert.Equal(CodingPlanProgressGuard.MaximumNoOps, harness.Handler.Requests.Count);
-    }
-
-    [Fact]
-    public async Task ExplicitMediaAnalysisToolFailureProducesFailedRunInsteadOfCompleted()
-    {
-        using var harness = new Harness();
-        var request = Request() with
-        {
-            Mode = RunMode.General, PreferredCodingModelId = null, ClientCapabilities = [], CodingOptions = null,
-            Workload = new(RunWorkloadKind.MediaAnalysis, UploadId: "missing-upload",
-                Options: new Dictionary<string, string> { ["mediaType"] = "image/png" }),
-        };
-        var run = (await harness.Repository.CreateAsync(request, null)).Snapshot.RunId;
-        await harness.TickAsync(run);
-        var snapshot = (await harness.Repository.GetAsync(run))!;
-        Assert.Equal(RunState.Failed, snapshot.State);
-        Assert.Equal("media.upload_unavailable", snapshot.ErrorCode);
-        var events = await harness.Repository.GetEventsAfterAsync(run, 0);
-        var receipt = Assert.Single(events, item => item.Type == RunEventTypes.ServerToolCompleted);
-        Assert.False(receipt.Data.GetProperty("success").GetBoolean());
-        Assert.Equal("media.upload_unavailable", receipt.Data.GetProperty("errorCode").GetString());
-        Assert.Single(events, item => item.Type == RunEventTypes.RunFailed);
-        Assert.DoesNotContain(events, item => item.Type is RunEventTypes.RunCompleted or RunEventTypes.ArtifactCreated);
-        Assert.Empty(harness.Handler.Models);
     }
 
     [Theory]

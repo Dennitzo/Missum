@@ -28,13 +28,12 @@ public sealed class ChatGptModeTests
     private static readonly string[] ChatGptActions =
     [
         BuiltInActionIds.AttachFilesAndFolders, BuiltInActionIds.WebSearch,
-        BuiltInActionIds.DeepResearch, BuiltInActionIds.ImageAnalysis,
-        BuiltInActionIds.VideoAnalysis, BuiltInActionIds.AudioAnalysis, BuiltInActionIds.ComputerUse,
+        BuiltInActionIds.DeepResearch, BuiltInActionIds.MediaAnalysis, BuiltInActionIds.ComputerUse,
     ];
 
     private static readonly string[] CodexOnlyActions =
     [
-        BuiltInActionIds.CreateDocument, BuiltInActionIds.GenerateImage,
+        BuiltInActionIds.CreateDocument, BuiltInActionIds.GenerateImage, BuiltInActionIds.GenerateVideo,
         BuiltInActionIds.SelfImprovement, BuiltInActionIds.Lean, BuiltInActionIds.PlanMode,
     ];
 
@@ -71,6 +70,7 @@ public sealed class ChatGptModeTests
         foreach (var capability in WriteOrWorkspaceCapabilities) Assert.DoesNotContain(capability, request.ClientCapabilities!);
         Assert.Equal(MissumAiAssistantService.ChatGptServerTools, request.AllowedServerTools);
         Assert.DoesNotContain("image.generate", request.AllowedServerTools!);
+        Assert.DoesNotContain("video.generate", request.AllowedServerTools!);
         Assert.DoesNotContain("speech.synthesize", request.AllowedServerTools!);
         // The extended memory (searching earlier chats) is always part of a ChatGPT run, and Computer-Use
         // is a fixed part of every tool list: web pages work without a selection, the desktop stays locked.
@@ -117,6 +117,7 @@ public sealed class ChatGptModeTests
         foreach (var capability in new[] { "documentIo", "visual-tools", "coding", "workspace" })
             Assert.Contains(capability, request.ClientCapabilities!);
         Assert.Contains("image.generate", request.AllowedServerTools!);
+        Assert.Contains("video.generate", request.AllowedServerTools!);
         Assert.DoesNotContain(request.ClientTools ?? [], static tool => tool.Name == SessionMemoryToolContract.Name);
         // Computer-Use is a fixed part of every Codex run's tools, selected or not.
         Assert.Equal(["computer.observe", "computer.act"], request.ClientTools!.Take(2).Select(static tool => tool.Name));

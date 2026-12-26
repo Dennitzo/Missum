@@ -15,9 +15,10 @@ namespace Missum.Ai.Server.Tests;
 /// <summary>image.generate: the agent that orders images draws them itself, and its language model makes room meanwhile.</summary>
 public sealed class ImageOrderTests
 {
-    private const string Model = "coding/qwen3.8-27b~image";
+    internal const string Model = "coding/qwen3.8-27b~image";
     private static readonly string[] Unknown = ["upload-unbekannt"];
     private static readonly string[] Fox = ["fuchs"];
+    private static readonly string[] ProjectPicture = ["bilder/hafen.jpg"];
     private const string Painter = "image/minimax_h3_image_pruned-Q8_0~0123456789ab";
 
     [Fact]
@@ -105,7 +106,28 @@ public sealed class ImageOrderTests
         Assert.Equal((1, 1), (transport.Drawn, transport.Steps.Count(static step => step == "unload")));
         Assert.DoesNotContain(await repository.GetEventsAfterAsync(missing, 0), static item => item.Type == RunEventTypes.ArtifactCreated);
         Assert.Contains("image.reference_missing", transport.LastBody, StringComparison.Ordinal);
-        Assert.Contains("image.input", transport.LastBody, StringComparison.Ordinal);
+        Assert.Contains("den Pfad des Bildes im Projekt", transport.LastBody, StringComparison.Ordinal);
+
+        // A picture of the project is named by its path: the app loads it for the step that is already visible.
+        var processor = provider.GetRequiredService<RunProcessor>();
+        var project = (await repository.CreateAsync(new(MissumAiProtocol.Version, RunMode.General, [new("user", [new("text", Text: "Mach Nacht daraus.")])],
+            ClientCapabilities: ["visual-tools"], AllowedServerTools: ["image.generate"], PreferredGeneralModelId: Model, PreferredImageModelId: Painter,
+            SessionId: "project", ContextProfileVersion: "compact-v1"), null)).Snapshot.RunId;
+        transport.Responses.Enqueue(Calls(new LmToolCall("call-project", "image.generate",
+            JsonSerializer.SerializeToElement(new { prompt = "Turn it into night", referenceUploadIds = ProjectPicture }))));
+        await Assert.ThrowsAsync<RunWaitingForClientException>(() => processor.ProcessAsync(project, timeout.Token));
+        var events = await repository.GetEventsAfterAsync(project, 0);
+        Assert.Equal("image.generate", Assert.Single(events, static item => item.Type == RunEventTypes.ServerToolStarted).Data.GetProperty("tool").GetString());
+        var load = Assert.Single(events, static item => item.Type == RunEventTypes.ClientToolProposed).Data.Deserialize<ToolProposal>(MissumAiProtocol.CreateJsonOptions())!;
+        Assert.Equal(ProjectPicture, load.Arguments.GetProperty("paths").EnumerateArray().Select(static path => path.GetString()));
+        Assert.Equal(1, transport.Drawn);
+        await repository.SaveClientToolResultAsync(project, new(load.ProposalId, "completed",
+            JsonSerializer.SerializeToElement(new { files = new[] { new { path = ProjectPicture[0], uploadId = photo } } })));
+        transport.Responses.Enqueue(Text("Fertig."));
+        await processor.ProcessAsync(project, timeout.Token);
+        Assert.Equal((RunState.Completed, 2), ((await repository.GetAsync(project))!.State, transport.Drawn));
+        Assert.Equal(FakeTransport.Photo, Assert.Single(transport.Order.GetProperty("images")[0].GetProperty("references").EnumerateArray()).GetBytesFromBase64());
+        Assert.Single(await repository.GetEventsAfterAsync(project, 0), static item => item.Type == RunEventTypes.ServerToolStarted);
     }
 
     /// <summary>Several images are one order: one load, each image at once in the chat, and a failure stops no other.</summary>
@@ -164,7 +186,7 @@ public sealed class ImageOrderTests
         // Drawn again after a restart, only what is missing is ordered.
         var order = Assert.Single(await repository.GetEventsAfterAsync(lastRun, 0), static item => item.Type == RunEventTypes.ServerToolStarted).Data;
         var again = await provider.GetRequiredService<RunProcessor>().DrawImagesAsync(order.GetProperty("arguments"), lastRun,
-            order.GetProperty("toolCallId").GetString()!, (await repository.GetRequestAsync(lastRun))!, timeout.Token);
+            order.GetProperty("toolCallId").GetString()!, (await repository.GetRequestAsync(lastRun))!, [], timeout.Token);
         Assert.Equal("unmöglich\nAquarell", Assert.Single(transport.Order.GetProperty("images").EnumerateArray()).GetProperty("prompt").GetString());
         Assert.Equal(2, again.Artifacts.Count);
         Assert.Contains(images[1].Metadata!["projectPath"], again.Result.GetRawText(), StringComparison.Ordinal);
@@ -190,13 +212,13 @@ public sealed class ImageOrderTests
         Assert.Contains("batchHint", transport.LastBody, StringComparison.Ordinal);
     }
 
-    private static object Text(string content) => new
+    internal static object Text(string content) => new
         {
             choices = new[] { new { message = new { role = "assistant", content }, finish_reason = "stop" } },
             usage = new { prompt_tokens = 128, completion_tokens = 8 },
         };
 
-    private static object Calls(params LmToolCall[] calls) => new
+    internal static object Calls(params LmToolCall[] calls) => new
         {
             choices = new[]
             {
@@ -217,7 +239,8 @@ public sealed class ImageOrderTests
             usage = new { prompt_tokens = 128, completion_tokens = 8 },
         };
 
-    private sealed class FakeTransport : HttpMessageHandler
+    /// <summary>The supervisor, the language model runtime and the media worker for image and video orders.</summary>
+    internal sealed class FakeTransport : HttpMessageHandler
     {
         private static readonly string[] Tags = ["missum-context-train:32768", "missum-reasoning-mode:none",
             "missum-reasoning-levels:none", "missum-reasoning-default:none"];
@@ -234,6 +257,13 @@ public sealed class ImageOrderTests
         internal int PlanFailures { get; set; }
         internal string WorkerDirectory { get; init; } = "";
         internal JsonElement Order { get; private set; }
+        internal const string Filmer = "video/ltx-2.5-22b-distilled-Q8_0~0123456789ab";
+        /// <summary>A raw drawn video; it arrives in two pieces.</summary>
+        internal static readonly byte[] Film = [.. "RIFF-avi-of-the-video-model"u8];
+        internal static readonly byte[] Mp4 = [0, 0, 0, 0x20, .. "ftypisom"u8, 0, 0, 2, 0, .. "isomiso2avc1mp41"u8];
+        /// <summary>What the media worker was asked for.</summary>
+        internal List<JsonElement> Encoded { get; } = [];
+        internal List<JsonElement> Stills { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
@@ -257,6 +287,43 @@ public sealed class ImageOrderTests
                     // A gateway or supervisor that went away in the middle leaves the stream open-ended.
                     lines = BreaksAfter is { } count ? lines[..count] : [.. lines, "{\"finished\":true}"];
                     return new(HttpStatusCode.OK) { Content = new StringContent(string.Join('\n', lines) + "\n", Encoding.UTF8, "application/x-ndjson") };
+                case "/videos/plan":
+                    return Json(new { modelId = Filmer, displayName = "LTX-2.5 distilled · Q8_0", gpuIndex = 0, unload = _loaded ? new[] { Model } : [] });
+                case "/videos/generate":
+                    Assert.False(_loaded);
+                    Steps.Add("draw");
+                    Drawn++;
+                    Order = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
+                    DrawnWith = Order.GetProperty("model").GetString();
+                    var videoLines = Order.GetProperty("videos").EnumerateArray().SelectMany((order, index) =>
+                        order.GetProperty("prompt").GetString()!.Contains("unmöglich", StringComparison.Ordinal)
+                            ? [JsonSerializer.Serialize(new { failed = new { order = index, message = "stable-diffusion.cpp failed" } })]
+                            : new[]
+                            {
+                                JsonSerializer.Serialize(new { video = new { order = index, seed = 7 + index, length = Film.Length } }),
+                                JsonSerializer.Serialize(new { data = Convert.ToBase64String(Film[..9]) }),
+                                JsonSerializer.Serialize(new { data = Convert.ToBase64String(Film[9..]) }),
+                            }).ToList();
+                    videoLines = BreaksAfter is { } videoCount ? videoLines[..videoCount] : [.. videoLines, "{\"finished\":true}"];
+                    return new(HttpStatusCode.OK) { Content = new StringContent(string.Join('\n', videoLines) + "\n", Encoding.UTF8, "application/x-ndjson") };
+                case "/encode":
+                    var encode = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
+                    Encoded.Add(encode);
+                    foreach (var part in encode.GetProperty("sources").EnumerateArray()) Assert.True(File.Exists(Path.Combine(WorkerDirectory, part.GetString()!)), part.GetString());
+                    return Json(new
+                    {
+                        kind = "video", frames = Array.Empty<object>(),
+                        metadata = new { durationSeconds = 5.042, width = encode.GetProperty("width").GetInt32(), height = encode.GetProperty("height").GetInt32(),
+                            sound = encode.GetProperty("sound").GetBoolean(), sheetSeconds = new[] { 0, 2.5, 5 } },
+                        artifacts = new[] { await WorkerFileAsync("video.mp4", Mp4, "video/mp4", "video"), await WorkerFileAsync("sheet.jpg", Photo, "image/jpeg", "sheet") },
+                    });
+                case "/still":
+                    var still = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
+                    Stills.Add(still);
+                    Assert.True(File.Exists(Path.Combine(WorkerDirectory, still.GetProperty("source").GetString()!)));
+                    int Edge(string name, int own) => still.TryGetProperty(name, out var edge) && edge.ValueKind == JsonValueKind.Number ? edge.GetInt32() : own;
+                    return Json(new { kind = "image", frames = Array.Empty<object>(), metadata = new { width = Edge("width", 1200), height = Edge("height", 800) },
+                        artifacts = new[] { await WorkerFileAsync("still.jpg", Photo, "image/jpeg", "still") } });
                 case "/release": return Json(new { success = true });
                 case "/inspect":
                     var file = Path.Combine(WorkerDirectory, "artifacts", "worker", "photo", "vision-input.jpg");
@@ -282,6 +349,14 @@ public sealed class ImageOrderTests
                     return path.StartsWith("/sessions/", StringComparison.Ordinal) ? Json(new { status = "resident" })
                         : throw new InvalidOperationException("Unexpected endpoint: " + path);
             }
+        }
+
+        private async Task<object> WorkerFileAsync(string name, byte[] data, string mediaType, string role)
+        {
+            var path = $"artifacts/worker/media-{Guid.NewGuid():N}/{name}";
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(WorkerDirectory, path))!);
+            await File.WriteAllBytesAsync(Path.Combine(WorkerDirectory, path), data);
+            return new { relativePath = path, fileName = name, mediaType, role };
         }
 
         private static HttpResponseMessage Json(object body) => new(HttpStatusCode.OK)

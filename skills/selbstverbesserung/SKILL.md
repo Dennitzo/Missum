@@ -113,7 +113,7 @@ Einen veralteten Smoke passt du so an, dass er **dieselbe Absicht am neuen Aufba
   sie verlangt jeden Beleg mit Namen und Feldern.
 - Schreibe in die Fehlermeldung, was gefunden wurde (Schlüssel, Werte), nicht nur, dass etwas nicht stimmt.
 
-Sieh dir die Bilder an, wenn es um Aussehen geht: `media.inspect` auf die PNG im Belegordner. Ein grüner Smoke
+Sieh dir die Bilder an, wenn es um Aussehen geht: `media.analyze` mit allen PNG des Belegordners in `files`. Ein grüner Smoke
 beweist das Verhalten, das er abfragt, nicht, dass es gut aussieht.
 
 Ein neuer Smoke: Datei `NativeAssistantPage.<Name>Smoke.cs`, Eintrag im Einstieg

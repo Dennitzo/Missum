@@ -22,6 +22,10 @@ public sealed partial class WorkerOrchestrator : IDisposable
     private readonly ServerRuntimeState _runtime;
     private readonly ServiceActivityTracker? _serviceActivities;
     private readonly SemaphoreSlim _resourceTransitionGate = new(1, 1);
+    // As many files as the media worker takes at once; the others wait here, where a stopped run can leave the queue.
+    private readonly SemaphoreSlim _mediaGate = new(4, 4);
+    private readonly SemaphoreSlim _mediaSpeechGate = new(1, 1);
+    private readonly LinkedList<(string Sha256, TranscriptionResponse Speech)> _mediaSpeech = new();
     private readonly ConcurrentDictionary<string, SpeechSessionState> _speechSessions = new(StringComparer.Ordinal);
 
     public WorkerOrchestrator(
@@ -57,6 +61,27 @@ public sealed partial class WorkerOrchestrator : IDisposable
         await AcquireRecognitionAsync(owner, LiveCaptionProfile.Dictation, cancellationToken).ConfigureAwait(false);
         try { return await _workers.TranscribeAsync(request, cancellationToken).ConfigureAwait(false); }
         finally { await ReleaseRecognitionAsync(owner).ConfigureAwait(false); }
+    }
+
+    /// <summary>
+    /// The speech of a recording or a video for media.analyze. One file at a time: the second place of the speech worker
+    /// stays free for dictation. What was written down once is remembered, so a closer look at a section needs no second
+    /// transcription.
+    /// </summary>
+    public async Task<TranscriptionResponse> TranscribeMediaAsync(UploadCompleted upload, string runId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(upload);
+        await _mediaSpeechGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var known = _mediaSpeech.FirstOrDefault(item => item.Sha256 == upload.Sha256);
+            if (known.Speech is not null) _mediaSpeech.Remove(known);
+            else known = (upload.Sha256, await TranscribeAsync(new TranscriptionRequest(upload.UploadId), runId, cancellationToken).ConfigureAwait(false));
+            _mediaSpeech.AddFirst(known);
+            if (_mediaSpeech.Count > 32) _mediaSpeech.RemoveLast();
+            return known.Speech;
+        }
+        finally { _mediaSpeechGate.Release(); }
     }
 
     public async Task<TranscriptionResponse> TranscribeLiveCaptionAsync(
@@ -458,6 +483,7 @@ public sealed partial class WorkerOrchestrator : IDisposable
     /// Like <see cref="InspectMediaAsync(WorkerMediaRequest, string, CancellationToken)"/>; the exported original and its
     /// thumbnail are named after <paramref name="sourceFileName"/> (the uploaded file) instead of the worker's generic
     /// "original.png" / "thumbnail.jpg", so the chat, "Öffnen" and saving show the image's real name.
+    /// The media worker needs no graphics card, so nothing waits here for a model turn or a drawing.
     /// </summary>
     public async Task<ProcessedMediaResult> InspectMediaAsync(
         WorkerMediaRequest request,
@@ -465,10 +491,10 @@ public sealed partial class WorkerOrchestrator : IDisposable
         string? sourceFileName,
         CancellationToken cancellationToken = default)
     {
-        await using var lease = await _scheduler.AcquireAsync("media-analysis", runId, cancellationToken).ConfigureAwait(false);
-        await PrepareWorkerAsync("media", cancellationToken).ConfigureAwait(false);
+        await _mediaGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            using var activity = _serviceActivities?.Begin("media-analysis", runId);
             var result = await _workers.InspectMediaAsync(request, cancellationToken).ConfigureAwait(false);
             var artifacts = new List<ArtifactDescriptor>();
             ArtifactDescriptor? original = null;
@@ -500,8 +526,12 @@ public sealed partial class WorkerOrchestrator : IDisposable
 
                 if (item.TimecodeSeconds is { } timecode)
                 {
-                    metadata["timecodeSeconds"] = timecode.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    metadata["timecodeSeconds"] = timecode.ToString(CultureInfo.InvariantCulture);
                 }
+
+                if (item.UntilSeconds is { } until) metadata["untilSeconds"] = until.ToString(CultureInfo.InvariantCulture);
+                if (item.Times is { Count: > 0 } times)
+                    metadata["times"] = string.Join(' ', times.Select(static time => time.ToString(CultureInfo.InvariantCulture)));
 
                 var imported = await ImportAsync(
                     item.RelativePath,
@@ -515,25 +545,22 @@ public sealed partial class WorkerOrchestrator : IDisposable
 
             return new ProcessedMediaResult(result.Kind, result.Metadata.Clone(), artifacts);
         }
-        finally
-        {
-            await TryReleaseWorkerAsync("media", CancellationToken.None).ConfigureAwait(false);
-        }
+        finally { _mediaGate.Release(); }
     }
 
     /// <summary>
     /// The original keeps the uploaded file's name (with the worker's extension, the bytes may be re-encoded), the
-    /// thumbnail gets "-vorschau"; frames and other derivatives keep the worker's name.
+    /// thumbnail and the picture of a video get "-vorschau"; frames and other derivatives keep the worker's name.
     /// </summary>
     internal static string SourceNamedFile(string workerFileName, string? role, string? sourceFileName)
     {
-        if (role is not ("original" or "thumbnail") || string.IsNullOrWhiteSpace(sourceFileName)) return workerFileName;
+        if (role is not ("original" or "thumbnail" or MediaFiles.PosterRole) || string.IsNullOrWhiteSpace(sourceFileName)) return workerFileName;
         var stem = Path.GetFileNameWithoutExtension(Path.GetFileName(sourceFileName.Replace('\\', '/')).Trim());
         stem = new string([.. stem.Select(static character => Path.GetInvalidFileNameChars().Contains(character) || char.IsControl(character) ? '_' : character)]).Trim(' ', '.');
         if (stem.Length == 0) return workerFileName;
         if (stem.Length > 96) stem = stem[..96].TrimEnd(' ', '.');
         var extension = Path.GetExtension(workerFileName);
-        return stem + (role == "thumbnail" ? "-vorschau" : "") + extension;
+        return stem + (role == "original" ? "" : "-vorschau") + extension;
     }
 
     public async Task<string> PrepareLmModelAsync(
@@ -631,6 +658,8 @@ public sealed partial class WorkerOrchestrator : IDisposable
         }
         _speechSessions.Clear();
         _resourceTransitionGate.Dispose();
+        _mediaGate.Dispose();
+        _mediaSpeechGate.Dispose();
         _recognitionGate.Dispose();
     }
 

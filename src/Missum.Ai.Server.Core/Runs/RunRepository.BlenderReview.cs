@@ -71,8 +71,8 @@ public sealed partial class RunRepository
             "deviation" or "unclear" when reader.GetInt64(1) >= 3 => null,
             "unclear" => $"Die letzte Sichtprüfung konnte nicht entscheiden. Nimm mit {captureTool} andere Blickwinkel oder das betroffene Objekt näher auf und nenne in expect, was zu sehen sein soll.",
             "deviation" => $"Die letzte Sichtprüfung meldet eine Abweichung. Arbeite den konkreten Befund mit {editTool} nach, speichere und prüfe anschließend eine neue Aufnahme. Beende den Auftrag erst mit dem tatsächlichen Prüfergebnis.",
-            _ when captureTool == "unreal.view.capture" => $"Für die letzte Änderung fehlt noch der Sichtbefund. Nimm sie mit {captureTool} auf (expect nennt, was zu sehen sein soll); der Befund steht im Ergebnis. Fehlt er dort, lade imagePath mit image.input, prüfe mit media.analyze und melde den Befund über {statusTool} visionReview.",
-            _ => $"Für die letzte Änderung fehlt noch der passende Sichtbefund. Nimm {captureTool}, lade das Bild mit image.input, prüfe genau diesen Upload mit media.analyze und melde operationId, SHA-256 und Befund über {statusTool} visionReview. Vergleiche vorhandene Bildvorlagen mit referenceUploadIds. Bei einem konkreten technischen Fehler melde unavailable.",
+            _ when captureTool == "unreal.view.capture" => $"Für die letzte Änderung fehlt noch der Sichtbefund. Nimm sie mit {captureTool} auf (expect nennt, was zu sehen sein soll); der Befund steht im Ergebnis. Fehlt er dort, prüfe imagePath mit media.analyze und melde den Befund über {statusTool} visionReview.",
+            _ => $"Für die letzte Änderung fehlt noch der passende Sichtbefund. Nimm {captureTool}, prüfe imagePath mit media.analyze und melde operationId, SHA-256 und Befund über {statusTool} visionReview. Vergleiche vorhandene Bildvorlagen mit referenceUploadIds. Bei einem konkreten technischen Fehler melde unavailable.",
         };
     }
 }

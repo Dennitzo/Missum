@@ -36,6 +36,10 @@ public sealed partial class NativeAssistantPage
         finally { if (generation == _historyGeneration) _historyLoading = false; }
     }
 
+    /// <summary>The details of a step of the chat, which can stand for several stored ones.</summary>
+    private async Task<bool> LoadStepDetailsAsync(string messageId, JsonElement step) =>
+        (await Task.WhenAll(Services.MediaStepBundling.MissingDetails(step).Select(id => LoadToolStepDetailsAsync(messageId, id)))).All(loaded => loaded);
+
     private async Task<bool> LoadToolStepDetailsAsync(string messageId, string stepId)
     {
         var session = _session;

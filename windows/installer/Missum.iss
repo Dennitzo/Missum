@@ -8,8 +8,8 @@
 ; Per-user installation without administrator rights. The installer sets up everything Missum needs
 ; except the local models (Modell Hub): it checks the requirements, offers Docker Desktop, copies the
 ; app and the AI stack sources, downloads the Unsloth llama.cpp build that fits this PC's NVIDIA GPU and
-; CUDA driver from GitHub (the installer itself carries none), for image generation also the stable-diffusion.cpp build
-; that draws with the Text-to-Image model of the Modell Hub, and then runs install-ai-stack.ps1, which downloads the worker models,
+; CUDA driver from GitHub (the installer itself carries none), for images and videos also the stable-diffusion.cpp build
+; that draws with the Text-to-Image and Text-to-Video models of the Modell Hub, and then runs install-ai-stack.ps1, which downloads the worker models,
 ; builds the Docker images on this PC and starts the services. Its progress, newest log lines and an
 ; abort button are shown on the "Lokaler KI-Stack" page. Running the installer again repairs or updates
 ; the stack; every step is idempotent.
@@ -61,12 +61,12 @@ Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-de.TypeFull=Vollständig: Chat, Websuche, Medien, Sprache und Bildgenerierung
+de.TypeFull=Vollständig: Chat, Websuche, Medien, Sprache, Bild- und Videogenerierung
 de.TypeBase=Basis: Chat, Websuche und Medien
 de.TypeCustom=Benutzerdefiniert
 de.ComponentCore=Missum und lokaler KI-Stack (Gateway, Websuche, Medien)
 de.ComponentSpeech=Sprache: Transkription, Sprechererkennung, Sprachausgabe (etwa 30 GB)
-de.ComponentImage=Bildgenerierung: Laufzeit stable-diffusion.cpp (etwa 1,4 GB; das Bildmodell lädst du im Modell Hub)
+de.ComponentImage=Bild- und Videogenerierung: Laufzeit stable-diffusion.cpp (etwa 1,4 GB; die Modelle lädst du im Modell Hub)
 de.TaskStack=Lokalen KI-Stack jetzt einrichten (empfohlen; lädt Modelle und baut die Docker-Images)
 de.DesktopIcon=Desktop-Verknüpfung erstellen
 de.Requirements=Voraussetzungen
@@ -86,15 +86,15 @@ de.DockerRestart=Docker Desktop wurde gerade installiert und braucht vermutlich 
 de.StackIncomplete=Missum ist installiert, der lokale KI-Stack ist aber noch nicht eingerichtet. Führe diesen Installer erneut aus, sobald Docker Desktop bereit ist; er setzt die Einrichtung fort.
 de.LaunchApp=Missum starten
 de.SetupLlama=Unsloth llama.cpp für diese Grafikkarte wird geladen und eingerichtet …
-de.SetupImage=Laufzeit für die Bildgenerierung (stable-diffusion.cpp, etwa 1 GB) wird geladen und eingerichtet …
+de.SetupImage=Laufzeit für Bilder und Videos (stable-diffusion.cpp, etwa 1 GB) wird geladen und eingerichtet …
 de.RemoveStack=Sollen auch die Docker-Dienste und -Images von Missum entfernt werden? (Docker Desktop muss dafür laufen.)
 de.RemoveData=Sollen auch die Missum-KI-Daten (Modelle unter %1) entfernt werden?
-en.TypeFull=Full: chat, web search, media, speech and image generation
+en.TypeFull=Full: chat, web search, media, speech, image and video generation
 en.TypeBase=Base: chat, web search and media
 en.TypeCustom=Custom
 en.ComponentCore=Missum and local AI stack (gateway, web search, media)
 en.ComponentSpeech=Speech: transcription, speaker recognition, speech output (about 30 GB)
-en.ComponentImage=Image generation: stable-diffusion.cpp runtime (about 1.4 GB; you load the image model in the Model Hub)
+en.ComponentImage=Image and video generation: stable-diffusion.cpp runtime (about 1.4 GB; you load the models in the Model Hub)
 en.TaskStack=Set up the local AI stack now (recommended; downloads models and builds the Docker images)
 en.DesktopIcon=Create a desktop shortcut
 en.Requirements=Requirements
@@ -114,7 +114,7 @@ en.DockerRestart=Docker Desktop was just installed and probably needs a Windows 
 en.StackIncomplete=Missum is installed, but the local AI stack is not set up yet. Run this installer again once Docker Desktop is ready; it continues the setup.
 en.LaunchApp=Start Missum
 en.SetupLlama=Downloading and setting up Unsloth llama.cpp for this graphics card …
-en.SetupImage=Downloading and setting up the image generation runtime (stable-diffusion.cpp, about 1 GB) …
+en.SetupImage=Downloading and setting up the runtime for images and videos (stable-diffusion.cpp, about 1 GB) …
 en.RemoveStack=Also remove the Missum Docker services and images? (Docker Desktop must be running.)
 en.RemoveData=Also remove the Missum AI data (models in %1)?
 
@@ -152,8 +152,8 @@ Name: "{autodesktop}\Missum Labs"; Filename: "{app}\Missum Labs.exe"; Tasks: des
 ; downloaded from GitHub (SHA-256 checked), checked against the GPUs and pinned (a newer pinned build stays).
 ; If this fails (offline, no CUDA device), Missum loads a matching build when its runtime first starts.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{tmp}\manage-llama-server.ps1"" -Action Setup -InstallRoot ""{#LlamaTarget}"" -SkipFirewall"; StatusMsg: "{cm:SetupLlama}"; Flags: runhidden waituntilterminated
-; The program that draws images, pinned and SHA-256 checked. Without it (component not chosen, offline) Missum loads it
-; as soon as a Text-to-Image model is installed in the Modell Hub.
+; The program that draws images and videos, pinned and SHA-256 checked. Without it (component not chosen, offline) Missum
+; loads it as soon as a Text-to-Image or Text-to-Video model is installed in the Modell Hub.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{tmp}\manage-image-runtime.ps1"" -InstallRoot ""{#ImageTarget}"""; StatusMsg: "{cm:SetupImage}"; Flags: runhidden waituntilterminated; Components: image
 Filename: "{app}\Missum Labs.exe"; Description: "{cm:LaunchApp}"; Flags: nowait postinstall skipifsilent
 
@@ -226,8 +226,8 @@ begin
     'Nach dem Kopieren richtet der Installer den lokalen KI-Stack vollständig ein: Er lädt die ' +
     'gewählten Sprachmodelle, baut die Docker-Images auf diesem PC (Docker lädt die ' +
     'Basis-Images automatisch) und startet die Dienste. Danach ist Missum einsatzbereit; das ' +
-    'Chat-Modell und, falls du Bilder erstellen möchtest, ein Text-to-Image-Modell wählst und lädst du ' +
-    'in Missum im Modell Hub.';
+    'Chat-Modell und, falls du Bilder oder Videos erstellen möchtest, ein Text-to-Image- oder ' +
+    'Text-to-Video-Modell wählst und lädst du in Missum im Modell Hub.';
 
   RequirementsPage := CreateOutputMsgMemoPage(wpSelectTasks, CustomMessage('Requirements'),
     CustomMessage('RequirementsDescription'), '', Report);

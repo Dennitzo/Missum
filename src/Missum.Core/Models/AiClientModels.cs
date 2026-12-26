@@ -11,9 +11,7 @@ public enum PromptTriggerAction
     // LiveTranslation and Audiobook were removed; migration 64 clears their stored rows.
     ImageGeneration,
     Transcription,
-    AudioAnalysis,
-    VideoAnalysis,
-    ImageAnalysis,
+    MediaAnalysis,
     WebSearch,
     VoiceInput,
     Coding,

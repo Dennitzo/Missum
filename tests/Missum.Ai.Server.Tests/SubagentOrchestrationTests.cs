@@ -331,8 +331,8 @@ public sealed class SubagentOrchestrationTests
             Assert.DoesNotContain(write, run);
             Assert.DoesNotContain(write, read);
         }
-        // Computer-Use and images are tools of the agent that needs them, not agents of their own.
-        foreach (var own in new[] { ComputerUseTools.Observe, ComputerUseTools.Act, "image.generate" })
+        // Computer-Use, images and videos are tools of the agent that needs them, not agents of their own.
+        foreach (var own in new[] { ComputerUseTools.Observe, ComputerUseTools.Act, "image.generate", "video.generate" })
         {
             Assert.Contains(own, main);
             Assert.DoesNotContain(own, run);
@@ -578,7 +578,7 @@ public sealed class SubagentOrchestrationTests
     private static RunRequest FullRequest(RunMode mode) => new(MissumAiProtocol.Version, mode,
         [new("user", [new("text", Text: "Bearbeite zwei unabhängige Dateien.")])],
         ClientCapabilities: ["coding", "coding.process", "coding.evidence", "workspace", "workspace.open", "documents", "documentIo", "visual-tools", "subagents"],
-        AllowedServerTools: ["web.search", "web.fetch", "media.analyze", "math.evaluate", "image.generate"], WorkspacePath: "C:\\work",
+        AllowedServerTools: ["web.search", "web.fetch", "media.analyze", "context.retrieve", "image.generate", "video.generate"], WorkspacePath: "C:\\work",
         ClientTools: [ComputerTool(ComputerUseTools.Observe, ToolRiskClass.ReadOnly), ComputerTool(ComputerUseTools.Act, ToolRiskClass.LocalMutation)]);
 
     private static ToolDescriptor ComputerTool(string name, ToolRiskClass risk) => new(name, name, risk,

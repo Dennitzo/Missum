@@ -9,8 +9,8 @@ The installer ships these files to %LOCALAPPDATA%\Missum\AiStack\<version>; its 
 repository checkout, no .NET SDK on the host). The repository layout is kept, so deploy\missum-ai\compose.yaml builds unchanged with its
 contexts ../.. (gateway) and ../../workers (speech, media).
 
-Only tracked files are packaged (git ls-files), so local secrets such as deploy\missum-ai\.env,
-build output and caches never enter a release. Output:
+Packaged are the files git tracks and new ones it does not ignore (the images of this PC are built from the same
+files), so local secrets such as deploy\missum-ai\.env, build output and caches never enter a release. Output:
   artifacts\aistack\<version>\                 the file tree
   artifacts\aistack\<version>.manifest.json    path, length and SHA-256 of every file
   artifacts\aistack\Missum-AiStack-<version>.zip
@@ -61,12 +61,19 @@ foreach ($existing in @($outputDirectory, $manifestPath, $zipPath)) {
 New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
 
 $git = Get-Command git.exe -ErrorAction SilentlyContinue
-if (-not $git) { throw 'git is required to package only tracked stack sources.' }
+if (-not $git) { throw 'git is required to package only the stack sources.' }
 $files = @(& $git.Source -C $repositoryRoot ls-files -- @sources)
 if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw 'git ls-files returned no stack sources.' }
+# A new file that is not committed yet belongs to the sources as well; without it the build on the user's PC would fail.
+$new = @(& $git.Source -C $repositoryRoot ls-files --others --exclude-standard -- @sources)
+if ($LASTEXITCODE -ne 0) { throw 'git ls-files could not list the new stack sources.' }
+if ($new.Count -gt 0) {
+    Write-Host ("Not committed yet, packaged as well: {0}" -f ($new -join ', ')) -ForegroundColor Yellow
+    $files += $new
+}
 foreach ($required in @('deploy/missum-ai/compose.yaml', 'src/Missum.Ai.Gateway/Dockerfile', 'workers/speech/Dockerfile',
         'workers/media/Dockerfile', 'deploy/missum-ai/caddy/Caddyfile')) {
-    if ($files -notcontains $required) { throw "Required stack source is not tracked: $required" }
+    if ($files -notcontains $required) { throw "Required stack source is missing: $required" }
 }
 
 $entries = foreach ($relative in ($files | Sort-Object)) {

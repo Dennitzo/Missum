@@ -28,7 +28,12 @@ public sealed class ComputerBrowserTests
         Assert.Contains("navigate", BuiltInExtensionCatalog.ComputerActionKinds);
         var batch = act.GetProperty("properties").GetProperty("actions");
         Assert.Equal(BuiltInExtensionCatalog.ComputerMaximumBatchActions, batch.GetProperty("maxItems").GetInt32());
-        Assert.False(batch.GetProperty("items").GetProperty("additionalProperties").GetBoolean());
+        // The tool grammar takes listed fields of a nested object only in their order: a step lists nothing but its kind, so
+        // that a model that writes the text or the amount first can still say where.
+        var step = batch.GetProperty("items");
+        Assert.Equal(["kind"], step.GetProperty("properties").EnumerateObject().Select(field => field.Name));
+        Assert.True(step.GetProperty("additionalProperties").GetBoolean());
+        Assert.Equal("kind", Assert.Single(step.GetProperty("required").EnumerateArray()).GetString());
         Assert.True(tools[0].InputSchema.GetProperty("properties").TryGetProperty("image", out _));
         Assert.True(tools[0].InputSchema.GetProperty("properties").TryGetProperty("query", out _));
     }
@@ -43,7 +48,13 @@ public sealed class ComputerBrowserTests
         Assert.ThrowsAny<Exception>(() => LocalToolBroker.ValidateProposal(Proposal("computer.act", """{"kind":"script"}""")));
         Assert.ThrowsAny<Exception>(() => LocalToolBroker.ValidateProposal(Proposal("computer.act", """{"actions":[{"elementIndex":1}]}""")));
         Assert.ThrowsAny<Exception>(() => LocalToolBroker.ValidateProposal(Proposal("computer.act", """{"kind":"type","submit":"ja"}""")));
-        Assert.ThrowsAny<Exception>(() => LocalToolBroker.ValidateProposal(Proposal("computer.act", """{"kind":"wait","seconds":60}""")));
+        // A field nobody knows is named, with the ones there are.
+        var unknown = Assert.ThrowsAny<Exception>(() => LocalToolBroker.ValidateProposal(Proposal("computer.act", """{"actions":[{"kind":"click","element":4}]}""")));
+        Assert.Contains("„element“", unknown.Message, StringComparison.Ordinal);
+        Assert.Contains("elementIndex", unknown.Message, StringComparison.Ordinal);
+        // Slow programs and long texts (what the keyboard may type into a program window is checked there).
+        LocalToolBroker.ValidateProposal(Proposal("computer.act", """{"kind":"wait","seconds":120}"""));
+        LocalToolBroker.ValidateProposal(Proposal("computer.act", "{\"kind\":\"type\",\"text\":\"" + new string('a', 100_000) + "\"}"));
         var many = "{\"actions\":[" + string.Join(',', Enumerable.Repeat("""{"kind":"wait"}""", BuiltInExtensionCatalog.ComputerMaximumBatchActions + 1)) + "]}";
         Assert.ThrowsAny<Exception>(() => LocalToolBroker.ValidateProposal(Proposal("computer.act", many)));
         Assert.ThrowsAny<Exception>(() => LocalToolBroker.ValidateProposal(Proposal("computer.act", """{"kind":"navigate","url":"x"}""", ToolRiskClass.ReadOnly)));
@@ -87,8 +98,36 @@ public sealed class ComputerBrowserTests
     [InlineData("""{"kind":"click","elementIndex":3}""", "a1b2", "web", "desktop")]
     [InlineData("""{"kind":"click","elementIndex":3}""", null, "desktop", "desktop")]
     [InlineData("""{"kind":"click","elementIndex":3}""", null, null, "web")]
+    // A list is chosen from on both surfaces.
+    [InlineData("""{"kind":"select","elementIndex":3,"text":"a"}""", "a1b2", "web", "desktop")]
+    [InlineData("""{"kind":"select","elementIndex":3,"text":"a"}""", null, "desktop", "desktop")]
+    [InlineData("""{"kind":"select","elementIndex":3,"text":"a"}""", "web-4", "desktop", "web")]
+    [InlineData("""{"kind":"select","elementIndex":3,"text":"a"}""", null, null, "web")]
     public void StepsGoToTheSurfaceTheyName(string step, string? observationId, string? current, string expected) =>
         Assert.Equal(expected, LocalToolBroker.SurfaceOf(Json(step), observationId, current));
+
+    [Theory]
+    // A bare kind beside the steps only repeats them; with a target of its own it stays and is refused.
+    [InlineData("""{"kind":"click","actions":[{"kind":"click","elementIndex":1}]}""", """{"actions":[{"kind":"click","elementIndex":1}]}""")]
+    [InlineData("""{"kind":"click","elementIndex":2,"actions":[{"kind":"click","elementIndex":1}]}""", """{"kind":"click","elementIndex":2,"actions":[{"kind":"click","elementIndex":1}]}""")]
+    [InlineData("""{"coordinateSpace":"pixels","actions":[{"kind":"click","x":1,"y":2},{"kind":"wait"}]}""", """{"actions":[{"kind":"click","x":1,"y":2,"coordinateSpace":"pixels"},{"kind":"wait"}]}""")]
+    [InlineData("""{"actions":[{"kind":"click","elementIndex":1,"observationId":"a","image":true}]}""", """{"actions":[{"kind":"click","elementIndex":1}],"observationId":"a","image":true}""")]
+    [InlineData("""{"observationId":"b","actions":[{"kind":"click","elementIndex":1,"observationId":"a"}]}""", """{"observationId":"b","actions":[{"kind":"click","elementIndex":1}]}""")]
+    // The mouse button of a click is part of its kind.
+    [InlineData("""{"kind":"click","elementIndex":3,"button":"right"}""", """{"kind":"right_click","elementIndex":3}""")]
+    [InlineData("""{"actions":[{"kind":"click","elementIndex":3,"button":"middle"}]}""", """{"actions":[{"kind":"middle_click","elementIndex":3}]}""")]
+    [InlineData("""{"kind":"double_click","elementIndex":3,"button":"left"}""", """{"kind":"double_click","elementIndex":3}""")]
+    [InlineData("""{"kind":"drag","x":1,"y":1,"endX":2,"endY":2,"button":"right"}""", """{"kind":"drag","x":1,"y":1,"endX":2,"endY":2,"button":"right"}""")]
+    [InlineData("""{"scope":"window","query":""}""", """{"scope":"window"}""")]
+    // Numbers in quotes, texts without them and whole numbers with a decimal point.
+    [InlineData("""{"actions":[{"kind":"set_value","text":7,"elementIndex":"8"},{"kind":"set_value","elementIndex":3.0,"text":true},{"kind":"scroll","scrollY":"300","x":"1.5","y":2}]}""",
+        """{"actions":[{"kind":"set_value","text":"7","elementIndex":8},{"kind":"set_value","elementIndex":3,"text":"true"},{"kind":"scroll","scrollY":300,"x":1.5,"y":2}]}""")]
+    [InlineData("""{"kind":"type","elementIndex":2,"text":"a","submit":"true"}""", """{"kind":"type","elementIndex":2,"text":"a","submit":true}""")]
+    [InlineData("""{"kind":"click","elementIndex":"drei"}""", """{"kind":"click","elementIndex":"drei"}""")]
+    [InlineData("""{"actions":[{"kind":"wait","seconds":900},{"kind":"wait","seconds":0.4}]}""", """{"actions":[{"kind":"wait","seconds":300},{"kind":"wait","seconds":1}]}""")]
+    public void CallsAreReadTheWayTheyAreMeant(string call, string meant) =>
+        Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(System.Text.Json.Nodes.JsonNode.Parse(meant),
+            System.Text.Json.Nodes.JsonNode.Parse(LocalToolBroker.AsMeant(Json(call)).GetRawText())));
 
     [Fact]
     public void TranslationIsTurnedOffWithoutTouchingOtherSettings()
@@ -175,26 +214,6 @@ public sealed class ComputerBrowserTests
     }
 
     [Fact]
-    public void WebAndDesktopStepsBundleIntoOneComputerUseReceipt()
-    {
-        var steps = new[]
-        {
-            Step("a", "computer.act", """{"kind":"navigate","url":"https://example.com"}""", """{"surface":"web","page":{"title":"Example Domain"}}"""),
-            Step("b", "computer.act", """{"kind":"click","elementIndex":1}""", """{"surface":"web","changes":{"title":"IANA"}}"""),
-            Step("c", "computer.observe", """{"query":"domains"}""", """{"surface":"web","search":{}}"""),
-            Step("d", "computer.observe", "{}", """{"surface":"desktop","foregroundTitle":"Rechner"}"""),
-        };
-        var bundled = Assert.Single(ComputerStepBundling.Bundle(steps, "").ToArray());
-        Assert.Equal(ComputerStepBundling.GroupTool, bundled.GetProperty("tool").GetString());
-        Assert.Equal("Computer-Use · 4 Aktionen", bundled.GetProperty("label").GetString());
-        var detail = bundled.GetProperty("detail").GetString()!;
-        Assert.Contains("Geöffnet · https://example.com", detail);
-        Assert.Contains("2. **Klick · Element 1**", detail);
-        Assert.Contains("Seite durchsucht", detail);
-        Assert.Contains("Bildschirm beobachtet · Rechner", detail);
-    }
-
-    [Fact]
     public void ExplicitBrowsersOnTheDesktopOpenInANewWindowOfTheDefaultBrowser()
     {
         const string chrome = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
@@ -218,10 +237,6 @@ public sealed class ComputerBrowserTests
         ["moreAbove"] = scrollY > 0, ["moreBelow"] = true, ["doc"] = doc, ["next"] = 10,
     };
 
-    private static JsonElement Step(string id, string tool, string input, string output) => JsonSerializer.SerializeToElement(new
-    {
-        id, tool, status = "completed", inputJson = input, outputJson = output, contentOffset = 0,
-    });
 
     private static ToolProposal Proposal(string name, string arguments, ToolRiskClass? risk = null) =>
         new("proposal-computer", "run-computer", name, Json(arguments), risk ?? (name == "computer.observe" ? ToolRiskClass.ReadOnly : ToolRiskClass.LocalMutation),

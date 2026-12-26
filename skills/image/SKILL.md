@@ -41,8 +41,8 @@ Mehrere Bilder (Icons, Figuren, Galerie, Vorder- und Rückseiten): immer EIN Auf
 
 Inhalt eines vorhandenen Bildes ändern (angehängtes Bild, Foto, Projektbild), z. B. Tag zu Nacht, Hintergrund, Stil:
 - image.generate mit referenceUploadIds aufrufen: bei einem angehängten Bild die uploadId aus der Zeile vor dem Bild, bei
-  einem erzeugten Bild dessen Pfad aus projectFiles, bei einem anderen Projektbild die uploadId aus image.input (operation=file). Das Bild nicht nur beschreiben und neu erzeugen:
-  Ohne referenceUploadIds entsteht ein anderes Motiv.
+  jedem Bild des Projekts sein Pfad (bei einem erzeugten aus projectFiles). Das Bild nicht nur beschreiben und neu
+  erzeugen: Ohne referenceUploadIds entsteht ein anderes Motiv.
 - Im prompt genau sagen, was sich ändert und was gleich bleibt, z. B. „Edit <Picture 1>. Turn the scene into
   night with a full moon. Keep the boats, the quay and the composition unchanged.“ Weitere Vorlagen heißen <Picture 2> usw.
 - Ohne format behält das Ergebnis das Seitenverhältnis der Vorlage; bei einem anderen format ordnet das Bildmodell die
@@ -58,5 +58,5 @@ Nur Format, Auflösung, Upscale oder Filter ändern:
 - format schneidet mittig zu. Reicht das Motiv dafür nicht, erzeuge es mit image.generate im Zielformat neu und
   verwende den bisherigen Prompt bzw. die Bildbeschreibung weiter.
 
-Prüfen: Ergebnis bei Bedarf mit image.input (operation=file) laden und im Bild kontrollieren (Motiv, Schärfe, Format,
-Farben); liegt das Bild danach nicht im Gespräch, mit media.analyze. Nenne Datei, Format und Auflösung der neuen Fassung.
+Prüfen: Fertige Bilder, die nicht schon im Gespräch liegen, mit einem Aufruf von media.analyze ansehen (files: alle Pfade
+aus projectFiles zusammen) und Motiv, Schärfe, Format und Farben kontrollieren. Nenne Datei, Format und Auflösung der neuen Fassung.

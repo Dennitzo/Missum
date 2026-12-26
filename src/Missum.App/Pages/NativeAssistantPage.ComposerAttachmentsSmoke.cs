@@ -55,8 +55,9 @@ public sealed partial class NativeAssistantPage
             await ImportComposerClipboardAsync(imageData.GetView(), session.Id);
             await ShowAttachmentsAsync(session.Id, true);
             RequireAttachments(3, "Clipboard-Daten.txt");
-            if (Composer.Text != "Prüfe die angehängten Daten." || _composerAttachmentRemoveButtons.Any(button => button.IsEnabled))
-                throw new InvalidOperationException("Import verändert den Prompt oder erlaubt das Entfernen laufend genutzter Anhänge.");
+            // A running answer reads its own copy, so attachments stay removable meanwhile.
+            if (Composer.Text != "Prüfe die angehängten Daten." || _composerAttachmentRemoveButtons.Any(button => !button.IsEnabled))
+                throw new InvalidOperationException("Import verändert den Prompt oder sperrt die Anhänge während eines Laufs.");
             await ShowAttachmentsAsync(other.Id, false);
             if (ComposerAttachmentsHost.Visibility != Visibility.Collapsed || ComposerAttachmentsPanel.Children.Count != 0)
                 throw new InvalidOperationException("Anhänge sind in eine andere Sitzung gelangt.");
@@ -79,7 +80,7 @@ public sealed partial class NativeAssistantPage
             if (!_messageBlocks.TryGetValue(ownerId, out var blocks) || !blocks.TryGetValue("artifacts", out var view)
                 || view is not NativeArtifactLinks links)
                 throw new InvalidOperationException("Die Nutzernachricht zeigt ihre gespeicherten Anhänge nicht an.");
-            await WaitArtifactImageSmokeAsync(() => Descendants(links).OfType<NativeArtifactImagePreview>().Any(preview => preview.HasImage));
+            await WaitArtifactImageSmokeAsync(() => links.Thumbnails.Any(tile => tile.HasPicture));
             var stored = await artifactRepository.ListForMessageAsync(turn.UserMessage.Id);
             var picture = stored.Single(artifact => artifact.ContentType == "image/png");
             var opened = false;

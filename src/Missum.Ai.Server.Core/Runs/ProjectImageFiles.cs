@@ -26,11 +26,29 @@ internal static class ProjectImageFiles
         ArgumentNullException.ThrowIfNull(used);
         var name = order.TryGetProperty("name", out var nameValue) && nameValue.ValueKind == JsonValueKind.String ? nameValue.GetString() : null;
         var several = order.TryGetProperty("count", out var count) && count.TryGetInt32(out var total) && total > 1;
-        var path = $"{Folder}/{Slug(name, order.GetProperty("prompt").GetString() ?? "")}-"
-            + now.ToUniversalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)
-            + (several ? "-" + (number + 1).ToString(CultureInfo.InvariantCulture) : "");
-        var free = path;
-        for (var next = 2; !used.Add(free + ".png"); next++) free = path + "-" + next.ToString(CultureInfo.InvariantCulture);
-        return free + ".png";
+        return Free($"{Folder}/{Slug(name, order.GetProperty("prompt").GetString() ?? "")}-" + Time(now)
+            + (several ? "-" + (number + 1).ToString(CultureInfo.InvariantCulture) : ""), ".png", used);
     }
+
+    internal static string Time(DateTimeOffset now) => now.ToUniversalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+
+    internal static string Free(string path, string extension, ISet<string> used)
+    {
+        var free = path;
+        for (var next = 2; !used.Add(free + extension); next++) free = path + "-" + next.ToString(CultureInfo.InvariantCulture);
+        return free + extension;
+    }
+}
+
+/// <summary>Videos made in a run with a project folder: assets/videos/&lt;name&gt;-&lt;time&gt;.mp4, under the same rules as its images.</summary>
+internal static class ProjectVideoFiles
+{
+    public const string Folder = "assets/videos";
+    public const string Note = "Missum speichert die Videos im Projekt unter projectFile. Binde sie mit genau diesen relativen Pfaden ein, "
+        + "überschreibe sie nicht und suche sie nicht im Missum-Cache.";
+
+    public static string Slug(string? name, string prompt) => ImageSettings.FileSlug(name, prompt, "video");
+
+    public static string Next(string? name, string prompt, DateTimeOffset now, ISet<string> used) =>
+        ProjectImageFiles.Free($"{Folder}/{Slug(name, prompt)}-{ProjectImageFiles.Time(now)}", ".mp4", used);
 }

@@ -102,7 +102,7 @@ public sealed partial class NativeAssistantPage
         report["catalogId"] = job.CatalogId;
         RenderHubQuantizations();
         // The downloaded quantization's button reads "Vorhanden" and does nothing.
-        checks["presentButton"] = HubQuantizationStatus(_hubDetails, smallest, job).State == LocalQuantizationState.Current
+        checks["presentButton"] = HubQuantizationStatus(_hubDetails, smallest).State == LocalQuantizationState.Current
             && Descendants(_hubQuantPanel!).OfType<Microsoft.UI.Xaml.Controls.Button>()
                 .Any(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == smallest.Label + ": Vorhanden" && !b.IsEnabled);
         RenderModelHubPanel();

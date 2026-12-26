@@ -8,13 +8,13 @@ namespace Missum.App.Pages;
 
 /// <summary>
 /// MISSUM_SMOKE_UI_TOOLMENU=1: a short smoke of the "+" tool menu only. Groups "Analysieren" (image, video, audio)
-/// and "Generierung" (Bild erstellen) exist; Vorlesen, Übersetzen, Live-Untertitel and Hörbuch are gone; the mode menu
+/// and "Generierung" (Bild erstellen, Video erstellen) exist; Vorlesen, Übersetzen, Live-Untertitel and Hörbuch are gone; the mode menu
 /// has no Claude Design; "Bild erstellen" shows only its own chip. Writes toolmenu-*.png and
 /// native-toolmenu-validation.json into the data directory.
 /// </summary>
 public sealed partial class NativeAssistantPage
 {
-    private static readonly string[] SmokeAnalysisTools = ["Bild analysieren", "Video analysieren", "Audio analysieren"];
+    private static readonly string[] SmokeAnalysisTools = ["Medien analysieren"];
 
     private async Task VerifyToolMenuSmokeAsync()
     {
@@ -56,6 +56,7 @@ public sealed partial class NativeAssistantPage
         checks["oldGroupsGone"] = !headings.Contains("Bild und Video") && !headings.Contains("Sprache und Audio");
         checks["analysisTools"] = SmokeAnalysisTools.All(entries.Contains);
         checks["imageGeneration"] = entries.Contains("Bild erstellen");
+        checks["videoGeneration"] = Array.IndexOf(entries, "Video erstellen") == Array.IndexOf(entries, "Bild erstellen") + 1;
         checks["removedTools"] = !entries.Any(static name => name is "Vorlesen" or "Übersetzen" or "Live-Untertitel" or "Hörbuch erstellen");
         report["menu"] = await CaptureWindowAsync("toolmenu-1-menu.png");
         menu.Hide();
@@ -90,6 +91,11 @@ public sealed partial class NativeAssistantPage
                 && AutomationProperties.GetName(chip).StartsWith("Bildeinstellungen", StringComparison.Ordinal));
         checks["imageJoinsOthers"] = _selectedActions.SequenceEqual([BuiltInActionIds.CreateDocument, BuiltInActionIds.GenerateImage]);
         report["chip"] = await CaptureWindowAsync("toolmenu-3-image.png");
+        SelectComposerTool(BuiltInActionIds.GenerateVideo, "Video erstellen");
+        await WaitForAsync(() => !_composerToolSelectionBusy && _selectedActions.Contains(BuiltInActionIds.GenerateVideo), "Video erstellen wird nicht ausgewählt");
+        checks["videoJoinsOthers"] = _selectedActions.SequenceEqual([BuiltInActionIds.CreateDocument, BuiltInActionIds.GenerateImage, BuiltInActionIds.GenerateVideo]);
+        report["videoChip"] = await CaptureWindowAsync("toolmenu-4-video.png");
+        await RemoveComposerToolAsync(BuiltInActionIds.GenerateVideo);
         await RemoveComposerToolAsync(BuiltInActionIds.GenerateImage);
         await RemoveComposerToolAsync(BuiltInActionIds.CreateDocument);
         checks["allRemoved"] = _selectedActions.Count == 0 && SelectedToolChip.Visibility == Microsoft.UI.Xaml.Visibility.Collapsed;

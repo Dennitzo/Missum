@@ -121,7 +121,8 @@ public sealed partial class NativeAssistantPage
                 await WaitForNativePreviewFrameAsync();
             }
 
-            await VerifyImageModelGroupAsync(models, flyouts, RequireContent);
+            await VerifyMediaModelGroupAsync("Text to Image", "image", "MiniMax H3 Image · Q4_K", models, flyouts, RequireContent);
+            await VerifyMediaModelGroupAsync("Text to Video", "video", "LTX-2.5 dev · Q8_0", models, flyouts, RequireContent);
 
             var unsupported = CreateReasoningFlyout(options with { Available = false, Selected = null, DefaultLevel = null, Levels = [], Detail = "Keine wählbaren Aufwandsstufen." });
             flyouts.Add(unsupported);
@@ -141,7 +142,7 @@ public sealed partial class NativeAssistantPage
                     modelCheckmark = true, nativeSliderAutomation = true, headerUtilityButtons = false,
                     perModelContextMaximum = 1048576, savedContextSelection = 258000,
                     contextAvailableWithoutReasoning = true, contextLockedDuringRun = true,
-                    noNumberInput = true, imageModelGroup = true, themes = WorkingPlanSmokeThemes, accent = "#A970FF",
+                    noNumberInput = true, imageModelGroup = true, videoModelGroup = true, themes = WorkingPlanSmokeThemes, accent = "#A970FF",
                     modelRequests = 0, userDataModified = false,
                 }, JsonOptions), _lifetime.Token);
         }
@@ -156,6 +157,7 @@ public sealed partial class NativeAssistantPage
                 SelectedModel = originalSettings.SelectedModel,
                 SelectedCodingModel = originalSettings.SelectedCodingModel,
                 SelectedImageModel = originalSettings.SelectedImageModel,
+                SelectedVideoModel = originalSettings.SelectedVideoModel,
             });
             _reasoning = originalReasoning;
             _reasoningModel = originalReasoningModel;
@@ -179,40 +181,46 @@ public sealed partial class NativeAssistantPage
 
     private static readonly string[] ImageModelSmokeMissing = ["VAE"];
 
-    /// <summary>The group "Text to Image": the active model, the saved choice, and an incomplete model that only says what is missing.</summary>
-    private async Task VerifyImageModelGroupAsync(JsonElement[] models, List<Flyout> flyouts, Func<Flyout, FrameworkElement> content)
+    /// <summary>
+    /// The groups "Text to Image" and "Text to Video": the active model, the saved choice, and an incomplete model that only
+    /// says what is missing.
+    /// </summary>
+    private async Task VerifyMediaModelGroupAsync(string heading, string kind, string incomplete, JsonElement[] models, List<Flyout> flyouts,
+        Func<Flyout, FrameworkElement> content)
     {
-        var imageModels = JsonSerializer.SerializeToElement(new[]
+        var video = kind == "video";
+        var (missingId, firstId, secondId) = (kind + "/incomplete-test", kind + "/first-test", kind + "/second-test");
+        var mediaModels = JsonSerializer.SerializeToElement(new[]
         {
-            new { id = "image/incomplete-test", displayName = "MiniMax H3 Image · Q4_K", missing = ImageModelSmokeMissing },
-            new { id = "image/first-test", displayName = "MiniMax H3 Image · Q8_0", missing = Array.Empty<string>() },
-            new { id = "image/second-test", displayName = "Zweites Bildmodell · Q8_0", missing = Array.Empty<string>() },
+            new { id = missingId, displayName = incomplete, missing = ImageModelSmokeMissing },
+            new { id = firstId, displayName = incomplete.Replace("Q4_K", "Q8_0", StringComparison.Ordinal).Replace("dev", "distilled", StringComparison.Ordinal), missing = Array.Empty<string>() },
+            new { id = secondId, displayName = "Zweites Modell · Q8_0", missing = Array.Empty<string>() },
         }).EnumerateArray().ToArray();
         // Nothing chosen, a choice, a choice that is incomplete by now: the check shows what the gateway takes.
-        foreach (var (chosen, active) in new[] { ("", "image/first-test"), ("image/second-test", "image/second-test"), ("image/incomplete-test", "image/first-test") })
+        foreach (var (chosen, active) in new[] { ("", firstId), (secondId, secondId), (missingId, firstId) })
         {
-            await _settings.UpdateAsync(current => current with { SelectedImageModel = "" });
-            await SelectImageModelAsync(chosen);
-            if (_settings.Current.SelectedImageModel != chosen)
-                throw new InvalidOperationException("Die Auswahl des Bildmodells wurde nicht gespeichert.");
+            await _settings.UpdateAsync(current => video ? current with { SelectedVideoModel = "" } : current with { SelectedImageModel = "" });
+            await (video ? SelectVideoModelAsync(chosen) : SelectImageModelAsync(chosen));
+            if ((video ? _settings.Current.SelectedVideoModel : _settings.Current.SelectedImageModel) != chosen)
+                throw new InvalidOperationException("Die Auswahl des Modells wurde nicht gespeichert: " + heading);
             var flyout = new Flyout();
             flyouts.Add(flyout);
-            PopulateModelSelectionFlyout(flyout, models, imageModels: imageModels);
+            PopulateModelSelectionFlyout(flyout, models, imageModels: video ? null : mediaModels, videoModels: video ? mediaModels : null);
             flyout.ShowAt(ModelButton);
             await WaitForNativePreviewFrameAsync();
             var group = content(flyout);
-            await WaitForPagingSmokeAsync(() => Descendants(group).OfType<Button>().Count(button => button.Tag is string id && id.StartsWith("image/", StringComparison.Ordinal))
-                == imageModels.Length, "Die Bildmodelle erscheinen nicht in der Modellauswahl.");
+            await WaitForPagingSmokeAsync(() => Descendants(group).OfType<Button>().Count(button => button.Tag is string id && id.StartsWith(kind + "/", StringComparison.Ordinal))
+                == mediaModels.Length, "Die Modelle erscheinen nicht in der Modellauswahl: " + heading);
             var texts = Descendants(group).OfType<TextBlock>().Select(label => label.Text).ToArray();
-            if (!texts.Contains("Text to Image") || !texts.Any(text => text.StartsWith("Fehlt: VAE", StringComparison.Ordinal)))
-                throw new InvalidOperationException("Der Gruppe der Bildmodelle fehlen Überschrift oder Hinweis.");
-            foreach (var row in Descendants(group).OfType<Button>().Where(button => button.Tag is string id && id.StartsWith("image/", StringComparison.Ordinal)))
+            if (!texts.Contains(heading) || !texts.Any(text => text.StartsWith("Fehlt: VAE", StringComparison.Ordinal)))
+                throw new InvalidOperationException($"Der Gruppe {heading} fehlen Überschrift oder Hinweis.");
+            foreach (var row in Descendants(group).OfType<Button>().Where(button => button.Tag is string id && id.StartsWith(kind + "/", StringComparison.Ordinal)))
             {
                 var isChecked = Descendants(row).OfType<FontIcon>().Any(icon => icon.Glyph == "\uE73E");
-                if (isChecked != ((string)row.Tag == active) || row.IsEnabled == ((string)row.Tag == "image/incomplete-test"))
-                    throw new InvalidOperationException($"Falscher Zustand des Bildmodells {row.Tag} bei der Auswahl '{chosen}'.");
+                if (isChecked != ((string)row.Tag == active) || row.IsEnabled == ((string)row.Tag == missingId))
+                    throw new InvalidOperationException($"Falscher Zustand des Modells {row.Tag} bei der Auswahl '{chosen}'.");
             }
-            await SaveMathPreviewAsync(group, "native-model-selection-image-models.png");
+            await SaveMathPreviewAsync(group, $"native-model-selection-{kind}-models.png");
             flyout.Hide();
             await WaitForNativePreviewFrameAsync();
         }

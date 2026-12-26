@@ -6,28 +6,29 @@ namespace Missum.Ai.Server.Tests;
 public sealed class VideoAudioAnalysisTests
 {
     [Fact]
-    public void FusionContextCombinesVisionAndTimedSpeechWithoutLosingTheUserRequest()
+    public void ATranscriptNamesTheTimeAndTheSpeakerOfEachPassage()
     {
-        var transcription = new TranscriptionResponse(
-            "Die Pumpe startet. Der Druck steigt.",
-            "de",
-            0.99,
-            [
-                new(1.25, 3.5, "Die Pumpe startet.", "Person 1"),
-                new(8, 10.125, "Der Druck steigt."),
-            ],
-            "faster-whisper-large-v3");
+        var speech = new TranscriptionResponse("", "de", 0.99,
+        [
+            new(1.25, 3.5, "Die Pumpe startet.", "Person 1"),
+            new(3.5, 6, "Der Druck steigt.", "Person 1"),
+            new(8, 10.125, "Und jetzt?", "Person 2"),
+            new(70, 74, "Alles läuft."),
+        ], "faster-whisper-large-v3");
 
-        var messages = AgentToolExecutor.BuildVideoAndAudioFusionMessages(
-            "Bewerte den Anlagenstart.",
-            "Das Manometer steigt von zwei auf drei bar.",
-            transcription);
+        Assert.Equal(["[0:01] Person 1: Die Pumpe startet. Der Druck steigt.", "[0:08] Person 2: Und jetzt?", "[1:10] Alles läuft."],
+            AgentToolExecutor.TranscriptLines(speech, null, null, 80).Select(static line => line.Text));
+        // A section only gets what is said in it.
+        Assert.Equal(["[0:08] Person 2: Und jetzt?"], AgentToolExecutor.TranscriptLines(speech, 7, 60, 80).Select(static line => line.Text));
+    }
 
-        Assert.Equal(2, messages.Count);
-        var user = messages.Single(static message => message.Role == "user").Content;
-        Assert.Contains("Bewerte den Anlagenstart", user, StringComparison.Ordinal);
-        Assert.Contains("Das Manometer steigt", user, StringComparison.Ordinal);
-        Assert.Contains("[00:01.250–00:03.500] Person 1: Die Pumpe startet.", user, StringComparison.Ordinal);
-        Assert.Contains("[00:08.000–00:10.125] Der Druck steigt.", user, StringComparison.Ordinal);
+    [Fact]
+    public void APictureOfAVideoNamesItsTimes()
+    {
+        Assert.Equal("Einzelbild bei 0.5 s", AgentToolExecutor.FrameNote(new Dictionary<string, string> { ["timecodeSeconds"] = "0.5" }, 12));
+        Assert.Equal("Einzelbild bei 1:05, unverändert bis 2:00", AgentToolExecutor.FrameNote(
+            new Dictionary<string, string> { ["timecodeSeconds"] = "65", ["untilSeconds"] = "120" }, 300));
+        Assert.Equal("Einzelbilder, zeilenweise, bei 0:00, 0:10, 1:00", AgentToolExecutor.FrameNote(
+            new Dictionary<string, string> { ["timecodeSeconds"] = "0", ["times"] = "0 10 60" }, 300));
     }
 }

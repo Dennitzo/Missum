@@ -214,27 +214,6 @@ public sealed class AssistantIntegrationTests
     }
 
     [Fact]
-    public void MediaAnalysisPrefersDocumentsAndOtherwiseRequiresMatchingMedia()
-    {
-        var now = DateTimeOffset.UtcNow;
-        var image = new AssistantAttachment(
-            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "foto.png", "image/png", "blob", 10, now);
-
-        Assert.True(AssistantCoordinator.HasMediaAnalysisContext(
-            PromptTriggerAction.AudioAnalysis,
-            hasDocuments: true,
-            []));
-        Assert.True(AssistantCoordinator.HasMediaAnalysisContext(
-            PromptTriggerAction.ImageAnalysis,
-            hasDocuments: false,
-            [image]));
-        Assert.False(AssistantCoordinator.HasMediaAnalysisContext(
-            PromptTriggerAction.VideoAnalysis,
-            hasDocuments: false,
-            [image]));
-    }
-
-    [Fact]
     public void SettingsUseTheGlobalPromptModelSelection()
     {
         var settingsPage = File.ReadAllText(Path.Combine(
@@ -647,9 +626,10 @@ public sealed class AssistantIntegrationTests
     [Fact]
     public void NormalChatCanAutonomouslyUseImageAndMediaTools()
     {
-        // Claude Science keeps generating images; ChatGPT only researches and analyzes.
+        // Claude Science keeps generating images and videos; ChatGPT only researches and analyzes.
         var tools = MissumAiAssistantService.GetAllowedServerTools(null, chatMode: ChatMode.ClaudeScience);
         Assert.Contains("image.generate", tools);
+        Assert.Contains("video.generate", tools);
         Assert.Contains("media.analyze", tools);
         Assert.Contains("web.search", tools);
         Assert.Contains("web.fetch", tools);
@@ -657,6 +637,7 @@ public sealed class AssistantIntegrationTests
         Assert.Contains("media.analyze", chatGpt);
         Assert.Contains("web.search", chatGpt);
         Assert.DoesNotContain("image.generate", chatGpt);
+        Assert.DoesNotContain("video.generate", chatGpt);
         Assert.DoesNotContain("speech.synthesize", chatGpt);
     }
 

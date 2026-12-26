@@ -20,7 +20,8 @@ detail, newest log lines; UTF-8 with BOM, replaced atomically), error.txt on fai
 #>
 [CmdletBinding()]
 param(
-    # Optional components, comma separated: speech. (Image generation needs no service; see manage-image-runtime.ps1.)
+    # Optional components, comma separated: speech. (Images and videos are drawn on Windows, see manage-image-runtime.ps1;
+    # the media service, which every installation has, makes the MP4 files.)
     [string] $Components = '',
     [string] $StatusDirectory = '',
     [string] $DataRoot = '',

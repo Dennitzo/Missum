@@ -29,8 +29,8 @@ public static class RunRequestValidator
     };
     private static readonly HashSet<string> ServerTools = new(StringComparer.Ordinal)
     {
-        "web.search", "web.fetch", "web.deepResearch", "media.inspect", "media.analyze",
-        "image.generate", "speech.synthesize", "math.evaluate", "context.embed", "context.retrieve",
+        "web.search", "web.fetch", "web.deepResearch", "media.analyze",
+        "image.generate", "video.generate", "speech.synthesize", "context.embed", "context.retrieve",
     };
 
     public static void Validate(RunRequest request)
@@ -180,7 +180,7 @@ public static class RunRequestValidator
         ValidateClientTools(request.ClientTools);
         if (request.AllowedServerTools is { Count: > 32 }
             || request.AllowedServerTools?.Any(tool =>
-                string.IsNullOrWhiteSpace(tool) || !ServerTools.Contains(tool)) == true)
+                string.IsNullOrWhiteSpace(tool) || !ServerTools.Contains(tool) && !AgentToolCatalog.IsFormerServerTool(tool)) == true)
         {
             throw new ArgumentException("The run contains unknown or excessive allowed server tools.");
         }

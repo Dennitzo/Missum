@@ -14,7 +14,7 @@ public sealed class SubagentLiveTests(ITestOutputHelper output)
     private static readonly JsonSerializerOptions ProtocolJson = MissumAiProtocol.CreateJsonOptions();
     private static readonly JsonSerializerOptions EvidenceJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly string[] ExpectedParentServerTools = ["subagent.spawn", "subagent.wait", "coding.updatePlan"];
-    private static readonly string[] ExpectedChildServerTools = ["math.evaluate", "coding.updatePlan"];
+    private static readonly string[] ExpectedChildServerTools = ["coding.updatePlan"];
     private static readonly RunState[] TerminalStates = [RunState.Completed, RunState.Failed, RunState.Cancelled, RunState.Interrupted];
     private static readonly (string Name, int Value)[] ExpectedResultFields = [("count", 3), ("sum", 81), ("weighted_sum", 308)];
 
@@ -44,7 +44,7 @@ public sealed class SubagentLiveTests(ITestOutputHelper output)
                 Workspace: {workspace}
                 Kennung: {marker}
                 Führe diese Arbeit vollständig mit genau einem Subagenten aus:
-                1. Starte sofort subagent.spawn mit access="edit" und diesem Auftrag: Lies input.csv genau einmal mit coding.read. Ermittle count aus den Datenzeilen. Berechne weighted_sum zwingend mit math.evaluate, operation=dot, left=Vektor der aus input.csv gelesenen value-Werte, right=Vektor der zugehörigen weight-Werte. Berechne auch sum der value-Spalte mit math.evaluate, operation=dot, left=derselbe value-Vektor, right=gleich langer Vektor aus Einsen. Übernimm die tatsächlichen Werkzeugergebnisse; rechne die Summen nicht selbst im Modell aus. Schreibe ausschließlich result.txt mit coding.write und exakt drei Zeilen count=<Zahl>, sum=<Zahl>, weighted_sum=<Zahl>. Verwende ausschließlich coding.read, math.evaluate und coding.write, keine Shellbefehle und lies das geschriebene Ergebnis nicht noch einmal. Antworte anschließend mit diesen drei tatsächlichen Zahlen und dem erzeugten Dateipfad. Dein Schreibpfad ist ausschließlich result.txt; der Hauptagent bearbeitet main.txt.
+                1. Starte sofort subagent.spawn mit access="edit" und diesem Auftrag: Lies input.csv genau einmal mit coding.read. Ermittle count aus den Datenzeilen. Berechne sum als Summe der value-Spalte und weighted_sum als Summe aller Produkte value mal weight. Schreibe ausschließlich result.txt mit coding.write und exakt drei Zeilen count=<Zahl>, sum=<Zahl>, weighted_sum=<Zahl>. Verwende ausschließlich coding.read und coding.write, keine Shellbefehle und lies das geschriebene Ergebnis nicht noch einmal. Antworte anschließend mit diesen drei tatsächlichen Zahlen und dem erzeugten Dateipfad. Dein Schreibpfad ist ausschließlich result.txt; der Hauptagent bearbeitet main.txt.
                 2. Arbeite währenddessen selbst: Schreibe mit coding.write main.txt mit den Zeilen marker={marker} und parent_stage=prepared. Deine eigene Aufgabe benötigt keine Datei-Leseoperation.
                 3. Hole anschließend das echte Subagent-Ergebnis mit subagent.wait und der erhaltenen runId ab. Verwende count, sum und weighted_sum direkt aus dieser Rückgabe. Lies weder input.csv noch result.txt, wiederhole keine Rechnung des Subagenten und starte keinen zweiten Subagenten.
                 4. Aktualisiere main.txt mit coding.write und expectedSha256 aus deinem ersten Schreibbeleg. Inhalt: marker={marker}, parent_stage=completed und die drei vom Subagenten gelieferten Zeilen count, sum, weighted_sum. Verwende nur zwei eigene coding.write-Aufrufe auf main.txt, keine coding.read-/coding.edit-/coding.command-Aufrufe. Beende mit einer kurzen Antwort, welche die übernommenen drei Zahlen enthält.
@@ -53,7 +53,7 @@ public sealed class SubagentLiveTests(ITestOutputHelper output)
             ClientCapabilities: ["coding", "coding.process", "coding.evidence", "workspace", "workspace.open", "documents", "documentIo", "visual-tools", "subagents"],
             Limits: new(MaximumOutputTokens: 8000, MaximumContextTokens: 262144),
             SessionId: parentSession.ToString("D"),
-            AllowedServerTools: ["web.search", "web.fetch", "media.inspect", "media.analyze", "image.generate", "speech.synthesize", "math.evaluate", "context.embed", "context.retrieve"],
+            AllowedServerTools: ["web.search", "web.fetch", "media.analyze", "image.generate", "speech.synthesize", "context.embed", "context.retrieve"],
             PreferredGeneralModelId: model, PreferredCodingModelId: model, ReasoningEffort: "none",
             CodingOptions: new(UseWorkingState: true, ReasoningPolicy: "maximum", WorkspacePath: workspace, ContinueSessionContext: true),
             WorkspacePath: workspace);
@@ -178,12 +178,6 @@ public sealed class SubagentLiveTests(ITestOutputHelper output)
             var childEvents = events.Where(item => item.Type == RunEventTypes.SubagentEvent)
                 .Select(item => item.Data.Deserialize<SubagentForwardedEvent>(ProtocolJson)!)
                 .Where(item => item.AgentId == child.AgentId).Select(item => item.Event).ToArray();
-            var mathCompletions = childEvents.Where(item => item.Type == RunEventTypes.ServerToolCompleted
-                && item.Data.GetProperty("tool").GetString() == "math.evaluate").ToArray();
-            Assert.NotEmpty(mathCompletions);
-            Assert.Contains(mathCompletions, item => item.Data.GetProperty("success").GetBoolean()
-                && item.Data.GetProperty("result").GetProperty("operation").GetString() == "dot"
-                && item.Data.GetProperty("result").GetProperty("result").GetDouble() == 308d);
             Assert.Equal(SubagentAccess.Edit, child.Access);
             Assert.Equal(SubagentPlacement.Parallel, child.Mode);
             Assert.DoesNotContain(childEvents, item => item.Type == "subagent.contextForked");
@@ -240,10 +234,6 @@ public sealed class SubagentLiveTests(ITestOutputHelper output)
                 preparedSessions = events.Where(item => item.Type == RunEventTypes.SubagentEvent
                     && item.Data.GetProperty("event").GetProperty("type").GetString() == "subagent.sessionPrepared")
                     .Select(item => new { item.CreatedAt, metadata = item.Data.GetProperty("event").GetProperty("data") }),
-                mathEvaluations = events.Where(item => item.Type == RunEventTypes.SubagentEvent
-                    && item.Data.GetProperty("event").GetProperty("type").GetString() == RunEventTypes.ServerToolCompleted
-                    && item.Data.GetProperty("event").GetProperty("data").GetProperty("tool").GetString() == "math.evaluate")
-                    .Select(item => new { item.CreatedAt, receipt = item.Data.GetProperty("event").GetProperty("data") }),
                 timings = events.Where(item => item.Type is RunEventTypes.ModelGeneration or RunEventTypes.SubagentStarted or RunEventTypes.SubagentCompleted
                     || item.Type == RunEventTypes.SubagentEvent && item.Data.GetProperty("event").GetProperty("type").GetString() == RunEventTypes.ModelGeneration)
                     .Select(item => new { item.Id, item.Type, item.CreatedAt, elapsedMilliseconds = (item.CreatedAt - (events.FirstOrDefault()?.CreatedAt ?? item.CreatedAt)).TotalMilliseconds, item.Data }),

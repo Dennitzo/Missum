@@ -78,13 +78,16 @@ public sealed partial class HuggingFaceHubClient : IDisposable
 
         var files = await GetFilesAsync(repo, commit, cancellationToken).ConfigureAwait(false);
         var extras = new List<HubFile>();
-        foreach (var (source, path) in ModelHubImageModels.CompanionsOf(repo))
+        foreach (var (source, path) in ModelHubMediaModels.CompanionsOf(repo))
         {
-            var sourceCommit = await GetCommitAsync(source, cancellationToken).ConfigureAwait(false);
-            var found = (await GetFilesAsync(source, sourceCommit, cancellationToken).ConfigureAwait(false))
-                .FirstOrDefault(file => string.Equals(file.Path, path, StringComparison.OrdinalIgnoreCase))
+            // A file of the model's own repository belongs to its snapshot, like the model itself.
+            var own = string.Equals(source, repo, StringComparison.OrdinalIgnoreCase);
+            var sourceCommit = own ? commit : await GetCommitAsync(source, cancellationToken).ConfigureAwait(false);
+            var found = (own ? files : await GetFilesAsync(source, sourceCommit, cancellationToken).ConfigureAwait(false))
+                .Where(file => ModelHubMediaModels.Matches(path, file.Path))
+                .OrderByDescending(file => file.Path, StringComparer.OrdinalIgnoreCase).FirstOrDefault()
                 ?? throw new InvalidOperationException($"{source} enthält {path} nicht mehr.");
-            extras.Add(found with { Repo = source, Commit = sourceCommit });
+            extras.Add(own ? found : found with { Repo = source, Commit = sourceCommit });
         }
         return new HubModelDetails(repo, commit, lastModified, baseModel, pipeline, parameters, context, files, extras);
     }
@@ -195,7 +198,7 @@ public sealed partial class HuggingFaceHubClient : IDisposable
 
     private static void ValidateRepo(string repo)
     {
-        if (!(repo.StartsWith(Author + "/", StringComparison.OrdinalIgnoreCase) || ModelHubImageModels.IsCompanionRepository(repo))
+        if (!(repo.StartsWith(Author + "/", StringComparison.OrdinalIgnoreCase) || ModelHubMediaModels.IsCompanionRepository(repo))
             || repo.Contains("..", StringComparison.Ordinal) || repo.Count(c => c == '/') != 1)
             throw new ArgumentException("Nur unsloth-Modelle werden unterstützt.", nameof(repo));
     }

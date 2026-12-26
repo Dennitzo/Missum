@@ -183,7 +183,7 @@ public sealed partial class NativeAssistantPage
                 .GroupBy(model => S(model, "id")).Select(group => group.FirstOrDefault(model => S(model, "role") == role)
                     is { ValueKind: JsonValueKind.Object } matching ? matching : group.First()).ToArray();
             PopulateModelSelectionFlyout(flyout, models, models.Length == 0 ? "Keine heruntergeladenen Modelle verfügbar." : null,
-                Items(catalog, "imageModels").ToArray());
+                Items(catalog, "imageModels").ToArray(), Items(catalog, "videoModels").ToArray());
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -199,7 +199,8 @@ public sealed partial class NativeAssistantPage
         return flyout;
     }
 
-    private void PopulateModelSelectionFlyout(Flyout flyout, JsonElement[] models, string? notice = null, JsonElement[]? imageModels = null)
+    private void PopulateModelSelectionFlyout(Flyout flyout, JsonElement[] models, string? notice = null,
+        JsonElement[]? imageModels = null, JsonElement[]? videoModels = null)
     {
         var panel = new StackPanel { Width = 232, Spacing = 0 };
         panel.Children.Add(new TextBlock { Text = NativeText.Get("Modell auswählen"), FontSize = 13, Foreground = NativeThemeBrushes.MutedText,
@@ -214,35 +215,34 @@ public sealed partial class NativeAssistantPage
         if (models.Length == 0)
             rows.Children.Add(new TextBlock { Text = notice ?? "Modelle werden geladen …", FontSize = 13,
                 TextWrapping = TextWrapping.Wrap, Foreground = NativeThemeBrushes.MutedText, Margin = new(0, 4, 0, 6) });
-        if (imageModels is { Length: > 0 })
-        {
-            rows.Children.Add(new TextBlock { Text = "Text to Image", FontSize = 13, Foreground = NativeThemeBrushes.MutedText,
-                Margin = new(0, 10, 0, 6) });
-            var complete = imageModels.Where(model => Items(model, "missing").Length == 0).Select(model => S(model, "id")).ToArray();
-            // The same choice the gateway makes: the selected model when it is complete, else the first complete one.
-            var active = complete.Contains(_settings.Current.SelectedImageModel) ? _settings.Current.SelectedImageModel : complete.FirstOrDefault();
-            foreach (var model in imageModels)
-            {
-                var id = S(model, "id");
-                var title = S(model, "displayName", id);
-                var missing = string.Join(", ", Items(model, "missing").Select(item => item.GetString()));
-                var row = ModelSelectionRow(flyout, id, title, id == active, () => SelectImageModelAsync(id));
-                if (missing.Length > 0)
-                {
-                    row.IsEnabled = false;
-                    ToolTipService.SetToolTip(row, title);
-                    rows.Children.Add(row);
-                    rows.Children.Add(new TextBlock { Text = "Fehlt: " + missing + " – im Modell Hub bei diesem Modell laden.", FontSize = 11,
-                        TextWrapping = TextWrapping.Wrap, Foreground = NativeThemeBrushes.MutedText, Margin = new(0, 0, 0, 6) });
-                    continue;
-                }
-                rows.Children.Add(row);
-            }
-        }
+        AddMediaModels(rows, flyout, "Text to Image", imageModels, _settings.Current.SelectedImageModel, SelectImageModelAsync);
+        AddMediaModels(rows, flyout, "Text to Video", videoModels, _settings.Current.SelectedVideoModel, SelectVideoModelAsync);
         panel.Children.Add(new ScrollViewer { Content = rows, MaxHeight = 340, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalContentAlignment = HorizontalAlignment.Stretch });
         flyout.Content = panel;
+    }
+
+    private static void AddMediaModels(StackPanel rows, Flyout flyout, string heading, JsonElement[]? models, string? chosen, Func<string, Task> select)
+    {
+        if (models is not { Length: > 0 }) return;
+        rows.Children.Add(new TextBlock { Text = heading, FontSize = 13, Foreground = NativeThemeBrushes.MutedText, Margin = new(0, 10, 0, 6) });
+        var complete = models.Where(model => Items(model, "missing").Length == 0).Select(model => S(model, "id")).ToArray();
+        // The same choice the gateway makes: the selected model when it is complete, else the first complete one.
+        var active = complete.Contains(chosen) ? chosen : complete.FirstOrDefault();
+        foreach (var model in models)
+        {
+            var id = S(model, "id");
+            var title = S(model, "displayName", id);
+            var missing = string.Join(", ", Items(model, "missing").Select(item => item.GetString()));
+            var row = ModelSelectionRow(flyout, id, title, id == active, () => select(id));
+            rows.Children.Add(row);
+            if (missing.Length == 0) continue;
+            row.IsEnabled = false;
+            ToolTipService.SetToolTip(row, title);
+            rows.Children.Add(new TextBlock { Text = "Fehlt: " + missing + " – im Modell Hub bei diesem Modell laden.", FontSize = 11,
+                TextWrapping = TextWrapping.Wrap, Foreground = NativeThemeBrushes.MutedText, Margin = new(0, 0, 0, 6) });
+        }
     }
 
     private static Button ModelSelectionRow(Flyout flyout, string id, string title, bool selected, Func<Task> select)
@@ -272,10 +272,16 @@ public sealed partial class NativeAssistantPage
         return button;
     }
 
-    private async Task SelectImageModelAsync(string modelId)
+    private Task SelectImageModelAsync(string modelId) =>
+        SelectMediaModelAsync(modelId, _settings.Current.SelectedImageModel, settings => settings with { SelectedImageModel = modelId });
+
+    private Task SelectVideoModelAsync(string modelId) =>
+        SelectMediaModelAsync(modelId, _settings.Current.SelectedVideoModel, settings => settings with { SelectedVideoModel = modelId });
+
+    private async Task SelectMediaModelAsync(string modelId, string? chosen, Func<Missum.Core.Models.AppSettings, Missum.Core.Models.AppSettings> choose)
     {
-        if (_disposed || ActiveSubagent is not null || modelId.Length == 0 || _settings.Current.SelectedImageModel == modelId) return;
-        try { await _settings.UpdateAsync(settings => settings with { SelectedImageModel = modelId }); }
+        if (_disposed || ActiveSubagent is not null || modelId.Length == 0 || chosen == modelId) return;
+        try { await _settings.UpdateAsync(choose); }
         catch (OperationCanceledException) { }
         catch (Exception exception) { if (!_disposed) ShowError(exception.Message); }
     }

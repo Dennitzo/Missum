@@ -112,7 +112,7 @@ class ImageOrderTests(unittest.TestCase):
             dict(prompt=prompt, width=1024, height=1024, seed=2**31 - 1, references=[base64.b64encode(photo).decode()]),
             dict(prompt="again", references=[0])])).encode()
 
-        def draw(server, model, gpu, orders, progress, cancelled, done, failed, log):
+        def draw(server, model, gpu, orders, progress, cancelled, done, failed, log, memory):
             seen.extend((order["prompt"], order["references"]) for order in orders)
             done(0, 0, 1, b"png")
             failed(1, "no memory")
@@ -128,6 +128,52 @@ class ImageOrderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "image.invalid_reference"):
                 self.manager.image_generate(dict(images=[dict(prompt="x", references=references)]), None, lambda: False, None, None)
         self.assertIsNone(self.manager.image_gpu)
+
+    def test_videos_have_their_own_models_and_arrive_in_pieces(self):
+        snapshot = self.root / "models--unsloth--LTX-2.5-GGUF/snapshots/a"
+        with self.assertRaisesRegex(ValueError, "video.model_missing"):
+            self.manager.image_plan(None, kind="video")
+        write(snapshot / "distilled/ltx-2.5-22b-distilled-Q8_0.gguf")
+        with self.assertRaisesRegex(ValueError, "video.model_incomplete: Text-Encoder"):
+            self.manager.image_plan(None, kind="video")
+        for name in ("text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors", "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+                     "vae/ltx-2.5-audio-vae-bf16.safetensors", "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"):
+            write(snapshot / name)
+        listed = self.manager.image_models()
+        self.assertEqual(["MiniMax H3 Image · Q4_K", "MiniMax H3 Image · Q8_0"], [model["displayName"] for model in listed["models"]])
+        [video] = listed["videos"]
+        self.assertEqual(("LTX-2.5 distilled · Q8_0", []), (video["displayName"], video["missing"]))
+        self.main("CUDA0", "main")
+        with patch.object(catalog, "gpu_inventory", return_value=self.gpus(8, 8)):
+            self.assertEqual(["main"], self.manager.image_plan(video["id"], kind="video")["unload"])
+
+        server = catalog.start_gpu_control(self.manager, "127.0.0.1", 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        film, seen = bytes(range(256)) * 8192, []
+        order = dict(prompt="A fox runs", width=1280, height=704, frames=121, fps=24)
+        body = json.dumps(dict(gpuIndex=0, videos=[dict(order, startImage=base64.b64encode(b"photo").decode()),
+                                                   dict(order, startImage=0, endImage=None)])).encode()
+
+        def draw(server, model, gpu, orders, progress, cancelled, done, failed, log, memory):
+            seen.append((model["kind"], [item["references"] for item in orders]))
+            done(0, 0, 7, film)
+            failed(1, "no memory")
+
+        with patch.object(catalog, "draw", side_effect=draw):
+            request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/videos/generate", body)
+            with urllib.request.urlopen(request, timeout=30) as response:
+                lines = [json.loads(line) for line in response]
+        self.assertEqual([("video", [[b"photo", None], [0, None]])], seen)
+        start = next(index for index, line in enumerate(lines) if "video" in line)
+        self.assertEqual(dict(order=0, seed=7, length=len(film)), lines[start]["video"])
+        pieces = [base64.b64decode(line["data"]) for line in lines[start + 1:] if "data" in line]
+        self.assertGreater(len(pieces), 1)
+        self.assertEqual(film, b"".join(pieces))
+        self.assertEqual([dict(failed=dict(order=1, message="no memory")), dict(finished=True)], lines[-2:])
+        for change in (dict(width=1270), dict(frames=120), dict(startImage=0), dict(prompt=" ")):
+            with self.assertRaisesRegex(ValueError, "video.invalid_"):
+                self.manager.image_generate(dict(videos=[dict(order, **change)]), None, lambda: False, None, None, "video")
 
     def test_a_main_model_waits_for_the_drawing_before_it_is_placed(self):
         self.manager.image_gpu = 1
@@ -187,9 +233,10 @@ class RuntimeInstallerTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "installs a Windows build")
     def test_a_failed_installation_names_its_reason_and_only_an_order_tries_again_at_once(self):
-        installer = self.installer(1, "Für die Bildlaufzeit fehlt Speicherplatz.\r\n".encode("oem"), installs=False)
+        reason = "Für die Laufzeit für Bilder und Videos fehlt Speicherplatz."
+        installer = self.installer(1, (reason + "\r\n").encode("oem"), installs=False)
         for _ in range(2):
-            with self.assertRaisesRegex(ValueError, "image.runtime_missing: Für die Bildlaufzeit fehlt Speicherplatz."):
+            with self.assertRaisesRegex(ValueError, "image.runtime_missing: " + reason):
                 installer.wait(lambda _: None, lambda: False)
         installer.start()
         self.assertEqual(2, len(self.runs))

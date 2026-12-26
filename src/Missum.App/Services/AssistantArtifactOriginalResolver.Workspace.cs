@@ -16,13 +16,13 @@ public sealed partial class AssistantArtifactOriginalResolver
         var steps = message.ToolSteps ?? [];
         var inputIndex = -1;
         for (var index = 0; index < steps.Count; index++)
-            if (steps[index].Tool == "image.input" && JsonString(steps[index].OutputJson, "uploadId", true) == uploadId)
+            if (steps[index].Tool == "image.input" && LoadedUpload(steps[index], uploadId))
                 inputIndex = index;
         if (inputIndex < 0) return null;
         var input = steps[inputIndex];
-        var relative = JsonString(input.InputJson, "path", false);
-        var mediaType = JsonString(input.OutputJson, "mediaType", true);
-        if (JsonString(input.InputJson, "operation", false) != "file" || string.IsNullOrWhiteSpace(relative)
+        var relative = ListedFile(input.OutputJson, uploadId, "projectPath") ?? JsonString(input.InputJson, "path", false);
+        var mediaType = ListedFile(input.OutputJson, uploadId, "mediaType") ?? JsonString(input.OutputJson, "mediaType", true);
+        if (JsonString(input.InputJson, "operation", false) is not ("file" or Missum.Ai.Contracts.MediaFiles.LoadOperation) || string.IsNullOrWhiteSpace(relative)
             || mediaType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) != true) return null;
         var session = await _chats.GetSessionAsync(message.SessionId, token).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(session?.CodingWorkspacePath)) return null;

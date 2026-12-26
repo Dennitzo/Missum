@@ -52,8 +52,8 @@ public sealed class CapabilityService
             CreateModelCapability(_options.EmbeddingModelId, "embedding", _options.EmbeddingContextLength, false, false),
         ],
         [
-            "web.search", "web.fetch", "web.deepResearch", "media.inspect", "media.analyze",
-            "image.generate", "speech.synthesize", "math.evaluate", "context.embed", "context.retrieve",
+            "web.search", "web.fetch", "web.deepResearch", "media.analyze",
+            "image.generate", "video.generate", "speech.synthesize", "context.embed", "context.retrieve",
             "coding.updatePlan",
             "subagent.spawn", "subagent.wait",
             "process.status", "process.output", "process.stop", "process.wait",
@@ -109,10 +109,11 @@ public sealed class CapabilityService
         Extensions:
         [
             new("builtin.web", "1.0.0", "active", ["web.search", "web.fetch", "web.deepResearch"]),
-            new("builtin.media", "1.0.0", "active", ["media.inspect", "media.analyze"]),
+            new("builtin.media", "1.0.0", "active", ["media.analyze"]),
             new("builtin.image", "1.0.0", "active", ["image.generate"]),
+            new("builtin.video", "1.0.0", "active", ["video.generate"]),
             new("builtin.speech", "1.0.0", "active", ["speech.synthesize"]),
-            new("builtin.context", "1.0.0", "active", ["math.evaluate", "context.embed", "context.retrieve"]),
+            new("builtin.context", "1.0.0", "active", ["context.embed", "context.retrieve"]),
             new("builtin.coding", "1.0.0", "active", ["coding.updatePlan"]),
         ], ContextProfiles: _options.EnableCompactContextProfile ? [ToolContextProfiles.Current] : []);
 

@@ -265,6 +265,9 @@ public sealed partial class NativeAssistantPage
                 firstVisibleBlock = false;
             }
         }
+        // One file that several steps or calls brought is shown once.
+        static JsonElement[] Distinct(IEnumerable<JsonElement> files) =>
+            [.. files.DistinctBy(file => S(file, "sha256") is { Length: > 0 } hash ? hash + "\n" + S(file, "fileName") : S(file, "id"))];
         if (!assistant)
         {
             Text("userText", content, 0);
@@ -291,12 +294,12 @@ public sealed partial class NativeAssistantPage
                     Text(activityKey ?? "text:" + offset, content[offset..position], offset, activitySlot: activityKey is not null, replacesKey);
                     if (activityKey is not null) activityKey += ":after:" + position;
                     offset = position;
-                    result.Add(new("artifacts:step:" + anchor.Key, "artifacts", "", 0, default, anchor.Images));
+                    result.Add(new("artifacts:step:" + anchor.Key, "artifacts", "", 0, default, Distinct(anchor.Images)));
                 }
                 Text(activityKey ?? "text:" + offset, content[offset..next], offset, activitySlot: activityKey is not null, replacesKey);
                 offset = next;
             }
-            foreach (var activity in NativeActivityProjection.Build(VisibleSteps(steps, content),
+            foreach (var activity in NativeActivityProjection.Build(VisibleSteps(steps, content, showReasoning),
                 S(message, "status") is "streaming" or "pending", content.Length, waitingForModel, showReasoning))
             {
                 var step = activity.Step;
@@ -320,10 +323,9 @@ public sealed partial class NativeAssistantPage
                 }
                 else result.Add(new(activity.Key, tool is "subagent" or "subagent.completed" ? "subagent" : tool == "assistant.continuation" ? "continuationReceipt" : tool == "context.compact" ? "compactionReceipt" : "tool",
                     "", 0, step, Number: tool == "assistant.activity" ? number : ++number, ReplacesKey: activity.ReplacesKey, OwnsActivitySlot: true));
-                // The Computer-Use receipt shows the comments between its steps itself.
-                if (ComputerStepBundling.ContentEnd(step) is { } groupEnd) offset = Math.Clamp(groupEnd, offset, content.Length);
-                if (artifactGroups.Remove(stepId, out var images))
-                    result.Add(new("artifacts:step:" + stepId, "artifacts", "", 0, default, images));
+                var files = MediaStepBundling.Parts(step)
+                    .SelectMany(part => artifactGroups.Remove(S(part, "id"), out var own) ? own : []).ToArray();
+                if (files.Length > 0) result.Add(new("artifacts:step:" + stepId, "artifacts", "", 0, default, Distinct(files)));
             }
             TextUntil(content.Length);
             // Legacy anchored images without an original source offset wait
@@ -343,14 +345,14 @@ public sealed partial class NativeAssistantPage
     }
 
     /// <summary>
-    /// The steps a message shows: without those another row stands for, and every run of Computer-Use steps as one receipt.
+    /// The steps a message shows: without those another row stands for, and every run of media steps as one.
     /// </summary>
-    private static IEnumerable<JsonElement> VisibleSteps(JsonElement[] steps, string content)
+    private static IEnumerable<JsonElement> VisibleSteps(JsonElement[] steps, string content, bool showReasoning)
     {
         var receipts = steps.Where(step => S(step, "tool") is "subagent" or "subagent.completed").ToArray();
-        return ComputerStepBundling.Bundle(steps.Where(step => !IsDeepResearchReceipt(step)
+        return MediaStepBundling.Bundle(steps.Where(step => !IsDeepResearchReceipt(step)
             && !IsAcceptedSubagentManagementStep(step, receipts)
-            && (S(step, "tool") != "assistant.continuation" || S(step, "status") == "completed")), content);
+            && (S(step, "tool") != "assistant.continuation" || S(step, "status") == "completed")), content, showReasoning);
     }
 
     /// <summary>An assistant answer that the model is still writing: its text blocks reveal at reading pace.</summary>
@@ -384,6 +386,10 @@ public sealed partial class NativeAssistantPage
         return null;
     }
 
+    /// <summary>The files of a step begin where its title does and keep a little distance to the text after them.</summary>
+    private static Thickness ArtifactMargin(string key) =>
+        key.StartsWith("artifacts:step:", StringComparison.Ordinal) ? new(ToolStepView.TitleOffset, 0, 0, 8) : default;
+
     private NativeVirtualizingBlockPanel.Row VirtualRow(string messageId, JsonElement message, LogicalBlock block)
     {
         object version = block.Kind switch
@@ -394,10 +400,21 @@ public sealed partial class NativeAssistantPage
             "tool" or "subagent" or "continuationReceipt" or "compactionReceipt" => block.Data,
             _ => MessageVersion(message),
         };
+        var files = block.Artifacts?.Length ?? 0;
         var estimate = block.Kind switch { "text" => Math.Max(38, block.Text.Length / 85d * 26 + 12),
-            "steering" => Math.Max(38, block.Text.Length / 85d * 26 + 12) + 36, "artifacts" => 360, "header" => 18, _ => 44 };
-        Func<double, double>? estimator = block.Kind is "text" or "steering"
-            ? width => NativeSectionEstimate.Text(block.Text, width) + (block.Kind == "steering" ? 36 : 0) : null;
+            "steering" => Math.Max(38, block.Text.Length / 85d * 26 + 12) + 36,
+            "artifacts" => ArtifactHeight(720), "header" => 18, _ => 44 };
+        Func<double, double>? estimator = block.Kind switch
+        {
+            "text" or "steering" => width => NativeSectionEstimate.Text(block.Text, width) + (block.Kind == "steering" ? 36 : 0),
+            "artifacts" => ArtifactHeight,
+            _ => null,
+        };
+        double ArtifactHeight(double width)
+        {
+            var margin = ArtifactMargin(block.Key);
+            return NativeArtifactLinks.EstimatedHeight(files, width - margin.Left) + margin.Bottom;
+        }
         return new(block.Key, version, estimate,
             () => CreateVirtualBlock(messageId, message, block), view => UpdateVirtualBlock(view, messageId, message, block), block.ReplacesKey,
             block.Kind == "tool" && S(block.Data, "tool") == "assistant.activity" ? "thinking" : block.Kind, estimator, block.Group);
@@ -429,7 +446,9 @@ public sealed partial class NativeAssistantPage
                 if (((ContentControl)view).Content is NativeStreamingMarkdown createdMarkdown) createdMarkdown.Muted = block.Muted;
                 break;
             case "steering": view = CreateSteeringPromptView(id, message, block.Data); break;
-            case "artifacts": view = new NativeArtifactLinks(block.Artifacts ?? [], Guid.TryParse(id, out var guid) ? guid : null); break;
+            case "artifacts":
+                view = new NativeArtifactLinks(block.Artifacts ?? [], Guid.TryParse(id, out var guid) ? guid : null) { Margin = ArtifactMargin(block.Key) };
+                break;
             case "subagent":
                 var lifecycle = new SubagentLifecycleView(SubagentPlanetFor);
                 lifecycle.SubagentRequested += async agent => { if (_subagents.TryGetValue(agent, out var child)) await ActivateSubagentTabAsync(child); };
@@ -442,7 +461,7 @@ public sealed partial class NativeAssistantPage
                 var tool = new ToolStepView(expanded)
                 {
                     OpenDetails = () => OpenToolTabAsync(id, S(block.Data, "id")),
-                    LoadDetails = () => LoadToolStepDetailsAsync(id, S(block.Data, "id")), ScrollOwner = ConversationScroll,
+                    LoadDetails = () => LoadStepDetailsAsync(id, block.Data), ScrollOwner = ConversationScroll,
                     OpenResearch = () => OpenDeepResearchTabAsync(id, S(block.Data, "id")),
                     CanOpenResearch = () => FindDeepResearchView(id, S(block.Data, "id")) is not null,
                     PinSelection = () => _conversationSelection?.IsSelecting == true,
@@ -511,7 +530,7 @@ public sealed partial class NativeAssistantPage
                 break;
             case Border prompt when block.Kind == "steering": UpdateSteeringPromptView(prompt, id, message, block.Data); break;
             case ToolStepView tool:
-                tool.LoadDetails = () => LoadToolStepDetailsAsync(id, S(block.Data, "id"));
+                tool.LoadDetails = () => LoadStepDetailsAsync(id, block.Data);
                 tool.OpenResearch = () => OpenDeepResearchTabAsync(id, S(block.Data, "id"));
                 tool.CanOpenResearch = () => FindDeepResearchView(id, S(block.Data, "id")) is not null;
                 tool.ResearchHeader = step => ResearchStepHeader(id, step);

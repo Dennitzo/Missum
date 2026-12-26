@@ -1,3 +1,4 @@
+using Missum.Core.Extensions;
 using System.Text;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -341,6 +342,62 @@ public sealed class RemovedToolsMigrationTests
             Assert.Equal("hypothesen.png", await NameAsync(ids[1]));
             Assert.Equal("hypothesen-vorschau.jpg", await NameAsync(ids[2]));
             Assert.Equal("original.png", await NameAsync(ids[3]));
+        }
+        Assert.True(await reopened.CheckIntegrityAsync());
+    }
+
+    [Fact]
+    public async Task TheThreeAnalysisEntriesBecomeOneToolWithoutLosingSelectionsOrPhrases()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var session = await chats.CreateSessionAsync("Medien", ChatMode.Coding);
+        var message = await chats.AddMessageAsync(session.Id, ChatRole.Assistant, "Analyse", MessageStatus.Completed);
+        var now = DateTimeOffset.UtcNow;
+        var run = await environment.Get<IMissumAiRunRepository>().BeginAttemptAsync(new(Guid.NewGuid(), session.Id, message.Id, PromptTriggerAction.Coding,
+            "key", null, 0, "completed", null, null, now, now));
+        var source = new SqliteConnectionStringBuilder { DataSource = environment.DatabasePath, Pooling = false }.ToString();
+        await using (var connection = new SqliteConnection(source))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                DELETE FROM schema_migrations WHERE version=72;
+                UPDATE prompt_triggers SET extension_action_id='builtin.media/image-analysis',action='imageAnalysis' WHERE phrase='Bild analysieren';
+                UPDATE prompt_triggers SET extension_action_id='builtin.media/video-analysis',action='videoAnalysis' WHERE phrase='Video analysieren';
+                INSERT INTO prompt_triggers(id,extension_action_id,action,phrase,description,match_mode,is_enabled,priority,revision,created_at,updated_at) VALUES
+                  ('own-1','builtin.media/image-analysis','imageAnalysis','Schau mal','','prefix',1,5,1,$now,$now),
+                  ('own-2','builtin.media/audio-analysis','audioAnalysis','schau mal','','prefix',1,9,1,$now,$now);
+                UPDATE chat_sessions SET persistent_extension_action_id='builtin.media/image-analysis',
+                  tool_selection='builtin.media/image-analysis;builtin.web/web-search;builtin.media/audio-analysis' WHERE id=$session;
+                UPDATE missum_ai_runs SET action='videoAnalysis',extension_action_id='builtin.media/video-analysis',
+                  additional_action_ids='builtin.media/audio-analysis;builtin.computer/use' WHERE id=$run;
+                """;
+            command.Parameters.AddWithValue("$now", now.ToString("O"));
+            command.Parameters.AddWithValue("$session", session.Id.ToString("D"));
+            command.Parameters.AddWithValue("$run", run.Id.ToString("D"));
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using var reopened = new SqliteDatabase(new MissumInfrastructureOptions { DataDirectory = environment.Directory }, NullLogger<SqliteDatabase>.Instance);
+        await reopened.InitializeAsync();
+
+        Assert.Equal([BuiltInActionIds.MediaAnalysis, BuiltInActionIds.WebSearch], (await chats.GetSessionAsync(session.Id))!.SelectedActionIds);
+        await using (var connection = new SqliteConnection(source))
+        {
+            await connection.OpenAsync();
+            async Task<string> TextAsync(string sql)
+            {
+                await using var read = connection.CreateCommand();
+                read.CommandText = sql;
+                return (string)(await read.ExecuteScalarAsync())!;
+            }
+            Assert.Equal("builtin.media/analyze;builtin.web/web-search", await TextAsync("SELECT tool_selection FROM chat_sessions;"));
+            Assert.Equal("mediaAnalysis|builtin.media/analyze|builtin.media/analyze;builtin.computer/use",
+                await TextAsync("SELECT action||'|'||extension_action_id||'|'||additional_action_ids FROM missum_ai_runs;"));
+            Assert.Equal("own-2", await TextAsync("SELECT group_concat(id) FROM prompt_triggers WHERE phrase='schau mal' COLLATE NOCASE;"));
+            Assert.Equal("Audio analysieren,Bild analysieren,Video analysieren,schau mal", await TextAsync(
+                "SELECT group_concat(phrase) FROM (SELECT phrase FROM prompt_triggers WHERE extension_action_id='builtin.media/analyze' AND action='mediaAnalysis' ORDER BY phrase);"));
         }
         Assert.True(await reopened.CheckIntegrityAsync());
     }

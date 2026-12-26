@@ -63,12 +63,7 @@ public sealed partial class NativeAssistantPage
             if (_session != sessionId || _disposed) return;
             SetToolSelection(ToolSelectionIds.Toggle(_selectedActions, actionId, true));
             _composerInstruction = instruction ?? _composerInstruction;
-            if (!await BeginSelectedMediaCaptureAsync(actionId, sessionId))
-            {
-                _composerToolSelectionBusy = false;
-                await RemoveComposerToolAsync(actionId);
-                return;
-            }
+            await OfferMediaCaptureAsync(actionId, sessionId);
             Composer.Focus(FocusState.Programmatic);
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }

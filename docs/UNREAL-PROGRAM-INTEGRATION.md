@@ -244,7 +244,7 @@ Blickwinkel auf (`views`) und liefert den Bildbefund im selben Ergebnis:
 
 Die Abschlussprüfung eines Laufs verlangt nach der letzten sichtbaren Änderung
 (`visualCheck.required`) einen Befund: entweder eine spätere Aufnahme mit `review.verdict` oder
-den früheren Weg (`image.input`, `media.analyze`, `unreal.status` mit `visionReview`), der
+den früheren Weg (`media.analyze` mit `imagePath`, `unreal.status` mit `visionReview`), der
 weiter gilt und den automatischen Befund überstimmen kann. `deviation` verlangt Nacharbeit,
 `unclear` andere Blickwinkel; nach drei solchen Befunden darf der Lauf mit offenem Befund enden.
 Lesen, Suchen, Vorschau, Speichern, Kompilieren und das Bewegen des Viewports gelten nicht als
@@ -255,11 +255,13 @@ Lesen, Suchen, Vorschau, Speichern, Kompilieren und das Bewegen des Viewports ge
 Editorfenster auf (Outliner, Details, offene Asset-Editoren), `source=camera` eine Kamera der
 Karte. Fehlt das Toolset (vor UE 5.8), nimmt ein transienter SceneCapture die Ansichten auf; als
 letzter Weg bleibt `HighResShot` mit einer Ansicht. Schlägt die Aufnahme fehl, meldet das
-Werkzeug das ausdrücklich; eine Fensteraufnahme über `image.input` wird nie als Editoraufnahme
+Werkzeug das ausdrücklich; eine Fensteraufnahme über `media.analyze` wird nie als Editoraufnahme
 ausgegeben.
 
-`media.analyze` nimmt mit `additionalUploadIds` bis zu sechs weitere Bilder derselben Sache in
-einem Aufruf; die `uploadId`s der Ansichten stehen dafür im Ergebnis der Aufnahme.
+`media.analyze` nimmt in `files` beliebig viele Bilder, Videos, Tonaufnahmen und offene Programmfenster in einem Aufruf:
+`uploadId`s (die der Ansichten stehen im Ergebnis der Aufnahme), Pfade im Projekt oder `window:<Titel>`. Missum lädt die
+Dateien selbst; das frühere `image.input` gibt es als Werkzeug des Modells nicht mehr. Hinweise des Adapters, die es noch
+nennen, übersetzt das Gateway.
 
 Editor-Python (`unreal.python`) sperrt Prozessstarts und das Löschen von Dateien. Geprüft wird
 der Syntaxbaum (Importe und Aufrufe), nicht der Text: ein Kommentar, der `subprocess` nennt, ist
@@ -371,7 +373,7 @@ Missum startet den Editor mit Epics eigenem `PythonScriptPlugin` (`-ExecutePytho
 | --- | --- | --- |
 | Editor-Werkzeuge | `unreal.level`, `unreal.asset`, `unreal.actor`, `unreal.material`, `unreal.landscape`, `unreal.camera`, `unreal.light`, `unreal.blueprint`, `unreal.ui`, `unreal.project` | Strukturierte, quittierte Änderungen mit `operationId` |
 | Editor-Python | `unreal.python` | Beliebiger Python-Code mit dem Modul `unreal` (Assets, Actors, Subsysteme, Projekteinstellungen, Imports). `print` und `result` kommen zurück, Änderungen laufen in einer Editor-Transaktion (Strg+Z). Prozessstarts und rekursives Löschen sind gesperrt. |
-| Vision | `unreal.view.capture` + `image.input` + `media.analyze` | Aufnahme über `HighResShot`; liefert der Editor nach 12 s keine Datei, folgen `AutomationLibrary.take_high_res_screenshot` und ein `SceneCapture2D`-Render-Target. Scheitert alles, wird die Sichtprüfung als ausstehend gemeldet. |
+| Vision | `unreal.view.capture` + `media.analyze` | Aufnahme über `HighResShot`; liefert der Editor nach 12 s keine Datei, folgen `AutomationLibrary.take_high_res_screenshot` und ein `SceneCapture2D`-Render-Target. Scheitert alles, wird die Sichtprüfung als ausstehend gemeldet. |
 | Computersteuerung | – | Nicht im Unreal-Lauf: Das Gateway erlaubt `computer.observe`/`computer.act` nur in einem isolierten Computersteuerungs-Lauf mit genau diesen beiden Werkzeugen (sonst `run.failed`). Klicks im Epic Games Launcher (`unreal.launcher.start` öffnet ihn) oder im Blueprint-Editor laufen im Modus Computersteuerung. |
 
 ## Brücke Blender → Unreal
@@ -403,7 +405,7 @@ Missum startet den Editor mit Epics eigenem `PythonScriptPlugin` (`-ExecutePytho
 
 Befunde aus den Werkzeugaktionen des Agenten und ihre Korrekturen:
 
-- **Bildnamen im Chat:** Der Medienworker nennt jedes Original `original.png`. Der Chat zeigt jetzt den Namen, mit dem image.input das Bild geladen hat (`primaryUpload.fileName`, sonst Pfad des image.input-Schritts). Die Analysetexte gehörten nachweislich zum jeweiligen Bild (gleiche SHA-256). Verwirrend waren die Bilder selbst: der Agent hatte eigene `HighResShot`-Dateien aus `Saved/Screenshots` geraten, darunter ein altes Spielvorschaubild.
+- **Bildnamen im Chat:** Der Medienworker nennt jedes Original `original.png`. Der Chat zeigt jetzt den Namen, mit dem Missum das Bild geladen hat (`primaryUpload.fileName`). Die Analysetexte gehörten nachweislich zum jeweiligen Bild (gleiche SHA-256). Verwirrend waren die Bilder selbst: der Agent hatte eigene `HighResShot`-Dateien aus `Saved/Screenshots` geraten, darunter ein altes Spielvorschaubild.
 - **Drehungen:** `unreal.Rotator` erwartet in Python positionell (roll, pitch, yaw). `make_rotator` und der Sonnenstand übergeben jetzt Schlüsselwörter. Vorher wurden der Nickwinkel als Rollwinkel und der Gierwinkel als Nickwinkel gesetzt (`camera.frame` lieferte pitch 45 / roll 155).
 - **Kameraaufnahme:** Die SceneCapture-Rückfallstufe scheiterte für `source=camera` immer (Ort und Drehung lagen als Wörterbuch vor) und wartete dann 120 s. Beides ist behoben; ein Fehlschlag der letzten Stufe meldet sich sofort mit allen Versuchen.
 - **Aufnahmedateien:** `HighResShot` und die Automationsaufnahme schreiben mit eindeutigem Dateinamen. Nur eine Datei mit diesem Namen gilt als die Aufnahme, nie eine verspätete fremde Datei.

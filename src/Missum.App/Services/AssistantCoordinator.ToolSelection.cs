@@ -13,9 +13,9 @@ public sealed partial class AssistantCoordinator
 {
     /// <summary>
     /// Which selected tool decides the run, most decisive first. Plan mode and Deep Research shape the whole run;
-    /// a program integration and desktop control need the agent run their tools are checked against; analyses frame
-    /// a run that the remaining tools join. Image generation never decides: the model of the run reads the prompt and
-    /// orders the images with image.generate.
+    /// a program integration and desktop control need the agent run their tools are checked against. Analysing media and
+    /// creating images or videos never decide: the model of the run reads the prompt and calls media.analyze,
+    /// image.generate or video.generate.
     /// </summary>
     private static int PrimaryRank(string actionId) => actionId switch
     {
@@ -24,11 +24,10 @@ public sealed partial class AssistantCoordinator
         BuiltInActionIds.ComputerUse => 3,
         _ when !actionId.StartsWith("builtin.", StringComparison.Ordinal) => 3,
         BuiltInActionIds.SelfImprovement => 4,
-        BuiltInActionIds.ImageAnalysis or BuiltInActionIds.VideoAnalysis or BuiltInActionIds.AudioAnalysis => 5,
         BuiltInActionIds.Lean => 6,
         BuiltInActionIds.CreateDocument => 7,
         BuiltInActionIds.WebSearch => 8,
-        BuiltInActionIds.GenerateImage => 10,
+        BuiltInActionIds.MediaAnalysis or BuiltInActionIds.GenerateImage or BuiltInActionIds.GenerateVideo => 10,
         _ => 9,
     };
 
@@ -53,8 +52,8 @@ public sealed partial class AssistantCoordinator
             var ids = new List<string>();
             foreach (var item in list.EnumerateArray())
             {
-                if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } id) continue;
-                PromptActionExtensionIds.EnsureValid(id);
+                if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } named) continue;
+                var id = ToolSelectionIds.Current(PromptActionExtensionIds.EnsureValid(named));
                 if (!ids.Contains(id, StringComparer.Ordinal)) ids.Add(id);
             }
             if (ids.Count > ToolSelectionIds.MaximumCount)
@@ -139,9 +138,10 @@ public sealed partial class AssistantCoordinator
         var match = CreatePrimaryMatch(session, primary, prompt);
         // In Codex every selected tool joins the Codex run instead of replacing it: a lone web search, document,
         // analysis or Lean chip would otherwise become a plain run without project, code, desktop and browser
-        // tools. Only plan mode keeps its own run. "Bild erstellen" joins in Claude Science as well: the model passes
-        // the format, resolution, upscale and filter named in the prompt on to image.generate.
-        if (match.Trigger.Action == PromptTriggerAction.ImageGeneration || session.ChatMode == ChatMode.Coding
+        // tools. Only plan mode keeps its own run. "Medien analysieren", "Bild erstellen" and "Video erstellen" join in
+        // Claude Science as well: the model passes the settings named in the prompt on to its tool call.
+        if (primary is BuiltInActionIds.GenerateImage or BuiltInActionIds.GenerateVideo
+            || primary == BuiltInActionIds.MediaAnalysis && IsCodingAgentSession(session.ChatMode) || session.ChatMode == ChatMode.Coding
             && match.Trigger.Action is not (PromptTriggerAction.Coding or PromptTriggerAction.PlanMode or PromptTriggerAction.Extension))
         {
             match = CreateToolMatch("coding", prompt);

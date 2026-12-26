@@ -9,8 +9,8 @@ namespace Missum.Ai.Server.Core.Coding;
 /// <summary>
 /// Loads the skills of the central catalog (skills/ in the repository) into a run, in two stages. A run that offers
 /// a skill's tools lists the skill in a short index (title, tools, purpose); the full text follows as its own system
-/// message with the first call of one of its tools. A changing first call waits once until the text is there (it is
-/// not executed, and the model repeats it); a reading one runs, and the text follows before the next turn. Skills
+/// message with the first call of one of its tools. A changing first call and the first video (it takes minutes) wait once
+/// until the text is there (not executed, and the model repeats the call); a reading one runs, and the text follows before the next turn. Skills
 /// marked „preload“ (the role of a mode) are complete from the start; the Science skill loads
 /// with its workflow profile. Markers keep a continued chat from getting a text twice, and appending keeps the prompt
 /// prefix. A changed skill gets a new marker.
@@ -53,7 +53,7 @@ internal static class SkillInjection
 
     /// <summary>
     /// The skills whose text has to come before this turn runs: a call that changes something (any tool but a reading
-    /// one) belongs to a skill the conversation has not loaded yet.
+    /// one) or makes a video belongs to a skill the conversation has not loaded yet.
     /// </summary>
     internal static IReadOnlyList<MissumSkill> Unread(IReadOnlyList<LmChatMessage> messages, IReadOnlyList<LmToolCall> calls,
         IReadOnlyList<AgentToolSpec> tools)
@@ -64,7 +64,7 @@ internal static class SkillInjection
         var offered = tools.Select(static tool => tool.Name).ToHashSet(StringComparer.Ordinal);
         var changing = calls.SelectMany(call => ToolsOf(call, offered))
             .Select(name => tools.FirstOrDefault(tool => string.Equals(tool.Name, name, StringComparison.Ordinal)))
-            .Where(static tool => tool is not null && tool.RiskClass != ToolRiskClass.ReadOnly)
+            .Where(static tool => tool is not null && (tool.RiskClass != ToolRiskClass.ReadOnly || tool.Name == RunProcessor.VideoToolName))
             .Select(static tool => tool!.Name).ToList();
         return changing.Count == 0 ? []
             : [.. SkillCatalog.ForTools(changing).Where(skill => !skill.Preload && !IsLoaded(messages, skill.Id))];
@@ -110,7 +110,7 @@ internal static class SkillInjection
     internal static string Instructions(string skillId)
     {
         var text = SkillCatalog.Instructions(skillId);
-        return SkillCatalog.Get(skillId).ReadableFiles.Any() ? text + "\n\n" + MissumSkillNotes.For(skillId) : text;
+        return MediaToolCalls.Present(SkillCatalog.Get(skillId).ReadableFiles.Any() ? text + "\n\n" + MissumSkillNotes.For(skillId) : text);
     }
 
     /// <summary>

@@ -4,15 +4,15 @@ using Missum.Ai.Contracts;
 namespace Missum.App.Services;
 
 /// <summary>
-/// Generated images of a run with a project folder are saved in the project, at the path the gateway chose
-/// (artifact metadata "projectPath", always below assets/images/). The path must stay inside the project and
-/// must be an image; an existing file is never overwritten (a "-2", "-3" … suffix is added instead).
+/// Generated images and videos of a run with a project folder are saved in the project, at the path the gateway chose
+/// (artifact metadata "projectPath", below assets/images/ or assets/videos/). The path must stay inside the project and
+/// must be an image or video; an existing file is never overwritten (a "-2", "-3" … suffix is added instead).
 /// </summary>
 internal static class ProjectImageStore
 {
     public const string MetadataKey = "projectPath";
     public const string Folder = "assets/images";
-    private static readonly string[] Extensions = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"];
+    private static readonly string[] Extensions = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".mp4"];
 
     /// <summary>The full target path for <paramref name="projectPath"/>, or null when it is not a safe image path.</summary>
     public static string? Target(string workspace, string? projectPath)

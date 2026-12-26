@@ -141,11 +141,6 @@ async Task<object> RunLiveSmokeAsync()
     EnsureCompletedWithModel(general, "gpt-oss-120b");
     await AssertSseResumeAsync(general);
 
-    var math = await CreateAndCompleteRunAsync(
-        RunMode.General,
-        "Dies ist ein strukturierter Smoke-Test. Rufe zwingend genau einmal math.evaluate mit operation add, left [2] und right [3] auf. Antworte danach kurz mit dem Ergebnis.");
-    EnsureToolEvent(math, "math.evaluate");
-
     var document = await CreateAndCompleteRunAsync(
         RunMode.General,
         "Dies ist ein strukturierter Dokument-Smoke-Test. Rufe zwingend genau einmal document.read mit scope session und mode list auf und fasse das simulierte Ergebnis in einem Satz zusammen.",
@@ -166,12 +161,10 @@ async Task<object> RunLiveSmokeAsync()
     Ensure(fetched.IsUntrusted && fetched.Content.Length > 0, "Protected web fetch did not return untrusted content.");
 
     var imageUpload = await UploadWithResumeAsync(options.ImagePath!, "image/png");
-    var vision = await client.AnalyzeMediaAsync(
-        new MediaJobRequest(imageUpload.UploadId, "Beschreibe die sichtbaren Inhalte knapp und erfinde keine Details."),
-        $"vision-smoke-{Guid.NewGuid():N}");
-    var visionRun = await CompleteRunAsync(client, vision.RunId);
-    EnsureEvent(visionRun, RunEventTypes.ArtifactCreated);
-    EnsureCompletedWithModel(visionRun, "qwen3-vl");
+    var visionRun = await CreateAndCompleteRunAsync(
+        RunMode.General,
+        $"Rufe genau einmal media.analyze mit files [\"{imageUpload.UploadId}\"] auf. Beschreibe die sichtbaren Inhalte knapp und erfinde keine Details.");
+    EnsureToolEvent(visionRun, MediaFiles.ToolName);
 
     var audioUpload = await client.UploadFileAsync(options.AudioPath!, "audio/wav");
     var captionSession = await client.CreateLiveCaptionSessionAsync(
@@ -211,12 +204,10 @@ async Task<object> RunLiveSmokeAsync()
     await AssertArtifactRangeAsync(speech.Artifact);
 
     var videoUpload = await client.UploadFileAsync(options.VideoPath!, "video/mp4");
-    var video = await client.AnalyzeMediaAsync(
-        new MediaJobRequest(videoUpload.UploadId, "Fasse Bildinhalt und gesprochenen Inhalt mit Timecodes knapp zusammen."),
-        $"video-smoke-{Guid.NewGuid():N}");
-    var videoRun = await CompleteRunAsync(client, video.RunId);
-    EnsureEvent(videoRun, RunEventTypes.ArtifactCreated);
-    EnsureCompletedWithModel(videoRun, "qwen3-vl");
+    var videoRun = await CreateAndCompleteRunAsync(
+        RunMode.General,
+        $"Rufe genau einmal media.analyze mit files [\"{videoUpload.UploadId}\"] auf. Fasse Bildinhalt und gesprochenen Inhalt mit Zeitangaben knapp zusammen.");
+    EnsureToolEvent(videoRun, MediaFiles.ToolName);
 
     var generated = await client.GenerateImageAsync(
         new ImageGenerationRequest("Ein roter Apfel auf einem hellen Holztisch vor neutralem Hintergrund", 512, 512, 424242, 1),
@@ -232,7 +223,6 @@ async Task<object> RunLiveSmokeAsync()
         runs = new
         {
             general = general.Snapshot.RunId,
-            math = math.Snapshot.RunId,
             document = document.Snapshot.RunId,
             embedding = embedding.Snapshot.RunId,
             vision = visionRun.Snapshot.RunId,

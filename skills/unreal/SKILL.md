@@ -89,9 +89,9 @@ Sehen und prüfen. Der Editor-Viewport ist dein Auge; bewege ihn wie von Hand un
 - unreal.camera operation=view steuert den Viewport ohne Aufnahme und meldet, was er zeigt: position+lookAt,
   move {forward, right, up}, turn {yaw, pitch}, orbit um ein Ziel, preset mit actorName. operation=frame rückt ein
   Ziel oder die ganze Karte ins Bild (ohne cameraName der Viewport, mit cameraName ein Kamera-Actor).
-- Für eine weitere Frage an dieselben Bilder: media.analyze mit dem uploadId aus images (additionalUploadIds für
-  die übrigen Ansichten, referenceUploadIds für Bildvorlagen). Fehlt der Befund (review.verdict unavailable),
-  imagePath mit image.input laden, mit media.analyze prüfen und über unreal.status visionReview melden
+- Für eine weitere Frage an dieselben Bilder: media.analyze mit files, darin die uploadId jeder Ansicht aus images
+  (Bildvorlagen als {"file":"…","reference":true}). Fehlt der Befund (review.verdict unavailable),
+  imagePath in files von media.analyze nennen und den Befund über unreal.status visionReview melden
   (operationId, verdict, summary). Kein eigener HighResShot und keine Dateisuche in Saved/Screenshots.
 - Zahlen belegen, Bilder zeigen: Lage und Material prüft actor.verify, Aussehen und Wirkung die Aufnahme.
 
@@ -146,7 +146,7 @@ Epics Editor-Toolsets (unreal.toolset, wenn editorFeatures.toolsets.available):
   Texturen, Materialgraphen, Szene und Ordner, Objekteigenschaften, Output-Log, Automationstests, Spielvorschau.
 - Ablauf: list → describe mit toolset (kompakte Signaturen) → describe mit tool (volles Schema) → call mit arguments.
   Objekte sind Pfade: "/Game/Ordner/Asset.Asset", Graphen "/Game/Ordner/BP.BP:EventGraph".
-- Bilder aus Toolsets liegen als imagePath vor; mit image.input laden und mit media.analyze prüfen.
+- Bilder aus Toolsets liegen als imagePath vor; diese Pfade direkt in files von media.analyze nennen, mehrere zusammen.
 - Ab UE 5.9 sind rund 120 Toolsets ohne Zusatz geladen. Nützlich über die unreal-Werkzeuge hinaus: Spiel im Editor
   bedienen und prüfen (EditorAppToolset StartPIE/StopPIE, InputToolset ApplyInput für Spielereingaben,
   WidgetFinderSubsystem Query und WidgetExecutorSubsystem Click/Type für UMG im laufenden Spiel, SceneCaptureToolset

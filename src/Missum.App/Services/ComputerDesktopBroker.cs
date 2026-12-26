@@ -32,11 +32,22 @@ public sealed record ComputerAction(string ObservationId, string Kind, double? X
     string? Text = null, string? Key = null, int? ScrollY = null, string? WindowId = null,
     string? CoordinateSpace = null, int? ElementIndex = null, int? ScrollX = null, string? Target = null,
     string? Arguments = null, string? WindowAction = null, string? Button = null, string? Modifiers = null,
-    int? Width = null, int? Height = null);
+    int? Width = null, int? Height = null, int? Seconds = null)
+{
+    /// <summary>How long a wait lasts.</summary>
+    internal int WaitSeconds => Seconds ?? 2;
+}
 
 public sealed record ComputerElement(string Name, int ControlType, int ProcessId, bool IsEnabled, bool IsPassword, string RuntimeId = "");
 
-public sealed record ComputerActionResult(string Status, string Message, ComputerElement? Element = null, ComputerAfter? After = null);
+/// <param name="Outcome">What this step did in one short sentence, for a chain of steps; null when there is nothing to add.</param>
+/// <param name="Target">The name of the control the step acted on.</param>
+public sealed record ComputerActionResult(string Status, string Message, ComputerElement? Element = null, ComputerAfter? After = null,
+    string? Outcome = null, string? Target = null);
+
+/// <summary>The control a step acted on and what it holds now, in one sentence (null when it holds nothing).</summary>
+/// <param name="ScrolledList">The step scrolled a list, whose entries can also be chosen by their names.</param>
+internal sealed record ComputerTargetState(string Name, string? Held, bool ScrolledList = false);
 
 /// <summary>What an action changed on the desktop, so the model can verify it before the next step.</summary>
 public sealed record ComputerAfter(string ForegroundTitle, string ForegroundProcess, IReadOnlyList<string> OpenedWindows,
@@ -54,6 +65,9 @@ internal interface IComputerDesktopPlatform
     Task<ComputerElement> InspectAsync(ComputerFrame frame, ComputerAction action, CancellationToken cancellationToken);
     /// <summary>Describes the desktop after an action (new or closed windows, foreground, focus).</summary>
     Task<ComputerAfter?> DescribeAsync(ComputerFrame frame, CancellationToken cancellationToken) => Task.FromResult<ComputerAfter?>(null);
+    /// <summary>The control the action went to and what it holds now (a tick, a value); null when no control is known there.</summary>
+    Task<ComputerTargetState?> DescribeTargetAsync(ComputerFrame frame, ComputerAction action, CancellationToken cancellationToken) =>
+        Task.FromResult<ComputerTargetState?>(null);
     /// <summary>The size and state of the window after a window action; null when it is unknown.</summary>
     string? DescribeWindow(ComputerFrame frame, ComputerAction action) => null;
     /// <summary>The process of the window a window observation would show now (null when there is none).</summary>
@@ -89,6 +103,10 @@ public sealed class ComputerDesktopBroker : IDisposable
         public long FrameRevision { get; set; }
         /// <summary>Where the agent works now: "web" (the Missum browser) or "desktop".</summary>
         public string? Surface { get; set; }
+        /// <summary>Where the run scrolled last: the window and the place in its picture (0 to 1 on each axis).</summary>
+        public (string? Window, double X, double Y)? Scrolled { get; set; }
+        /// <summary>How the run counts coordinates, once it has said so.</summary>
+        public string? CoordinateSpace { get; set; }
         /// <summary>The run has worked in the Missum browser, which closes with the last such run.</summary>
         public bool UsedBrowser { get; set; }
     }
@@ -206,40 +224,32 @@ public sealed class ComputerDesktopBroker : IDisposable
         await _gate.WaitAsync(linked.Token).ConfigureAwait(false);
         try
         {
-            var frame = session.Frame;
-            // Starting a program and waiting need no picture of the screen: they act without an observation.
-            var frameless = action.Kind.Equals("launch", StringComparison.OrdinalIgnoreCase) || action.Kind.Equals("wait", StringComparison.OrdinalIgnoreCase);
-            if (frameless && (frame is null || action.ObservationId != frame.Public.ObservationId))
-            {
-                ValidateAction(action, NoFrame.Public);
-                if (!session.Activated)
-                {
-                    if (!await _approval.ActivateAsync(sessionId, runId, linked.Token).ConfigureAwait(false))
-                        throw new UnauthorizedAccessException("Computer-Use wurde nicht freigegeben.");
-                    session.Activated = true;
-                }
-                await _desktop.ExecuteAsync(frame ?? NoFrame, action, true, linked.Token).ConfigureAwait(false);
-                ComputerAfter? started = null;
-                var launched = action.Kind.Equals("launch", StringComparison.OrdinalIgnoreCase);
-                if (launched)
-                {
-                    try { started = await _desktop.DescribeAsync(frame ?? NoFrame, linked.Token).ConfigureAwait(false); }
-                    catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException)) { }
-                }
-                return new("completed", launched
-                    ? "Programm gestartet. Beobachte das Fenster, bevor du darin klickst oder tippst." : "Gewartet.", null, started);
-            }
-            if (!session.Activated || frame is null || frame.Public.ObservationId != action.ObservationId)
-                throw new InvalidOperationException(string.IsNullOrEmpty(action.ObservationId)
-                    ? "Für diese Aktion im Programmfenster fehlt observationId. Beobachte das Fenster mit computer.observe."
-                    : "Die Beobachtung ist nicht mehr gültig. Beobachte den Desktop erneut.");
-            if (DateTimeOffset.UtcNow - frame.CapturedAt > ObservationLifetime)
-                throw new InvalidOperationException("Die Beobachtung ist abgelaufen. Beobachte den Desktop erneut.");
-            action = NormalizeCoordinates(action, frame.Public);
-            ValidateAction(action, frame.Public, frame.Targets?.Count ?? 0);
             var kind = action.Kind.ToLowerInvariant();
-            if (kind == "focus" && !frame.Public.Windows.Any(window => window.Id == action.WindowId))
+            // Starting a program, waiting and a window named by its id need no picture of the screen.
+            var frameless = kind is "launch" or "wait" || kind is "window" or "focus" && !string.IsNullOrWhiteSpace(action.WindowId);
+            // A run has one observation, the latest: a call that names none means that one.
+            var frame = session.Frame is { } latest
+                && (frameless || string.IsNullOrEmpty(action.ObservationId) || latest.Public.ObservationId == action.ObservationId)
+                    ? latest : frameless ? NoFrame : null;
+            if (frame is null)
+                throw new InvalidOperationException(string.IsNullOrEmpty(action.ObservationId)
+                    ? "Elemente und Koordinaten beziehen sich auf eine Beobachtung. Beobachte das Fenster zuerst mit computer.observe."
+                    : "Die Beobachtung ist nicht mehr gültig. Beobachte den Desktop erneut.");
+            if (!frameless && DateTimeOffset.UtcNow - frame.CapturedAt > ObservationLifetime)
+                throw new InvalidOperationException("Die Beobachtung ist abgelaufen. Beobachte den Desktop erneut.");
+            // A run that has said how it counts coordinates goes on counting that way.
+            if (action is { CoordinateSpace: null, X: not null }) action = action with { CoordinateSpace = session.CoordinateSpace };
+            else if (action.CoordinateSpace is "pixels" or "normalized1000") session.CoordinateSpace = action.CoordinateSpace;
+            action = NormalizeCoordinates(kind == "scroll" ? CompleteScroll(action, frame, session.Scrolled) : action, frame.Public);
+            ValidateAction(action, frame.Public, frame.Targets?.Count ?? 0);
+            if (kind == "focus" && frame != NoFrame && !frame.Public.Windows.Any(window => window.Id == action.WindowId))
                 throw new InvalidOperationException("Das anzusteuernde Fenster gehört nicht zur aktuellen Beobachtung.");
+            if (!session.Activated)
+            {
+                if (!await _approval.ActivateAsync(sessionId, runId, linked.Token).ConfigureAwait(false))
+                    throw new UnauthorizedAccessException("Computer-Use wurde nicht freigegeben.");
+                session.Activated = true;
+            }
             if (kind == "inspect")
             {
                 var element = await _desktop.InspectAsync(frame, action, linked.Token).ConfigureAwait(false);
@@ -248,19 +258,38 @@ public sealed class ComputerDesktopBroker : IDisposable
             // Direct desktop control: no approval step and no foreground lock. The user can stop the
             // run at any time; Missum never steers its own window (checked by the platform).
             if (kind == "focus") session.Monitor.Expect(action.WindowId);
-            await _desktop.ExecuteAsync(frame, action, true, linked.Token).ConfigureAwait(false);
-            ComputerAfter? after = null;
-            if (kind != "wait")
+            var applied = action;
+            if (kind == "type" && action is { ElementIndex: null, X: not null })
             {
-                try { after = await _desktop.DescribeAsync(frame, linked.Token).ConfigureAwait(false); }
-                // The action already happened: a failed description must not report it as failed (the model would repeat it).
-                catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException)) { }
+                // Text for a place without a number goes there: a click puts the cursor into it first.
+                await _desktop.ExecuteAsync(frame, action with { Kind = "click", Text = null }, true, linked.Token).ConfigureAwait(false);
+                applied = action with { X = null, Y = null };
             }
+            await _desktop.ExecuteAsync(frame, applied, true, linked.Token).ConfigureAwait(false);
+            var waited = action.WaitSeconds + " s gewartet.";
+            if (kind == "wait" && frame == NoFrame) return new("completed", waited, Outcome: waited);
+            if (kind == "scroll")
+                session.Scrolled = frame.Targets?.FirstOrDefault(item => item.Index == action.ElementIndex) is { } scrolled
+                    ? (frame.Subject?.Id, (scrolled.ImageX + scrolled.ImageWidth / 2d) / frame.Public.Width, (scrolled.ImageY + scrolled.ImageHeight / 2d) / frame.Public.Height)
+                    : action is { X: { } atX, Y: { } atY } ? (frame.Subject?.Id, atX / frame.Public.Width, atY / frame.Public.Height) : session.Scrolled;
+            ComputerAfter? after = null;
+            ComputerTargetState? target = null;
+            try
+            {
+                after = await _desktop.DescribeAsync(frame, linked.Token).ConfigureAwait(false);
+                if (kind is not ("launch" or "window" or "focus" or "wait"))
+                    target = await _desktop.DescribeTargetAsync(frame, action, linked.Token).ConfigureAwait(false);
+            }
+            // The action already happened: a failed description must not report it as failed (the model would repeat it).
+            catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException)) { }
+            if (kind == "launch")
+                return new("completed", "Programm gestartet. " + LookAtProgram, null, after, "Programm gestartet.");
+            if (kind == "wait") return new("completed", waited + " " + LookAgain, null, after, waited);
             // What the window really did: programs may refuse a size or not be resizable at all.
-            var window = kind == "window" && action.WindowAction != "close" ? _desktop.DescribeWindow(frame, action) : null;
-            return new("completed", window is null
-                ? "Aktion ausgeführt. Prüfe after; beobachte den Desktop erneut, wenn du den neuen Zustand sehen willst."
-                : window + " Beobachte das Fenster erneut, bevor du darin klickst.", null, after);
+            if (kind == "window" && action.WindowAction != "close" && _desktop.DescribeWindow(frame, action) is { } window)
+                return new("completed", window + " " + LookAtWindow, null, after, window);
+            return new("completed", "Aktion ausgeführt. " + (target?.Held is { } held ? held + " " : "") + (target?.ScrolledList == true ? EntriesByName + " " : "") + LookAgain, null, after,
+                target?.Held, target?.Name);
         }
         finally { session.Monitor.AllowMissum(false); _gate.Release(); }
     }
@@ -314,6 +343,22 @@ public sealed class ComputerDesktopBroker : IDisposable
         _ = BrowserClosed.ContinueWith(_ => Browser.DisposeAsync().AsTask(), TaskScheduler.Default);
     }
 
+    /// <summary>
+    /// The most one action types. Keystrokes hold back the user's own mouse and keyboard while they last and go to whatever
+    /// window is in front once that hold ends (<see cref="ComputerInputHold.MaximumHold"/>): this many take a few seconds.
+    /// </summary>
+    internal const int MaximumTypedCharacters = 4096;
+
+    // What a result tells the model to do next.
+    private const string LookAgain = "Prüfe after; beobachte den Desktop erneut, wenn du den neuen Zustand sehen willst.";
+    private const string LookAtWindow = "Beobachte das Fenster erneut, bevor du darin klickst.";
+    private const string LookAtProgram = "Beobachte das Fenster, bevor du darin klickst oder tippst.";
+    private const string EntriesByName = "Einen Eintrag, der nicht zu sehen ist, wählt auch select mit elementIndex der Liste und text (sein Name).";
+
+    /// <summary>The message of a result without its advice to the model.</summary>
+    internal static string ForReader(string message) =>
+        new[] { EntriesByName, LookAgain, LookAtWindow, LookAtProgram }.Aggregate(message, static (text, advice) => text.Replace(advice, "", StringComparison.Ordinal)).Trim();
+
     /// <summary>Stands in for the frame of a launch or wait that comes without an observation.</summary>
     private static readonly ComputerFrame NoFrame = new(
         new ComputerObservation("", [], "image/png", 1, 1, 0, 0, 1, 1, "", 0, []), [], null, 0, null, DateTimeOffset.MinValue);
@@ -321,6 +366,19 @@ public sealed class ComputerDesktopBroker : IDisposable
     private Session GetSession(Guid sessionId, string runId) =>
         _sessions.TryGetValue((sessionId, runId), out var value) ? value
             : throw new UnauthorizedAccessException("Kein aktives Computer-Use für diese Sitzung und diesen Lauf.");
+
+    /// <summary>
+    /// A scroll that names no place in the observed window goes on where the run scrolled last in it, else in its middle;
+    /// without an amount it moves three notches down. One turn of the wheel reaches Windows as a 16-bit number.
+    /// </summary>
+    internal static ComputerAction CompleteScroll(ComputerAction action, ComputerFrame frame, (string? Window, double X, double Y)? last)
+    {
+        static int? Turn(int? amount) => amount is { } value ? Math.Clamp(value, -32_000, 32_000) : null;
+        action = action with { ScrollX = Turn(action.ScrollX), ScrollY = action is { ScrollX: null or 0, ScrollY: null or 0 } ? 360 : Turn(action.ScrollY) };
+        if (action is not { ElementIndex: null, X: null, Y: null } || frame.Public.ImageRegion is null) return action;
+        var (x, y) = last is { } known && known.Window == frame.Subject?.Id ? (known.X, known.Y) : (0.5, 0.5);
+        return action with { X = x * frame.Public.Width, Y = y * frame.Public.Height, CoordinateSpace = "pixels" };
+    }
 
     internal static ComputerAction NormalizeCoordinates(ComputerAction action, ComputerObservation frame)
     {
@@ -347,7 +405,7 @@ public sealed class ComputerDesktopBroker : IDisposable
     internal static readonly string[] Kinds =
     [
         "inspect", "move", "click", "double_click", "right_click", "middle_click", "drag", "scroll",
-        "type", "set_value", "keypress", "focus", "window", "launch", "wait",
+        "type", "set_value", "select", "keypress", "focus", "window", "launch", "wait",
     ];
 
     /// <summary>Virtual keys of the modifiers held during a pointer action, or null when the text names anything else.</summary>
@@ -383,7 +441,8 @@ public sealed class ComputerDesktopBroker : IDisposable
             throw new ArgumentOutOfRangeException(nameof(action), $"elementIndex {index} gehört nicht zur aktuellen Beobachtung (1–{targetCount}).");
         static bool Within(double? n, int size) => n is { } x && double.IsFinite(x) && x >= 0 && x < size;
         var byElement = action.ElementIndex is not null;
-        if (kind is "inspect" or "move" or "click" or "double_click" or "right_click" or "middle_click" or "drag" or "scroll" && !byElement)
+        if (!byElement && (kind is "inspect" or "move" or "click" or "double_click" or "right_click" or "middle_click" or "drag" or "scroll"
+            || kind == "type" && (action.X ?? action.Y) is not null))
         {
             if (kind == "scroll" && (action.X is null || action.Y is null))
                 throw new ArgumentException("Für scroll sind elementIndex oder x und y im scrollbaren Bereich erforderlich.");
@@ -399,10 +458,15 @@ public sealed class ComputerDesktopBroker : IDisposable
         if (action.Modifiers is not null && (kind is not ("drag" or "click" or "double_click" or "right_click" or "middle_click" or "scroll")
             || PointerModifiers(action.Modifiers) is null))
             throw new ArgumentException("modifiers gilt für Mausaktionen und nennt ctrl, shift und alt, verbunden mit +.");
-        if (kind == "type" && (string.IsNullOrEmpty(action.Text) || action.Text.Length > 4096))
-            throw new ArgumentException("Texteingabe muss zwischen 1 und 4096 Zeichen lang sein.");
-        if (kind == "set_value" && (!byElement || action.Text is null || action.Text.Length > 4096))
-            throw new ArgumentException("set_value benötigt elementIndex und text (höchstens 4096 Zeichen).");
+        if (kind == "type" && string.IsNullOrEmpty(action.Text))
+            throw new ArgumentException("type benötigt text.");
+        if (kind == "type" && action.Text!.Length > MaximumTypedCharacters)
+            throw new ArgumentException($"type tippt höchstens {MaximumTypedCharacters} Zeichen, denn so lange ruhen Maus und Tastatur des Nutzers. "
+                + "Einen längeren Text setzt set_value mit elementIndex des Feldes in einem Zug.");
+        if (kind == "set_value" && (!byElement || action.Text is null))
+            throw new ArgumentException("set_value benötigt elementIndex und text.");
+        if (kind == "select" && (!byElement || string.IsNullOrWhiteSpace(action.Text)))
+            throw new ArgumentException("select benötigt elementIndex der Liste und text (Name der Option).");
         if (kind == "keypress" && (string.IsNullOrWhiteSpace(action.Key) || action.Key.Length > 80))
             throw new ArgumentException("Ungültige Tastenkombination.");
         if (kind == "focus" && string.IsNullOrWhiteSpace(action.WindowId))
@@ -411,12 +475,5 @@ public sealed class ComputerDesktopBroker : IDisposable
             throw new ArgumentException(problem);
         if (kind == "launch" && (string.IsNullOrWhiteSpace(action.Target) || action.Target.Length > 1024 || action.Arguments?.Length > 2048))
             throw new ArgumentException("launch benötigt target (Programm, Datei, Ordner, URL oder unreal).");
-        if (kind == "scroll")
-        {
-            var vertical = action.ScrollY ?? 0;
-            var horizontal = action.ScrollX ?? 0;
-            if (vertical == 0 && horizontal == 0 || Math.Abs((long)vertical) > 2400 || Math.Abs((long)horizontal) > 2400)
-                throw new ArgumentException("Ungültiger Scrollwert: scrollY oder scrollX zwischen -2400 und 2400, ungleich 0.");
-        }
     }
 }

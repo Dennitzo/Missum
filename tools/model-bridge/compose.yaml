@@ -77,7 +77,7 @@ services:
       - ${MISSUM_BRIDGE_DATA_ROOT:?MISSUM_BRIDGE_DATA_ROOT is required}/data/uploads:/data/uploads:ro
       - ${MISSUM_BRIDGE_DATA_ROOT:?MISSUM_BRIDGE_DATA_ROOT is required}/data/artifacts/worker:/data/artifacts/worker
     mem_limit: 8g
-    pids_limit: 256
+    pids_limit: 1024
     tmpfs:
       - /tmp:size=6g,mode=1777
     healthcheck:

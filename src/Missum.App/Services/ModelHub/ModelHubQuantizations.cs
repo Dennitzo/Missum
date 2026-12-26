@@ -21,7 +21,7 @@ public static partial class ModelHubQuantizations
         var ggufs = files.Where(f => f.Path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) && !IsExcluded(f.Path)).ToList();
         var projectors = ggufs.Where(f => FileName(f.Path).StartsWith("mmproj", StringComparison.OrdinalIgnoreCase)).ToList();
         // The text encoder of an image model lies beside it; it is no quantization of that model.
-        var models = ggufs.Where(f => !IsCompanion(f.Path) && !ModelHubImageModels.IsCompanionFile(FileName(f.Path))).ToList();
+        var models = ggufs.Where(f => !IsCompanion(f.Path) && !ModelHubMediaModels.IsCompanionFile(FileName(f.Path))).ToList();
         var draft = Draft(ggufs.Where(f => IsDraft(f.Path)));
 
         var groups = new Dictionary<string, List<HubFile>>(StringComparer.OrdinalIgnoreCase);

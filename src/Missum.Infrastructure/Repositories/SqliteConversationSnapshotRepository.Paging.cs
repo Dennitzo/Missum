@@ -169,7 +169,9 @@ public sealed partial class SqliteConversationSnapshotRepository
         var missing = rows.Where(row => row.Step.DisplayHeader?.Version != AssistantToolStepHeaders.CurrentVersion
             // A steering prompt is conversation text, not an expandable tool body. Older compact
             // headers omitted it even when their display-header version was already current.
-            || row.Step.Tool == "assistant.steering" && (row.Step.DetailsDeferred || row.Step.Detail is null)).ToArray();
+            || row.Step.Tool == "assistant.steering" && (row.Step.DetailsDeferred || row.Step.Detail is null)
+            // Older headers of media steps do not name the files, which the chat needs to show such steps as one.
+            || AssistantToolStepHeaders.IsMediaTool(row.Step.Tool) && row.Step.DisplayHeader.MediaNames is null).ToArray();
         if (missing.Length == 0) return;
 
         // Upgrade only the visible page's disposable projection. Historical tool bodies remain unchanged,

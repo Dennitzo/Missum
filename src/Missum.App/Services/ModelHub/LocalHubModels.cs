@@ -43,20 +43,26 @@ public static class LocalHubModels
                 if (parts.Length != 2 || !parts[0].Equals(HuggingFaceHubClient.Author, StringComparison.OrdinalIgnoreCase)) continue;
                 var snapshots = Path.Combine(repository, "snapshots");
                 if (!Directory.Exists(snapshots)) continue;
+                var id = HuggingFaceHubClient.Author + "/" + parts[1];
                 var files = new List<LocalHubFile>();
                 var lastWrite = DateTimeOffset.MinValue;
+                var models = false;
                 foreach (var snapshot in Directory.EnumerateDirectories(snapshots))
                 {
-                    foreach (var file in Directory.EnumerateFiles(snapshot, "*.gguf", SearchOption.AllDirectories))
+                    // Text encoder and decoders of a video model are safetensors files beside its GGUF.
+                    foreach (var file in Directory.EnumerateFiles(snapshot, "*", SearchOption.AllDirectories))
                     {
                         var relative = Path.GetRelativePath(snapshot, file).Replace(Path.DirectorySeparatorChar, '/');
                         if (relative.StartsWith(".download/", StringComparison.Ordinal)) continue;
+                        var model = relative.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase);
+                        if (!model && !ModelHubMediaModels.IsOwnCompanion(id, relative)) continue;
+                        models |= model;
                         var info = new FileInfo(file);
                         files.Add(new LocalHubFile(relative, info.Length, snapshot));
                         if (info.LastWriteTimeUtc > lastWrite) lastWrite = info.LastWriteTimeUtc;
                     }
                 }
-                if (files.Count > 0) result.Add(new LocalHubRepo(HuggingFaceHubClient.Author + "/" + parts[1], lastWrite, files));
+                if (models) result.Add(new LocalHubRepo(id, lastWrite, files));
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { _ = exception; }

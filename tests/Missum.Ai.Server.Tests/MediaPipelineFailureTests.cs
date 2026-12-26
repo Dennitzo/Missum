@@ -73,6 +73,25 @@ public sealed class MediaPipelineFailureTests
         Assert.Contains("native engine channel closed", log.Message);
     }
 
+    [Fact]
+    public async Task TheModelLearnsTheTimeOfEveryPictureOfAVideo()
+    {
+        using var fixture = new Fixture();
+        var uploadId = await fixture.UploadAsync("video/mp4");
+
+        await fixture.Executor.ExecuteAsync("media.analyze",
+            JsonSerializer.SerializeToElement(new { uploadId, prompt = "Wohin fährt das Boot?" }),
+            "media-video-frames", ModelId, "none", CancellationToken.None);
+
+        using var request = JsonDocument.Parse(fixture.Handler.VisionBody);
+        var content = request.RootElement.GetProperty("messages").EnumerateArray().Last().GetProperty("content").EnumerateArray().ToArray();
+        Assert.Equal(2, content.Count(static part => part.GetProperty("type").GetString() == "image_url"));
+        var text = string.Concat(content.Where(static part => part.GetProperty("type").GetString() == "text").Select(static part => part.GetProperty("text").GetString()));
+        Assert.Contains("Die 2 Bilder sind Einzelbilder eines Videos, in dieser Reihenfolge bei 0.167 s, 0.5 s.", text);
+        Assert.Contains("Wohin fährt das Boot?", text);
+        Assert.Contains("Musik und Geräusche hörst du nicht", text);
+    }
+
     [Theory]
     [InlineData("text/plain", "not JSON")]
     [InlineData("application/json", "{\"detail\":{\"errorCode\":\"media.bad_code with spaces\"}}")]
@@ -137,6 +156,7 @@ public sealed class MediaPipelineFailureTests
             var artifactPath = Path.Combine(Context.Options.ResolvedWorkerDataDirectory, relative.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(artifactPath)!);
             File.WriteAllBytes(artifactPath, ImageBytes);
+            foreach (var frame in Transport.FrameNames) File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(artifactPath)!, frame), ImageBytes);
             Handler = new Transport(relative, workerStatus, workerCode, providerFailurePhase, workerBody, workerContentType);
             _http = new HttpClient(Handler);
             _model = new ModelRuntimeClient(_http, Context.WrappedOptions, NullLogger<ModelRuntimeClient>.Instance);
@@ -150,10 +170,10 @@ public sealed class MediaPipelineFailureTests
                 _scheduler, new ServiceActivityTracker(), Context.WrappedOptions, Runtime);
         }
 
-        public async Task<string> UploadAsync()
+        public async Task<string> UploadAsync(string mediaType = "image/jpeg")
         {
             var hash = Convert.ToHexStringLower(SHA256.HashData(ImageBytes));
-            var upload = await Uploads.CreateAsync(new("capture.jpg", "image/jpeg", ImageBytes.Length, hash));
+            var upload = await Uploads.CreateAsync(new("capture." + mediaType.Split('/')[1], mediaType, ImageBytes.Length, hash));
             using var stream = new MemoryStream(ImageBytes, writable: false);
             await Uploads.PutChunkAsync(upload.UploadId, 0, stream, hash);
             await Uploads.CompleteAsync(upload.UploadId);
@@ -173,11 +193,20 @@ public sealed class MediaPipelineFailureTests
     private sealed class Transport(string relativeArtifact, HttpStatusCode? workerStatus, string? workerCode,
         string? providerFailurePhase, string? workerBody, string workerContentType) : HttpMessageHandler
     {
+        internal static readonly string[] FrameNames = ["frame-001.jpg", "frame-002.jpg"];
+        private static readonly double[] FrameSeconds = [0.167, 0.5];
+
         public int VisionRequests { get; private set; }
+
+        public string VisionBody { get; private set; } = "";
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path == "/inspect" && workerStatus is null && Body(request).Contains("video/mp4", StringComparison.Ordinal))
+                return Json(new { kind = "video", metadata = new { durationSeconds = 0.667 }, artifacts = Array.Empty<object>(),
+                    frames = FrameNames.Select((name, index) => new { relativePath = "artifacts/worker/media-test/" + name, fileName = name,
+                        mediaType = "image/jpeg", role = "frame", group = "overview", timecodeSeconds = FrameSeconds[index] }) });
             if (path == "/inspect")
             {
                 if (workerStatus is { } failure)
@@ -203,11 +232,15 @@ public sealed class MediaPipelineFailureTests
             if (path is "/v1/chat/completions" or "/v1/chat/completions/input_tokens")
             {
                 VisionRequests++;
+                VisionBody = Body(request);
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)
                 { Content = new StringContent("native engine channel closed", Encoding.UTF8, "text/plain") });
             }
             throw new InvalidOperationException("Unexpected isolated media request: " + path);
         }
+
+        private static string Body(HttpRequestMessage request) =>
+            request.Content is null ? "" : request.Content.ReadAsStringAsync().GetAwaiter().GetResult();
 
         private static Task<HttpResponseMessage> Json(object value) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         { Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json") });

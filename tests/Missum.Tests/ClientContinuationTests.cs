@@ -403,7 +403,6 @@ public sealed class ClientContinuationTests
         Assert.False(request.DeepResearch);
         Assert.Null(request.ResearchOptions);
         Assert.Contains("visual-tools", request.ClientCapabilities!);
-        Assert.Contains("media.inspect", request.AllowedServerTools!);
         Assert.Contains("media.analyze", request.AllowedServerTools!);
         Assert.Equal(seeded.Session.Id.ToString("D"), request.SessionId);
         Assert.DoesNotContain(request.ClientCapabilities!, capability => capability.StartsWith("research.", StringComparison.Ordinal));

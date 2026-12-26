@@ -19,7 +19,7 @@ public sealed class AiClientPersistenceTests
 
         Assert.Contains(seeded, item => item.Action == PromptTriggerAction.ImageGeneration && item.Phrase == "Erstelle ein Bild");
         Assert.Contains(seeded, item => item.Action == PromptTriggerAction.VoiceInput && item.Phrase == "Sprachsteuerung");
-        Assert.Contains(seeded, item => item.Action == PromptTriggerAction.VideoAnalysis && item.Phrase == "Video analysieren");
+        Assert.Contains(seeded, item => item.Action == PromptTriggerAction.MediaAnalysis && item.Phrase == "Video analysieren");
         var match = await repository.MatchAsync("Führe Websuche durch: energieeffiziente RLT-Anlagen");
         Assert.NotNull(match);
         Assert.Equal(PromptTriggerAction.WebSearch, match.Trigger.Action);
@@ -36,7 +36,7 @@ public sealed class AiClientPersistenceTests
         Assert.Equal("Die Rakschegleichung.", customMatch.RemainingPrompt);
         var imageMatch = await repository.MatchAsync("Bild analysieren. Was ist zu sehen?");
         Assert.NotNull(imageMatch);
-        Assert.Equal(PromptTriggerAction.ImageAnalysis, imageMatch.Trigger.Action);
+        Assert.Equal(PromptTriggerAction.MediaAnalysis, imageMatch.Trigger.Action);
         Assert.Equal("Was ist zu sehen?", imageMatch.RemainingPrompt);
         Assert.Null(await repository.MatchAsync("Vorlesender Text ist kein Sprachbefehl"));
     }
@@ -158,21 +158,6 @@ public sealed class AiClientPersistenceTests
             if (File.Exists(sourcePath)) File.Delete(sourcePath);
             if (File.Exists(destinationPath)) File.Delete(destinationPath);
         }
-    }
-
-    [Fact]
-    public void NaturalMediaQuestionsRouteTheLatestAttachedMediumWithoutAnUploadIdPrompt()
-    {
-        var now = DateTimeOffset.UtcNow;
-        var image = new AssistantAttachment(
-            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "aufnahme.png", "image/png", new string('a', 64), 10, now);
-        var video = new AssistantAttachment(
-            Guid.NewGuid(), image.SessionId, Guid.NewGuid(), "clip.mp4", "video/mp4", new string('b', 64), 20, now.AddSeconds(1));
-
-        Assert.Equal(
-            PromptTriggerAction.VideoAnalysis,
-            MissumAiAssistantService.InferMediaAnalysisAction("Was ist zu sehen?", [image, video]));
-        Assert.Null(MissumAiAssistantService.InferMediaAnalysisAction("Erstelle eine Zusammenfassung.", [image, video]));
     }
 
     [Fact]

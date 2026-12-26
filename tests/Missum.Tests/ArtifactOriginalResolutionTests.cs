@@ -49,6 +49,89 @@ public sealed class ArtifactOriginalResolutionTests
         Assert.Equal(content, await File.ReadAllBytesAsync(path));
     }
 
+    /// <summary>Windows picks the program by the ending: an MP4 or MP3 file must not arrive as a picture.</summary>
+    [Theory]
+    [InlineData("hafen-morgen.mp4", "video/mp4")]
+    [InlineData("Kapitel 1.mp3", "audio/mpeg")]
+    [InlineData("daten.7z", "application/octet-stream")]
+    public async Task TheOpenedFileKeepsItsNameAndEnding(string name, string contentType)
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var message = await chats.AddMessageAsync((await chats.CreateSessionAsync("Datei")).Id, ChatRole.Assistant, "Datei", MessageStatus.Completed);
+        var content = "Inhalt"u8.ToArray();
+        await using var bytes = new MemoryStream(content);
+        var artifact = await environment.Get<IChatArtifactRepository>().ImportAsync(message.Id, "file", name, contentType, Hash(content), content.Length, "test", null, null, bytes);
+        using var previews = new AssistantArtifactPreviewService(environment.Get<IChatArtifactRepository>(), environment.Get<IBinaryObjectStore>(),
+            Path.Combine(environment.Directory, "previews"));
+        Assert.Equal(name, Path.GetFileName(await previews.MaterializeOriginalAsync(artifact.Id, CancellationToken.None)));
+    }
+
+    /// <summary>The chat shows an analyzed video by one picture of it. A click opens the video, never the picture and never another file.</summary>
+    [Fact]
+    public async Task ThePictureOfAnAnalyzedVideoOpensTheVideo()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var repository = environment.Get<IChatArtifactRepository>();
+        var session = await chats.CreateSessionAsync("Video");
+        var question = await chats.AddMessageAsync(session.Id, ChatRole.User, "Sieh dir das an.", MessageStatus.Completed);
+        var message = await chats.AddMessageAsync(session.Id, ChatRole.Assistant, "Ein Rundgang.", MessageStatus.Completed);
+        var (film, picture) = ("Der Film"u8.ToArray(), "Ein Bild"u8.ToArray());
+        var place = Path.Combine(environment.Directory, "Rundgang.mp4");
+        await File.WriteAllBytesAsync(place, film);
+        var poster = await ImportAsync(message.Id, "Rundgang-vorschau.jpg", "image/jpeg", picture, Poster(place));
+        using var resolver = new AssistantArtifactOriginalResolver(repository, chats, (_, _) => throw new InvalidOperationException("Der Server wird nicht gebraucht."));
+        using var previews = new AssistantArtifactPreviewService(repository, environment.Get<IBinaryObjectStore>(), Path.Combine(environment.Directory, "previews"), resolver);
+
+        var shown = Assert.Single(AssistantArtifactOriginalResolver.DisplayArtifacts([poster]));
+        Assert.Equal((poster.Id, "Rundgang.mp4", "video/mp4", Hash(film), film.LongLength), (shown.Id, shown.FileName, shown.ContentType, shown.Sha256, shown.Length));
+        Assert.Equal(picture, await File.ReadAllBytesAsync(await previews.MaterializeAsync(poster, CancellationToken.None)));
+        Assert.Equal(place, await previews.MaterializeOriginalAsync(poster.Id, CancellationToken.None));
+
+        // Another film under the same name is not the one that was analyzed, and a program with its content is no film.
+        await File.WriteAllBytesAsync(place, "Kein Fil"u8.ToArray());
+        var program = Path.ChangeExtension(place, ".exe");
+        await File.WriteAllBytesAsync(program, film);
+        foreach (var path in new[] { place, program })
+        {
+            var stale = await ImportAsync(message.Id, "Rundgang-vorschau.jpg", "image/jpeg", picture, Poster(path));
+            Assert.Contains(path, (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                previews.MaterializeOriginalAsync(stale.Id, CancellationToken.None))).Message, StringComparison.Ordinal);
+        }
+
+        // The same film attached to the chat is found by its content.
+        await ImportAsync(question.Id, "Mein Film.mp4", "video/mp4", film, null);
+        var copy = await previews.MaterializeOriginalAsync(poster.Id, CancellationToken.None);
+        Assert.Equal("Mein Film.mp4", Path.GetFileName(copy));
+        Assert.Equal(film, await File.ReadAllBytesAsync(copy));
+        await ImportAsync(question.Id, "Rundgang.mp4", "video/mp4", film, null);
+        Assert.Equal("Rundgang.mp4", Path.GetFileName(await previews.MaterializeOriginalAsync(poster.Id, CancellationToken.None)));
+
+        Dictionary<string, string> Poster(string path) => new()
+        {
+            ["role"] = MediaFiles.PosterRole, [MediaFiles.OriginalName] = "Rundgang.mp4", [MediaFiles.OriginalType] = "video/mp4",
+            [MediaFiles.OriginalSha256] = Hash(film), [MediaFiles.OriginalLength] = "8", [MediaFiles.OriginalPath] = path,
+        };
+        async Task<ChatArtifact> ImportAsync(Guid owner, string name, string type, byte[] content, Dictionary<string, string>? metadata)
+        {
+            await using var bytes = new MemoryStream(content);
+            return await repository.ImportAsync(owner, Guid.NewGuid().ToString("N"), name, type, Hash(content), content.Length, "test", null, metadata, bytes);
+        }
+    }
+
+    [Fact]
+    public void AnOlderChatShowsOneOfTheFramesOfAVideo()
+    {
+        ChatArtifact Frame(string name, string upload, string step) => new(Guid.NewGuid(), Guid.Empty, Guid.Empty, name, name, "image/jpeg", "", 1, "media",
+            default, new Dictionary<string, string> { ["role"] = "frame", ["sourceUploadId"] = upload, ["timecodeSeconds"] = "1.5" }, step);
+        var plain = Frame("plot.png", "upload-a", "look") with { Metadata = null };
+
+        Assert.Equal(["a1.jpg", "b1.jpg", "plot.png", "c1.jpg"], AssistantArtifactOriginalResolver.DisplayArtifacts([Frame("a1.jpg", "upload-a", "look"),
+            Frame("a2.jpg", "upload-a", "look"), Frame("b1.jpg", "upload-b", "look"), plain, Frame("b2.jpg", "upload-b", "look"), Frame("c1.jpg", "upload-a", "again")])
+            .Select(static file => file.FileName));
+    }
+
     [Fact]
     public async Task RecordedSourceUploadOverridesWrongRequestedUploadAndDeduplicatesRecoveredDisplay()
     {

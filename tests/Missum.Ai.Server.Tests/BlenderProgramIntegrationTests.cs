@@ -44,7 +44,8 @@ public sealed class BlenderProgramIntegrationTests
         {
             var tool = catalog.Resolve(descriptor.Name, available);
             Assert.False(tool.ServerSide);
-            Assert.Equal(descriptor.Description, tool.Description);
+            // A hint that still names image.input reads with the present tool.
+            Assert.Equal(MediaToolCalls.Present(descriptor.Description), tool.Description);
             Assert.Equal(descriptor.RiskClass, tool.RiskClass);
             Assert.Equal(descriptor.InputSchema.GetRawText(), tool.Schema.GetRawText());
         }

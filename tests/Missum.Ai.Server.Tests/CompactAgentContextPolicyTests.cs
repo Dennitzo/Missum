@@ -133,7 +133,7 @@ public sealed class CompactAgentContextPolicyTests
     public void GeneralContextKeepsPermissionsEvidenceAndMathWithoutTheCodingResearchManual()
     {
         // A general run with project tools (Meetings) keeps the complete file and document rules.
-        var policy = CompactAgentContextPolicy.Build(Request(RunMode.General), [ClientToolNames.DocumentCreate, WorkspaceTools.ImageInput]);
+        var policy = CompactAgentContextPolicy.Build(Request(RunMode.General), [ClientToolNames.DocumentCreate, MediaFiles.ToolName]);
         Assert.Contains("Systemweit lesen ist erlaubt", policy, StringComparison.Ordinal);
         Assert.Contains("nur im ausgewählten Workspace", policy, StringComparison.Ordinal);
         Assert.Contains("Dateien direkt bearbeiten, Nutzeränderungen erhalten", policy, StringComparison.Ordinal);
@@ -161,7 +161,7 @@ public sealed class CompactAgentContextPolicyTests
             "web.search", "web.fetch", "media.analyze"];
         var policy = CompactAgentContextPolicy.Build(Request(RunMode.General), chatGptTools);
         foreach (var fileRule in new[] { "Dateien direkt bearbeiten", "nur im ausgewählten Workspace", "document.create",
-                     "image.input", "Systemweit lesen", "memory.sessions.search" })
+                     "des Projekts und offene", "Systemweit lesen", "memory.sessions.search" })
             Assert.DoesNotContain(fileRule, policy, StringComparison.Ordinal);
         Assert.Contains("keine Werkzeuge zum Schreiben oder Bearbeiten von Dateien", policy, StringComparison.Ordinal);
         Assert.Contains("Schneller Antwortmodus", policy, StringComparison.Ordinal);
@@ -185,7 +185,7 @@ public sealed class CompactAgentContextPolicyTests
             + "Systemweit lesen ist erlaubt; Dateien schreiben/bearbeiten nur im ausgewählten Workspace. Ein reiner", policy, StringComparison.Ordinal);
         Assert.Contains("wiederholen." + newline + "Der jüngste [MISSUM_RUNTIME_CONTEXT]-Block", policy, StringComparison.Ordinal);
         Assert.Contains("Ein Bildtreffer belegt keine Textfakten." + newline + "Dokumente: zuerst list/outline", policy, StringComparison.Ordinal);
-        Assert.Contains("full bedeutet vollständig." + newline + "Sichtprüfung: image.input", policy, StringComparison.Ordinal);
+        Assert.Contains("full bedeutet vollständig." + newline + "Sichtprüfung: media.analyze zeigt beliebig viele Bilder", policy, StringComparison.Ordinal);
         Assert.DoesNotContain("Schneller Antwortmodus", policy, StringComparison.Ordinal);
     }
 

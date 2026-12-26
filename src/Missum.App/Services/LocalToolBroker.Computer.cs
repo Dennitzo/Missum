@@ -7,8 +7,9 @@ using Missum.Core.Extensions;
 
 namespace Missum.App.Services;
 
-/// <summary>Outcome of one step of a computer.act call.</summary>
-internal sealed record ComputerStepOutcome(string Kind, string Status, string Message);
+/// <summary>Outcome of one step of a computer.act call; Element is the name of what it acted on.</summary>
+internal sealed record ComputerStepOutcome(string Kind, string Status, string Message,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Element = null);
 
 /// <summary>
 /// Computer-Use: one pair of tools for two surfaces. Web pages run in the Missum browser and are read and driven over
@@ -80,6 +81,73 @@ public sealed partial class LocalToolBroker
         return JsonSerializer.SerializeToElement(result);
     }
 
+    /// <summary>
+    /// The call as it is meant: fields that say nothing are left out, what stands in the wrong place of a chain (the
+    /// observation, the picture, the coordinate space, a bare kind next to actions) moves to where it belongs, a number or
+    /// a yes in quotes is one, and a click with a named mouse button is the click of that button.
+    /// </summary>
+    internal static JsonElement AsMeant(JsonElement arguments)
+    {
+        if (WithoutEmptyFields(arguments) is var stated && stated.ValueKind != JsonValueKind.Object) return stated;
+        var call = JsonObject.Create(stated)!;
+        if (call["actions"] is JsonArray { Count: > 0 } steps)
+        {
+            foreach (var step in steps.OfType<JsonObject>())
+            {
+                foreach (var name in new[] { "observationId", "image" })
+                    if (step.Remove(name, out var value) && !call.ContainsKey(name)) call[name] = value;
+                TypeFields(step);
+                if (call["coordinateSpace"] is { } space && step.ContainsKey("x") && !step.ContainsKey("coordinateSpace"))
+                    step["coordinateSpace"] = space.DeepClone();
+                NameClick(step);
+            }
+            // A target of its own next to actions would be a second meaning; without one the kind only repeats them.
+            if (!call.Any(static field => field.Key is not ("kind" or "coordinateSpace" or "imageWidth" or "imageHeight") && ComputerStepProperties.Contains(field.Key)))
+                foreach (var name in new[] { "kind", "coordinateSpace", "imageWidth", "imageHeight" }) call.Remove(name);
+        }
+        else NameClick(call);
+        TypeFields(call);
+        return JsonSerializer.SerializeToElement(call);
+
+        static void TypeFields(JsonObject step)
+        {
+            foreach (var (name, given) in step.ToArray())
+            {
+                if (given is not JsonValue value) continue;
+                var text = value.TryGetValue<string>(out var stated) ? stated.Trim() : null;
+                if (name is "elementIndex" or "x" or "y" or "endX" or "endY" or "imageWidth" or "imageHeight" or "scrollX" or "scrollY" or "seconds" or "width" or "height")
+                {
+                    if (!double.TryParse(text ?? value.ToJsonString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var number)
+                        || !double.IsFinite(number)) continue;
+                    step[name] = name is "x" or "y" or "endX" or "endY" ? JsonValue.Create(number)
+                        : JsonValue.Create((int)(name == "seconds" ? Math.Clamp(Math.Round(number), 1, BuiltInExtensionCatalog.ComputerMaximumWaitSeconds)
+                            : Math.Clamp(Math.Round(number), int.MinValue, int.MaxValue)));
+                }
+                else if (name is "submit" or "image")
+                {
+                    if (bool.TryParse(text, out var on)) step[name] = on;
+                }
+                else if (text is null) step[name] = value.ToJsonString();
+            }
+        }
+
+        static void NameClick(JsonObject step)
+        {
+            static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text.ToLowerInvariant() : null;
+            var kind = Text(step["kind"]);
+            var named = (kind, Text(step["button"])) switch
+            {
+                ("click" or "right_click", "right") => "right_click",
+                ("click" or "middle_click", "middle") => "middle_click",
+                ("click" or "double_click", "left") => kind,
+                _ => null,
+            };
+            if (named is null) return;
+            step["kind"] = named;
+            step.Remove("button");
+        }
+    }
+
     private static void ValidateComputerArguments(string name, JsonElement arguments)
     {
         if (name == "computer.observe")
@@ -89,7 +157,7 @@ public sealed partial class LocalToolBroker
                 && ValidateString(arguments, "scope", 1, 16) is not ("desktop" or "window"))
                 throw new InvalidDataException("Beobachtungsbereich muss desktop oder window sein.");
             _ = OptionalBoolean(arguments, "image");
-            if (arguments.TryGetProperty("query", out _)) _ = ValidateString(arguments, "query", 1, 200);
+            if (arguments.TryGetProperty("query", out _)) _ = ValidateString(arguments, "query", 1, 2_000);
             if (arguments.TryGetProperty("maxTextCharacters", out _))
                 _ = ValidateInteger(arguments, "maxTextCharacters", 200, ComputerBrowser.MaximumTextCharacters);
             return;
@@ -106,6 +174,8 @@ public sealed partial class LocalToolBroker
             foreach (var step in actions.EnumerateArray())
             {
                 if (step.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Jeder Schritt in actions muss ein Objekt sein.");
+                if (step.EnumerateObject().Select(static field => field.Name).FirstOrDefault(static name => !ComputerStepProperties.Contains(name)) is { } unknown)
+                    throw new InvalidDataException($"Ein Schritt in actions nennt „{unknown}“, dieses Feld gibt es nicht. Möglich sind: {string.Join(", ", ComputerStepProperties)}.");
                 ValidateProperties(step, ["kind"], ComputerStepProperties);
                 ValidateComputerStep(step);
             }
@@ -120,7 +190,8 @@ public sealed partial class LocalToolBroker
         var kind = ValidateString(step, "kind", 1, 32);
         if (!BuiltInExtensionCatalog.ComputerActionKinds.Contains(kind, StringComparer.Ordinal))
             throw new InvalidDataException("kind muss eines davon sein: " + string.Join(", ", BuiltInExtensionCatalog.ComputerActionKinds) + ".");
-        if (step.TryGetProperty("text", out _)) _ = ValidateString(step, "text", 0, 10_000);
+        // What one tool call can carry.
+        if (step.TryGetProperty("text", out _)) _ = ValidateString(step, "text", 0, 131_072);
         if (step.TryGetProperty("url", out _)) _ = ValidateString(step, "url", 1, 2048);
         if (step.TryGetProperty("key", out _)) _ = ValidateString(step, "key", 1, 100);
         if (step.TryGetProperty("windowId", out _)) _ = ValidateString(step, "windowId", 1, 128);
@@ -130,7 +201,7 @@ public sealed partial class LocalToolBroker
         if (step.TryGetProperty("coordinateSpace", out _)) _ = ValidateString(step, "coordinateSpace", 1, 32);
         if (step.TryGetProperty("button", out _)) _ = ValidateString(step, "button", 1, 16);
         if (step.TryGetProperty("modifiers", out _)) _ = ValidateString(step, "modifiers", 1, 32);
-        if (step.TryGetProperty("seconds", out _)) _ = ValidateInteger(step, "seconds", 1, 10);
+        if (step.TryGetProperty("seconds", out _)) _ = ValidateInteger(step, "seconds", 1, BuiltInExtensionCatalog.ComputerMaximumWaitSeconds);
         _ = OptionalBoolean(step, "submit");
         // Type check of the desktop fields; web-only fields (url, submit) and observationId are read elsewhere.
         _ = JsonSerializer.Deserialize<ComputerAction>(step, ComputerStepJson)
@@ -267,8 +338,13 @@ public sealed partial class LocalToolBroker
                 if (planMode) { failure = PlanModeComputerMessage; break; }
                 if (!desktopAllowed) { failure = DesktopNotAllowedMessage; break; }
                 var action = DesktopAction(steps[index], observationId);
-                desktop = await broker.ExecuteAsync(sessionId, proposal.RunId, action, token).ConfigureAwait(false);
-                outcomes.Add(new(action.Kind, desktop.Status, desktop.Message));
+                try { desktop = await broker.ExecuteAsync(sessionId, proposal.RunId, action, token).ConfigureAwait(false); }
+                // The steps before it did happen: the result says so instead of failing as a whole.
+                catch (Exception exception) when (outcomes.Count > 0 && exception is InvalidOperationException or ArgumentException
+                    or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+                { desktop = new("failed", exception.Message); }
+                outcomes.Add(new(action.Kind, desktop.Status, desktop.Status == "failed" ? desktop.Message : desktop.Outcome ?? "Ausgeführt.",
+                    desktop.Target is { Length: > 0 } named ? named : null));
                 // Only a step that worked moves the run to the desktop: after a refused one the next look stays on the page.
                 if (desktop.Status is "completed" or "manual") broker.SetSurface(sessionId, proposal.RunId, "desktop");
                 else failure = desktop.Message;
@@ -290,7 +366,8 @@ public sealed partial class LocalToolBroker
             var (results, state) = await broker.Browser.ActAsync(sessionId, proposal.RunId, group, token).ConfigureAwait(false);
             web = state;
             lastSurface = "web";
-            foreach (var result in results) outcomes.Add(new(result.Kind, result.Success ? "completed" : "failed", result.Message));
+            foreach (var result in results)
+                outcomes.Add(new(result.Kind, result.Success ? "completed" : "failed", result.Message, result.Element is { Length: > 0 } named ? named : null));
             if (results.FirstOrDefault(static result => !result.Success) is { } failed) failure ??= failed.Message;
         }
         if (lastSurface is null)
@@ -300,7 +377,11 @@ public sealed partial class LocalToolBroker
         if (lastSurface == "web")
         {
             var content = WebPayload(web!, outcomes.Count == 1 ? null : outcomes);
-            if (outcomes.Count == 1) content["message"] = outcomes[0].Message;
+            if (outcomes.Count == 1)
+            {
+                content["message"] = outcomes[0].Message;
+                if (outcomes[0].Element is { } element) content["element"] = element;
+            }
             if (failure is not null && outcomes.All(outcome => outcome.Message != failure)) content["failed"] = failure;
             if (image) await AttachWebImageAsync(broker, proposal, sessionId, gatewayOverride, content, token).ConfigureAwait(false);
             payload = content;
@@ -310,8 +391,10 @@ public sealed partial class LocalToolBroker
             var content = new Dictionary<string, object?>
             {
                 ["surface"] = "desktop", ["status"] = desktop!.Status, ["message"] = failure ?? desktop.Message,
-                ["element"] = desktop.Element, ["after"] = desktop.After,
             };
+            if (desktop.Element is { } inspected) content["element"] = inspected;
+            else if (outcomes is [{ Element: { } element }]) content["element"] = element;
+            if (desktop.After is { } after) content["after"] = after;
             if (outcomes.Count > 1) content["steps"] = outcomes;
             // A picture right after the action spares the model a separate observe step.
             if (image && failure is null)
@@ -339,7 +422,7 @@ public sealed partial class LocalToolBroker
     internal static string SurfaceOf(JsonElement step, string? observationId, string? current)
     {
         var kind = step.GetProperty("kind").GetString();
-        if (kind is "navigate" or "back" or "forward" or "select") return "web";
+        if (kind is "navigate" or "back" or "forward") return "web";
         if (kind == "launch") return step.TryGetProperty("target", out var target) && WebAddress(target.GetString()) is not null ? "web" : "desktop";
         if (kind is "window" or "focus" && step.TryGetProperty("windowId", out var window) && window.GetString() is { Length: > 0 }) return "desktop";
         if (observationId is { Length: > 0 })

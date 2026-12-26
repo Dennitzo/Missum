@@ -28,7 +28,9 @@ public sealed class AssistantArtifactPreviewService : IDisposable
 
     public AssistantArtifactPreviewService(IChatArtifactRepository artifacts, IBinaryObjectStore blobs,
         AssistantArtifactOriginalResolver originals)
-        : this(artifacts, blobs, Path.Combine(App.Current.DataDirectory, "PreviewCache", "Artifacts")) => _originals = originals;
+        : this(artifacts, blobs, Path.Combine(App.Current.DataDirectory, "PreviewCache", "Artifacts"), originals)
+    {
+    }
 
     public async Task<ChatArtifact> ResolveOriginalArtifactAsync(Guid artifactId, CancellationToken token)
     {
@@ -40,10 +42,12 @@ public sealed class AssistantArtifactPreviewService : IDisposable
     internal AssistantArtifactPreviewService(
         IChatArtifactRepository artifacts,
         IBinaryObjectStore blobs,
-        string cacheRoot)
+        string cacheRoot,
+        AssistantArtifactOriginalResolver? originals = null)
     {
         _artifacts = artifacts;
         _blobs = blobs;
+        _originals = originals;
         CacheRoot = cacheRoot;
     }
 
@@ -109,13 +113,25 @@ public sealed class AssistantArtifactPreviewService : IDisposable
         }
     }
 
+    /// <summary>The file a click opens: the original, or the video behind the picture of an analyzed one.</summary>
     public async Task<string> MaterializeOriginalAsync(Guid artifactId, CancellationToken cancellationToken)
     {
         var original = await ResolveOriginalArtifactAsync(artifactId, cancellationToken).ConfigureAwait(false);
+        if (_originals is not null && AssistantArtifactOriginalResolver.IsPoster(original))
+        {
+            var (path, stored) = await _originals.FindVideoAsync(original, cancellationToken).ConfigureAwait(false);
+            if (path is not null) return path;
+            original = stored!;
+        }
+        return await MaterializeAsync(original, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>A stored file as it is, under its own name.</summary>
+    internal async Task<string> MaterializeAsync(ChatArtifact artifact, CancellationToken cancellationToken)
+    {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var artifact = original;
             var directory = Path.Combine(CacheRoot, artifact.Id.ToString("N"));
             Directory.CreateDirectory(directory);
             var extension = SafeExtension(artifact.FileName, artifact.ContentType);
@@ -218,18 +234,12 @@ public sealed class AssistantArtifactPreviewService : IDisposable
             "video/webm" => ".webm",
             _ => null,
         };
-        if (known is not null)
-        {
-            return known;
-        }
-
-        var extension = Path.GetExtension(fileName).ToLowerInvariant();
-        return extension.Length is >= 2 and <= 10
-            && extension[0] == '.'
-            && extension.AsSpan(1).IndexOfAnyExceptInRange('a', 'z') < 0
-                ? extension
-                : fallback;
+        return known ?? Extension(fileName) ?? fallback;
     }
+
+    /// <summary>The ending of a file name, or null when it has none that is safe. Digits belong to it: .mp4 and .mp3 opened as pictures without them.</summary>
+    private static string? Extension(string fileName) => Path.GetExtension(fileName).ToLowerInvariant() is { Length: >= 2 and <= 10 } extension
+        && extension[1..].All(char.IsAsciiLetterOrDigit) ? extension : null;
 
     private static string SafeStem(string fileName)
     {
@@ -239,16 +249,8 @@ public sealed class AssistantArtifactPreviewService : IDisposable
         return stem.Length == 0 ? "original" : stem;
     }
 
-    private static string SafeExtension(string fileName, string contentType)
-    {
-        var extension = Path.GetExtension(fileName).ToLowerInvariant();
-        if (extension.Length is >= 2 and <= 10
-            && extension[0] == '.'
-            && extension.AsSpan(1).IndexOfAnyExceptInRange('a', 'z') < 0)
-        {
-            return extension;
-        }
-        return contentType.Trim().ToLowerInvariant() switch
+    private static string SafeExtension(string fileName, string contentType) =>
+        Extension(fileName) ?? contentType.Trim().ToLowerInvariant() switch
         {
             "image/jpeg" => ".jpg",
             "image/gif" => ".gif",
@@ -257,7 +259,6 @@ public sealed class AssistantArtifactPreviewService : IDisposable
             "image/tiff" => ".tiff",
             _ => ".png",
         };
-    }
 
     internal static string BuildImageDataUrl(ReadOnlySpan<byte> pngBytes) =>
         "data:image/png;base64," + Convert.ToBase64String(pngBytes);

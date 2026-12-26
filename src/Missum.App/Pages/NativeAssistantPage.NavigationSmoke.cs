@@ -45,6 +45,11 @@ public sealed partial class NativeAssistantPage
             await VerifyToolMenuSmokeAsync();
             return 0;
         }
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_THUMBNAILS") == "1")
+        {
+            await VerifyThumbnailSmokeAsync(_snapshot.Clone());
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_SHOWCASE") is { Length: > 0 } showcaseContent)
         {
             await ShowShowcaseSmokeAsync(showcaseContent);
@@ -66,9 +71,9 @@ public sealed partial class NativeAssistantPage
             else await VerifyLeanNetSmokeAsync(leanProject);
             return 0;
         }
-        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_SECTIONTAB") == "1")
+        if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_CHAPTERPDF") == "1")
         {
-            await VerifySectionTabSmokeAsync();
+            await VerifyChapterPdfSmokeAsync();
             return 0;
         }
         if (Environment.GetEnvironmentVariable("MISSUM_SMOKE_UI_MODELHUB") == "1")
@@ -609,6 +614,7 @@ public sealed partial class NativeAssistantPage
         await Part(nameof(VerifyUiCallbackGuardSmokeAsync), async () => callbackGuard = await VerifyUiCallbackGuardSmokeAsync());
         await Part(nameof(VerifyNoticeSelectionSmokeAsync), () => VerifyNoticeSelectionSmokeAsync());
         await Part(nameof(VerifyArtifactImageSmokeAsync), () => VerifyArtifactImageSmokeAsync());
+        await Part(nameof(VerifyArtifactVideoSmokeAsync), () => VerifyArtifactVideoSmokeAsync());
         await Part(nameof(VerifyArtifactPositionSmokeAsync), () => VerifyArtifactPositionSmokeAsync(original));
         if (callbackGuard is not null)
             await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-ui-callback-validation.json"),
@@ -808,7 +814,7 @@ public sealed partial class NativeAssistantPage
                 ("web.search", "web"), ("coding.read", "code"), ("coding.updatePlan", "plan"),
                 ("research.code.execute", "code"), ("research.deep", "research"), ("math.formalProof", "lean"),
                 ("math.smt", "code"), ("assistant.reasoning", "research"), ("assistant.progress", "research"),
-                ("document.create", "document"), ("image.generate", "image"), ("speech.synthesize", "speech"),
+                ("document.create", "document"), ("image.generate", "image"), ("video.generate", "video"), ("speech.synthesize", "speech"),
                 ("extension.custom", "tool") })
             {
                 var step = new ToolStepView(); preview.Children.Add(step);

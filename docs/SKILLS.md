@@ -30,7 +30,8 @@ Agent-Skills-Format (`SKILL.md` mit `name`/`description` im YAML-Kopf, dazu opti
 - **Genutzt, in zwei Stufen:** Bietet ein Lauf Werkzeuge eines Skills an, steht der Skill in einem kurzen Index
   (Titel, Werkzeuge, Zweck). Den vollen Text (ohne YAML-Kopf) fügt der Server mit dem ersten Aufruf eines seiner
   Werkzeuge als eigene Systemnachricht ein (`SkillInjection`). Ein ändernder erster Aufruf wird dafür einmal
-  zurückgestellt und danach wiederholt; ein lesender läuft, und der Text folgt vor dem nächsten Zug. Der Marker
+  zurückgestellt und danach wiederholt, ebenso das erste `video.generate`, weil ein Video Minuten rechnet; ein lesender
+  läuft, und der Text folgt vor dem nächsten Zug. Der Marker
   verhindert doppeltes Laden; ein geänderter Skill bekommt einen neuen Marker.
 - **Referenzen:** Dateien unter `readable` liest die KI bei Bedarf mit `skill.read`, statt sie jedes Mal zu laden.
 - **Angezeigt:** Einstellungen → Skills listet jeden Skill als Karte; ein Skill öffnet seine Seite mit Text und

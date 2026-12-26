@@ -5,50 +5,114 @@ using Missum.Ai.Contracts;
 namespace Missum.Core.Models;
 
 /// <summary>
-/// Short descriptions of Computer-Use steps (computer.observe / computer.act): the lines of the Computer-Use receipt in
-/// the chat. They come from the step's input, so a running step already says what it does; its result adds the page or
-/// window once it is there.
+/// Short descriptions of Computer-Use steps (computer.observe / computer.act): what stands beside "Computer-Use" in the
+/// chat row of a step. They come from the step's input, so a running step already says what it does; its result adds the
+/// names of the elements, the page or window, and why something failed.
 /// </summary>
 public static class ComputerStepDescriptions
 {
-    /// <summary>
-    /// How many actions a call carried out (while it runs: how many it was given). A look at the screen counts as one; a
-    /// call that found the computer in use carried out none.
-    /// </summary>
-    public static int CountActions(string status, JsonElement input, JsonElement output)
-    {
-        if (Text(output, "errorCode") == ComputerUseTools.InUseErrorCode) return 0;
-        if (Property(output, "steps") is { ValueKind: JsonValueKind.Array } done) return done.GetArrayLength();
-        // Without the list of its steps a failed chain got no further than its first one.
-        return status is not ("failed" or "denied") && Property(input, "actions") is { ValueKind: JsonValueKind.Array } actions
-            ? actions.GetArrayLength() : 1;
-    }
-
-    /// <summary>Why a step failed, in the words the model was told; empty for a step that worked.</summary>
-    public static string Failure(string status, JsonElement output) => status is not ("failed" or "denied") ? ""
-        : Text(output, "error") is { Length: > 0 } error ? error : Text(output, "message");
+    private const int MaximumNameCharacters = 60;
+    private const int MaximumFailureCharacters = 160;
 
     public static string Describe(string tool, JsonElement input, JsonElement output)
     {
-        // Receipts carry either the result itself or the tool envelope around it.
-        if (Property(output, "surface").ValueKind == JsonValueKind.Undefined
-            && Property(output, "result") is { ValueKind: JsonValueKind.Object } result) output = result;
-        var web = Text(output, "surface") == "web" || WebOnly(Text(input, "kind"));
-        var page = web ? PageTitle(output) : "";
-        var pageSuffix = page.Length > 0 ? " · " + page : "";
-        if (tool == "computer.observe")
+        output = Result(output);
+        var failure = OneLine(Failure(output), MaximumFailureCharacters);
+        if (Text(output, "errorCode") == ComputerUseTools.InUseErrorCode) return InUse(Failure(output));
+        if (tool == "computer.observe") return failure.Length > 0 ? "Ansehen · " + failure : Observation(input, output);
+        var actions = Actions(input);
+        if (actions.Length > 1) return Chain(actions, output, failure);
+        return DescribeAction(actions[0], ElementOf(output, 0)) + Page(actions[0], output) + (failure.Length > 0 ? " · " + failure : "");
+    }
+
+    /// <summary>The steps a computer.act call asks for: its chain, or the call itself as the only one.</summary>
+    public static JsonElement[] Actions(JsonElement input) =>
+        Property(input, "actions") is { ValueKind: JsonValueKind.Array } actions && actions.GetArrayLength() > 0
+            ? [.. actions.EnumerateArray()] : [input];
+
+    /// <summary>The result itself; receipts carry either it or the tool envelope around it.</summary>
+    public static JsonElement Result(JsonElement output) => Property(output, "surface").ValueKind == JsonValueKind.Undefined
+        && Property(output, "result") is { ValueKind: JsonValueKind.Object } result ? result : output;
+
+    /// <summary>Why a call did not do everything it was asked for, in the words the model was told; empty when it did.</summary>
+    public static string Failure(JsonElement output)
+    {
+        if (Text(output, "failed") is { Length: > 0 } named) return named;
+        if (Text(output, "error") is { Length: > 0 } error) return error;
+        return Text(output, "errorCode").Length > 0 || Text(output, "toolStatus") is "failed" or "denied"
+            || Property(output, "failed").ValueKind == JsonValueKind.True ? Text(output, "message") : "";
+    }
+
+    /// <summary>The name of the element a step acted on, once the result tells it.</summary>
+    public static string ElementOf(JsonElement output, int step) =>
+        Property(output, "steps") is { ValueKind: JsonValueKind.Array } steps
+            ? step < steps.GetArrayLength() ? Text(steps[step], "element") : "" : Text(output, "element");
+
+    /// <summary>A window title without the word the capture puts in front of it.</summary>
+    public static string WindowTitle(string title) => title.StartsWith("Fenster · ", StringComparison.Ordinal) ? title[10..] : title;
+
+    /// <summary>One action in a few words: "Klick · Speichern", "Text eingeben · Name · „Ada“".</summary>
+    /// <param name="element">The name of the element it went to; without one its number or position stands there.</param>
+    public static string DescribeAction(JsonElement action, string element = "")
+    {
+        var kind = Text(action, "kind");
+        var where = Where(action, element) is { Length: > 0 } place ? " · " + place : "";
+        var text = Text(action, "text");
+        var quoted = text.Length > 0 ? " · „" + OneLine(text, 60) + "“" : "";
+        var target = Text(action, "target") is { Length: > 0 } program ? " · " + OneLine(program, 80) : "";
+        return kind switch
         {
-            var picture = Property(input, "image").ValueKind == JsonValueKind.True ? " · mit Bild" : "";
-            if (Text(input, "query") is { Length: > 0 } query)
-                return "Seite durchsucht · „" + OneLine(query, 60) + "“" + SearchOutcome(Property(output, "search")) + picture;
-            if (web) return "Seite gelesen" + picture + pageSuffix;
-            var window = Text(output, "foregroundTitle");
-            return "Bildschirm beobachtet" + picture
-                + (window.Length > 0 ? " · " + OneLine(window, 80) : "");
-        }
-        if (Property(input, "actions") is { ValueKind: JsonValueKind.Array } actions) return Batch(actions);
-        // Going back or forward is about the page it lands on.
-        return Action(input) + (Text(input, "kind") is "back" or "forward" ? pageSuffix : "");
+            "navigate" => "Seite öffnen · " + OneLine(Text(action, "url"), 100),
+            "back" => "Zurück",
+            "forward" => "Vorwärts",
+            "click" or "double_click" or "right_click" or "middle_click" => Verb(kind) + where,
+            "type" => "Text eingeben" + where + quoted + (Property(action, "submit").ValueKind == JsonValueKind.True ? " · absenden" : ""),
+            "set_value" => "Wert setzen" + where + quoted,
+            "select" => "Auswahl" + where + quoted,
+            "keypress" => "Taste" + (Text(action, "key") is { Length: > 0 } key ? " · " + OneLine(key, 40) : ""),
+            "scroll" => text.Length > 0 ? "Scrollen zu „" + OneLine(text, 60) + "“"
+                : "Scrollen" + where + (decimal.TryParse(Text(action, "scrollY"), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var delta) && delta != 0 ? delta > 0 ? " · nach unten" : " · nach oben" : ""),
+            "drag" => "Ziehen" + where + (Text(action, "endX") is { Length: > 0 } endX && Text(action, "endY") is { Length: > 0 } endY ? $" → {endX}, {endY}" : ""),
+            "move" => "Maus bewegen" + where,
+            "inspect" => "Untersuchen" + where,
+            "focus" => "Fenster wechseln" + target,
+            "window" => (Text(action, "windowAction") switch
+            {
+                "minimize" => "Fenster minimieren", "maximize" => "Fenster maximieren", "restore" => "Fenster wiederherstellen",
+                "resize" => "Fenstergröße ändern" + (Text(action, "width") is { Length: > 0 } width ? " · " + width + " × " + Text(action, "height") : ""),
+                "close" => "Fenster schließen", "focus" => "Fenster wechseln", _ => "Fenster",
+            }) + target,
+            "launch" => "Programm starten" + target,
+            "wait" => "Warten" + (Text(action, "seconds") is { Length: > 0 } seconds ? " · " + seconds + " s" : ""),
+            "" => "Aktion" + where,
+            _ => OneLine(kind, 40) + where,
+        };
+    }
+
+    private static string Where(JsonElement action, string element) => element.Length > 0 ? OneLine(element, MaximumNameCharacters)
+        : Text(action, "elementIndex") is { Length: > 0 } index ? "Element " + index
+        : Text(action, "x") is { Length: > 0 } x && Text(action, "y") is { Length: > 0 } y ? $"{x}, {y}" : "";
+
+    private static string Observation(JsonElement input, JsonElement output)
+    {
+        var web = Text(output, "surface") == "web";
+        var picture = web && Property(input, "image").ValueKind == JsonValueKind.True ? " · mit Bild" : "";
+        if (Text(input, "query") is { Length: > 0 } query)
+            return "Seite durchsuchen · „" + OneLine(query, 60) + "“" + SearchOutcome(Property(output, "search")) + picture;
+        if (web) return "Seite lesen" + picture + (PageTitle(output) is { Length: > 0 } page ? " · " + page : "");
+        if (Text(input, "scope") == "desktop") return "Bildschirm ansehen";
+        return Text(output, "foregroundTitle") is { Length: > 0 } window ? "Fenster ansehen · " + OneLine(WindowTitle(window), 80) : "Ansehen";
+    }
+
+    /// <summary>Where an action led that says nothing about it itself: the page after going back, the window brought to the front.</summary>
+    private static string Page(JsonElement action, JsonElement output)
+    {
+        var kind = Text(action, "kind");
+        var place = kind is "back" or "forward" ? PageTitle(output)
+            : kind == "focus" || kind == "window" && Text(action, "windowAction") is "focus" or "maximize" or "restore" or "resize"
+                ? OneLine(WindowTitle(Text(Property(output, "after"), "foregroundTitle")), 80) : "";
+        return place.Length > 0 ? " · " + place : "";
     }
 
     /// <summary>What a page search found (nothing while it runs).</summary>
@@ -65,8 +129,6 @@ public static class ComputerStepDescriptions
         };
     }
 
-    private static bool WebOnly(string kind) => kind is "navigate" or "back" or "forward" or "select";
-
     private static string PageTitle(JsonElement output)
     {
         var title = Text(Property(output, "page"), "title");
@@ -74,73 +136,42 @@ public static class ComputerStepDescriptions
         return OneLine(title, 80);
     }
 
-    /// <summary>A chain of steps; clicks in a row read as one click on several elements.</summary>
-    private static string Batch(JsonElement actions)
+    /// <summary>"Computer-Use wird gerade von Subagent „Seite prüfen“ verwendet. …" beside the name of the tool.</summary>
+    private static string InUse(string message)
     {
-        var parts = new List<string>();
-        var count = 0;
-        string? clickKind = null;
-        var elements = new List<string>();
-        void Flush()
-        {
-            if (clickKind is not null) parts.Add(Verb(clickKind) + " · Element " + string.Join(", ", elements));
-            clickKind = null;
-            elements.Clear();
-        }
-        foreach (var item in actions.EnumerateArray())
-        {
-            count++;
-            var kind = Text(item, "kind");
-            if (kind is "click" or "double_click" or "right_click" or "middle_click" && Text(item, "elementIndex") is { Length: > 0 } element)
-            {
-                if (clickKind != kind) Flush();
-                clickKind = kind;
-                elements.Add(element);
-                continue;
-            }
-            Flush();
-            parts.Add(Action(item));
-        }
-        Flush();
-        return (count == 1 ? "1 Aktion" : count + " Aktionen") + (parts.Count > 0 ? ": " + string.Join("; ", parts) : "");
+        const string Tool = "Computer-Use ", End = " verwendet.";
+        var end = message.IndexOf(End, StringComparison.Ordinal);
+        if (end >= 0) message = message[..(end + End.Length - 1)];
+        return OneLine(message.StartsWith(Tool, StringComparison.Ordinal) ? message[Tool.Length..] : message, MaximumFailureCharacters);
     }
 
-    private static string Action(JsonElement action)
+    /// <summary>A chain of steps; the same action in a row is named once, and a failure names the step it happened in.</summary>
+    private static string Chain(JsonElement[] actions, JsonElement output, string failure)
     {
-        var kind = Text(action, "kind");
-        var where = Text(action, "elementIndex") is { Length: > 0 } element ? " · Element " + element
-            : Text(action, "x") is { Length: > 0 } x && Text(action, "y") is { Length: > 0 } y ? $" · {x}, {y}" : "";
-        var text = Text(action, "text");
-        var quoted = text.Length > 0 ? " · „" + OneLine(text, 60) + "“" : "";
-        var target = Text(action, "target") is { Length: > 0 } program ? " · " + OneLine(program, 80) : "";
-        return kind switch
+        var title = actions.Length + " Aktionen";
+        if (failure.Length > 0)
         {
-            "navigate" => "Geöffnet · " + OneLine(Text(action, "url"), 100),
-            "back" => "Zurück",
-            "forward" => "Vorwärts",
-            "click" or "double_click" or "right_click" or "middle_click" => Verb(kind) + where,
-            "type" => "Text eingeben" + where + quoted + (Property(action, "submit").ValueKind == JsonValueKind.True ? " · absenden" : ""),
-            "set_value" => "Wert setzen" + where + quoted,
-            "select" => "Auswahl" + where + quoted,
-            "keypress" => "Taste" + (Text(action, "key") is { Length: > 0 } key ? " · " + OneLine(key, 40) : ""),
-            "scroll" => text.Length > 0 ? "Scrollen zu „" + OneLine(text, 60) + "“"
-                : "Scrollen" + where + (decimal.TryParse(Text(action, "scrollY"), System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture, out var delta) && delta != 0 ? delta > 0 ? " · nach unten" : " · nach oben" : ""),
-            "drag" => "Ziehen" + where,
-            "move" => "Maus bewegen" + where,
-            "inspect" => "Untersuchen" + where,
-            "focus" => "Fenster wechseln" + target,
-            "window" => (Text(action, "windowAction") switch
-            {
-                "minimize" => "Fenster minimieren", "maximize" => "Fenster maximieren", "restore" => "Fenster wiederherstellen",
-                "resize" => "Fenstergröße ändern" + (Text(action, "width") is { Length: > 0 } width ? " · " + width + " × " + Text(action, "height") : ""),
-                "close" => "Fenster schließen", "focus" => "Fenster wechseln", _ => "Fenster",
-            }) + target,
-            "launch" => "Programm starten" + target,
-            "wait" => "Warten" + (Text(action, "seconds") is { Length: > 0 } seconds ? " · " + seconds + " s" : ""),
-            "" => "Aktion" + where,
-            _ => OneLine(kind, 40) + where,
-        };
+            var results = Property(output, "steps") is { ValueKind: JsonValueKind.Array } steps ? steps.EnumerateArray().ToArray() : [];
+            var stopped = Array.FindIndex(results, static step => Text(step, "status") == "failed");
+            if (stopped < 0) stopped = results.Length;
+            return title + (results.Length > 0 && stopped < actions.Length
+                ? $" · Schritt {stopped + 1}: {DescribeAction(actions[stopped], ElementOf(output, stopped))}" : "") + " · " + failure;
+        }
+        // "Klick · Sieben, Mal; Wert setzen · Name „Ada“, Menge „7“": what was done is named once for everything it was done to.
+        const string Numbered = "Element ";
+        var parts = new List<(string Verb, List<string> Objects)>();
+        for (var index = 0; index < actions.Length; index++)
+        {
+            var words = DescribeAction(actions[index], ElementOf(output, index)).Split(" · ", 2);
+            if (parts.Count == 0 || parts[^1].Verb != words[0]) parts.Add((words[0], []));
+            if (words.Length > 1) parts[^1].Objects.Add(words[1].Replace(" · „", " „", StringComparison.Ordinal));
+        }
+        // Scrolled twice at the same place: once in the row, with the number of times.
+        static IEnumerable<string> Counted(List<string> objects) => objects.CountBy(static name => name).Select(static pair => pair.Key + (pair.Value > 1 ? $" ({pair.Value}-mal)" : ""));
+        return title + ": " + string.Join("; ", parts.Select(static part => part.Verb + (part.Objects.Count == 0 ? "" : " · "
+            // "Element 25, 31, 32" instead of repeating the word.
+            + (part.Objects.All(static name => name.StartsWith(Numbered, StringComparison.Ordinal) && name.AsSpan(Numbered.Length).IndexOfAnyExceptInRange('0', '9') < 0)
+                ? Numbered + string.Join(", ", Counted([.. part.Objects.Select(static name => name[Numbered.Length..])])) : string.Join(", ", Counted(part.Objects))))));
     }
 
     private static string Verb(string kind) => kind switch

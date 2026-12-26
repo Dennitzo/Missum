@@ -1,0 +1,12 @@
+{
+  "id": "video",
+  "title": "Video erstellen",
+  "description": "Videos mit Ton mit video.generate erzeugen: Prompt, Startbild, mehrere Einstellungen, längere Filme, Prüfung, Projektpfade.",
+  "icon": "video",
+  "marker": "MISSUM_VIDEO_SKILL_V1",
+  "entry": "SKILL.md",
+  "tools": ["video.generate"],
+  "modes": ["codex", "claude-science"],
+  "detect": [],
+  "readable": []
+}

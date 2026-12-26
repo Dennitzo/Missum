@@ -202,12 +202,48 @@ public sealed class ExtensionActionDescriptorIntegrationTests
         Assert.Equal([BuiltInActionIds.WebSearch], await ChipsAsync(Start()));
     }
 
-    /// <summary>"Bild erstellen" chosen alone goes to the normal model, which orders the image with the settings of the prompt.</summary>
+    /// <summary>„Medien analysieren“ joins the run it is chosen for: it neither replaces the run nor asks for an attachment.</summary>
     [Theory]
-    [InlineData(ChatMode.Coding)]
-    [InlineData(ChatMode.ClaudeScience)]
-    public async Task ImageGenerationAloneIsAnOrdinaryRunOfTheModel(ChatMode mode)
+    [InlineData(ChatMode.General, PromptTriggerAction.MediaAnalysis)]
+    [InlineData(ChatMode.Coding, PromptTriggerAction.Coding)]
+    [InlineData(ChatMode.ClaudeScience, PromptTriggerAction.Coding)]
+    public async Task MediaAnalysisJoinsTheRunOfItsMode(ChatMode mode, PromptTriggerAction expected)
     {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var session = await chats.CreateSessionAsync("Medien", mode);
+        using var settings = new SettingsCoordinator(environment.Get<ISettingsStore>());
+        await settings.InitializeAsync();
+        var coordinator = new AssistantCoordinator(chats, environment.Get<IDocumentIngestor>(), environment.Get<IContextAssembler>(),
+            environment.Get<IAssistantAttachmentRepository>(), environment.Get<IChatArtifactRepository>(),
+            environment.Get<IConversationSnapshotRepository>(), null, settings,
+            new RecentActivityService(settings, new ShellViewModel(), NullLogger<RecentActivityService>.Instance),
+            extensionActions: ExtensionActionCatalog.CreateWithBuiltIns());
+
+        foreach (var chosen in new[] { BuiltInActionIds.MediaAnalysis, "builtin.media/video-analysis" })
+        {
+            var match = (await coordinator.ResolvePromptMatchAsync(session, "Was sagt die Person?", ToolSelectionIds.Current(chosen), CancellationToken.None))!;
+            Assert.Equal(expected, match.Trigger.Action);
+            Assert.True(match.Selects(BuiltInActionIds.MediaAnalysis));
+            Assert.Contains("media.analyze", MissumAiAssistantService.GetAllowedServerTools(match.Trigger.Action, chatMode: mode));
+        }
+        var research = (await coordinator.ResolvePromptMatchAsync(session, "Belege das mit Quellen.",
+            [BuiltInActionIds.MediaAnalysis, BuiltInActionIds.DeepResearch], CancellationToken.None))!;
+        Assert.True(research.DeepResearch);
+        Assert.Contains("media.analyze", MissumAiAssistantService.AdditionalToolsHint(research, chatGpt: mode == ChatMode.General), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// "Bild erstellen" or "Video erstellen" chosen alone goes to the normal model, which orders with the settings of the prompt.
+    /// </summary>
+    [Theory]
+    [InlineData(ChatMode.Coding, BuiltInActionIds.GenerateImage)]
+    [InlineData(ChatMode.ClaudeScience, BuiltInActionIds.GenerateImage)]
+    [InlineData(ChatMode.Coding, BuiltInActionIds.GenerateVideo)]
+    [InlineData(ChatMode.ClaudeScience, BuiltInActionIds.GenerateVideo)]
+    public async Task GenerationAloneIsAnOrdinaryRunOfTheModel(ChatMode mode, string action)
+    {
+        var image = action == BuiltInActionIds.GenerateImage;
         await using var environment = await TestEnvironment.CreateAsync();
         var chats = environment.Get<IChatRepository>();
         var session = await chats.CreateSessionAsync("Bild", mode);
@@ -220,25 +256,26 @@ public sealed class ExtensionActionDescriptorIntegrationTests
             extensionActions: ExtensionActionCatalog.CreateWithBuiltIns());
 
         var match = (await coordinator.ResolvePromptMatchAsync((await chats.GetSessionAsync(session.Id))!,
-            "Ein Hafen am Morgen, 16:9, Upscale 2x, Sepia", BuiltInActionIds.GenerateImage, CancellationToken.None))!;
+            "Ein Hafen am Morgen, 16:9, Upscale 2x, Sepia", action, CancellationToken.None))!;
         Assert.Equal(PromptTriggerAction.Coding, match.Trigger.Action);
         Assert.Equal("Ein Hafen am Morgen, 16:9, Upscale 2x, Sepia", match.RemainingPrompt);
-        Assert.True(match.Selects(BuiltInActionIds.GenerateImage));
-        Assert.Contains("image.generate", MissumAiAssistantService.GetAllowedServerTools(match.Trigger.Action, chatMode: mode));
+        Assert.True(match.Selects(action));
+        Assert.Contains(image ? "image.generate" : "video.generate", MissumAiAssistantService.GetAllowedServerTools(match.Trigger.Action, chatMode: mode));
         var hint = MissumAiAssistantService.AdditionalToolsHint(match, chatGpt: false)!;
-        foreach (var word in new[] { "image.generate", "image.edit", "referenceUploadIds", "format, resolution, upscale und filter" })
+        foreach (var word in image ? new[] { "image.generate", "image.edit", "referenceUploadIds", "format, resolution, upscale und filter" }
+                     : ["video.generate", "startImage", "join", "seconds, format, resolution und sound"])
             Assert.Contains(word, hint, StringComparison.Ordinal);
 
         // A stopped order continues the same way, also one that an earlier version had drawn directly.
         var now = DateTimeOffset.UtcNow;
-        foreach (var (action, extension) in new[] { (PromptTriggerAction.Coding, PromptActionExtensionIds.CodingRun),
-                     (PromptTriggerAction.ImageGeneration, BuiltInActionIds.GenerateImage) })
+        foreach (var (trigger, extension) in new[] { (PromptTriggerAction.Coding, PromptActionExtensionIds.CodingRun),
+                     (image ? PromptTriggerAction.ImageGeneration : PromptTriggerAction.Extension, action) })
         {
-            var run = new MissumAiRunRecord(Guid.NewGuid(), session.Id, Guid.NewGuid(), action, "key", null, 0, "interrupted", null, null, now, now,
-                ExtensionActionId: extension, AdditionalActionIds: action == PromptTriggerAction.Coding ? BuiltInActionIds.GenerateImage : null);
+            var run = new MissumAiRunRecord(Guid.NewGuid(), session.Id, Guid.NewGuid(), trigger, "key", null, 0, "interrupted", null, null, now, now,
+                ExtensionActionId: extension, AdditionalActionIds: trigger == PromptTriggerAction.Coding ? action : null);
             var continued = MissumAiAssistantService.ContinuationTrigger(session, null!, run)!;
             Assert.Equal(PromptTriggerAction.Coding, continued.Trigger.Action);
-            Assert.True(continued.Selects(BuiltInActionIds.GenerateImage));
+            Assert.True(continued.Selects(action));
             Assert.NotNull(MissumAiAssistantService.AdditionalToolsHint(continued, chatGpt: false));
         }
     }
@@ -249,6 +286,10 @@ public sealed class ExtensionActionDescriptorIntegrationTests
         Assert.Equal("a.b.c/x;a.b.c/y", ToolSelectionIds.Format(["a.b.c/x", "a.b.c/y", "a.b.c/x"]));
         Assert.Null(ToolSelectionIds.Format([]));
         Assert.Equal(["a.b.c/x", "a.b.c/y"], ToolSelectionIds.Parse("a.b.c/x; a.b.c/y;;a.b.c/x"));
+        // The three former analysis entries are one tool now, also in a selection stored earlier.
+        Assert.Equal([BuiltInActionIds.MediaAnalysis, BuiltInActionIds.WebSearch],
+            ToolSelectionIds.Parse("builtin.media/image-analysis;builtin.web/web-search;builtin.media/audio-analysis"));
+        Assert.Equal(BuiltInActionIds.MediaAnalysis, ToolSelectionIds.Format(["builtin.media/video-analysis", BuiltInActionIds.MediaAnalysis]));
         Assert.Equal([BuiltInActionIds.WebSearch, BuiltInActionIds.ComputerUse], ToolSelectionIds.Toggle([BuiltInActionIds.WebSearch], BuiltInActionIds.ComputerUse, true));
         Assert.Equal([BuiltInActionIds.ComputerUse, BuiltInActionIds.GenerateImage], ToolSelectionIds.Toggle([BuiltInActionIds.ComputerUse], BuiltInActionIds.GenerateImage, true));
         Assert.Equal([BuiltInActionIds.GenerateImage], ToolSelectionIds.Toggle([BuiltInActionIds.ComputerUse, BuiltInActionIds.GenerateImage], BuiltInActionIds.ComputerUse, false));

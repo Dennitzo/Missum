@@ -1,9 +1,7 @@
 using Missum.App.Services;
 using Missum.Core.Extensions;
-using Missum.Core.Models;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using System.Text.Json;
 
 namespace Missum.App.Pages;
 
@@ -13,31 +11,39 @@ public sealed partial class NativeAssistantPage
     private static ScreenClipCaptureService ScreenClips => App.Current.GetService<ScreenClipCaptureService>();
     private static SystemAudioAnalysisCaptureService AudioCapture => App.Current.GetService<SystemAudioAnalysisCaptureService>();
 
-    private async Task<bool> BeginSelectedMediaCaptureAsync(string? actionId, Guid sessionId) => actionId switch
+    /// <summary>
+    /// „Medien analysieren“ in a session without any media offers once to record something. The tool stays selected without
+    /// a recording as well: a file can follow, or the prompt names one of the project.
+    /// </summary>
+    private async Task OfferMediaCaptureAsync(string actionId, Guid sessionId)
     {
-        BuiltInActionIds.ImageAnalysis => await CaptureScreenshotForAnalysisAsync(sessionId),
-        BuiltInActionIds.VideoAnalysis => await CaptureVideoForAnalysisAsync(sessionId),
-        BuiltInActionIds.AudioAnalysis => await CaptureSystemAudioForAnalysisAsync(sessionId),
-        _ => true,
-    };
-
-    private async Task<bool> EnsureRequiredMediaCaptureAsync(Guid sessionId, string prompt, IReadOnlyList<string> actionIds)
-    {
-        var payload = JsonSerializer.SerializeToElement(new
+        if (actionId != BuiltInActionIds.MediaAnalysis || await _coordinator.HasMediaAsync(sessionId, _lifetime.Token)
+            || _disposed || _session != sessionId) return;
+        var choice = new RadioButtons { SelectedIndex = 0 };
+        foreach (var name in new[] { "Bildschirmfoto", "Bildschirmvideo", "Systemton" }) choice.Items.Add(NativeText.Get(name));
+        var content = new StackPanel { Spacing = 10 };
+        content.Children.Add(new TextBlock
         {
-            sessionId,
-            prompt,
-            extensionActionIds = actionIds,
+            Text = NativeText.Get("Es ist noch kein Bild, Video oder Ton angehängt. Jetzt etwas aufnehmen? Ohne Aufnahme kannst du Dateien anhängen oder im Prompt Dateien des Projekts nennen."),
+            TextWrapping = TextWrapping.Wrap,
         });
-        var required = await _coordinator.GetRequiredMediaCaptureAsync(payload, _lifetime.Token);
-        var requiredActionId = required switch
+        content.Children.Add(choice);
+        var result = await new ContentDialog
         {
-            PromptTriggerAction.ImageAnalysis => BuiltInActionIds.ImageAnalysis,
-            PromptTriggerAction.VideoAnalysis => BuiltInActionIds.VideoAnalysis,
-            PromptTriggerAction.AudioAnalysis => BuiltInActionIds.AudioAnalysis,
-            _ => null,
+            XamlRoot = XamlRoot,
+            Title = NativeText.Get("Medien analysieren"),
+            Content = content,
+            PrimaryButtonText = NativeText.Get("Aufnehmen"),
+            CloseButtonText = NativeText.Get("Ohne Aufnahme"),
+            DefaultButton = ContentDialogButton.Primary,
+        }.ShowAsync();
+        if (result != ContentDialogResult.Primary || _disposed || _session != sessionId) return;
+        _ = choice.SelectedIndex switch
+        {
+            1 => await CaptureVideoForAnalysisAsync(sessionId),
+            2 => await CaptureSystemAudioForAnalysisAsync(sessionId),
+            _ => await CaptureScreenshotForAnalysisAsync(sessionId),
         };
-        return requiredActionId is null || await BeginSelectedMediaCaptureAsync(requiredActionId, sessionId);
     }
 
     private async Task<bool> CaptureScreenshotForAnalysisAsync(Guid sessionId)

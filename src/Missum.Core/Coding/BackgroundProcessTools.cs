@@ -21,6 +21,9 @@ public static class BackgroundProcessTools
     /// <summary>Not a process of this PC: the gateway draws the images while the calling agent waits.</summary>
     public const string ImageTool = "image.generate";
 
+    /// <summary>As <see cref="ImageTool"/>, for videos.</summary>
+    public const string VideoTool = "video.generate";
+
     public static readonly FrozenSet<string> Names = new[]
     {
         ClientToolNames.CodingCommand,

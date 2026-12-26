@@ -174,7 +174,7 @@ public sealed class ComputerUsePerceptionTests
         // One kind list for web pages and program windows: the desktop kinds plus the web-only navigation.
         var kinds = properties.GetProperty("kind").GetProperty("enum").EnumerateArray().Select(item => item.GetString()!).ToArray();
         Assert.Equal(BuiltInExtensionCatalog.ComputerActionKinds, kinds);
-        Assert.Equal(ComputerDesktopBroker.Kinds.Order(), kinds.Except(["navigate", "back", "forward", "select"]).Order());
+        Assert.Equal(ComputerDesktopBroker.Kinds.Order(), kinds.Except(["navigate", "back", "forward"]).Order());
     }
 
     [Fact]

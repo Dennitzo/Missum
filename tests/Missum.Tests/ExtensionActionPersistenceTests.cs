@@ -241,7 +241,8 @@ public sealed class ExtensionActionPersistenceTests
                     DROP INDEX IF EXISTS ix_missum_ai_runs_extension_action;
                     ALTER TABLE prompt_triggers DROP COLUMN extension_action_id;
                     ALTER TABLE missum_ai_runs DROP COLUMN extension_action_id;
-                    DELETE FROM schema_migrations WHERE version IN (43,45);
+                    UPDATE prompt_triggers SET action='imageAnalysis' WHERE action='mediaAnalysis';
+                    DELETE FROM schema_migrations WHERE version IN (43,45,72);
                     """;
                 await command.ExecuteNonQueryAsync();
             }

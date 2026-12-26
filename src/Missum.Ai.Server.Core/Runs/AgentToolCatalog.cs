@@ -17,10 +17,16 @@ public sealed partial class AgentToolCatalog
     internal const int MaximumProcessOutputCharacters = 4 * 1024 * 1024;
     private static readonly string[] DefaultServerTools =
     [
-        "web.search", "web.fetch", "media.inspect", "media.analyze",
-        "image.generate", "speech.synthesize", "math.evaluate", "context.embed", "context.retrieve",
+        "web.search", "web.fetch", MediaFiles.ToolName,
+        "image.generate", "speech.synthesize", "context.embed", "context.retrieve",
     ];
     private readonly Dictionary<string, AgentToolSpec> _tools = CreateTools();
+
+    /// <summary>
+    /// Tools that are gone: an older app and the stored request of an earlier run still name them. Such a run goes on
+    /// without them (media.analyze does the work of media.inspect, a command or script that of math.evaluate).
+    /// </summary>
+    internal static bool IsFormerServerTool(string name) => name is "media.inspect" or "math.evaluate";
 
     /// <summary>
     /// The complete tool list of a run. It depends only on the request, never on the age of the chat or the state of the
@@ -37,6 +43,7 @@ public sealed partial class AgentToolCatalog
         foreach (var name in requestedServerTools)
         {
             if (SubagentToolNames.All.Contains(name, StringComparer.Ordinal)) continue; // Offered by capability only.
+            if (IsFormerServerTool(name)) continue;
             if (!_tools.TryGetValue(name, out var tool) || !tool.ServerSide)
             {
                 throw new ArgumentException($"Unknown or unavailable server tool: {name}");
@@ -75,7 +82,6 @@ public sealed partial class AgentToolCatalog
         {
             names.UnionWith([ClientToolNames.DocumentsList, ClientToolNames.DocumentsSearch, ClientToolNames.DocumentsReadPages]);
         }
-        if (HasCapability(capabilities, "visual-tools")) names.Add(WorkspaceTools.ImageInput);
         if (HasCapability(capabilities, "workspace") && HasCapability(capabilities, "image.edit")) names.Add(WorkspaceTools.ImageEdit);
         if (HasCapability(capabilities, "workspace") && HasCapability(capabilities, "workspace.open")) names.Add(WorkspaceTools.Open);
         // PDF bytes are never model-generated. document.create edits a bounded
@@ -128,6 +134,14 @@ public sealed partial class AgentToolCatalog
     }
 
     /// <summary>
+    /// The app's part of a step that looks at files or draws from them: it loads files of the project and captures windows.
+    /// The model never calls it. Null when the app has no files to offer (ChatGPT mode).
+    /// </summary>
+    internal AgentToolSpec? MediaLoader(RunRequest request) => LoadsMedia(request) ? _tools[WorkspaceTools.ImageInput] : null;
+
+    internal static bool LoadsMedia(RunRequest request) => HasCapability(request.ClientCapabilities ?? [], "visual-tools");
+
+    /// <summary>
     /// Plan mode only inspects: no writes, processes or generated media. Subagents may inspect as well;
     /// <see cref="GrantedAccess"/> keeps them reading. coding.updatePlan is accepted without storing anything.
     /// </summary>
@@ -137,7 +151,7 @@ public sealed partial class AgentToolCatalog
         // memory, never to the project.
         || tool.Name is ComputerUseTools.Act or MemoryNoteToolContract.Name
         || (tool.RiskClass == ToolRiskClass.ReadOnly
-            && tool.Name is not ("image.generate" or "speech.synthesize" or "context.embed"));
+            && tool.Name is not ("image.generate" or "video.generate" or "speech.synthesize" or "context.embed"));
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Resolution intentionally stays on the catalog service API.")]
     public AgentToolSpec Resolve(string name, IReadOnlyList<AgentToolSpec> available)
@@ -210,6 +224,12 @@ public sealed partial class AgentToolCatalog
         {
             throw new ArgumentException($"Tool {tool.Name} requires an object argument.");
         }
+        if (tool.Name == MediaFiles.ToolName)
+        {
+            // Every call that names a file is taken, also with the fields of older chats (MediaFiles).
+            ValidateToolSpecific(tool.Name, arguments);
+            return;
+        }
         if (tool.Name == "web.fetch") ValidateFetchUrl(arguments);
 
         var allowed = tool.AllowedProperties;
@@ -243,7 +263,7 @@ public sealed partial class AgentToolCatalog
             : new HashSet<string>(StringComparer.Ordinal);
         return new AgentToolSpec(
             descriptor.Name,
-            descriptor.Description,
+            MediaToolCalls.Present(descriptor.Description),
             descriptor.RiskClass,
             ServerSide: false,
             schema.Clone(),
@@ -391,30 +411,15 @@ public sealed partial class AgentToolCatalog
                     && (searchProfile.ValueKind != JsonValueKind.String || !SearxngSearchProfiles.IsValid(searchProfile.GetString())))
                     throw new ArgumentException("web.search profile must be auto, general, python, web, dotnet, science or images.");
                 break;
-            case "media.inspect":
-            case "media.analyze":
-                RequireString(value, "uploadId", 39, 39);
-                OptionalString(value, "prompt", 1, 10_000);
-                OptionalDetailWindows(value);
-                OptionalReferenceUploads(value, name);
+            case MediaFiles.ToolName:
+                if (MediaFiles.Orders(value).Count == 0)
+                    throw new ArgumentException("media.analyze braucht files: je Datei den Pfad im Projekt, die uploadId eines Anhangs oder window:<Titel> eines offenen Programmfensters.");
                 break;
             case "image.generate":
                 ValidateImageOrder(value);
                 break;
-            case "math.evaluate":
-                var operation = RequireString(value, "operation", 1, 32);
-                if (operation is not ("add" or "subtract" or "multiply" or "divide" or "dot" or "matrixMultiply" or "magnitude"))
-                {
-                    throw new ArgumentException("math.evaluate operation is not supported.");
-                }
-                RequireNumericArray(value, "left", 1, 256);
-                if (operation is not "magnitude")
-                {
-                    RequireNumericArray(value, "right", 1, 256);
-                }
-                OptionalString(value, "unit", 1, 32);
-                OptionalInteger(value, "leftColumns", 1, 64);
-                OptionalInteger(value, "rightColumns", 1, 64);
+            case "video.generate":
+                ValidateVideoOrder(value);
                 break;
             case "context.embed":
                 RequireStringArray(value, "inputs", 1, 64, 32_768);
@@ -440,8 +445,14 @@ public sealed partial class AgentToolCatalog
             Server(CodingDeepResearchPipeline.ToolName, "Führe eine vertiefte Recherche als Werkzeug auf dem bereits ausgewählten Modell aus, ohne Subagenten oder zusätzliche Modellinstanz. Gib Forschungsfrage, relevanten Kontext und gewünschtes Ergebnis in task an. Deep Research sucht und liest Originalquellen, arbeitet Belege auf und liefert eine begründete Synthese mit Quellenverweisen und offenen Punkten. Wähle es für vertiefte Recherche, Quellenvergleich und komplexe Forschungsfragen. Beurteile Verlässlichkeit, Geltungsbereich und Unsicherheiten anhand der tatsächlichen Belege; Profile und Prüfwege sind Orientierung. Der Aufruf wartet auf den vollständigen Recherchebericht. Lokale Berechnungen und Dateiänderungen bleiben beim aufrufenden Agenten.", ToolRiskClass.ReadOnly, Parse("""
                 {"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":32000},"profile":{"type":"string","enum":["auto","web","scientificEvidence","systematicReview","scopingReview","literatureUpdate","replicationAudit","openProblem","mathematicalInvestigation"],"default":"auto"},"autonomyLevel":{"type":"string","enum":["readOnlyResearch","codingWorkspaceResearch","sandboxResearch"],"default":"readOnlyResearch"},"verificationLevel":{"type":"string","enum":["standard","multiPath","formalWherePossible"],"default":"standard"},"projectId":{"type":"string","minLength":1,"maxLength":128},"resumeCheckpointId":{"type":"string","minLength":1,"maxLength":128},"protocolVersion":{"type":"integer","minimum":1},"preferredLanguages":{"type":"array","maxItems":16,"items":{"type":"string","minLength":2,"maxLength":16}},"updateSince":{"type":"string","format":"date-time"},"maximumSearches":{"type":"integer","minimum":1,"maximum":12,"default":3},"maximumSources":{"type":"integer","minimum":1,"maximum":12,"default":4},"maximumWorks":{"type":"integer","minimum":1,"maximum":10000},"maximumFullTexts":{"type":"integer","minimum":1,"maximum":1000}},"required":["task"],"additionalProperties":false}
                 """)),
-            Server("media.inspect", "Extrahiere sichere Metadaten, Audio und zeitcodierte Frames eines Uploads.", ToolRiskClass.ReadOnly, MediaSchema()),
-            Server("media.analyze", "Untersuche einen Bild- oder Video-Upload. Verarbeitet das ausgewählte Modell Bilder, liegt das tatsächliche Bild danach direkt im Gespräch und du beantwortest die konkrete Prüffrage selbst; sonst enthält das Ergebnis die Analyse eines Vision-Modells samt Modell-ID. Rufe Bilder, die du im Gespräch bereits siehst, nicht erneut auf. Trenne sichtbare Merkmale klar von Annahmen.", ToolRiskClass.ReadOnly, MediaSchema()),
+            Server(MediaFiles.ToolName, "Sieh dir Bilder, Videos und offene Programmfenster an und höre Tonaufnahmen ab, beliebig viele und gemischt in EINEM Aufruf mit files. Missum lädt sie selbst und erkennt die Art jeder Datei.\n"
+                + "DATEIEN: Pfad im Projekt oder uploadId eines Anhangs. Nenne alle Dateien dieses Schritts zusammen, nicht einzeln nacheinander. Scheitert eine Datei, laufen die übrigen weiter.\n"
+                + "FENSTER: window:<Titel> nimmt ein offenes Programmfenster auf, ein Teil des Titels genügt; passt keines, nennt das Ergebnis die offenen Fenster. "
+                + "Fensteraufnahmen und Bilder von außerhalb des Projekts speichert Missum unter assets/images/ (savedAs).\n"
+                + "ERGEBNIS: Verarbeitet dein Modell Bilder, liegen Bilder und Einzelbilder der Videos danach direkt im Gespräch und du beantwortest deine Frage selbst; sonst enthält das Ergebnis die Analyse eines Vision-Modells. "
+                + "Gesprochenes aus Videos und Aufnahmen steht als Transkript mit Zeitangaben im Ergebnis; Musik und Geräusche sind nicht hörbar.\n"
+                + "VIDEOS: Ein langes Video zeigt zuerst Übersichtsblätter; einen Abschnitt siehst du mit start und end genauer.\n"
+                + "Bilder, die im Gespräch bereits sichtbar sind, nicht erneut aufrufen. Sichtbares und Vermutetes klar trennen.", ToolRiskClass.ReadOnly, MediaSchema()),
             Server("image.generate", "Bilder erstellen oder verändern mit dem ausgewählten Text-to-Image-Modell. Du bestellst sie selbst und erhältst mit dem Ergebnis die fertigen Bilder.\n"
                 + "ABLAUF: Während gezeichnet wird, ist dein eigenes Modell entladen; danach lädt es wieder und du machst an derselben Stelle weiter. Ein anderer Agent arbeitet solange weiter.\n"
                 + "MEHRERE BILDER: Bestelle alle Bilder, deren Beschreibung du schon kennst, in EINEM Aufruf mit images (je Eintrag prompt, name und eigene Einstellungen, beliebig viele). "
@@ -456,9 +467,25 @@ public sealed partial class AgentToolCatalog
                 + "Beschreibe Motiv, Stil und Licht ausführlich. Gewünschte Schrift im Bild bleibt wörtlich in ihrer Sprache, in Anführungszeichen.\n"
                 + "ANGABEN: format (Seitenverhältnis statt width/height), resolution (längste Kante 1024|2048|4096), "
                 + "upscale (2|4) und filter (grayscale|sepia|warm|cool|contrast|soft) nur, wenn Auftrag oder Nutzer sie verlangen, und nie im prompt.\n"
-                + "VORHANDENES BILD ÄNDERN: in referenceUploadIds nennen (uploadId eines Anhangs oder Projektpfad eines in dieser Sitzung erzeugten oder geladenen Bildes) und im prompt "
+                + "VORHANDENES BILD ÄNDERN: in referenceUploadIds nennen (uploadId eines Anhangs oder Pfad eines Bildes im Projekt) und im prompt "
                 + "die Änderung und was gleich bleibt beschreiben; ohne format bleibt das Seitenverhältnis. Nur Format, Auflösung, Upscale oder Filter ändert image.edit.", ToolRiskClass.ReadOnly, ImageSchema()),
-            Server("math.evaluate", "Führe deterministische skalare, Vektor- oder Matrixoperationen ohne Skriptausführung aus. Skalare sind Ein-Element-Arrays [x]. add/subtract/multiply/divide verknüpfen left und right elementweise; ein Skalar wird auf die Gegenseite verteilt. Ein Array [a,b] ist keine Faktorenkette. Mehrere Faktoren deshalb schrittweise mit Einzelwerten berechnen. dot bildet das Skalarprodukt.", ToolRiskClass.ReadOnly, MathSchema()),
+            Server("video.generate", "Videos mit Ton erstellen mit dem ausgewählten Text-to-Video-Modell, aus einer Beschreibung oder ab einem Startbild. Du bestellst sie selbst und erhältst mit dem Ergebnis die fertigen MP4-Dateien.\n"
+                + "ABLAUF: Während gerechnet wird, ist dein eigenes Modell entladen; danach lädt es wieder und du machst an derselben Stelle weiter. Ein Video dauert mehrere Minuten, mit mehr Sekunden und höherer Auflösung länger. Ein anderer Agent arbeitet solange weiter.\n"
+                + "MEHRERE VIDEOS: Bestelle alle Videos, deren Beschreibung du schon kennst, in EINEM Aufruf mit videos (je Eintrag prompt, name und eigene Einstellungen, beliebig viele). "
+                + "Die Modelle wechseln dann nur einmal; jeder weitere Aufruf kostet den Wechsel erneut. "
+                + "Einstellungen neben videos gelten für alle Einträge; ein prompt neben videos wird an jeden prompt angehängt (gemeinsamer Stil, gleiche Figur). "
+                + "Schlägt ein Video fehl, entstehen die übrigen trotzdem.\n"
+                + "LÄNGERER FILM: Ein Video dauert 1 bis 20 Sekunden. Lass für mehr Länge jeden Eintrag mit startImage = name des vorigen genau an dessen letztem Bild weiterlaufen "
+                + "und füge sie mit join (Namen in Abspielreihenfolge) zusätzlich zu einem Film zusammen; name neben videos ist dann der Name des Films. join ohne prompt fügt nur vorhandene Videos zusammen.\n"
+                + "EIN VIDEO: prompt und name direkt angeben.\n"
+                + "PRÜFEN: Siehst du Bilder, folgt auf das Ergebnis zu jedem Video ein Blatt mit Einzelbildern samt Zeit. Sieh sie alle durch und bestelle dann nur die durchgefallenen neu, wieder in einem Aufruf, samt den Videos, die an sie anschließen.\n"
+                + "SPEICHERORT: In einem Projekt speichert Missum unter assets/videos/; der genaue Pfad steht im Ergebnis (projectFile).\n"
+                + "PROMPT: Schreibe jeden prompt auf Englisch, auch wenn der Nutzer deutsch schreibt: ein zusammenhängender Absatz im Präsens mit 4 bis 8 Sätzen in zeitlicher Reihenfolge – "
+                + "Einstellung, Ort und Licht, Handlung mit klaren Verben, Aussehen der Figuren, Kamerabewegung, Geräusche und Musik. "
+                + "Gesprochenes steht wörtlich in Anführungszeichen in seiner Sprache, mit Angabe von Sprache und Stimme.\n"
+                + "ANGABEN: seconds, format, resolution, sound und seed nur, wenn Auftrag oder Nutzer sie verlangen, und nie im prompt.\n"
+                + "BILD ALS ANFANG: startImage (und endImage für das letzte Bild) nimmt die uploadId eines Anhangs, den Pfad eines Bildes oder Videos im Projekt oder den name eines früheren Eintrags; "
+                + "ohne format behält das Video dessen Seitenverhältnis. Der prompt beschreibt dann, was sich ab diesem Bild bewegt.", ToolRiskClass.ReadOnly, VideoSchema()),
             Server("context.embed", "Erzeuge BGE-M3-Embeddings für begrenzte Textlisten.", ToolRiskClass.ReadOnly, ArraySchema("inputs")),
             Server("context.retrieve", "Ordne Dokumenttexte über BGE-M3 semantisch zu einer Anfrage.", ToolRiskClass.ReadOnly, RetrieveSchema()),
             Client(ClientToolNames.DocumentRead, "Lese Sitzungsdokumente tokeneffizient: zuerst auflisten oder eine Gliederung abrufen, danach nur benötigte Abschnitte, Fortsetzungen oder Suchtreffer.", ToolRiskClass.ReadOnly, DocumentReadSchema()),
@@ -519,12 +546,18 @@ public sealed partial class AgentToolCatalog
             """);
     }
 
-    private static JsonElement MediaSchema() => Parse("""
-        {"type":"object","properties":{"uploadId":{"type":"string","description":"Zu prüfendes Bild oder Video, etwa das aktuelle Renderbild."},"prompt":{"type":"string","description":"Konkrete Prüffrage: Ansicht, Anforderungen, Referenzmerkmale und zu vergleichende Bauteile."},"referenceUploadIds":{"type":"array","maxItems":6,"uniqueItems":true,"items":{"type":"string"},"description":"Nur Bilder: bis zu sechs Referenz-Uploads (Vorlagen, Fotos, Maßblätter), die Vision im selben Aufruf mit uploadId vergleicht. Die Antwort beschreibt jede Abweichung als konkrete Änderungsanweisung."},"additionalUploadIds":{"type":"array","maxItems":6,"uniqueItems":true,"items":{"type":"string"},"description":"Nur Bilder: bis zu sechs weitere Uploads derselben Sache (andere Blickwinkel, Ausschnitte), die Vision gemeinsam mit uploadId in einem Aufruf auswertet."},"detailWindows":{"type":"array","maxItems":3,"items":{"type":"object","properties":{"start":{"type":"number","minimum":0},"end":{"type":"number","exclusiveMinimum":0,"maximum":3600}},"required":["start","end"],"additionalProperties":false}}},"required":["uploadId"],"additionalProperties":false}
-        """);
+    private static JsonElement VideoSchema()
+    {
+        const string order = """
+            "prompt":{"type":"string"},"name":{"type":"string","description":"Kurzer, sprechender Dateiname ohne Endung (z. B. hafen-morgen); gespeichert wird assets/videos/<name>-<zeit>.mp4"},"seconds":{"type":"number","minimum":1,"maximum":20,"description":"Dauer in Sekunden, ohne Angabe 5"},"format":{"type":"string","enum":["16:9","9:16","1:1","4:5","4:3","21:9"],"description":"Seitenverhältnis; ohne Angabe das des Startbildes, sonst 16:9"},"resolution":{"type":"integer","enum":[576,720,1080],"description":"Kürzere Kante in Pixel, ohne Angabe 720"},"sound":{"type":"boolean","description":"false: ohne Ton"},"startImage":{"type":"string","description":"Womit das Video beginnt: uploadId, Projektpfad oder name eines früheren Eintrags aus videos. Von einem Video zählt das letzte Bild."},"endImage":{"type":"string","description":"Womit das Video endet; Angabe wie bei startImage"},"seed":{"type":"integer","minimum":0}
+            """;
+        return Parse($$$"""
+            {"type":"object","properties":{"videos":{"type":"array","minItems":1,"description":"Mehrere Videos in einem Auftrag; das Videomodell wird nur einmal geladen. Ein Eintrag je Video.","items":{"type":"object","properties":{ {{{order}}}},"required":["prompt","name"],"additionalProperties":false}},"join":{"type":"array","items":{"type":"string"},"description":"Zusätzlich ein Film aus diesen Videos in Abspielreihenfolge: name aus diesem Aufruf, Projektpfad oder uploadId"},{{{order}}}},"required":[],"additionalProperties":false}
+            """);
+    }
 
-    private static JsonElement MathSchema() => Parse("""
-        {"type":"object","properties":{"operation":{"type":"string","enum":["add","subtract","multiply","divide","dot","matrixMultiply","magnitude"]},"left":{"type":"array","items":{"type":"number"}},"right":{"type":"array","items":{"type":"number"}},"leftColumns":{"type":"integer"},"rightColumns":{"type":"integer"},"unit":{"type":"string"}},"required":["operation","left"],"additionalProperties":false}
+    private static JsonElement MediaSchema() => Parse("""
+        {"type":"object","properties":{"files":{"type":"array","minItems":1,"description":"Alle Dateien dieses Schritts: Bilder, Videos, Tonaufnahmen und Programmfenster, auch gemischt.","items":{"type":"object","properties":{"file":{"type":"string","description":"Pfad im Projekt, uploadId eines Anhangs oder window:<Titel> für ein offenes Programmfenster"},"prompt":{"type":"string","description":"Eigene Frage nur zu dieser Datei"},"start":{"type":"number","minimum":0,"description":"Video/Ton: erst ab dieser Sekunde"},"end":{"type":"number","minimum":0,"description":"Video/Ton: nur bis zu dieser Sekunde"},"reference":{"type":"boolean","description":"Vorlage, mit der die anderen Bilder verglichen werden"}},"required":["file"],"additionalProperties":false}},"prompt":{"type":"string","description":"Konkrete Frage zu allen Dateien: Ansicht, Anforderungen, zu vergleichende Merkmale."}},"required":["files"],"additionalProperties":false}
         """);
 
     private static JsonElement RetrieveSchema() => Parse("""
@@ -649,88 +682,49 @@ public sealed partial class AgentToolCatalog
         }
     }
 
+    private static readonly string[] VideoOrderProperties =
+        ["prompt", "name", "seconds", "format", "resolution", "sound", VideoSettings.StartImage, VideoSettings.EndImage, "seed"];
+
+    /// <summary>Only what cannot be understood is refused; <see cref="VideoSettings.FromArguments"/> adjusts the rest.</summary>
+    private static void ValidateVideoOrder(JsonElement value)
+    {
+        var batch = value.TryGetProperty(VideoSettings.Batch, out var videos);
+        if (batch && (videos.ValueKind != JsonValueKind.Array || videos.EnumerateArray().Any(static video => video.ValueKind != JsonValueKind.Object)))
+            throw new ArgumentException("videos muss eine Liste von Videoaufträgen sein, je {prompt, name, …}.");
+        if (value.TryGetProperty(VideoSettings.Join, out var join) && join.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            && (join.ValueKind != JsonValueKind.Array || join.EnumerateArray().Any(static part => part.ValueKind != JsonValueKind.String)))
+            throw new ArgumentException("join muss eine Liste sein: Namen aus diesem Aufruf, Projektpfade oder uploadIds in Abspielreihenfolge.");
+        var orders = VideoSettings.Orders(value);
+        if (orders.Count == 0 && VideoSettings.Parts(value).Count == 0)
+            throw new ArgumentException("video.generate braucht prompt (ein Video), videos (mehrere) oder join (vorhandene zusammenfügen).");
+        var number = 0;
+        foreach (var order in orders)
+        {
+            number++;
+            try
+            {
+                if (order.EnumerateObject().FirstOrDefault(item => !VideoOrderProperties.Contains(item.Name)
+                    && (batch || item.Name != VideoSettings.Join)) is { Value.ValueKind: not JsonValueKind.Undefined } unknown)
+                    throw new ArgumentException($"Unbekannte Angabe {unknown.Name}. Möglich sind {string.Join(", ", VideoOrderProperties)}.");
+                RequireString(order, "prompt", 1, 131_072);
+                OptionalString(order, "name", 0, 2_000);
+                OptionalString(order, VideoSettings.StartImage, 0, 4_096);
+                OptionalString(order, VideoSettings.EndImage, 0, 4_096);
+                OptionalInteger(order, "seed", 0, int.MaxValue);
+            }
+            catch (ArgumentException exception) when (batch)
+            {
+                throw new ArgumentException($"videos, Video {number}: {exception.Message}");
+            }
+        }
+    }
+
     private static void OptionalDimension(JsonElement value, string name)
     {
         OptionalInteger(value, name, 256, 1536);
         if (value.TryGetProperty(name, out var property) && property.GetInt32() % 64 != 0)
         {
             throw new ArgumentException($"Property '{name}' must be a multiple of 64.");
-        }
-    }
-
-    private static void OptionalReferenceUploads(JsonElement value, string toolName)
-    {
-        OptionalUploadList(value, toolName, "referenceUploadIds");
-        OptionalUploadList(value, toolName, "additionalUploadIds");
-    }
-
-    private static void OptionalUploadList(JsonElement value, string toolName, string property)
-    {
-        if (!value.TryGetProperty(property, out var references))
-        {
-            return;
-        }
-        if (toolName != "media.analyze")
-        {
-            throw new ArgumentException($"Property '{property}' is only supported by media.analyze.");
-        }
-        if (references.ValueKind != JsonValueKind.Array || references.GetArrayLength() is < 1 or > 6)
-        {
-            throw new ArgumentException($"Property '{property}' must list one to six upload ids.");
-        }
-        var primary = value.GetProperty("uploadId").GetString();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var reference in references.EnumerateArray())
-        {
-            if (reference.ValueKind != JsonValueKind.String || reference.GetString() is not { Length: 39 } id)
-            {
-                throw new ArgumentException("Each reference upload id must be a 39-character upload id.");
-            }
-            if (id == primary || !seen.Add(id))
-            {
-                throw new ArgumentException("Reference upload ids must be distinct and differ from uploadId.");
-            }
-        }
-    }
-
-    private static void OptionalDetailWindows(JsonElement value)
-    {
-        if (!value.TryGetProperty("detailWindows", out var windows))
-        {
-            return;
-        }
-        if (windows.ValueKind != JsonValueKind.Array || windows.GetArrayLength() > 3)
-        {
-            throw new ArgumentException("Property 'detailWindows' must contain at most three ranges.");
-        }
-        foreach (var window in windows.EnumerateArray())
-        {
-            if (window.ValueKind != JsonValueKind.Object
-                || window.EnumerateObject().Any(static property => property.Name is not ("start" or "end"))
-                || !window.TryGetProperty("start", out var startElement)
-                || !window.TryGetProperty("end", out var endElement)
-                || !startElement.TryGetDouble(out var start)
-                || !endElement.TryGetDouble(out var end)
-                || !double.IsFinite(start)
-                || !double.IsFinite(end)
-                || start < 0
-                || end <= start
-                || end > 3_600)
-            {
-                throw new ArgumentException("Each media detail window must be a valid start/end range within 60 minutes.");
-            }
-        }
-    }
-
-    private static void RequireNumericArray(JsonElement value, string name, int minimum, int maximum)
-    {
-        if (!value.TryGetProperty(name, out var property)
-            || property.ValueKind != JsonValueKind.Array
-            || property.GetArrayLength() < minimum
-            || property.GetArrayLength() > maximum
-            || property.EnumerateArray().Any(static item => item.ValueKind != JsonValueKind.Number || !item.TryGetDouble(out _)))
-        {
-            throw new ArgumentException($"Property '{name}' must be a numeric array with {minimum} to {maximum} entries.");
         }
     }
 

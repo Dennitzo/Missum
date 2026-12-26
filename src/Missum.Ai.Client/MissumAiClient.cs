@@ -273,12 +273,6 @@ public sealed class MissumAiClient : IDisposable
         CancellationToken cancellationToken = default) =>
         PostRunWorkloadAsync("v1/images/generations", request, idempotencyKey, cancellationToken);
 
-    public Task<RunAccepted> AnalyzeMediaAsync(
-        MediaJobRequest request,
-        string? idempotencyKey = null,
-        CancellationToken cancellationToken = default) =>
-        PostRunWorkloadAsync("v1/media/analyze", request, idempotencyKey, cancellationToken);
-
     /// <summary>
     /// Returns a reason while new runs must not start (for example during a self-improvement apply);
     /// null allows them. Existing runs, their streams and tool results are never affected.

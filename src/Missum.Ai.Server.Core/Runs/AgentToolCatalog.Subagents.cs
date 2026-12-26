@@ -9,7 +9,7 @@ public sealed partial class AgentToolCatalog
 {
     private const string AccessDescription =
         "Ohne access arbeitet er wie du (edit): Dateien lesen, anlegen und ändern sowie Builds, Tests und Befehle ausführen. Er ruft seine Werkzeuge selbst auf, "
-        + "auch Computer-Use und image.generate, wenn du sie hast. "
+        + "auch Computer-Use, image.generate und video.generate, wenn du sie hast. "
         + "Nenne ihm die Pfade, die er anlegen oder ändern darf, und bearbeite sie währenddessen nicht; das ist eine Anweisung, keine technische Sperre. "
         + "Auch ein Prüfer, der eigene Skripte ablegen soll, braucht edit. "
         + "Setze access nur, wenn er bewusst keine Dateien anlegen oder ändern soll: read = nur ansehen und analysieren; "

@@ -99,6 +99,7 @@ public sealed class MediaOriginalArtifactTests
     [InlineData("original.png", "original", "hypothesen_gedankenexperimente.png", "hypothesen_gedankenexperimente.png")]
     [InlineData("original.png", "original", "C:\\Projekt\\plots\\Szene 1.webp", "Szene 1.png")]
     [InlineData("thumbnail.jpg", "thumbnail", "unreal-editor-lichtschalter-20261207-194512.png", "unreal-editor-lichtschalter-20261207-194512-vorschau.jpg")]
+    [InlineData("poster.jpg", "poster", "Rundgang 1.mp4", "Rundgang 1-vorschau.jpg")]
     [InlineData("vision-input.jpg", "vision_input", "plot.png", "vision-input.jpg")]
     [InlineData("frame-001.jpg", "frame", "clip.mp4", "frame-001.jpg")]
     [InlineData("original.png", "original", null, "original.png")]

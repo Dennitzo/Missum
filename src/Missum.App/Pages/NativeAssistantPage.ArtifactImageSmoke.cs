@@ -24,15 +24,16 @@ public sealed partial class NativeAssistantPage
     private async Task VerifyArtifactImageSmokeAsync()
     {
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MISSUM_SMOKE_INSTANCE_KEY")))
-            throw new InvalidOperationException("Der Bildkarten-Smoke ist ausschließlich im isolierten Portable-Smoke erlaubt.");
+            throw new InvalidOperationException("Der Thumbnail-Smoke ist ausschließlich im isolierten Portable-Smoke erlaubt.");
         var chats = App.Current.GetService<IChatRepository>();
         var artifacts = App.Current.GetService<IChatArtifactRepository>();
         var session = await chats.CreateSessionAsync("Originalbild-Vorschau-Smoke", _lifetime.Token);
         var message = await chats.AddMessageAsync(session.Id, ChatRole.Assistant, "Bildvorschau", MessageStatus.Completed,
             cancellationToken: _lifetime.Token);
-        var host = new Grid { Width = 720, HorizontalAlignment = HorizontalAlignment.Left };
+        var host = new Grid { Width = 720, HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 32, 32, 32)) };
         var releaseOldLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         NativeArtifactLinks? links = null;
+        MessagesPanel.Children.Add(host);
         try
         {
             var landscape = await ImportArtifactImageSmokeAsync(artifacts, message.Id, 4096, 1024, "Originalbild.png");
@@ -40,6 +41,9 @@ public sealed partial class NativeAssistantPage
             JsonElement[] Payload(ChatArtifact artifact, string? name = null) =>
                 [JsonSerializer.SerializeToElement(new { id = artifact.Id, fileName = name ?? artifact.FileName,
                     contentType = artifact.ContentType, length = artifact.Length, sha256 = artifact.Sha256 })];
+            var (wideLines, narrowLines) = await VerifyThumbnailRowSmokeAsync(artifacts, message.Id, host, [landscape, portrait], file => Payload(file)[0]);
+            host.Children.Clear();
+            host.Width = 720;
             var opened = new List<(string Path, string Hash, uint Width, uint Height)>();
             links = new NativeArtifactLinks(Payload(landscape), message.Id)
             {
@@ -54,55 +58,44 @@ public sealed partial class NativeAssistantPage
                 },
             };
             host.Children.Add(links);
-            MessagesPanel.Children.Add(host);
-            await WaitArtifactImageSmokeAsync(() => Descendants(links).OfType<NativeArtifactImagePreview>().Any(view => view.HasImage));
-            var preview = Descendants(links).OfType<NativeArtifactImagePreview>().Single();
-            var originalSource = (BitmapImage)preview.Image.Source;
+            await WaitArtifactImageSmokeAsync(() => links.Thumbnails.Single().HasPicture);
+            var tile = links.Thumbnails.Single();
+            var originalSource = (BitmapImage)tile.Image.Source;
+            var scale = XamlRoot.RasterizationScale;
             Button CardButton(NativeArtifactLinks control, Guid id) => Descendants(control).OfType<Button>()
                 .Single(button => AutomationProperties.GetAutomationId(button) == "artifact-" + id.ToString("N"));
             var button = CardButton(links, landscape.Id);
-            // WinUI reports original image metadata through PixelWidth/Height;
-            // DecodePixelWidth/Height independently bound its display decoder.
-            if (originalSource.PixelWidth != 4096 || originalSource.PixelHeight != 1024
-                || originalSource.DecodePixelWidth != 2048 || originalSource.DecodePixelHeight != 512
-                || originalSource.DecodePixelType != DecodePixelType.Physical || preview.Image.Stretch != Stretch.Uniform)
-                throw new InvalidOperationException($"Das vollständige Originalbild wurde nicht mit begrenzter Decodergröße angezeigt: Pixel={originalSource.PixelWidth}x{originalSource.PixelHeight}, Decode={originalSource.DecodePixelWidth}x{originalSource.DecodePixelHeight} ({originalSource.DecodePixelType}), Stretch={preview.Image.Stretch}, Layout={preview.ActualWidth}x{preview.ActualHeight}.");
-            void AssertLandscapeFit()
+            // WinUI reports original image metadata through PixelWidth/Height; DecodePixelWidth/Height bound its decoder
+            // to what the tile shows. Only shapes as extreme as these two are cropped to the widest and narrowest tile.
+            void AssertTile(NativeArtifactThumbnail shown, int width, int height, double tileWidth, double decodedWidth, double decodedHeight)
             {
                 host.UpdateLayout();
-                if (preview.ActualWidth < 100 || preview.ActualWidth > host.ActualWidth
-                    || preview.ActualHeight > 560 || Math.Abs(preview.ActualHeight * 4 - preview.ActualWidth) > 2)
-                    throw new InvalidOperationException("Die Bildvorschau passt sich nicht mit unverändertem Seitenverhältnis an die Chatbreite an.");
+                var source = (BitmapImage)shown.Image.Source;
+                if (source.PixelWidth != width || source.PixelHeight != height || source.DecodePixelType != DecodePixelType.Physical
+                    || Math.Abs(source.DecodePixelWidth - decodedWidth * scale) > 1 || Math.Abs(source.DecodePixelHeight - decodedHeight * scale) > 1
+                    || Math.Abs(shown.Button.ActualWidth - tileWidth) > 1 || Math.Abs(shown.Button.ActualHeight - NativeArtifactThumbnail.TileHeight) > 1
+                    || shown.Image.Stretch != Stretch.UniformToFill)
+                    throw new InvalidOperationException($"Das Originalbild wurde nicht als kleines Thumbnail in Anzeigegröße gelesen: Pixel={source.PixelWidth}x{source.PixelHeight}, Decode={source.DecodePixelWidth}x{source.DecodePixelHeight} ({source.DecodePixelType}), Stretch={shown.Image.Stretch}, Kachel={shown.Button.ActualWidth}x{shown.Button.ActualHeight}.");
             }
-            AssertLandscapeFit();
-            var wideWidth = preview.ActualWidth;
-            await SaveMathPreviewAsync(host, "native-artifact-image-preview.png");
-            host.Width = 360;
-            await Task.Delay(100, _lifetime.Token); host.UpdateLayout();
-            AssertLandscapeFit();
-            var narrowWidth = preview.ActualWidth;
-            if (narrowWidth >= wideWidth - 100)
-                throw new InvalidOperationException("Die Bildvorschau hat auf eine schmalere Chatbreite nicht reagiert.");
-            await SaveMathPreviewAsync(host, "native-artifact-image-narrow-preview.png");
+            AssertTile(tile, 4096, 1024, 192, 320, 80);
             links.UpdateArtifacts(Payload(landscape));
             if (!ReferenceEquals(button, CardButton(links, landscape.Id))
-                || !ReferenceEquals(originalSource, preview.Image.Source))
-                throw new InvalidOperationException("Ein unverändertes Streaming-Update hat die Bildkarte oder ihre Quelle neu erzeugt.");
+                || !ReferenceEquals(originalSource, tile.Image.Source))
+                throw new InvalidOperationException("Ein unverändertes Streaming-Update hat das Thumbnail oder seine Quelle neu erzeugt.");
             var peer = new ButtonAutomationPeer(button);
             ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
             await WaitArtifactImageSmokeAsync(() => opened.Count == 1);
             var openedImage = opened.Single();
             if (openedImage.Hash != landscape.Sha256 || openedImage.Width != 4096 || openedImage.Height != 1024
                 || Path.GetFileName(openedImage.Path).StartsWith("thumbnail", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Der Öffnen-Pfad hat eine verkleinerte Vorschau statt des bytegleichen Originalbilds gewählt.");
+                throw new InvalidOperationException("Ein Klick hat eine verkleinerte Vorschau statt des bytegleichen Originalbilds geöffnet.");
             MessagesPanel.Children.Remove(host);
             await Task.Delay(80, _lifetime.Token);
-            if (links.IsLoaded) throw new InvalidOperationException("Die Bildkarte wurde beim Sitzungswechsel nicht entladen.");
+            if (links.IsLoaded) throw new InvalidOperationException("Das Thumbnail wurde beim Sitzungswechsel nicht entladen.");
             MessagesPanel.Children.Add(host);
             await WaitArtifactImageSmokeAsync(() => links.IsLoaded);
-            if (!ReferenceEquals(originalSource, preview.Image.Source))
+            if (!ReferenceEquals(originalSource, tile.Image.Source))
                 throw new InvalidOperationException("Ein Sitzungswechsel hat eine bereits geladene Vorschau verloren.");
-            host.Width = 720;
             var oldLoadEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var portraitLoads = 0;
             links.BeforePreviewSmokeAdapter = (id, _) =>
@@ -120,18 +113,15 @@ public sealed partial class NativeAssistantPage
             await oldLoadEntered.Task.WaitAsync(TimeSpan.FromSeconds(15), _lifetime.Token);
             var portraitButton = CardButton(links, portrait.Id);
             links.UpdateArtifacts(Payload(portrait, "Aktualisiertes Hochformat.png"));
-            await WaitArtifactImageSmokeAsync(() => Descendants(links).OfType<NativeArtifactImagePreview>().Any(view => view.HasImage));
-            preview = Descendants(links).OfType<NativeArtifactImagePreview>().Single();
-            var portraitSource = (BitmapImage)preview.Image.Source;
-            if (portraitSource.PixelWidth != 1024 || portraitSource.PixelHeight != 4096
-                || portraitSource.DecodePixelWidth != 512 || portraitSource.DecodePixelHeight != 2048
-                || portraitSource.DecodePixelType != DecodePixelType.Physical
-                || Math.Abs(preview.ActualHeight - 560) > 1 || preview.Image.Stretch != Stretch.Uniform
-                || !ReferenceEquals(portraitButton, CardButton(links, portrait.Id)))
-                throw new InvalidOperationException("Die Hochformat-Vorschau ist nicht vollständig, begrenzt oder stabil dargestellt.");
+            await WaitArtifactImageSmokeAsync(() => links.Thumbnails.Single().HasPicture);
+            tile = links.Thumbnails.Single();
+            var portraitSource = (BitmapImage)tile.Image.Source;
+            AssertTile(tile, 1024, 4096, 40, 40, 160);
+            if (!ReferenceEquals(portraitButton, CardButton(links, portrait.Id)))
+                throw new InvalidOperationException("Ein neuer Dateiname hat das Thumbnail neu erzeugt.");
             releaseOldLoad.TrySetResult();
             await Task.Delay(150, _lifetime.Token); host.UpdateLayout();
-            if (!ReferenceEquals(portraitSource, preview.Image.Source))
+            if (!ReferenceEquals(portraitSource, tile.Image.Source))
                 throw new InvalidOperationException("Ein veralteter Bildladevorgang hat die aktuelle Vorschau überschrieben.");
             await SaveMathPreviewAsync(host, "native-artifact-image-portrait-preview.png");
             var denied = new NativeArtifactLinks(Payload(landscape), Guid.NewGuid())
@@ -139,13 +129,12 @@ public sealed partial class NativeAssistantPage
                 OpenFileSmokeAdapter = _ => throw new InvalidOperationException("Ein fremdes Nachrichtenbild wurde zum Öffnen freigegeben."),
             };
             host.Children.Clear(); host.Children.Add(denied);
-            await WaitArtifactImageSmokeAsync(() => Descendants(denied).OfType<TextBlock>()
-                .Any(text => text.Text.Contains("gehört nicht zu dieser Nachricht", StringComparison.Ordinal)));
+            await WaitArtifactImageSmokeAsync(() => denied.Thumbnails.Single().Failure.Contains("gehört nicht zu dieser Nachricht", StringComparison.Ordinal));
             var deniedButton = CardButton(denied, landscape.Id);
             ((IInvokeProvider)new ButtonAutomationPeer(deniedButton).GetPattern(PatternInterface.Invoke)).Invoke();
             await WaitArtifactImageSmokeAsync(() => Descendants(denied).OfType<InfoBar>().Any(bar => bar.IsOpen));
-            if (opened.Count != 1 || Descendants(denied).OfType<NativeArtifactImagePreview>().Any(view => view.HasImage))
-                throw new InvalidOperationException("Die Bildkarte hat die Zuordnung zur ursprünglichen Nachricht nicht durchgesetzt.");
+            if (opened.Count != 1 || denied.Thumbnails.Single().HasPicture)
+                throw new InvalidOperationException("Das Thumbnail hat die Zuordnung zur ursprünglichen Nachricht nicht durchgesetzt.");
             var recovery = await VerifyArtifactImageRecoverySmokeAsync(landscape, message.Id, host);
             await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-artifact-image-validation.json"),
                 JsonSerializer.Serialize(new
@@ -155,8 +144,7 @@ public sealed partial class NativeAssistantPage
                     decodeWidth = originalSource.DecodePixelWidth, decodeHeight = originalSource.DecodePixelHeight,
                     originalHash = landscape.Sha256, openedOriginalHash = openedImage.Hash,
                     openedOriginalWidth = openedImage.Width, openedOriginalHeight = openedImage.Height,
-                    wideWidth, narrowWidth, maximumHeight = 560, preserveAspectRatio = true,
-                    fullImageWithoutCropping = true, retainsViewDuringStreaming = true,
+                    tileHeight = NativeArtifactThumbnail.TileHeight, sideBySide = true, wideLines, narrowLines, retainsViewDuringStreaming = true,
                     unloadReloadPreservesDecodedImage = true, staleCompletionIgnored = true,
                     owningMessageEnforced = true, externalApplicationStarted = false,
                     recovery,
@@ -175,13 +163,61 @@ public sealed partial class NativeAssistantPage
         }
     }
 
+    /// <summary>Files of every shape stand side by side in lines that end where the chat does.</summary>
+    private async Task<(int Wide, int Narrow)> VerifyThumbnailRowSmokeAsync(IChatArtifactRepository artifacts, Guid messageId, Grid host,
+        List<ChatArtifact> files, Func<ChatArtifact, JsonElement> payload)
+    {
+        foreach (var (width, height) in new (uint, uint)[] { (1280, 720), (720, 720), (720, 1280), (1600, 900) })
+            files.Add(await ImportArtifactImageSmokeAsync(artifacts, messageId, width, height, $"Bild {width} x {height}.png"));
+        foreach (var (name, type) in new[] { ("Messreihe mit einem langen Dateinamen, der zwei Zeilen braucht.pdf", "application/pdf"), ("Interview.wav", "audio/wav") })
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes("Native thumbnail smoke: " + name);
+            await using var content = new MemoryStream(bytes, writable: false);
+            files.Add(await artifacts.ImportAsync(messageId, "native-row-smoke-" + Guid.NewGuid().ToString("N"), name, type,
+                Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length, "native-image-smoke", null, null, content, _lifetime.Token));
+        }
+        var row = new NativeArtifactLinks([.. files.Select(payload)], messageId);
+        host.Children.Add(row);
+        await WaitArtifactImageSmokeAsync(() => row.Thumbnails.All(static tile => tile.IsVisual == tile.HasPicture));
+        var wide = Lines();
+        await SaveMathPreviewAsync(host, "native-artifact-image-preview.png");
+        host.Width = 360;
+        await Task.Delay(100, _lifetime.Token);
+        var narrow = Lines();
+        await SaveMathPreviewAsync(host, "native-artifact-image-narrow-preview.png");
+        return wide < narrow ? (wide, narrow)
+            : throw new InvalidOperationException($"Die Thumbnails brechen in einem schmalen Chat nicht um: {wide} und {narrow} Zeilen.");
+
+        int Lines()
+        {
+            host.UpdateLayout();
+            var places = row.Thumbnails.Select(tile => tile.Button.TransformToVisual(row)
+                .TransformBounds(new Windows.Foundation.Rect(0, 0, tile.Button.ActualWidth, tile.Button.ActualHeight))).ToArray();
+            var lines = places.GroupBy(static place => Math.Round(place.Y)).ToArray();
+            for (var index = 1; index < places.Length; index++)
+            {
+                var (before, place) = (places[index - 1], places[index]);
+                // Each tile follows the one before it, or opens the next line because the current one is full.
+                var follows = Math.Abs(place.Y - before.Y) < 1 && Math.Abs(place.X - before.Right - NativeThumbnailRow.Gap) < 1;
+                var wraps = place.X < 1 && Math.Abs(place.Y - before.Bottom - NativeThumbnailRow.Gap) < 1
+                    && before.Right + NativeThumbnailRow.Gap + place.Width > row.ActualWidth;
+                if (!follows && !wraps || place.Right > row.ActualWidth + 1)
+                    throw new InvalidOperationException($"Die Thumbnails stehen nicht nebeneinander: {string.Join("; ", places)} bei {row.ActualWidth} Breite.");
+            }
+            return places.Length == files.Count && Math.Abs(row.ActualHeight - places[^1].Bottom) < 1 ? lines.Length
+                : throw new InvalidOperationException($"{places.Length} von {files.Count} Dateien, Höhe {row.ActualHeight} statt {places[^1].Bottom}.");
+        }
+    }
+
     private async Task<object> VerifyArtifactImageRecoverySmokeAsync(ChatArtifact artifact, Guid messageId, Grid host)
     {
         JsonElement[] Payload(ChatArtifact item) => [JsonSerializer.SerializeToElement(new
         { id = item.Id, fileName = item.FileName, contentType = item.ContentType, length = item.Length, sha256 = item.Sha256 })];
-        bool HasImage(NativeArtifactLinks card) => Descendants(card).OfType<NativeArtifactImagePreview>().Any(view => view.HasImage);
-        bool HasFailure(NativeArtifactLinks card, string text) => Descendants(card).OfType<TextBlock>()
-            .Any(label => label.Visibility == Visibility.Visible && label.Text.Contains(text, StringComparison.Ordinal));
+        bool HasImage(NativeArtifactLinks card) => card.Thumbnails.Any(static tile => tile.HasPicture);
+        // The tooltip and the help text of the tile say why it has no picture.
+        bool HasFailure(NativeArtifactLinks card, string text) => card.Thumbnails.Any(tile =>
+            AutomationProperties.GetHelpText(tile.Button).Contains(text, StringComparison.Ordinal)
+            && ToolTipService.GetToolTip(tile.Button) is string tip && tip.Contains(text, StringComparison.Ordinal));
         Button CardButton(NativeArtifactLinks card, Guid id) => Descendants(card).OfType<Button>()
             .Single(button => AutomationProperties.GetAutomationId(button) == "artifact-" + id.ToString("N"));
         void Mount(NativeArtifactLinks card) { host.Children.Clear(); host.Children.Add(card); }
@@ -202,7 +238,7 @@ public sealed partial class NativeAssistantPage
         automatic.UpdateArtifacts(Payload(artifact));
         await WaitArtifactImageSmokeAsync(() => HasImage(automatic));
         if (automaticAttempts != 2 || !ReferenceEquals(retainedButton, CardButton(automatic, artifact.Id)))
-            throw new InvalidOperationException("Ein vorübergehender Bilddienstfehler wurde nicht automatisch in derselben Karte behoben.");
+            throw new InvalidOperationException("Ein vorübergehender Bilddienstfehler wurde nicht automatisch im selben Thumbnail behoben.");
 
         var exhaustedAttempts = 0;
         var allowRecovery = false;
@@ -224,7 +260,7 @@ public sealed partial class NativeAssistantPage
             },
         };
         Mount(exhausted);
-        await WaitArtifactImageSmokeAsync(() => HasFailure(exhausted, "Bitte „Öffnen“ erneut versuchen."));
+        await WaitArtifactImageSmokeAsync(() => HasFailure(exhausted, "Ein Klick versucht es erneut."));
         if (exhaustedAttempts != 3 || HasImage(exhausted))
             throw new InvalidOperationException("Bildvorschau-Wiederholungen sind nicht auf einen Erstversuch und zwei weitere Versuche begrenzt.");
         for (var refresh = 0; refresh < 5; refresh++) exhausted.UpdateArtifacts(Payload(artifact));
@@ -276,7 +312,7 @@ public sealed partial class NativeAssistantPage
             BeforePreviewSmokeAdapter = (_, _) => { corruptAttempts++; return Task.CompletedTask; },
         };
         Mount(corrupt);
-        await WaitArtifactImageSmokeAsync(() => HasFailure(corrupt, "Bildvorschau nicht verfügbar:"));
+        await WaitArtifactImageSmokeAsync(() => HasFailure(corrupt, "Keine Vorschau:"));
         corrupt.UpdateArtifacts(Payload(corruptArtifact));
         await Task.Delay(1200, _lifetime.Token);
         if (corruptAttempts != 1 || HasImage(corrupt))
@@ -296,7 +332,7 @@ public sealed partial class NativeAssistantPage
         host.Children.Clear();
         await Task.Delay(1200, _lifetime.Token);
         if (cancelledAttempts != 1 || cancelled.IsLoaded || HasImage(cancelled))
-            throw new InvalidOperationException("Ein entladener Bildkarten-Client hat seinen geplanten Netzwerk-Retry weiter ausgeführt.");
+            throw new InvalidOperationException("Ein entladenes Thumbnail hat seinen geplanten Netzwerk-Retry weiter ausgeführt.");
         return new
         {
             passed = true, networkFailureLocalized = true, automaticRetryRecovered = true, automaticAttempts,
@@ -324,7 +360,17 @@ public sealed partial class NativeAssistantPage
     }
 
     private async Task<ChatArtifact> ImportArtifactImageSmokeAsync(IChatArtifactRepository artifacts, Guid messageId,
-        uint width, uint height, string name)
+        uint width, uint height, string name, string? stepId = null)
+    {
+        var bytes = await EncodePictureSmokeAsync(width, height);
+        await using var content = new MemoryStream(bytes, writable: false);
+        return await artifacts.ImportAsync(messageId, "native-image-smoke-" + Guid.NewGuid().ToString("N"), name,
+            "image/png", Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length, "native-image-smoke", stepId, null,
+            content, _lifetime.Token);
+    }
+
+    /// <summary>A colour gradient of this size as PNG.</summary>
+    private async Task<byte[]> EncodePictureSmokeAsync(uint width, uint height)
     {
         var pixels = new byte[checked((int)(width * height * 4))];
         for (var y = 0u; y < height; y++)
@@ -343,10 +389,6 @@ public sealed partial class NativeAssistantPage
             encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, width, height, 96, 96, pixels);
             await encoder.FlushAsync().AsTask(_lifetime.Token);
         }
-        var bytes = encoded.ToArray();
-        await using var content = new MemoryStream(bytes, writable: false);
-        return await artifacts.ImportAsync(messageId, "native-image-smoke-" + Guid.NewGuid().ToString("N"), name,
-            "image/png", Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length, "native-image-smoke", null, null,
-            content, _lifetime.Token);
+        return encoded.ToArray();
     }
 }

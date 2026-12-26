@@ -151,54 +151,11 @@ public sealed partial class AssistantCoordinator(
         await chats.SetCodingWorkspacePathAsync(session.Id, fullPath, activateCoding: false, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<PromptTriggerAction?> GetRequiredMediaCaptureAsync(
-        JsonElement payload,
-        CancellationToken cancellationToken = default)
-    {
-        var prompt = GetRequiredString(payload, "prompt", 100_000);
-        var sessionId = GetOptionalGuid(payload, "sessionId")
-            ?? (await EnsureActiveSessionAsync(cancellationToken).ConfigureAwait(false)).Id;
-        var session = await chats.GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("Die AI-Sitzung wurde nicht gefunden.");
-        var match = await ResolvePromptMatchAsync(
-            session,
-            prompt,
-            GetExplicitExtensionActionIds(payload),
-            cancellationToken).ConfigureAwait(false);
-        var action = match?.Trigger.Action;
-        if (action is not (PromptTriggerAction.AudioAnalysis
-            or PromptTriggerAction.VideoAnalysis
-            or PromptTriggerAction.ImageAnalysis))
-        {
-            return null;
-        }
-
-        var hasDocuments = (await documents.ListAsync(sessionId, cancellationToken).ConfigureAwait(false)).Count > 0;
-        var sessionAttachments = await attachments.ListAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        return HasMediaAnalysisContext(action.Value, hasDocuments, sessionAttachments)
-            ? null
-            : action;
-    }
-
-    internal static bool HasMediaAnalysisContext(
-        PromptTriggerAction action,
-        bool hasDocuments,
-        IReadOnlyList<AssistantAttachment> sessionAttachments) =>
-        hasDocuments || sessionAttachments.Any(item => action switch
-        {
-            PromptTriggerAction.ImageAnalysis => item.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase),
-            PromptTriggerAction.VideoAnalysis => item.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase),
-            PromptTriggerAction.AudioAnalysis => item.ContentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase),
-            _ => false,
-        });
-
-    internal static string MediaActionName(PromptTriggerAction action) => action switch
-    {
-        PromptTriggerAction.AudioAnalysis => "audioAnalysis",
-        PromptTriggerAction.VideoAnalysis => "videoAnalysis",
-        PromptTriggerAction.ImageAnalysis => "imageAnalysis",
-        _ => throw new ArgumentOutOfRangeException(nameof(action)),
-    };
+    /// <summary>Whether the session holds something „Medien analysieren“ can look at or listen to.</summary>
+    public async Task<bool> HasMediaAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
+        (await documents.ListAsync(sessionId, cancellationToken).ConfigureAwait(false)).Count > 0
+        || (await attachments.ListAsync(sessionId, cancellationToken).ConfigureAwait(false))
+            .Any(static item => Missum.Ai.Contracts.MediaFiles.KindOf(item.ContentType) is not null);
 
     public async Task CancelCurrentAsync(Guid? sessionId = null)
     {
@@ -1088,8 +1045,6 @@ public sealed partial class AssistantCoordinator(
                 selectedExtensionActionIds = selection,
                 toolAction = promptToolAction,
                 toolToggle = actionId == BuiltInActionIds.DeepResearch ? "deepResearch" : null,
-                captureAction = enabled && selectedPromptAction is PromptTriggerAction.AudioAnalysis or PromptTriggerAction.VideoAnalysis
-                    or PromptTriggerAction.ImageAnalysis ? promptToolAction : null,
             }, envelope.RequestId).ConfigureAwait(false);
             if (actionId == BuiltInActionIds.PlanMode)
                 await emit("session.changed", await BuildSnapshotAsync(cancellationToken).ConfigureAwait(false), envelope.RequestId).ConfigureAwait(false);
@@ -1172,24 +1127,16 @@ public sealed partial class AssistantCoordinator(
             actionId,
             toolAction,
             enabled,
-            captureAction = enabled && promptAction is (PromptTriggerAction.AudioAnalysis
-                or PromptTriggerAction.VideoAnalysis
-                or PromptTriggerAction.ImageAnalysis)
-                    ? toolAction
-                    : null,
         }, envelope.RequestId).ConfigureAwait(false);
     }
 
     private static string? PromptToolActionNameOrNull(PromptTriggerAction action) =>
-        action is PromptTriggerAction.AudioAnalysis or PromptTriggerAction.VideoAnalysis or PromptTriggerAction.ImageAnalysis
-            or PromptTriggerAction.ImageGeneration or PromptTriggerAction.DocumentCreate or PromptTriggerAction.WebSearch
+        action is PromptTriggerAction.MediaAnalysis or PromptTriggerAction.ImageGeneration or PromptTriggerAction.DocumentCreate or PromptTriggerAction.WebSearch
             or PromptTriggerAction.PlanMode or PromptTriggerAction.Lean ? PromptToolActionName(action) : null;
 
     private static string PromptToolActionName(PromptTriggerAction action) => action switch
     {
-        PromptTriggerAction.AudioAnalysis => "audioAnalysis",
-        PromptTriggerAction.VideoAnalysis => "videoAnalysis",
-        PromptTriggerAction.ImageAnalysis => "imageAnalysis",
+        PromptTriggerAction.MediaAnalysis => "mediaAnalysis",
         PromptTriggerAction.ImageGeneration => "imageGeneration",
         PromptTriggerAction.DocumentCreate => "documentCreate",
         PromptTriggerAction.WebSearch => "webSearch",
@@ -1207,7 +1154,7 @@ public sealed partial class AssistantCoordinator(
         if (!string.IsNullOrWhiteSpace(extensionActionId))
         {
             PromptActionExtensionIds.EnsureValid(extensionActionId);
-            return extensionActionId;
+            return ToolSelectionIds.Current(extensionActionId);
         }
 
         // Read-only compatibility for pre-extension WebView assets and persisted retries.
@@ -1219,12 +1166,10 @@ public sealed partial class AssistantCoordinator(
 
     private static string LegacyExtensionActionIdFor(string toolAction) => toolAction switch
     {
-        "audioAnalysis" => BuiltInActionIds.AudioAnalysis,
-        "imageAnalysis" => BuiltInActionIds.ImageAnalysis,
+        "mediaAnalysis" or "audioAnalysis" or "imageAnalysis" or "videoAnalysis" => BuiltInActionIds.MediaAnalysis,
         "imageGeneration" => BuiltInActionIds.GenerateImage,
         "coding" => PromptActionExtensionIds.CodingRun,
         "documentCreate" => BuiltInActionIds.CreateDocument,
-        "videoAnalysis" => BuiltInActionIds.VideoAnalysis,
         "webSearch" => BuiltInActionIds.WebSearch,
         "lean" => BuiltInActionIds.Lean,
         _ => throw new ArgumentException("Die ausgewählte Tool-Aktion ist nicht bekannt.", nameof(toolAction)),
@@ -1686,6 +1631,9 @@ public sealed partial class AssistantCoordinator(
         var match = await ResolvePromptMatchAsync(session, prompt, GetExplicitExtensionActionIds(payload), cancellationToken).ConfigureAwait(false);
         if (payload.TryGetProperty("deepResearch", out var research) && research.ValueKind == JsonValueKind.True)
         {
+            // Looking at media joins the research like any other run.
+            if (match is { Trigger.Action: PromptTriggerAction.MediaAnalysis } media)
+                match = CreateToolMatch("webSearch", prompt) with { AdditionalActionIds = [BuiltInActionIds.MediaAnalysis, .. media.AdditionalActionIds ?? []] };
             if (match is not null && match.Trigger.Action is not (PromptTriggerAction.Coding or PromptTriggerAction.WebSearch))
                 throw new ArgumentException("Wähle andere einmalige Werkzeuge ab, bevor du Deep Research startest.");
             var profile = GetOptionalString(payload, "deepResearchProfile", 64)?.Trim() ?? "auto";
@@ -2413,6 +2361,7 @@ public sealed partial class AssistantCoordinator(
         artifact.FileName,
         contentType = artifact.ContentType,
         artifact.Length,
+        artifact.Sha256,
         artifact.Provider,
         artifact.CreatedAt,
         artifact.Metadata,

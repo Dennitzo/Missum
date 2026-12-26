@@ -428,16 +428,21 @@ public sealed class BackgroundProcessTests : IDisposable
     }
 
     [Fact]
-    public void AStoppedImageIsNotAFailureAndTheEndOfTheRunDoesNotCompleteIt()
+    public void AStoppedImageOrVideoIsNotAFailureAndTheEndOfTheRunDoesNotCompleteIt()
     {
         static string Status(object data) => MissumAiAssistantService.ServerToolStatus(JsonSerializer.SerializeToElement(data));
         Assert.Equal("completed", Status(new { success = true }));
         Assert.Equal("completed", Status(new { tool = "image.generate" }));
         Assert.Equal("cancelled", Status(new { success = false, errorCode = "subagent.stopped_by_user" }));
+        // A call the user steered away from before it began did not fail either.
+        Assert.Equal("cancelled", Status(new { success = false, errorCode = "run.steered" }));
         Assert.Equal("failed", Status(new { success = false, errorCode = "image.timeout" }));
-        var open = new Missum.Core.Models.AssistantToolStep("image", "image.generate", "running", null);
-        Assert.Equal("interrupted", MissumAiAssistantService.CompleteOpenToolStep(open, "completed", null).Status);
-        Assert.Equal("cancelled", MissumAiAssistantService.CompleteOpenToolStep(open, "cancelled", null).Status);
+        foreach (var tool in new[] { "image.generate", "video.generate" })
+        {
+            var open = new Missum.Core.Models.AssistantToolStep("drawing", tool, "running", null);
+            Assert.Equal("interrupted", MissumAiAssistantService.CompleteOpenToolStep(open, "completed", null).Status);
+            Assert.Equal("cancelled", MissumAiAssistantService.CompleteOpenToolStep(open, "cancelled", null).Status);
+        }
     }
 
     [Fact]

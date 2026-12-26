@@ -124,11 +124,15 @@ public sealed record ImageSettings(string? Format = null, int? Resolution = null
     /// The single images of one image.generate call. With "images" every entry is an order of its own: settings beside
     /// the list apply to each entry that does not name them, and a prompt beside it is added to every prompt.
     /// </summary>
-    public static IReadOnlyList<JsonElement> Orders(JsonElement arguments)
+    public static IReadOnlyList<JsonElement> Orders(JsonElement arguments) => SplitOrders(arguments, Batch, "name");
+
+    /// <param name="batch">The argument that lists several orders.</param>
+    /// <param name="own">Arguments beside the list that belong to the call and not to its entries.</param>
+    internal static IReadOnlyList<JsonElement> SplitOrders(JsonElement arguments, string batch, params string[] own)
     {
-        if (arguments.ValueKind != JsonValueKind.Object || !arguments.TryGetProperty(Batch, out var images)
+        if (arguments.ValueKind != JsonValueKind.Object || !arguments.TryGetProperty(batch, out var images)
             || images.ValueKind != JsonValueKind.Array || images.GetArrayLength() == 0) return [arguments];
-        var shared = arguments.EnumerateObject().Where(static item => item.Name is not (Batch or "name")).ToArray();
+        var shared = arguments.EnumerateObject().Where(item => item.Name != batch && !own.Contains(item.Name)).ToArray();
         return [.. images.EnumerateArray().Select(image =>
         {
             var order = shared.ToDictionary(static item => item.Name, static item => item.Value, StringComparer.Ordinal);
@@ -240,7 +244,7 @@ public sealed record ImageSettings(string? Format = null, int? Resolution = null
     };
 
     /// <summary>A readable file name: lower case ASCII words joined by hyphens, at most 48 characters.</summary>
-    public static string FileSlug(string? name, string prompt)
+    public static string FileSlug(string? name, string prompt, string fallback = "bild")
     {
         ArgumentNullException.ThrowIfNull(prompt);
         var named = !string.IsNullOrWhiteSpace(name);
@@ -269,6 +273,6 @@ public sealed record ImageSettings(string? Format = null, int? Resolution = null
         Flush();
         var slug = string.Join('-', words.Take(maximum));
         if (slug.Length > 48) slug = slug[..48].TrimEnd('-');
-        return slug.Length == 0 ? "bild" : slug;
+        return slug.Length == 0 ? fallback : slug;
     }
 }

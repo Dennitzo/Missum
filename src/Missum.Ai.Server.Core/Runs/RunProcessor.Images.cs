@@ -16,31 +16,26 @@ public sealed partial class RunProcessor
     internal const string ImageToolName = "image.generate";
     private static readonly JsonSerializerOptions ImageJson = MissumAiProtocol.CreateJsonOptions();
 
-    // One drawing at a time. Whoever waits for it holds no GPU lease and keeps its language model.
+    // One drawing at a time, image or video. Whoever waits for it holds no GPU lease and keeps its language model.
     private readonly SemaphoreSlim _imageGate = new(1, 1);
 
     /// <summary>
     /// Draws all images of one call for the run that ordered them. The chat and the project get every image at once, not
     /// only when the whole batch is ready.
     /// </summary>
+    /// <param name="loaded">The source pictures the app loaded from the project.</param>
     internal async Task<AgentToolExecutionResult> DrawImagesAsync(JsonElement arguments, string runId, string operationId,
-        RunRequest request, CancellationToken cancellationToken)
+        RunRequest request, IReadOnlyList<MediaFiles.Loaded> loaded, CancellationToken cancellationToken)
     {
         try
         {
-            var batch = await PrepareImagesAsync(arguments, runId, request, operationId, cancellationToken).ConfigureAwait(false);
+            var batch = await PrepareImagesAsync(arguments, runId, request, operationId, loaded, cancellationToken).ConfigureAwait(false);
             if (batch.Pending.Count > 0)
-            {
-                await WaitForOwnInstanceAsync(runId, request.Subagent, cancellationToken).ConfigureAwait(false);
-                if (!await _imageGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
-                {
-                    await ReportImageAsync(runId, operationId, "wartet auf die Bilder eines anderen Agenten").ConfigureAwait(false);
-                    await _imageGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                }
-                try { await DrawAsync(batch, runId, operationId, request, cancellationToken).ConfigureAwait(false); }
-                finally { _imageGate.Release(); }
-            }
-            return await WithBatchHintAsync(batch.Result(), batch, runId, operationId, cancellationToken).ConfigureAwait(false);
+                await DrawOnOwnGpuAsync(ImageToolName, runId, operationId, request,
+                    (plan, progress) => DrawAsync(batch, plan, progress, runId, operationId, cancellationToken), cancellationToken).ConfigureAwait(false);
+            return await WithBatchHintAsync(batch.Result(), batch.Orders, ImageToolName, ImageSettings.Batch,
+                "Du bestellst Bilder einzeln; dafür wechseln die Modelle jedes Mal. Bestelle alle noch fehlenden Bilder zusammen in einem Aufruf mit images und prüfe sie danach gemeinsam.",
+                runId, operationId, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
         {
@@ -63,22 +58,52 @@ public sealed partial class RunProcessor
         else await _subagents.WaitUntilAwaitedAsync(runId, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task DrawAsync(ImageBatch batch, string runId, string operationId, RunRequest request, CancellationToken cancellationToken)
+    /// <summary>
+    /// Gives the GPU of the ordering agent to the image or video model for as long as <paramref name="draw"/> runs: its own
+    /// language model leaves it first. Two orders never draw at the same time.
+    /// </summary>
+    private async Task DrawOnOwnGpuAsync(string tool, string runId, string operationId, RunRequest request,
+        Func<ImagePlan, Func<string, int, int, int, int, Task>, Task> draw, CancellationToken cancellationToken)
     {
-        // The lane of this agent: nothing loads a language model there while the image model has the GPU.
-        await using var lease = await _scheduler.AcquireAsync("image-generation", runId, SubagentLeaseMode(request.Subagent), cancellationToken)
-            .ConfigureAwait(false);
-        var plan = await _modelRuntime.PlanImageAsync(request.PreferredImageModelId, request.Subagent?.RuntimeInstanceId, cancellationToken)
-            .ConfigureAwait(false);
-        if (plan.Unload.Count > 0)
+        var video = tool == VideoToolName;
+        await WaitForOwnInstanceAsync(runId, request.Subagent, cancellationToken).ConfigureAwait(false);
+        if (!await _imageGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
         {
-            await ReportImageAsync(runId, operationId, "Sprachmodell wird für das Bildmodell entladen").ConfigureAwait(false);
-            // The next turn of a subagent on the copy finds its place again; that loads the copy and restores its session.
-            if (_subagents.WorksOnCopy(runId)) _subagents.Unplace(runId);
-            foreach (var instance in plan.Unload) await _modelRuntime.UnloadInstanceAsync(instance, cancellationToken).ConfigureAwait(false);
+            await ReportDrawingAsync(tool, runId, operationId, "wartet auf die Bilder oder Videos eines anderen Agenten").ConfigureAwait(false);
+            await _imageGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        await ReportImageAsync(runId, operationId, ImageDrawingProgress.Loading.Describe()).ConfigureAwait(false);
-        string? shown = null;
+        try
+        {
+            // The lane of this agent: nothing loads a language model there while the drawing has the GPU.
+            await using var lease = await _scheduler.AcquireAsync(video ? "video-generation" : "image-generation", runId,
+                SubagentLeaseMode(request.Subagent), cancellationToken).ConfigureAwait(false);
+            var instance = request.Subagent?.RuntimeInstanceId;
+            var plan = await (video ? _modelRuntime.PlanVideoAsync(request.PreferredVideoModelId, instance, cancellationToken)
+                : _modelRuntime.PlanImageAsync(request.PreferredImageModelId, instance, cancellationToken)).ConfigureAwait(false);
+            if (plan.Unload.Count > 0)
+            {
+                await ReportDrawingAsync(tool, runId, operationId, $"Sprachmodell wird für das {(video ? "Videomodell" : "Bildmodell")} entladen").ConfigureAwait(false);
+                // The next turn of a subagent on the copy finds its place again; that loads the copy and restores its session.
+                if (_subagents.WorksOnCopy(runId)) _subagents.Unplace(runId);
+                foreach (var loaded in plan.Unload) await _modelRuntime.UnloadInstanceAsync(loaded, cancellationToken).ConfigureAwait(false);
+            }
+            string? shown = null;
+            await ShowAsync("loading", 0, 0, 0, 0).ConfigureAwait(false);
+            await draw(plan, ShowAsync).ConfigureAwait(false);
+
+            async Task ShowAsync(string phase, int image, int total, int step, int steps)
+            {
+                var detail = new ImageDrawingProgress(phase, image, total, step, steps, video).Describe();
+                if (detail == shown) return;
+                await ReportDrawingAsync(tool, runId, operationId, shown = detail).ConfigureAwait(false);
+            }
+        }
+        finally { _imageGate.Release(); }
+    }
+
+    private async Task DrawAsync(ImageBatch batch, ImagePlan plan, Func<string, int, int, int, int, Task> progress, string runId,
+        string operationId, CancellationToken cancellationToken)
+    {
         try
         {
             await _modelRuntime.GenerateImagesAsync(plan, batch.RuntimeOrders(), async image =>
@@ -90,12 +115,7 @@ public sealed partial class RunProcessor
             {
                 batch.Fail(order, failure);
                 return Task.CompletedTask;
-            }, async (phase, image, total, step, steps) =>
-            {
-                var detail = new ImageDrawingProgress(phase, image, total, step, steps).Describe();
-                if (detail == shown) return;
-                await ReportImageAsync(runId, operationId, shown = detail).ConfigureAwait(false);
-            }, cancellationToken).ConfigureAwait(false);
+            }, progress, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (batch.HasImages && exception is not OperationCanceledException and not OutOfMemoryException)
         {
@@ -105,22 +125,24 @@ public sealed partial class RunProcessor
     }
 
     /// <summary>
-    /// Ordering one image after the other changes the models every time. The result says so; nothing is held back.
+    /// Ordering one image or video after the other changes the models every time. The result says so; nothing is held back.
     /// </summary>
-    private async Task<AgentToolExecutionResult> WithBatchHintAsync(AgentToolExecutionResult result, ImageBatch batch, string runId,
-        string operationId, CancellationToken cancellationToken)
+    private async Task<AgentToolExecutionResult> WithBatchHintAsync(AgentToolExecutionResult result, int orders, string tool, string batch,
+        string hint, string runId, string operationId, CancellationToken cancellationToken)
     {
-        if (!result.Succeeded || batch.Orders > 1) return result;
+        if (!result.Succeeded || orders != 1) return result;
         var recently = DateTimeOffset.UtcNow.AddMinutes(-15);
         if (!(await _repository.GetServerToolCompletedEventsAsync(runId, cancellationToken: cancellationToken).ConfigureAwait(false)).Any(item =>
-            item.CreatedAt > recently && LegacyResearchContext.Text(item.Data, "tool") == ImageToolName
+            item.CreatedAt > recently && LegacyResearchContext.Text(item.Data, "tool") == tool
             && LegacyResearchContext.Text(item.Data, "toolCallId") != operationId
             && item.Data.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.True
             && item.Data.TryGetProperty("result", out var earlier) && earlier.ValueKind == JsonValueKind.Object
-            && !earlier.TryGetProperty(ImageSettings.Batch, out _)))
+            // A single image comes without a list; joining videos orders none.
+            && (earlier.TryGetProperty(batch, out var list) ? list.ValueKind == JsonValueKind.Array && list.GetArrayLength() == 1
+                : !earlier.TryGetProperty("film", out _))))
             return result;
         var receipt = JsonObject.Create(result.Result)!;
-        receipt["batchHint"] = "Du bestellst Bilder einzeln; dafür wechseln die Modelle jedes Mal. Bestelle alle noch fehlenden Bilder zusammen in einem Aufruf mit images und prüfe sie danach gemeinsam.";
+        receipt["batchHint"] = hint;
         return result with { Result = JsonSerializer.SerializeToElement(receipt, ImageJson) };
     }
 
@@ -129,7 +151,7 @@ public sealed partial class RunProcessor
     /// middle of a batch) are kept and not drawn again.
     /// </summary>
     private async Task<ImageBatch> PrepareImagesAsync(JsonElement arguments, string runId, RunRequest request, string operationId,
-        CancellationToken cancellationToken)
+        IReadOnlyList<MediaFiles.Loaded> loaded, CancellationToken cancellationToken)
     {
         var orders = ImageSettings.Orders(arguments);
         var batch = new ImageBatch(orders, !string.IsNullOrWhiteSpace(request.CodingOptions?.WorkspacePath ?? request.WorkspacePath));
@@ -139,7 +161,7 @@ public sealed partial class RunProcessor
         {
             var references = new List<object>();
             (int Width, int Height)? source = null;
-            foreach (var reference in await _toolExecutor.ResolveImageReferencesAsync(orders, index, request.UploadIds, cancellationToken).ConfigureAwait(false))
+            foreach (var reference in await _toolExecutor.ResolveImageReferencesAsync(orders, index, request.UploadIds, loaded, cancellationToken).ConfigureAwait(false))
             {
                 (int Width, int Height)? size;
                 if (reference.Order is { } earlier && batch.FirstImage(earlier) is not { } kept)
@@ -295,13 +317,13 @@ public sealed partial class RunProcessor
 
     private static string? ProjectFile(ArtifactDescriptor artifact) => artifact.Metadata?.GetValueOrDefault(ProjectImageFiles.MetadataKey);
 
-    /// <summary>Shows on the step how far the images are.</summary>
-    private async Task ReportImageAsync(string runId, string operationId, string detail)
+    /// <summary>Shows on the step how far the images or videos are.</summary>
+    private async Task ReportDrawingAsync(string tool, string runId, string operationId, string detail)
     {
         try
         {
             await _repository.TryAppendProgressEventAsync(runId, RunEventTypes.ServerToolProgress,
-                new ServerToolProgressEvent(ImageToolName, operationId, detail)).ConfigureAwait(false);
+                new ServerToolProgressEvent(tool, operationId, detail)).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException or ArgumentException)
         {
@@ -325,20 +347,19 @@ public sealed partial class RunProcessor
         var message = code switch
         {
             "image.model_missing" => "Es ist kein Bildmodell installiert. Lade im Modell Hub ein Text-to-Image-Modell.",
-            "image.model_incomplete" => "Dem Bildmodell fehlen Dateien: " + exception.Message[(code.Length + 1)..].Trim()
-                + " Lade sie im Modell Hub nach.",
-            "image.runtime_missing" => "Die Bildlaufzeit stable-diffusion.cpp ließ sich nicht installieren: "
-                + exception.Message[(code.Length + 1)..].Trim(),
-            "image.reference_missing" => "Das Vorlagenbild ist nicht verfügbar: " + exception.Message[(code.Length + 1)..].Trim()
-                + ". Nimm die uploadId aus der Zeile vor dem Bild im Gespräch oder den projectFiles-Pfad eines erzeugten Bildes; "
-                + "ein anderes Projektbild lade mit image.input und nimm dessen uploadId.",
-            "image.reference_order" => "Die Vorlage " + exception.Message[(code.Length + 1)..].Trim()
+            "image.model_incomplete" => "Dem Bildmodell fehlen Dateien: " + Detail() + " Lade sie im Modell Hub nach.",
+            "image.runtime_missing" => "Die Laufzeit stable-diffusion.cpp ließ sich nicht installieren: " + Detail(),
+            "image.reference_missing" => "Das Vorlagenbild ist nicht verfügbar: " + Detail()
+                + ". Nimm die uploadId aus der Zeile vor dem Bild im Gespräch oder den Pfad des Bildes im Projekt.",
+            "image.reference_order" => "Die Vorlage " + Detail()
                 + " steht in images nicht vor dem Bild, das auf ihr aufbaut. Stelle sie davor.",
             "image.reference_failed" => "Das Bild wurde nicht gezeichnet, weil seine Vorlage aus demselben Auftrag fehlgeschlagen ist.",
             "image.references_unsupported" => "Das ausgewählte Bildmodell kann vorhandene Bilder nicht verändern.",
-            "image.timeout" => "Das Bild war nach 60 Minuten nicht fertig und wurde beendet. Wähle eine kleinere Auflösung.",
+            "image.timeout" => "Das Bild kam 60 Minuten lang nicht voran und wurde beendet. Wähle eine kleinere Auflösung.",
             _ => "Das Bild konnte nicht erzeugt werden: " + exception.Message,
         };
         return (code, message);
+
+        string Detail() => ((ImageRuntimeException)exception).Detail;
     }
 }

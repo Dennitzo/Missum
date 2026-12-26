@@ -29,11 +29,10 @@ public sealed class AssistantHostTests
         var session = await fixture.Environment.Get<IChatRepository>().CreateSessionAsync("Ordinary prompt");
         var repository = fixture.Environment.Get<IPromptTriggerRepository>();
         var now = DateTimeOffset.UtcNow;
-        await repository.CreateAsync(new PromptTrigger(Guid.NewGuid(), PromptTriggerAction.ImageAnalysis,
+        await repository.CreateAsync(new PromptTrigger(Guid.NewGuid(), PromptTriggerAction.MediaAnalysis,
             "test-bild", "", PromptTriggerMatchMode.Prefix, true, 1000, 0, now, now));
 
-        var image = JsonSerializer.SerializeToElement(new { sessionId = session.Id, prompt = "test-bild diese Szene" });
-        Assert.Null(await fixture.Coordinator.GetRequiredMediaCaptureAsync(image));
+        Assert.Null(await fixture.Coordinator.ResolvePromptMatchAsync(session, "test-bild diese Szene", (string?)null, CancellationToken.None));
 
         var events = new Events();
         await fixture.Host.HandleAsync("desktop", Envelope("chat.send", new { sessionId = session.Id, prompt = "abbrechen" }), events.Emit);

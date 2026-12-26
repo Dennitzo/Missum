@@ -11,8 +11,8 @@ public sealed partial class LocalToolBroker
     /// A program integration that hands back pictures of its own work (a multi-view capture of the Unreal
     /// scene, a contact sheet of assets) asks for them to be looked at by adding <c>sight</c> to its result.
     /// Missum uploads those pictures right away and notes each <c>uploadId</c>, so the gateway can analyse
-    /// them in the same step: the model gets the finding with the capture instead of spending three more
-    /// turns on image.input, media.analyze and a report. Only images inside the session's project folder,
+    /// them in the same step: the model gets the finding with the capture instead of spending two more
+    /// turns on media.analyze and a report. Only images inside the session's project folder,
     /// whose content still matches the hash the integration reported, are uploaded.
     /// </summary>
     private async Task<JsonElement> AttachSightUploadsAsync(JsonElement result, string? workspaceRoot,

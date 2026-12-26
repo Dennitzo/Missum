@@ -874,7 +874,7 @@ components:
             bounded and the project continues from persisted checkpoints. Results retain verified source
             URLs, verbatim evidence, uncertainties and provider=searxng/isFallback=false.
           items:
-            enum: [web.search, web.fetch, web.deepResearch, media.inspect, media.analyze, image.generate, speech.synthesize, math.evaluate, context.embed, context.retrieve]
+            enum: [web.search, web.fetch, web.deepResearch, media.inspect, media.analyze, image.generate, video.generate, speech.synthesize, context.embed, context.retrieve]
         clientTools:
           type: array
           maxItems: 16

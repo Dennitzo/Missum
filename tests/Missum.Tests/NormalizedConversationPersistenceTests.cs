@@ -105,6 +105,29 @@ public sealed class NormalizedConversationPersistenceTests
         Assert.Equal(step, await snapshots.GetToolStepAsync(session.Id, message.Id, step.Id));
     }
 
+    /// <summary>The chat shows media steps as one step by the names in their headers, which older headers do not have.</summary>
+    [Fact]
+    public async Task StoredMediaHeadersLearnTheirFilesWhenTheirPageIsRequested()
+    {
+        await using var environment = await TestEnvironment.CreateAsync();
+        var chats = environment.Get<IChatRepository>();
+        var snapshots = environment.Get<IConversationSnapshotRepository>();
+        var session = await chats.CreateSessionAsync("Older media steps");
+        var message = await chats.AddMessageAsync(session.Id, ChatRole.Assistant, "Zwei Bilder.", MessageStatus.Completed);
+        await chats.SaveToolStepDeltaAsync(message.Id, new("load", "image.input", "completed", InputJson: """{"operation":"file","path":"bilder/haus.jpg"}"""));
+        await chats.SaveToolStepDeltaAsync(message.Id, new("look", "media.analyze", "completed", InputJson: """{"uploadId":"upload-1"}""",
+            OutputJson: """{"analysis":"Ein Haus.","primaryUpload":{"uploadId":"upload-1","fileName":"haus.jpg"}}"""));
+        await chats.SaveToolStepDeltaAsync(message.Id, new("read", "coding.read", "completed", InputJson: """{"path":"a.py"}"""));
+        const string named = "SELECT COUNT(*) FROM chat_tool_steps WHERE message_id=$id AND json_extract(header_json,'$.displayHeader.mediaNames') IS NOT NULL;";
+        await ExecuteAsync(environment, "UPDATE chat_tool_steps SET header_json=json_remove(header_json,'$.displayHeader.mediaNames') WHERE message_id=$id;", message.Id);
+        Assert.Equal("0", await ScalarAsync(environment, named, message.Id));
+
+        var steps = Assert.Single((await snapshots.GetPageAsync(session.Id))!.Conversation.Messages).ToolSteps!;
+
+        Assert.Equal(["bilder/haus.jpg", "haus.jpg", null], steps.Select(static step => step.DisplayHeader!.MediaNames));
+        Assert.Equal("2", await ScalarAsync(environment, named, message.Id));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

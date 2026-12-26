@@ -100,9 +100,11 @@ public sealed partial class NativeAssistantPage
         }
     }
 
-    internal LocalQuantizationStatus HubQuantizationStatus(HubModelDetails details, HubQuantization quantization, ModelDownloadJob? job = null)
+    internal LocalQuantizationStatus HubQuantizationStatus(HubModelDetails details, HubQuantization quantization)
     {
-        if (job?.State == ModelDownloadState.Completed || ModelDownloadService.IsInstalled(HubFolder, details.Id, details.Commit, quantization))
+        // The files decide, not a finished job: one from before a model's encoder and decoders were known, or one whose
+        // files were deleted since, still has something to load.
+        if (ModelDownloadService.IsInstalled(HubFolder, details.Id, details.Commit, quantization))
             return new(LocalQuantizationState.Current, ModelHubCatalogId.SnapshotFolder(HubFolder, details.Id, details.Commit), new Dictionary<string, string>());
         var local = _hubLocal.FirstOrDefault(r => string.Equals(r.Id, details.Id, StringComparison.OrdinalIgnoreCase));
         var known = new Dictionary<string, IReadOnlyDictionary<string, HubFile>?>(StringComparer.OrdinalIgnoreCase);
@@ -525,7 +527,8 @@ public sealed partial class NativeAssistantPage
         grid.Children.Add(HubModelIcon(model.Name));
         var text = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(new TextBlock { Text = model.Name, FontSize = 13, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal, TextTrimming = TextTrimming.CharacterEllipsis });
-        var date = new TextBlock { Text = (localDate ? "geladen " : "") + ModelHubFormat.Ago(model.LastModified, now), FontSize = 11, Foreground = ThemeBrush("MissumMutedTextBrush", 150) };
+        var made = ModelHubMediaModels.KindOf(model.Id, model.PipelineTag) is { } kind ? " · " + ModelHubMediaModels.Label(kind) : "";
+        var date = new TextBlock { Text = (localDate ? "geladen " : "") + ModelHubFormat.Ago(model.LastModified, now) + made, FontSize = 11, Foreground = ThemeBrush("MissumMutedTextBrush", 150) };
         ToolTipService.SetToolTip(date, (localDate ? "Im Ordner seit " : "Aktualisiert am ") + model.LastModified.ToLocalTime().ToString("dd.MM.yyyy HH:mm", CultureInfo.GetCultureInfo("de-DE")));
         text.Children.Add(date);
         Grid.SetColumn(text, 1);
@@ -762,18 +765,21 @@ public sealed partial class NativeAssistantPage
     private Border HubQuantizationRow(HubModelDetails details, HubQuantization quantization)
     {
         var job = Downloads.Find(details.Id, details.Commit, quantization.Label);
-        var status = HubQuantizationStatus(details, quantization, job);
+        var status = HubQuantizationStatus(details, quantization);
         var grid = HubQuantizationGrid();
 
         var label = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
         label.Children.Add(new TextBlock { Text = quantization.Label, FontSize = 14, FontWeight = FontWeights.SemiBold });
         var files = quantization.Parts.Count > 1 ? $"{quantization.Parts.Count} Teile" : "1 Datei";
-        var image = ModelHubImageModels.IsImageRepository(details.Id);
-        if (image) files += " + Text-Encoder + VAE";
+        var media = ModelHubMediaModels.KindOf(details.Id, details.PipelineTag);
+        var extras = media is null ? [] : quantization.Companions.Where(c => !ModelHubQuantizations.IsProjector(c.Path) && !ModelHubQuantizations.IsDraft(c.Path)).ToList();
+        if (extras.Count > 0) files += media == HubMediaKind.Image ? " + Text-Encoder + VAE" : $" + {extras.Count} Zusatzdateien";
         if (quantization.Companions.Any(c => ModelHubQuantizations.IsProjector(c.Path))) files += " + Vision";
         if (quantization.Companions.FirstOrDefault(c => ModelHubQuantizations.IsDraft(c.Path)) is { } draft)
             files += " + MTP " + ModelHubQuantizations.Label(Path.GetFileNameWithoutExtension(draft.Path[(draft.Path.LastIndexOf('/') + 1)..]), "");
         label.Children.Add(new TextBlock { Text = files, FontSize = 11, Foreground = ThemeBrush("MissumMutedTextBrush", 150) });
+        if (extras.Count > 0)
+            ToolTipService.SetToolTip(label, "Wird mitgeladen:\n" + string.Join("\n", extras.Select(c => c.Path + " · " + ModelHubFormat.Gigabytes(c.Size))));
         grid.Children.Add(label);
         var size = new TextBlock { Text = ModelHubFormat.Gigabytes(quantization.TotalBytes), FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(size, 1);
@@ -782,8 +788,8 @@ public sealed partial class NativeAssistantPage
         // One GPU first: the per-token window decides the fit, both GPUs only when one GPU is too small.
         ModelFit? fit = null;
         ContextCapacity? capacity = null;
-        if (_hubSystem is not null && image)
-            fit = ModelFitEstimator.Image(quantization, _hubSystem);
+        if (_hubSystem is not null && media is { } made)
+            fit = ModelFitEstimator.Media(made, quantization, _hubSystem);
         else if (_hubSystem is not null)
         {
             var single = HubContextCapacity(details, quantization, multiGpu: false);
@@ -802,8 +808,7 @@ public sealed partial class NativeAssistantPage
         var badge = HubFitBadge(fit);
         Grid.SetColumn(badge, 2);
         grid.Children.Add(badge);
-        var context = image ? (FrameworkElement)new TextBlock { Text = "Text to Image", FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
-            Foreground = ThemeBrush("MissumMutedTextBrush", 160) } : HubContextBadge(capacity);
+        FrameworkElement context = media is { } type ? HubMediaLabel(details.Id, type) : HubContextBadge(capacity);
         Grid.SetColumn(context, 3);
         grid.Children.Add(context);
 
@@ -819,6 +824,19 @@ public sealed partial class NativeAssistantPage
             BorderBrush = ThemeBrush("MissumStrokeBrush", 48),
             BorderThickness = new Thickness(1),
         };
+    }
+
+    /// <summary>In place of the context window: what the model makes, and whether Missum can run it.</summary>
+    private static TextBlock HubMediaLabel(string repo, HubMediaKind kind)
+    {
+        var supported = ModelHubMediaModels.IsSupported(repo);
+        var label = new TextBlock
+        {
+            Text = ModelHubMediaModels.Label(kind) + (supported ? "" : " · nicht unterstützt"), FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center, Foreground = ThemeBrush("MissumMutedTextBrush", 160),
+        };
+        if (!supported) ToolTipService.SetToolTip(label, "Das Modell lässt sich laden, aber Missum kann es noch nicht ausführen.");
+        return label;
     }
 
     private static readonly Color FitGreen = Color.FromArgb(255, 0x2F, 0xC4, 0x6B);
@@ -848,7 +866,7 @@ public sealed partial class NativeAssistantPage
         };
         if (fit is not null)
         {
-            ToolTipService.SetToolTip(border, fit.Detail + (fit.Detail.StartsWith("Bildmodell", StringComparison.Ordinal) ? ""
+            ToolTipService.SetToolTip(border, fit.Detail + (fit.Detail.StartsWith("Bildmodell", StringComparison.Ordinal) || fit.Detail.StartsWith("Videomodell", StringComparison.Ordinal) ? ""
                 : "\nGeschätzt für " + ModelFitEstimator.DefaultContext.ToString("N0", CultureInfo.GetCultureInfo("de-DE")) + " Token Kontext."));
             AutomationProperties.SetName(border, fit.Label + ". " + fit.Detail);
         }

@@ -15,7 +15,7 @@ Nutze eine deklarative theorem/lemma-Datei mit vollständigem Beweis. Missums Pr
 Lean bestätigt die formalisierte Aussage, weder Naturmodell noch Messdaten. Nicht ohne Beleg formale Prüfung behaupten.
 Numerisch prüfbare Ergebnisse durch tatsächlich ausgeführte Python-Skripte unabhängig gegenprüfen:
 analytischer Vergleich, Einheiten, Grenzfälle, Zielgenauigkeit und bei Bedarf Konvergenz.
-Nutze für numerische Prüfungen math.numeric/math.evaluate oder eigene Rechenskripte und für symbolische
+Nutze für numerische Prüfungen math.numeric oder eigene Rechenskripte und für symbolische
 Gegenprüfungen math.symbolic. Prüfe die fachliche Aussage und den betreffenden Publikationsinhalt selbst.
 Zweimal derselbe Code ist keine unabhängige Prüfung. Exitcode null bestätigt nur die Ausführung.
 Physikalische Gültigkeit braucht geeignete empirische/fachliche Evidenz, nicht bloß Lean oder einen Simulationslauf.

@@ -22,18 +22,15 @@ public sealed class WorkerArtifactAnchorTests
     private static readonly string[] ModelTags = ["missum-vision:projector", "missum-reasoning-mode:none",
         "missum-reasoning-levels:none", "missum-reasoning-default:none"];
 
-    [Theory]
-    [InlineData(RunWorkloadKind.ImageGeneration, "image.generate")]
-    [InlineData(RunWorkloadKind.MediaAnalysis, "media.analyze")]
-    public async Task WorkerImageEventsRetainTheirToolAnchorWhenReplayedAfterTheStart(RunWorkloadKind kind, string tool)
+    [Fact]
+    public async Task WorkerImageEventsRetainTheirToolAnchorWhenReplayedAfterTheStart()
     {
+        const string tool = "image.generate";
         using var fixture = new Fixture();
-        var uploadId = await fixture.UploadAsync();
         var request = new RunRequest(MissumAiProtocol.Version, RunMode.General,
-            [new("user", [new("text", "Erstelle oder prüfe das Originalbild.")])],
+            [new("user", [new("text", "Erstelle das Originalbild.")])],
             PreferredGeneralModelId: ModelId, ReasoningEffort: "none",
-            Workload: new(kind, UploadId: kind == RunWorkloadKind.MediaAnalysis ? uploadId : null,
-                Prompt: "Prüfe oder erzeuge das Bild.",
+            Workload: new(RunWorkloadKind.ImageGeneration, Prompt: "Erzeuge das Bild.",
                 Options: new Dictionary<string, string> { ["mediaType"] = "image/png" }));
         var created = await fixture.Repository.CreateAsync(request, null);
 
@@ -46,9 +43,7 @@ public sealed class WorkerArtifactAnchorTests
         Assert.Equal(RunProcessor.WorkerToolStepId(created.Snapshot.RunId, tool), stepId);
         Assert.Equal(stepId, start.Data.GetProperty("toolCallId").GetString());
         Assert.Equal(tool, start.Data.GetProperty("tool").GetString());
-        Assert.Equal("Prüfe oder erzeuge das Bild.", start.Data.GetProperty("arguments").GetProperty("prompt").GetString());
-        if (kind == RunWorkloadKind.MediaAnalysis)
-            Assert.Equal(uploadId, start.Data.GetProperty("arguments").GetProperty("uploadId").GetString());
+        Assert.Equal("Erzeuge das Bild.", start.Data.GetProperty("arguments").GetProperty("prompt").GetString());
         Assert.All(events.Where(item => item.Type == RunEventTypes.ServerToolCompleted), completed =>
         {
             Assert.Equal(stepId, completed.Data.GetProperty("callId").GetString());
@@ -60,14 +55,7 @@ public sealed class WorkerArtifactAnchorTests
         Assert.Equal(stepId, descriptor.StepId);
         Assert.Equal("image/png", descriptor.MediaType);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(OriginalBytes)), descriptor.Sha256);
-        if (kind == RunWorkloadKind.MediaAnalysis)
-        {
-            Assert.Equal("original", descriptor.Metadata!["role"]);
-            Assert.Equal("internal", descriptor.Metadata["visibility"]);
-            Assert.Equal(uploadId, descriptor.Metadata["sourceUploadId"]);
-            Assert.Equal(1, fixture.Handler.VisionRequests);
-        }
-        else Assert.Equal(0, fixture.Handler.VisionRequests);
+        Assert.Equal(0, fixture.Handler.VisionRequests);
         var replayed = await new RunRepository(fixture.Context.Database, new RunEventNotifier())
             .GetEventsAfterAsync(created.Snapshot.RunId, start.Id);
         Assert.DoesNotContain(replayed, item => item.Type == RunEventTypes.ServerToolStarted);
@@ -103,17 +91,6 @@ public sealed class WorkerArtifactAnchorTests
             _services = services.BuildServiceProvider();
             Repository = _services.GetRequiredService<RunRepository>();
             Processor = _services.GetRequiredService<RunProcessor>();
-        }
-
-        public async Task<string> UploadAsync()
-        {
-            var uploads = _services.GetRequiredService<UploadService>();
-            var sha = Convert.ToHexStringLower(SHA256.HashData(OriginalBytes));
-            var upload = await uploads.CreateAsync(new("original.png", "image/png", OriginalBytes.Length, sha));
-            using var content = new MemoryStream(OriginalBytes, writable: false);
-            await uploads.PutChunkAsync(upload.UploadId, 0, content, sha);
-            await uploads.CompleteAsync(upload.UploadId);
-            return upload.UploadId;
         }
 
         public void Dispose()

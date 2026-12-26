@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using Missum.Ai.Contracts;
 using Missum.Ai.Server.Core.Models;
 
@@ -21,6 +19,20 @@ public sealed partial class RunProcessor
                 && model.Id.Equals(modelId, StringComparison.OrdinalIgnoreCase));
         }
         catch (HttpRequestException) { return false; }
+    }
+
+    /// <summary>Whether files of the project are loaded for a step before it starts: those it looks at or draws from.</summary>
+    private static bool TakesFiles(string tool) => tool is MediaFiles.ToolName or ImageToolName or VideoToolName;
+
+    /// <summary>What the app loaded for a step; when it refused or failed, every file says why.</summary>
+    private static IReadOnlyList<MediaFiles.Loaded> LoadedMedia(ClientToolResult result, IReadOnlyList<string> paths)
+    {
+        if (MediaFiles.ReadLoaded(result.Result) is { Count: > 0 } files) return files;
+        // A single image.input call that was still open when it became a part of media.analyze.
+        if (paths is [var path] && LegacyResearchContext.Text(result.Result, "uploadId") is { Length: > 0 } uploadId) return [new(path, uploadId)];
+        var reason = result.Message is { Length: > 0 } message ? message
+            : LegacyResearchContext.Text(result.Result, "message") is { Length: > 0 } text ? text : "Missum konnte die Datei nicht laden.";
+        return [.. paths.Select(file => new MediaFiles.Loaded(file, Error: reason))];
     }
 
     /// <summary>
@@ -54,60 +66,5 @@ public sealed partial class RunProcessor
         if (ReferenceEquals(prompt, result[index])) return null;
         result[index] = prompt;
         return result;
-    }
-
-    /// <summary>
-    /// image.input loads a picture so that the model looks at it. A model that sees pictures gets it right with the
-    /// result and saves the media.analyze step. The gateway journals that step itself: the chat shows the picture as
-    /// before, and the review of an Unreal or Blender capture still finds its evidence. The stored result names the
-    /// picture, so a restart does not load it twice.
-    /// </summary>
-    private async Task<(ClientToolResult Result, IReadOnlyList<ConversationPicture>? Pictures)> ShowInputPictureAsync(string runId,
-        LmToolCall call, ClientToolResult clientResult, string operationId, string modelId, RunRequest request,
-        IReadOnlyList<LmChatMessage> messages, CancellationToken cancellationToken)
-    {
-        if (call.Name != WorkspaceTools.ImageInput || clientResult.Status != "completed"
-            || clientResult.Result.ValueKind != JsonValueKind.Object
-            || !clientResult.Result.TryGetProperty("uploadId", out var id) || id.ValueKind != JsonValueKind.String
-            || id.GetString() is not { Length: > 0 } uploadId) return (clientResult, null);
-        var node = JsonNode.Parse(clientResult.Result.GetRawText())!.AsObject();
-        if (node["directVision"] is not null)
-        {
-            var stored = node["picture"]?.Deserialize<ConversationPicture>(SightJson);
-            node.Remove("picture");
-            return (clientResult with { Result = JsonSerializer.SerializeToElement(node, SightJson) }, stored is null ? null : [stored]);
-        }
-        if (!await SeesPicturesAsync(runId, modelId, cancellationToken).ConfigureAwait(false)) return (clientResult, null);
-
-        var arguments = JsonSerializer.SerializeToElement(new { uploadId }, SightJson);
-        var target = CreateServerToolTarget("media.analyze", arguments);
-        await _repository.AppendEventAsync(runId, RunEventTypes.ServerToolStarted,
-            new { tool = "media.analyze", toolCallId = operationId, callId = operationId, target, arguments },
-            cancellationToken).ConfigureAwait(false);
-        var seen = await _toolExecutor.ExecuteAsync("media.analyze", arguments, runId, modelId, request.ReasoningEffort,
-            request.UploadIds, request.Subagent?.RuntimeInstanceId, ConversationPictures.Shown(messages), cancellationToken).ConfigureAwait(false);
-        foreach (var artifact in seen.Artifacts)
-            await _repository.AppendEventAsync(runId, RunEventTypes.ArtifactCreated,
-                artifact with { StepId = operationId }, cancellationToken).ConfigureAwait(false);
-        await _repository.AppendEventAsync(runId, RunEventTypes.ServerToolCompleted,
-            new
-            {
-                tool = "media.analyze", toolCallId = operationId, callId = operationId, target,
-                success = seen.Succeeded, errorCode = seen.ErrorCode, errorMessage = seen.ErrorMessage, result = seen.Result,
-            }, cancellationToken).ConfigureAwait(false);
-        // The picture is loaded, only showing it failed: the result still names media.analyze as the next step.
-        if (!seen.Succeeded) return (clientResult, null);
-
-        node["directVision"] = true;
-        node["instruction"] = seen.ModelResult is { } shown && shown.TryGetProperty("instruction", out var text) ? text.GetString()
-            : AgentToolExecutor.DirectVisionAnalysis;
-        if (seen.ModelResult is { } listed && listed.TryGetProperty("images", out var images) && images.GetArrayLength() > 0
-            && images[0].TryGetProperty("alreadyShownAs", out var known) && known.ValueKind == JsonValueKind.String)
-            node["alreadyShownAs"] = known.GetString();
-        var result = clientResult with { Result = JsonSerializer.SerializeToElement(node, SightJson) };
-        if (seen.Pictures is [var picture, ..]) node["picture"] = JsonSerializer.SerializeToNode(picture, SightJson);
-        await _repository.ReplaceClientToolResultAsync(runId,
-            clientResult with { Result = JsonSerializer.SerializeToElement(node, SightJson) }, cancellationToken).ConfigureAwait(false);
-        return (result, seen.Pictures);
     }
 }

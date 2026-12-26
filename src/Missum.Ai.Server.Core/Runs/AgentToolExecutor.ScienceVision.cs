@@ -10,7 +10,7 @@ public sealed partial class AgentToolExecutor
     internal const string VisualReviewProtocol = "missum-visual-review-v1";
 
     // Produced exclusively from completed upload identity and actual model output.
-    // App persistence additionally matches it to its image.input receipt and current plot.
+    // App persistence additionally matches it to the loaded file and the current plot.
     internal static JsonElement? CreateVisualReviewReceipt(UploadCompleted upload, string requestedUploadId,
         string modelId, string analysis)
     {

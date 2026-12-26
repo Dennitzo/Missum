@@ -190,16 +190,6 @@ public sealed record SpeechParagraphResponse(
     SpeechAlignmentStatus AlignmentStatus = SpeechAlignmentStatus.NotRequested,
     double? AlignmentConfidence = null);
 
-public sealed record MediaJobRequest(
-    string UploadId,
-    string? Prompt = null,
-    IReadOnlyDictionary<string, string>? Options = null,
-    IReadOnlyList<MediaTimeWindow>? DetailWindows = null,
-    string? PreferredModelId = null,
-    string? ReasoningEffort = null);
-
-public sealed record MediaTimeWindow(double Start, double End);
-
 public sealed record ImageGenerationRequest(
     string Prompt,
     int Width = 1024,

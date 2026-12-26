@@ -33,8 +33,8 @@ public static class SubagentAgentPolicy
         sind erwünscht; die Teilaufgabe fachlich eingrenzen, nicht zeitlich abkürzen.
         mode=parallel im Ergebnis bedeutet: Arbeite an deiner eigenen Aufgabe weiter und hole das Ergebnis mit
         subagent.wait. mode=sequential bedeutet: Du hast gewartet und das Ergebnis liegt bereits vor.
-        Bei einem Fehler bearbeite nur explizit offene Punkte. Für Zahlenwerte nutzt der zuständige Agent die verfügbaren
-        Rechenwerkzeuge; niemand schätzt numerische Resultate. Schließe deinen Gesamtauftrag erst ab, nachdem alle
+        Bei einem Fehler bearbeite nur explizit offene Punkte. Zahlenwerte berechnet der zuständige Agent, wo möglich mit
+        einem Skript; niemand schätzt numerische Resultate. Schließe deinen Gesamtauftrag erst ab, nachdem alle
         delegierten Ergebnisse verarbeitet wurden. Delegiere weder triviale Antworten noch deinen vollständigen Auftrag.
         """;
 

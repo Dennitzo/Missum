@@ -78,7 +78,6 @@ internal static partial class GatewayEndpoints
         endpoints.MapPut("/v1/audio/live-captions/sessions/{sessionId}/chunks/{sequence:long}", PutLiveCaptionChunkAsync);
         endpoints.MapPost("/v1/audio/live-captions/sessions/{sessionId}/stop", StopLiveCaptionSessionAsync);
         endpoints.MapPost("/v1/images/generations", GenerateImageAsync);
-        endpoints.MapPost("/v1/media/analyze", AnalyzeMediaAsync);
     }
 
     private static Task WriteLiveHealthAsync(HttpContext context) =>
@@ -115,9 +114,9 @@ internal static partial class GatewayEndpoints
     {
         var runtime = context.RequestServices.GetRequiredService<ModelRuntimeClient>();
         var status = await runtime.GetStatusAsync(context.RequestAborted).ConfigureAwait(false);
-        var images = status.ProviderReachable
-            ? await runtime.GetImageModelsAsync(context.RequestAborted).ConfigureAwait(false) : [];
-        await WriteJsonAsync(context, status with { ImageModels = images }).ConfigureAwait(false);
+        var (images, videos) = status.ProviderReachable
+            ? await runtime.GetImageModelsAsync(context.RequestAborted).ConfigureAwait(false) : ([], []);
+        await WriteJsonAsync(context, status with { ImageModels = images, VideoModels = videos }).ConfigureAwait(false);
     }
 
     private static async Task WriteCodingModelStatusAsync(HttpContext context)
@@ -885,71 +884,6 @@ internal static partial class GatewayEndpoints
                 Count: request.Count),
             PreferredImageModelId: request.ModelId);
         await AcceptSpecialRunAsync(context, runRequest).ConfigureAwait(false);
-    }
-
-    private static async Task AnalyzeMediaAsync(HttpContext context)
-    {
-        var request = await ReadJsonAsync<MediaJobRequest>(context).ConfigureAwait(false);
-        if (request.PreferredModelId is { } modelId
-            && (string.IsNullOrWhiteSpace(modelId) || modelId.Length > 512 || modelId.Any(char.IsControl)))
-            throw new ArgumentException("preferredModelId must contain a bounded model ID.");
-        if (request.Prompt?.Length > 10_000
-            || request.Options?.Count > 32
-            || request.Options?.Any(static option =>
-                string.IsNullOrWhiteSpace(option.Key)
-                || option.Key.Length > 64
-                || option.Value is null
-                || option.Value.Length > 1_024) == true)
-        {
-            throw new ArgumentException("Media prompt or options exceed the protocol limits.");
-        }
-        var uploads = context.RequestServices.GetRequiredService<UploadService>();
-        var upload = await uploads.GetCompletedAsync(request.UploadId, context.RequestAborted).ConfigureAwait(false)
-            ?? throw new KeyNotFoundException("Completed media upload not found.");
-        if (!upload.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-            && !upload.MediaType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)
-            && !upload.MediaType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ArgumentException("The uploaded media type cannot be analyzed.");
-        }
-        ValidateDetailWindows(request.DetailWindows);
-
-        var options = new Dictionary<string, string>(request.Options ?? new Dictionary<string, string>(), StringComparer.Ordinal)
-        {
-            ["mediaType"] = upload.MediaType,
-        };
-        var prompt = string.IsNullOrWhiteSpace(request.Prompt) ? "Analysiere dieses Medium fachlich." : request.Prompt;
-        var runRequest = new RunRequest(
-            MissumAiProtocol.Version,
-            RunMode.General,
-            [new RunMessage("user", [new ContentPart("text", prompt, UploadId: request.UploadId, MediaType: upload.MediaType, FileName: upload.FileName)])],
-            UploadIds: [request.UploadId],
-            Workload: new RunWorkload(
-                RunWorkloadKind.MediaAnalysis,
-                UploadId: request.UploadId,
-                Prompt: prompt,
-                Options: options,
-                DetailWindows: request.DetailWindows),
-            PreferredGeneralModelId: request.PreferredModelId,
-            ReasoningEffort: request.ReasoningEffort);
-        await AcceptSpecialRunAsync(context, runRequest).ConfigureAwait(false);
-    }
-
-    private static void ValidateDetailWindows(IReadOnlyList<MediaTimeWindow>? windows)
-    {
-        if (windows is null)
-        {
-            return;
-        }
-        if (windows.Count > 3 || windows.Any(static window =>
-            !double.IsFinite(window.Start)
-            || !double.IsFinite(window.End)
-            || window.Start < 0
-            || window.End <= window.Start
-            || window.End > 3_600))
-        {
-            throw new ArgumentException("Media detail windows must contain at most three valid ranges within 60 minutes.");
-        }
     }
 
     private static async Task AcceptSpecialRunAsync(HttpContext context, RunRequest request)

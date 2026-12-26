@@ -24,7 +24,7 @@ public static class CodingLoopGuard
         // it as well (one model instance, or a completed resume). The normal model-context
         // planner still handles actual context pressure after this handoff.
         if (toolName is "coding.read" or "coding.search" or CodingWorkingStateTools.PlanTool or CodingDeepResearchPipeline.ToolName
-            or SubagentToolNames.Wait or SubagentToolNames.Spawn or RunProcessor.ImageToolName) return value;
+            or SubagentToolNames.Wait or SubagentToolNames.Spawn or RunProcessor.ImageToolName or RunProcessor.VideoToolName) return value;
         // Process output (commands, Lean, numerics, builds) is the evidence the model
         // needs to diagnose failures; it is delivered complete, never as a console preview.
         if (BackgroundProcessPolicy.IsDetachable(toolName) || BackgroundProcessPolicy.IsProcessTool(toolName)) return value;

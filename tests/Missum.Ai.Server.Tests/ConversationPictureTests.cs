@@ -19,6 +19,7 @@ public sealed class ConversationPictureTests
 {
     private const string Model = "coding/Qwen3-Vision-Fixture~pictures";
     private const string Finding = "Ein Haus mit rotem Dach.";
+    private static readonly string[] ProjectFiles = ["bilder/haus.jpg", "bilder/weg.jpg"];
 
     [Fact]
     public async Task PicturesStayInTheConversationWithoutARequestOfTheirOwn()
@@ -106,27 +107,174 @@ public sealed class ConversationPictureTests
         Assert.Equal(probe.GetProperty("messages").GetRawText(), Assert.Single(harness.Native.Conversations).GetProperty("messages").GetRawText());
     }
 
+    /// <summary>Six files used to cost six loads and six analyses: however a turn names them, they are one step.</summary>
     [Fact]
-    public async Task ImageInputBringsItsPictureAndJournalsTheLook()
+    public async Task FilesATurnNamesOneByOneAreLoadedAndShownInOneStep()
     {
         using var harness = new Harness();
         var house = await harness.UploadAsync("haus.jpg", 2);
-        harness.Native.Calls.Enqueue((WorkspaceTools.ImageInput, new { operation = "file", path = "haus.jpg" }));
-        var run = (await harness.Repository.CreateAsync(Request(Message("user", "Sieh dir haus.jpg an."))
-            with { ClientCapabilities = ["visual-tools"] }, null)).Snapshot.RunId;
+        var way = await harness.UploadAsync("weg.jpg", 3);
+        var window = await harness.UploadAsync("rechner.png", 4);
+        harness.Native.CallsPerTurn = 4;
+        // Several calls in one turn: only an agent run lets the model do that, and such a run begins with its plan.
+        harness.Native.Calls.Enqueue((CodingWorkingStateTools.PlanTool, new { steps = new[] { new { title = "Phase 1: Bilder ansehen", status = "in_progress" } } }));
+        // The first one as a run that began before the change still calls it.
+        harness.Native.Calls.Enqueue((WorkspaceTools.ImageInput, new { operation = "file", path = "bilder/haus.jpg" }));
+        harness.Native.Calls.Enqueue(("media.analyze", new { prompt = "Wohin führt der Weg?", file = "bilder/weg.jpg" }));
+        harness.Native.Calls.Enqueue(("media.analyze", new { window = "Rechner" }));
+        var run = (await harness.Repository.CreateAsync(Request(Message("user", "Sieh dir alles an.")) with
+            { Mode = RunMode.Coding, PreferredCodingModelId = Model, CodingOptions = new(),
+              ClientCapabilities = ["coding", "coding.evidence", "visual-tools"] }, null)).Snapshot.RunId;
+
+        await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, CancellationToken.None));
+
+        // The step is there before its files are loaded, and a restarted gateway goes on with the same one.
+        var journal = await harness.Repository.GetEventsAfterAsync(run, 0);
+        var started = Assert.Single(journal, static item => Analysis(item, RunEventTypes.ServerToolStarted));
+        var proposed = Assert.Single(journal, static item => item.Type == RunEventTypes.ClientToolProposed);
+        Assert.True(started.Id < proposed.Id);
+        var proposal = proposed.Data.Deserialize<ToolProposal>(MissumAiProtocol.CreateJsonOptions())!;
+        Assert.Equal(["bilder/haus.jpg", "bilder/weg.jpg", "window:Rechner"], proposal.Arguments.GetProperty("paths").EnumerateArray().Select(static path => path.GetString()));
+        await harness.Repository.SaveClientToolResultAsync(run, new(proposal.ProposalId, "completed", JsonSerializer.SerializeToElement(new { files = new object[]
+            { new { path = "bilder/haus.jpg", uploadId = house, projectPath = "bilder/haus.jpg" }, new { path = "bilder/weg.jpg", uploadId = way },
+              new { path = "window:Rechner", uploadId = window, projectPath = "assets/images/rechner-20261226-120000.png" } } })));
+        await harness.Processor.ProcessAsync(run, CancellationToken.None);
+
+        Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
+        Assert.Equal(["", "2,3,4"], harness.Native.Conversations.Select(Pictures));
+        journal = await harness.Repository.GetEventsAfterAsync(run, 0);
+        Assert.Single(journal, static item => Analysis(item, RunEventTypes.ServerToolStarted));
+        var completed = Assert.Single(journal, static item => Analysis(item, RunEventTypes.ServerToolCompleted)).Data;
+        Assert.Equal(started.Data.GetProperty("callId").GetString(), completed.GetProperty("callId").GetString());
+        Assert.Equal(3, completed.GetProperty("result").GetProperty("files").GetArrayLength());
+        // Every call has its result; the first one carries all files, also where the picture of the window lies.
+        var results = harness.Native.Conversations[1].GetProperty("messages").EnumerateArray()
+            .Where(static message => message.GetProperty("role").GetString() == "tool").Select(Text).ToArray()[1..];
+        Assert.Equal(3, results.Length);
+        Assert.Contains("Wohin führt der Weg?", results[0], StringComparison.Ordinal);
+        Assert.Contains("assets/images/rechner-20261226-120000.png", results[0], StringComparison.Ordinal);
+        Assert.All(results[1..], static result => Assert.Contains("vorigen media.analyze-Aufruf", result, StringComparison.Ordinal));
+
+        static bool Analysis(RunEvent item, string type) => item.Type == type && item.Data.GetProperty("tool").GetString() == "media.analyze";
+    }
+
+    [Fact]
+    public async Task AMessageWhileFilesAreLoadedEndsTheVisibleStep()
+    {
+        using var harness = new Harness();
+        var house = await harness.UploadAsync("haus.jpg", 2);
+        harness.Native.Calls.Enqueue(("media.analyze", new { files = ProjectFiles }));
+        var request = Request(Message("user", "Sieh dir die Bilder an.")) with { ClientCapabilities = ["visual-tools"] };
+        var run = (await harness.Repository.CreateAsync(request, null)).Snapshot.RunId;
         await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, CancellationToken.None));
         var proposal = (await harness.Repository.GetCheckpointAsync(run))!.PendingProposalId!;
+        await harness.Repository.AcceptSteeringAsync(run, new(request.SessionId!, "input-1", "Lass die Bilder.", "Lass die Bilder.", []));
         await harness.Repository.SaveClientToolResultAsync(run, new(proposal, "completed",
-            JsonSerializer.SerializeToElement(new { success = true, uploadId = house, instruction = "Prüfe das Bild mit media.analyze." })));
+            JsonSerializer.SerializeToElement(new { files = new[] { new { path = ProjectFiles[0], uploadId = house } } })));
 
         await harness.Processor.ProcessAsync(run, CancellationToken.None);
 
-        Assert.Equal(["", "2"], harness.Native.Conversations.Select(Pictures));
-        Assert.DoesNotContain("Prüfe das Bild mit media.analyze.", AllText(harness.Native.Conversations[1]), StringComparison.Ordinal);
+        Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
+        var completed = Assert.Single(await harness.Repository.GetEventsAfterAsync(run, 0), static item => item.Type == RunEventTypes.ServerToolCompleted).Data;
+        Assert.Equal((false, "run.steered"), (completed.GetProperty("success").GetBoolean(), completed.GetProperty("errorCode").GetString()));
+        Assert.Equal(["", ""], harness.Native.Conversations.Select(Pictures));
+        Assert.Contains("Lass die Bilder.", AllText(harness.Native.Conversations[1]), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PicturesVideosAndRecordingsAreLookedAtInOneStep()
+    {
+        using var harness = new Harness();
+        var house = await harness.UploadAsync("haus.jpg", 2);
+        var film = await harness.UploadAsync("film.mp4", 7, "video/mp4");
+        var sound = await harness.UploadAsync("ton.mp3", 9, "audio/mpeg");
+        harness.Native.Calls.Enqueue(("media.analyze", new { prompt = "Worum geht es?", files = new object[]
+            { "haus.jpg", new { file = film, prompt = "Wer spricht?" }, new { file = sound }, "fehlt.png" } }));
+
+        var run = await harness.CompleteAsync(Request(Message("user", "Sieh dir alles an.", house)) with { UploadIds = [house, film, sound] });
+
+        // The attached image is there from the start; frames and transcripts come in one turn, and the missing file stops nothing.
+        Assert.Equal(["2", "2,70,71"], harness.Native.Conversations.Select(Pictures));
         Assert.Empty(harness.Native.SeparateAnalyses);
+        var text = AllText(harness.Native.Conversations[1]);
+        Assert.Contains("\"status\":\"partial\"", text, StringComparison.Ordinal);
+        Assert.Contains("fehlt.png wurde nicht gefunden", text, StringComparison.Ordinal);
+        Assert.Equal(2, text.Split("Der rote Apfel liegt auf dem Tisch.").Length - 1);
+        Assert.Contains("Einzelbild bei 0.5 s", text, StringComparison.Ordinal);
+        Assert.Contains("Wer spricht?", text, StringComparison.Ordinal);
         var journal = Assert.Single(await harness.Repository.GetEventsAfterAsync(run, 0), static item => item.Type == RunEventTypes.ServerToolCompleted);
-        Assert.Equal("media.analyze", journal.Data.GetProperty("tool").GetString());
-        Assert.Equal(house, journal.Data.GetProperty("result").GetProperty("primaryUpload").GetProperty("uploadId").GetString());
+        var files = journal.Data.GetProperty("result").GetProperty("files").EnumerateArray().ToArray();
+        Assert.Equal(["completed", "completed", "completed", "failed"], files.Select(static file => file.GetProperty("status").GetString()));
+        Assert.Equal(["image", "video", "audio"], files.Take(3).Select(static file => file.GetProperty("kind").GetString()));
+        // The chat gets one picture for the video, with what the app needs to open the video itself.
+        var poster = await harness.ShownFileAsync(run);
+        Assert.Equal(("film-vorschau.jpg", "film.mp4", "video/mp4", "11", Convert.ToHexStringLower(SHA256.HashData(NativeHandler.Jpeg(7)))),
+            (poster.FileName, poster.Metadata![MediaFiles.OriginalName], poster.Metadata[MediaFiles.OriginalType],
+                poster.Metadata[MediaFiles.OriginalLength], poster.Metadata[MediaFiles.OriginalSha256]));
+        Assert.Equal(MediaFiles.PosterRole, poster.Metadata["role"]);
+        Assert.False(poster.Metadata.ContainsKey(MediaFiles.OriginalPath));
+    }
+
+    [Fact]
+    public async Task AVideoOfTheProjectIsOneFileOfTheChatThatKnowsWhereItLies()
+    {
+        using var harness = new Harness();
+        var film = await harness.UploadAsync("film.mp4", 7, "video/mp4");
+        harness.Native.Calls.Enqueue(("media.analyze", new { files = new object[] { "medien/film.mp4", new { file = "medien/film.mp4", start = 1, end = 2 } } }));
+        var run = (await harness.Repository.CreateAsync(Request(Message("user", "Sieh dir den Film an."))
+            with { ClientCapabilities = ["visual-tools"] }, null)).Snapshot.RunId;
+        await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, CancellationToken.None));
+        var proposal = Assert.Single(await harness.Repository.GetEventsAfterAsync(run, 0), static item => item.Type == RunEventTypes.ClientToolProposed)
+            .Data.Deserialize<ToolProposal>(MissumAiProtocol.CreateJsonOptions())!;
+        const string place = @"D:\Projekt\medien\film.mp4";
+        await harness.Repository.SaveClientToolResultAsync(run, new(proposal.ProposalId, "completed", JsonSerializer.SerializeToElement(
+            new { files = new[] { new { path = "medien/film.mp4", uploadId = film, projectPath = "medien/film.mp4", sourcePath = place } } })));
+
+        await harness.Processor.ProcessAsync(run, CancellationToken.None);
+
+        Assert.Equal(place, (await harness.ShownFileAsync(run)).Metadata![MediaFiles.OriginalPath]);
+    }
+
+    [Fact]
+    public async Task ALongTranscriptSaysWhereItGoesOn()
+    {
+        using var harness = new Harness();
+        harness.Native.Sentences = 3_000;
+        var sound = await harness.UploadAsync("ton.mp3", 9, "audio/mpeg");
+        harness.Native.Calls.Enqueue(("media.analyze", new { files = new[] { sound } }));
+
+        await harness.CompleteAsync(Request(Message("user", "Worum geht es?")) with { UploadIds = [sound] });
+
+        var text = AllText(harness.Native.Conversations[1]);
+        Assert.Matches(@"\[gekürzt; weiter mit start=\d+\]", text);
+        Assert.InRange(text.Length, 20_000, 80_000);
+    }
+
+    [Fact]
+    public async Task FilesOfTheProjectAreLoadedByTheAppWithinTheSameCall()
+    {
+        using var harness = new Harness();
+        var house = await harness.UploadAsync("haus.jpg", 2);
+        harness.Native.Calls.Enqueue(("media.analyze", new { files = ProjectFiles }));
+        var run = (await harness.Repository.CreateAsync(Request(Message("user", "Sieh dir die Bilder an."))
+            with { ClientCapabilities = ["visual-tools"] }, null)).Snapshot.RunId;
+        await Assert.ThrowsAsync<RunWaitingForClientException>(() => harness.Processor.ProcessAsync(run, CancellationToken.None));
+        var proposed = Assert.Single(await harness.Repository.GetEventsAfterAsync(run, 0), static item => item.Type == RunEventTypes.ClientToolProposed);
+        var proposal = proposed.Data.Deserialize<ToolProposal>(MissumAiProtocol.CreateJsonOptions())!;
+        Assert.Equal(WorkspaceTools.ImageInput, proposal.Name);
+        Assert.Equal(ProjectFiles, proposal.Arguments.GetProperty("paths").EnumerateArray().Select(static path => path.GetString()));
+        WorkspaceTools.Validate(proposal.Name, proposal.Arguments);
+        await harness.Repository.SaveClientToolResultAsync(run, new(proposal.ProposalId, "completed", JsonSerializer.SerializeToElement(new { files = new object[]
+            { new { path = "bilder/haus.jpg", uploadId = house }, new { path = "bilder/weg.jpg", error = "Die Datei gibt es nicht." } } })));
+
+        await harness.Processor.ProcessAsync(run, CancellationToken.None);
+
+        Assert.Equal(RunState.Completed, (await harness.Repository.GetAsync(run))!.State);
+        Assert.Equal(["", "2"], harness.Native.Conversations.Select(Pictures));
+        Assert.Contains("Die Datei gibt es nicht.", AllText(harness.Native.Conversations[1]), StringComparison.Ordinal);
+        var journal = await harness.Repository.GetEventsAfterAsync(run, 0);
+        Assert.Single(journal, static item => item.Type == RunEventTypes.ClientToolProposed);
+        Assert.Equal("media.analyze", Assert.Single(journal, static item => item.Type == RunEventTypes.ServerToolCompleted).Data.GetProperty("tool").GetString());
     }
 
     [Fact]
@@ -265,18 +413,23 @@ public sealed class ConversationPictureTests
             _provider = services.BuildServiceProvider();
         }
 
-        internal async Task<string> UploadAsync(string name, byte number)
+        internal async Task<string> UploadAsync(string name, byte number, string mediaType = "image/jpeg")
         {
             var bytes = NativeHandler.Jpeg(number);
             var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
             var uploads = _provider.GetRequiredService<UploadService>();
-            var upload = await uploads.CreateAsync(new(name, "image/jpeg", bytes.Length, hash));
+            var upload = await uploads.CreateAsync(new(name, mediaType, bytes.Length, hash));
             using var stream = new MemoryStream(bytes, writable: false);
             await uploads.PutChunkAsync(upload.UploadId, 0, stream, hash);
             await uploads.CompleteAsync(upload.UploadId);
             Native.Uploads[upload.UploadId] = number;
             return upload.UploadId;
         }
+
+        /// <summary>The only file the run brought into the chat.</summary>
+        internal async Task<ArtifactDescriptor> ShownFileAsync(string run) =>
+            Assert.Single(await Repository.GetEventsAfterAsync(run, 0), static item => item.Type == RunEventTypes.ArtifactCreated)
+                .Data.Deserialize<ArtifactDescriptor>(MissumAiProtocol.CreateJsonOptions())!;
 
         internal async Task<string> CompleteAsync(RunRequest request)
         {
@@ -299,6 +452,7 @@ public sealed class ConversationPictureTests
     {
         internal Dictionary<string, byte> Uploads { get; } = new(StringComparer.Ordinal);
         internal Queue<(string Tool, object Arguments)> Calls { get; } = new();
+        internal int CallsPerTurn { get; set; } = 1;
         internal List<JsonElement> Conversations { get; } = [];
         internal List<JsonElement> SeparateAnalyses { get; } = [];
         internal List<JsonElement> Probes { get; } = [];
@@ -308,6 +462,7 @@ public sealed class ConversationPictureTests
         internal bool Vision { get; set; } = true;
         internal bool RefusesConversationPictures { get; set; }
         internal int RefusedPictures { get; private set; }
+        internal int Sentences { get; set; } = 1;
         internal string AnalysisFinish { get; set; } = "stop";
         internal string AnalysisAnswer { get; set; } = Finding;
 
@@ -320,19 +475,35 @@ public sealed class ConversationPictureTests
                 "missum-reasoning-mode:llama-native", "missum-reasoning-levels:none|low|high", "missum-reasoning-default:high"];
             if (path == "/v1/models") return Json(new { data = new[] { new { id = Model, tags, status = new { value = "loaded" } } } });
             if (path == "/props") return Json(new { default_generation_settings = new { n_ctx = 65536 } });
-            if (path is "/release" or "/models/load" or "/models/unload") return Json(new { success = true });
+            if (path is "/recognition/release" or "/load" or "/release" or "/models/load" or "/models/unload") return Json(new { success = true });
             if (path.StartsWith("/sessions/", StringComparison.Ordinal)) return Json(new { status = "prepared" });
             var body = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(cancellationToken));
+            if (path == "/transcriptions")
+                return Json(new { text = "", language = "de", languageProbability = 0.99, provider = "isolated-whisper-transport",
+                    segments = Enumerable.Range(0, Sentences).Select(static index => new { start = index * 11.0, end = index * 11.0 + 4, text = "Der rote Apfel liegt auf dem Tisch." }) });
             if (path == "/inspect")
             {
                 Inspections++;
                 var upload = body.GetProperty("uploadId").GetString()!;
-                var relative = $"artifacts/worker/{upload}/vision-input.jpg";
-                var file = Path.Combine(workerDirectory, relative.Replace('/', Path.DirectorySeparatorChar));
-                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                await File.WriteAllBytesAsync(file, Jpeg(Uploads[upload]), cancellationToken);
+                var mediaType = body.GetProperty("mediaType").GetString()!;
+                if (mediaType.StartsWith("audio/", StringComparison.Ordinal))
+                    return Json(new { kind = "audio", metadata = new { durationSeconds = 4.0 }, frames = Array.Empty<object>(), artifacts = Array.Empty<object>() });
+                if (mediaType.StartsWith("video/", StringComparison.Ordinal))
+                    return Json(new { kind = "video", metadata = new { durationSeconds = 4.0 },
+                        artifacts = new[] { new { relativePath = Save("poster.jpg", Uploads[upload] * 10 + 9), fileName = "poster.jpg", mediaType = "image/jpeg", role = "poster" } },
+                        frames = Enumerable.Range(0, 2).Select(index => new { relativePath = Save($"frame-{index}.jpg", Uploads[upload] * 10 + index),
+                            fileName = $"frame-{index}.jpg", mediaType = "image/jpeg", role = "frame", group = "overview", timecodeSeconds = 0.5 + index }).ToArray() });
                 return Json(new { kind = "image", metadata = new { width = 16, height = 16 }, frames = Array.Empty<object>(),
-                    artifacts = new[] { new { relativePath = relative, fileName = "vision-input.jpg", mediaType = "image/jpeg", role = "vision_input" } } });
+                    artifacts = new[] { new { relativePath = Save("vision-input.jpg", Uploads[upload]), fileName = "vision-input.jpg", mediaType = "image/jpeg", role = "vision_input" } } });
+
+                string Save(string name, int number)
+                {
+                    var relative = $"artifacts/worker/{upload}/{name}";
+                    var file = Path.Combine(workerDirectory, relative.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                    File.WriteAllBytes(file, Jpeg((byte)number));
+                    return relative;
+                }
             }
             if (path == "/v1/chat/completions/input_tokens")
                 return CountsPictures || Pictures(body).Length == 0 ? Json(new { input_tokens = 256 }) : new(HttpStatusCode.InternalServerError)
@@ -356,14 +527,15 @@ public sealed class ConversationPictureTests
                     """{"error":{"code":500,"message":"failed to process image","type":"server_error"}}""", Encoding.UTF8, "application/json") };
             }
             Conversations.Add(body);
-            if (Calls.TryDequeue(out var call))
+            if (Calls.Count > 0)
                 return Json(new
                 {
-                    choices = new[] { new { message = new { role = "assistant", content = (string?)null, tool_calls = new[] { new
+                    choices = new[] { new { message = new { role = "assistant", content = (string?)null, tool_calls = Enumerable
+                        .Range(0, Math.Min(CallsPerTurn, Calls.Count)).Select(index => (Index: index, Call: Calls.Dequeue())).Select(item => new
                     {
-                        id = "call-" + Conversations.Count, type = "function",
-                        function = new { name = ModelRuntimeClient.ToTransportToolName(call.Tool), arguments = JsonSerializer.Serialize(call.Arguments) },
-                    } } }, finish_reason = "tool_calls" } },
+                        index = item.Index, id = $"call-{Conversations.Count}-{item.Index}", type = "function",
+                        function = new { name = ModelRuntimeClient.ToTransportToolName(item.Call.Tool), arguments = JsonSerializer.Serialize(item.Call.Arguments) },
+                    }).ToArray() }, finish_reason = "tool_calls" } },
                     usage = new { prompt_tokens = 256, completion_tokens = 16 },
                 });
             Answers.Add($"Das Bild ist geprüft (Schritt {Conversations.Count}).");

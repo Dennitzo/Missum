@@ -48,7 +48,8 @@ Mit eigenem Schalter, `windows\smoke-part.ps1 -Variable NAME=wert` (setzt `MISSU
 | Schalter | Prüft |
 | --- | --- |
 | `TOOLMENU=1` | Werkzeugmenü |
-| `PROCESSES=1`, `SECTIONTAB=1`, `LLAMACARD=1` | Prozesse, Abschnitts-Tabs, Laufzeit-Karte |
+| `THUMBNAILS=1`, `CHAPTERPDF=1` | Dateien als Thumbnails unter ihrem Werkzeugschritt, Kapitel-PDF einer Publikation |
+| `PROCESSES=1`, `LLAMACARD=1` | Prozesse, Laufzeit-Karte |
 | `MODELHUB=1`, `MODELHUB=context` | Model Hub |
 | `PUBLICATIONBUILD=1`, `LEANNET=growing` | Publikation, Lean-Netz |
 | `LIQUIDGLASS=<Ordner>`, `COMPUTERUSE=<Ordner>` | Liquid Glass, Computer-Use (Webseiten und Desktop) mit Arbeitsordner |

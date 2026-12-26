@@ -180,6 +180,25 @@ public sealed partial class NativeAssistantPage
             report["answer"] = _messages.Values.Where(message => S(message, "role") == "assistant").Select(message => S(message, "content")).LastOrDefault();
             report["errorBar"] = ErrorBar.IsOpen ? $"{ErrorBar.Title} {ErrorBar.Message}".Trim() : null;
             await CaptureScenarioScreenAsync(directory, ++step, "desktop-result");
+            report["chat"] = ScenarioChatRows().ToArray();
+            // A click on a Computer-Use row opens its tab with everything the step did.
+            foreach (var (messageId, stepId, name) in ScenarioRowsToOpen())
+            {
+                var row = await ScenarioRowInViewAsync(messageId, stepId);
+                await CaptureScenarioScreenAsync(directory, ++step, "chat-" + name);
+                InvokePagingSmokeTool(row);
+                await WaitForScenarioAsync(() => _activeToolTab is { } open && open.StepId == stepId && !ToolTabDetailsDeferred(open.Step)
+                    && Descendants(open.Details).OfType<Missum.App.Controls.NativeToolResultView>().Any(), TimeSpan.FromSeconds(20),
+                    "Der Klick auf den Computer-Use-Schritt öffnete keinen Tab mit Einzelheiten.");
+                await Task.Delay(400, _lifetime.Token);
+                report["tab-" + name] = new
+                {
+                    title = _activeToolTab!.Title,
+                    text = Descendants(_activeToolTab.Details).OfType<TextBlock>().Where(static block => block.Text.Length > 0).Select(static block => Cut(block.Text)).ToArray(),
+                };
+                await CaptureScenarioScreenAsync(directory, ++step, "tab-" + name);
+                CloseToolTab(_activeToolTab);
+            }
             // The agent tab with its tool rows (each Computer-Use row names its step).
             if (_subagents.Values.FirstOrDefault(child => child.SessionId == _session) is { } agent)
             {
@@ -197,6 +216,64 @@ public sealed partial class NativeAssistantPage
             await File.WriteAllTextAsync(Path.Combine(directory, "scenario-report.json"), JsonSerializer.Serialize(report, ComputerScenarioReportOptions));
             DispatcherQueue.TryEnqueue(() => App.Current.MainWindow?.Close());
         }
+    }
+
+    /// <summary>The main chat as the reader sees it: texts and the titles of the tool rows, in their order.</summary>
+    private IEnumerable<string> ScenarioChatRows()
+    {
+        foreach (var message in _messages.Values.Where(message => S(message, "role") == "assistant"))
+        {
+            if (!_virtualMessages.TryGetValue(S(message, "id"), out var shown) || shown.Blocks is null) continue;
+            foreach (var block in shown.Blocks.Where(static block => block.Kind != "header"))
+            {
+                if (block.Data.ValueKind != JsonValueKind.Object || S(block.Data, "tool").Length == 0)
+                {
+                    yield return (block.Text.Length == 0 ? "(" + block.Kind + ")" : block.Muted ? "Gedanke: " : "Text: ") + Cut(block.Text).ReplaceLineEndings(" ");
+                    continue;
+                }
+                var row = new ToolStepView();
+                row.Update(block.Data);
+                yield return "Schritt: " + (row.IsActivity ? row.ActivityLabel : row.HeaderTitle);
+            }
+        }
+    }
+
+    /// <summary>Scrolls through the conversation until the row of a step is drawn and in view.</summary>
+    private async Task<ToolStepView> ScenarioRowInViewAsync(string messageId, string stepId)
+    {
+        OnToolDisclosureInteraction();
+        _scrollNewSessionToLatest = false;
+        ConversationScroll.ChangeView(null, 0, null, true);
+        for (var watch = Stopwatch.StartNew(); watch.Elapsed < TimeSpan.FromSeconds(30);)
+        {
+            await Task.Delay(120, _lifetime.Token);
+            LayoutRoot.UpdateLayout();
+            RefreshVirtualConversationViewport();
+            var row = MessageBlock(messageId, "tool:" + stepId) as ToolStepView;
+            double? top = row is { IsLoaded: true } ? row.TransformToVisual(ConversationScroll).TransformPoint(default).Y : null;
+            // The last row of a conversation cannot be scrolled any higher.
+            var end = ConversationScroll.VerticalOffset >= ConversationScroll.ScrollableHeight - 1;
+            if (top is >= 0 && top.Value + row!.ActualHeight < ConversationScroll.ViewportHeight * (end ? 1 : 0.8)) return row;
+            var next = top is { } known ? ConversationScroll.VerticalOffset + known - ConversationScroll.ViewportHeight * 0.4
+                : ConversationScroll.VerticalOffset + ConversationScroll.ViewportHeight * 0.6;
+            ConversationScroll.ChangeView(null, Math.Clamp(next, 0, ConversationScroll.ScrollableHeight), null, true);
+        }
+        throw new TimeoutException("Die Zeile eines Computer-Use-Schritts wurde nicht gezeichnet.");
+    }
+
+    /// <summary>The Computer-Use rows worth opening: the call with the most actions, a failed one, the last look.</summary>
+    private (string MessageId, string StepId, string Name)[] ScenarioRowsToOpen()
+    {
+        var steps = _messages.SelectMany(entry => MessageSteps(entry.Value).Select(step => (Message: entry.Key, Step: step))).ToArray();
+        (string, string, string)? Row(string name, IEnumerable<(string Message, JsonElement Step)> candidates) =>
+            candidates.Select(entry => ((string, string, string)?)(entry.Message, S(entry.Step, "id"), name)).FirstOrDefault();
+        var acts = steps.Where(static entry => S(entry.Step, "tool") == "computer.act").ToArray();
+        return [.. new[]
+        {
+            Row("actions", acts.Where(static entry => S(entry.Step, "status") == "completed").OrderByDescending(static entry => RowSummary(entry.Step).Length)),
+            Row("failed", acts.Where(static entry => S(entry.Step, "status") == "failed")),
+            Row("look", steps.Where(static entry => S(entry.Step, "tool") == "computer.observe" && S(entry.Step, "status") == "completed").Reverse()),
+        }.OfType<(string, string, string)>()];
     }
 
     // MISSUM_SMOKE_UI_COMPUTERUSE_ALLSTEPS=1 records every tool step, not only those of the tool under test.

@@ -14,13 +14,24 @@ internal static partial class NativeToolResultFormatter
         var language = First(System.IO.Path.GetExtension(path).TrimStart('.'), "text");
         var failed = status is "failed" or "denied" or "cancelled" or "interrupted"
             || Property(output, "success").ValueKind == JsonValueKind.False;
+        if (Missum.Ai.Contracts.ComputerUseTools.Contains(tool))
+        {
+            foreach (var block in ComputerReceipt(tool, input, output, status)) yield return block;
+            yield break;
+        }
         if (tool is "media.analyze" or "media.inspect")
         {
+            if (Property(output, "files") is { ValueKind: JsonValueKind.Array } files)
+            {
+                foreach (var block in MediaFileBlocks(output, files)) yield return block;
+                yield break;
+            }
             var analysis = MediaAnalysis(output);
             if (analysis.Length == 0) analysis = MediaAnalysis(JsonSerializer.SerializeToElement(detail));
             if (analysis.Length > 0)
             {
-                yield return new("Medienanalyse", analysis, "prose");
+                // One of several results of a step in the chat: the file says which.
+                yield return new(First(Text(Property(output, "primaryUpload"), "fileName"), "Medienanalyse"), analysis, "prose");
                 if (failed)
                     foreach (var block in Essentials(output, errorsOnly: true)) yield return block;
                 yield break;
@@ -36,6 +47,11 @@ internal static partial class NativeToolResultFormatter
                     yield return new(First(Text(image, "name"), "Bild " + ++number), Text(image, "prompt"), "text");
             }
             else if (Text(input, "prompt") is { Length: > 0 } prompt) yield return new("Bildbeschreibung", prompt, "text");
+            yield break;
+        }
+        if (tool == Missum.Core.Coding.BackgroundProcessTools.VideoTool)
+        {
+            foreach (var block in VideoReceipt(input, output, status, failed)) yield return block;
             yield break;
         }
         if (Missum.Core.Coding.BackgroundProcessTools.IsDetachable(tool))
@@ -143,6 +159,30 @@ internal static partial class NativeToolResultFormatter
         }
         if (Property(output, "truncated").ValueKind == JsonValueKind.True || Property(output, "diffTruncated").ValueKind == JsonValueKind.True)
             yield return new("Hinweis", "Die Werkzeugausgabe ist gekürzt.", "text");
+    }
+
+    /// <summary>What video.generate was asked for and, when it is ready, what became of every video; the files stand below the step.</summary>
+    private static IEnumerable<Block> VideoReceipt(JsonElement input, JsonElement output, string status, bool failed)
+    {
+        if (status is "running" or "pending") yield return new("Status", First(Text(output, "progress"), "Video wird erstellt."), "text");
+        else if (First(failed ? Text(output, "message") : "", Text(output, "summary")) is { Length: > 0 } summary)
+            yield return new(failed ? "Fehler" : "Ergebnis", summary, "text");
+        var results = Array(output, "videos").ToArray();
+        var number = 0;
+        foreach (var order in Missum.Ai.Contracts.VideoSettings.Orders(input))
+        {
+            var result = number < results.Length ? results[number] : default;
+            var facts = new List<string>();
+            if (Property(result, "success").ValueKind == JsonValueKind.True)
+                facts.Add(string.Join(" · ", new[] { Text(result, "seconds") + " s", Text(result, "width") + " × " + Text(result, "height"), Text(result, "projectFile") }
+                    .Where(static part => part.Length > 3)));
+            facts.AddRange(new[] { Text(result, "error"), Text(result, "note"), Text(order, "prompt") }.Where(static part => part.Length > 0));
+            yield return new(First(Text(order, "name"), "Video " + (number + 1)), string.Join("\n", facts), "text");
+            number++;
+        }
+        if (Property(output, "film") is { ValueKind: JsonValueKind.Object } film)
+            yield return new("Film · " + Text(film, "name"), First(Text(film, "error"), string.Join(" · ", new[] { Text(film, "seconds") + " s", Text(film, "projectFile") }
+                .Where(static part => part.Length > 2))), "text");
     }
 
     /// <summary>What a subagent.spawn call ordered: the complete task, then what the agent may do and where it works.</summary>
@@ -295,6 +335,30 @@ internal static partial class NativeToolResultFormatter
         try { return JsonSerializer.Deserialize<JsonElement>(trimmed); }
         catch (JsonException) { return null; }
     }
+
+    /// <summary>One line per file, the transcripts, and what was found when another request looked at the pictures.</summary>
+    private static IEnumerable<Block> MediaFileBlocks(JsonElement output, JsonElement files)
+    {
+        var lines = new List<string>();
+        foreach (var file in files.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.Object))
+        {
+            var facts = new[]
+            {
+                Text(file, "kind") switch { "image" => "Bild", "video" => "Video", "audio" => "Ton", _ => "" }, Text(file, "duration"),
+                Text(file, "section") is { Length: > 0 } section ? "Abschnitt " + section : "",
+                Property(file, "reference").ValueKind == JsonValueKind.True ? "Referenz" : "",
+                Text(file, "alreadyShownAs").Length > 0 ? "schon im Gespräch" : "",
+                Text(file, "status") switch { "failed" => "nicht ausgewertet: " + Text(file, "error"), "postponed" => "in diesem Aufruf nicht mehr angesehen", _ => Text(file, "note") },
+            }.Where(static fact => fact.Length > 0);
+            lines.Add(string.Join(" · ", facts.Prepend(MediaName(file))));
+        }
+        if (lines.Count > 0) yield return new("Dateien", string.Join('\n', lines), "text");
+        if (MediaAnalysis(output) is { Length: > 0 } analysis) yield return new("Medienanalyse", analysis, "prose");
+        foreach (var file in files.EnumerateArray().Where(static item => Text(item, "transcript").Length > 0))
+            yield return new("Transkript · " + MediaName(file), Text(file, "transcript"), "text");
+    }
+
+    private static string MediaName(JsonElement file) => First(Text(file, "name"), Text(file, "file"), Text(file, "uploadId"));
 
     private static string MediaAnalysis(JsonElement value, int depth = 0)
     {

@@ -29,7 +29,7 @@ public sealed class AgentToolCatalogTests
         var coding = CreateRequest(["coding", "workspace"]) with
         {
             Mode = RunMode.Coding,
-            AllowedServerTools = ["web.search", "web.fetch", "image.generate", "context.embed", "context.retrieve"],
+            AllowedServerTools = ["web.search", "web.fetch", "image.generate", "video.generate", "context.embed", "context.retrieve"],
             ClientTools = [Client("computer.observe", ToolRiskClass.ReadOnly), Client("computer.act", ToolRiskClass.LocalMutation),
                 Client("memory.notes", ToolRiskClass.LocalMutation)],
         };
@@ -40,7 +40,8 @@ public sealed class AgentToolCatalogTests
         Assert.Equal(codingTools.Select(tool => tool.Name), planTools.Select(tool => tool.Name));
         Assert.True(AgentToolCatalog.PlanModeAllowsTool(plan, catalog.Resolve("coding.read", planTools)));
         Assert.True(AgentToolCatalog.PlanModeAllowsTool(plan, catalog.Resolve("web.search", planTools)));
-        Assert.False(AgentToolCatalog.PlanModeAllowsTool(plan, catalog.Resolve("image.generate", planTools)));
+        foreach (var drawing in new[] { "image.generate", "video.generate" })
+            Assert.False(AgentToolCatalog.PlanModeAllowsTool(plan, catalog.Resolve(drawing, planTools)));
         foreach (var mutating in planTools.Where(tool => tool.RiskClass != ToolRiskClass.ReadOnly))
         {
             // Computer-Use to look at pages and the owner's memory stay possible; the app checks each action.
@@ -132,10 +133,15 @@ public sealed class AgentToolCatalogTests
     public void ProcessAndWorkspaceOpenToolsRequireTheirExplicitCapabilities()
     {
         var catalog = new AgentToolCatalog();
-        var restricted = catalog.GetAvailableTools(CreateRequest(["coding", "workspace", "visual-tools"]) with { Mode = RunMode.Coding });
+        var restricted = catalog.GetAvailableTools(CreateRequest(["coding", "workspace", "visual-tools"]) with
+            { Mode = RunMode.Coding, AllowedServerTools = ["media.analyze"] });
         Assert.Contains(restricted, static tool => tool.Name == ClientToolNames.CodingRead);
         Assert.Contains(restricted, static tool => tool.Name == ClientToolNames.CodingEdit);
-        Assert.Contains(restricted, static tool => tool.Name == WorkspaceTools.ImageInput);
+        // Missum loads files and windows for media.analyze itself; the former tool for it is no longer offered.
+        Assert.DoesNotContain(restricted, static tool => tool.Name == WorkspaceTools.ImageInput);
+        Assert.Contains(restricted, static tool => tool.Name == MediaFiles.ToolName);
+        Assert.NotNull(catalog.MediaLoader(CreateRequest(["visual-tools"])));
+        Assert.Null(catalog.MediaLoader(CreateRequest(["workspace"])));
         Assert.DoesNotContain(restricted, static tool => tool.Name == ClientToolNames.CodingCommand);
         Assert.DoesNotContain(restricted, static tool => tool.Name == ClientToolNames.MathSymbolic);
         Assert.DoesNotContain(restricted, static tool => tool.Name.StartsWith("research.", StringComparison.Ordinal));
@@ -247,17 +253,23 @@ public sealed class AgentToolCatalogTests
         Assert.Throws<InvalidOperationException>(() => catalog.Resolve("shell.execute", tools));
     }
 
-    [Fact]
-    public void MediaDetailWindowsAreStrictAndBounded()
+    [Theory]
+    [InlineData("""{"files":["bilder/haus.jpg","upload-0123456789abcdef0123456789abcdef"],"prompt":"Was ist zu sehen?"}""", 2)]
+    [InlineData("""{"files":[{"file":"film.mp4","start":"1:05","end":90,"prompt":"Wer spricht?"},{"path":"ton.mp3"}]}""", 2)]
+    [InlineData("""{"files":"[\"a.png\",\"b.png\"]"}""", 2)]
+    [InlineData("""{"file":"a.png"}""", 1)]
+    [InlineData("""{"files":["window:Rechner",{"window":"Paint","prompt":"Was steht im Titel?"},{"windowId":"window-1a2b"}]}""", 3)]
+    [InlineData("""{"uploadId":"upload-0123456789abcdef0123456789abcdef","detailWindows":[{"start":20,"end":10,"extra":true}],"additionalUploadIds":["b"]}""", 2)]
+    public void EveryMediaCallThatNamesAFileIsTaken(string arguments, int files)
     {
         var catalog = new AgentToolCatalog();
-        var tools = catalog.GetAvailableTools(CreateRequest(null));
-        var media = catalog.Resolve("media.analyze", tools);
-        using var valid = JsonDocument.Parse("""{"uploadId":"upload-0123456789abcdef0123456789abcdef","detailWindows":[{"start":10,"end":20}]}""");
-        using var invalid = JsonDocument.Parse("""{"uploadId":"upload-0123456789abcdef0123456789abcdef","detailWindows":[{"start":20,"end":10,"extra":true}]}""");
+        var media = catalog.Resolve("media.analyze", catalog.GetAvailableTools(CreateRequest(null)));
+        using var call = JsonDocument.Parse(arguments);
+        using var empty = JsonDocument.Parse("""{"prompt":"Was ist zu sehen?"}""");
 
-        catalog.Validate(media, valid.RootElement);
-        Assert.Throws<ArgumentException>(() => catalog.Validate(media, invalid.RootElement));
+        catalog.Validate(media, call.RootElement);
+        Assert.Equal(files, MediaFiles.Orders(call.RootElement).Count);
+        Assert.Throws<ArgumentException>(() => catalog.Validate(media, empty.RootElement));
     }
 
     [Fact]
@@ -266,14 +278,32 @@ public sealed class AgentToolCatalogTests
         var catalog = new AgentToolCatalog();
         var request = CreateRequest(null) with
         {
-            AllowedServerTools = ["math.evaluate", "context.retrieve"],
+            AllowedServerTools = ["context.embed", "context.retrieve"],
         };
 
         var tools = catalog.GetAvailableTools(request);
 
-        Assert.Contains(tools, static tool => tool.Name == "math.evaluate");
+        Assert.Contains(tools, static tool => tool.Name == "context.embed");
         Assert.DoesNotContain(tools, static tool => tool.Name == "image.generate");
         Assert.DoesNotContain(tools, static tool => tool.Name == "web.search");
+    }
+
+    [Theory]
+    [InlineData("math.evaluate")]
+    [InlineData("media.inspect")]
+    public void ARunThatStillNamesAToolThatIsGoneWorksWithoutIt(string former)
+    {
+        var request = CreateRequest([]) with { AllowedServerTools = [former, "context.retrieve"] };
+
+        Missum.Ai.Server.Core.Gateway.RunRequestValidator.Validate(request);
+        var catalog = new AgentToolCatalog();
+        var tools = catalog.GetAvailableTools(request);
+
+        Assert.Contains(tools, static tool => tool.Name == "context.retrieve");
+        Assert.DoesNotContain(tools, tool => tool.Name == former);
+        Assert.DoesNotContain(catalog.GetAvailableTools(CreateRequest(null)), tool => tool.Name == former);
+        Assert.Throws<ArgumentException>(() => Missum.Ai.Server.Core.Gateway.RunRequestValidator.Validate(
+            request with { AllowedServerTools = ["unknown.tool"] }));
     }
 
     [Fact]
@@ -298,7 +328,7 @@ public sealed class AgentToolCatalogTests
         var catalog = new AgentToolCatalog();
         var request = CreateRequest([]) with
         {
-            AllowedServerTools = ["web.search", "web.fetch", "math.evaluate"],
+            AllowedServerTools = ["web.search", "web.fetch", "context.retrieve"],
             Messages = [new RunMessage("user", [new ContentPart("text", "[MISSUM_WEB_RESEARCH_REQUEST]\nFrage")])],
         };
 
@@ -314,6 +344,8 @@ public sealed class AgentToolCatalogTests
     {
         var tools = new AgentToolCatalog().GetAvailableTools(CreateRequest(null));
         Assert.Contains(tools, static tool => tool.Name == "image.generate");
+        // An app that sends no list does not know videos yet.
+        Assert.DoesNotContain(tools, static tool => tool.Name == "video.generate");
     }
 
     [Fact]

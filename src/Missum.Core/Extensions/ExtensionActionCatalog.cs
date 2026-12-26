@@ -232,8 +232,8 @@ public static class BuiltInExtensionCatalog
     ];
 
     /// <summary>
-    /// Kinds of <c>computer.act</c>. navigate, back, forward and select act on the page of the Missum browser over its
-    /// DOM; the others act on the surface of the current observation (a web page or a program window).
+    /// Kinds of <c>computer.act</c>. navigate, back and forward act on the page of the Missum browser over its DOM; the
+    /// others act on the surface of the current observation (a web page or a program window).
     /// </summary>
     public static readonly string[] ComputerActionKinds =
     [
@@ -246,6 +246,7 @@ public static class BuiltInExtensionCatalog
 
     /// <summary>Most steps one <c>computer.act</c> call may chain.</summary>
     public const int ComputerMaximumBatchActions = 24;
+    public const int ComputerMaximumWaitSeconds = 300;
 
     public static IReadOnlyDictionary<string, string> GroupLabels { get; } =
         Groups.ToDictionary(static group => group.GroupId, static group => group.Label, StringComparer.Ordinal);
@@ -267,11 +268,13 @@ public static class BuiltInExtensionCatalog
             [.. ModesWithoutChatGpt]),
         // Vorlesen is no tool of its own: Missum reads answers automatically (settings) or from the message footer.
         // Translation needs no tool either; the AI translates when the prompt asks for it.
-        Selectable(BuiltInActionIds.ImageAnalysis, "Bild analysieren", "Bilder inhaltlich untersuchen", "image", GroupAnalysis, 40, 10),
-        Selectable(BuiltInActionIds.VideoAnalysis, "Video analysieren", "Videodateien inhaltlich untersuchen", "video", GroupAnalysis, 40, 20),
-        Selectable(BuiltInActionIds.AudioAnalysis, "Audio analysieren", "Audiodateien inhaltlich untersuchen", "audio", GroupAnalysis, 40, 30),
+        Selectable(BuiltInActionIds.MediaAnalysis, "Medien analysieren",
+            "Bilder, Videos und Tonaufnahmen untersuchen, auch mehrere zusammen", "image", GroupAnalysis, 40, 10),
         Selectable(BuiltInActionIds.GenerateImage, "Bild erstellen",
             "Bilder aus einer Beschreibung erzeugen oder vorhandene Bilder bearbeiten: Upscale, Filter, Format und Auflösung", "image", GroupGeneration, 50, 10,
+            [.. ModesWithoutChatGpt]),
+        Selectable(BuiltInActionIds.GenerateVideo, "Video erstellen",
+            "Videos mit Ton aus einer Beschreibung oder einem Startbild erzeugen und zu längeren Filmen verbinden", "video", GroupGeneration, 50, 20,
             [.. ModesWithoutChatGpt]),
     ];
 
@@ -279,11 +282,10 @@ public static class BuiltInExtensionCatalog
     [
         Tool(BuiltInActionIds.WebSearch, "web.search", "Aktuelle Quellen im Web durchsuchen", 120, 2 * 1024 * 1024),
         Tool(BuiltInActionIds.DeepResearch, "research.deep", "Mehrstufige Recherche mit Quellen ausführen", 1_800, 16 * 1024 * 1024),
-        Tool(BuiltInActionIds.ImageAnalysis, "media.image.analyze", "Bildinhalte analysieren", 600, 16 * 1024 * 1024),
-        Tool(BuiltInActionIds.AudioAnalysis, "media.audio.analyze", "Audioinhalte analysieren", 600, 16 * 1024 * 1024),
-        Tool(BuiltInActionIds.VideoAnalysis, "media.video.analyze", "Videoinhalte analysieren", 600, 16 * 1024 * 1024),
+        Tool(BuiltInActionIds.MediaAnalysis, "media.analyze", "Bilder, Videos und Tonaufnahmen analysieren", 600, 16 * 1024 * 1024),
         Tool(BuiltInActionIds.CreateDocument, "document.create", "Ein Dokument erzeugen", 600, 16 * 1024 * 1024),
         Tool(BuiltInActionIds.GenerateImage, "image.generate", "Ein Bild erzeugen oder bearbeiten", 600, 16 * 1024 * 1024),
+        Tool(BuiltInActionIds.GenerateVideo, "video.generate", "Ein Video mit Ton erzeugen", 3_600, 16 * 1024 * 1024),
         Tool(BuiltInActionIds.SelfImprovement, "selfimprovement.build", "Startet einen isolierten Missum-Build mit Pflichtprüfungen. Liefert die Kandidatenkennung für die Statusabfrage.", 60, 64 * 1024,
             ExtensionToolRiskClass.Process, new { type = "object", properties = new { }, required = Array.Empty<string>(), additionalProperties = false }),
         Tool(BuiltInActionIds.SelfImprovement, "selfimprovement.status", "Ruft den Build-Bericht ab. waitSeconds wartet bis zum nächsten abgeschlossenen Prüfschritt (ein Build dauert mehrere Minuten). logStep und lineOffset lesen das Protokoll eines Prüfschritts.", 330, 64 * 1024,
@@ -308,12 +310,12 @@ public static class BuiltInExtensionCatalog
                 },
                 required = Array.Empty<string>(), additionalProperties = false,
             }),
-        Tool(BuiltInActionIds.ComputerUse, "computer.act", "Führt eine Aktion aus. Webseiten: navigate (url) im Missum-Browser, click, type (text, submit), select, keypress, scroll, back, forward; das Ergebnis nennt Änderungen. Programme: click, type, keypress, scroll, drag, window, launch, wait zur Beobachtung. actions: mehrere Schritte; image: Bild danach.", 300, 1024 * 1024,
+        Tool(BuiltInActionIds.ComputerUse, "computer.act", "Führt eine Aktion aus. Webseiten: navigate (url) im Missum-Browser, click, type (text, submit), select (Eintrag per Name), keypress, scroll, back, forward; das Ergebnis nennt Änderungen. Programme: dazu set_value, drag, window, launch, wait. actions: mehrere Schritte; image: Bild danach.", 300, 1024 * 1024,
             ExtensionToolRiskClass.LocalMutation, new
             {
                 type = "object", properties = new
                 {
-                    observationId = new { type = "string", description = "Kennung der Beobachtung, auf die sich elementIndex oder x/y beziehen; für navigate, back, forward, launch und wait nicht nötig." },
+                    observationId = new { type = "string", description = "Kennung der Beobachtung, auf die sich elementIndex oder x/y beziehen; ohne sie gilt die letzte." },
                     kind = new { type = "string", @enum = ComputerActionKinds },
                     elementIndex = new { type = "integer", minimum = 1, description = "i eines Elements aus elements; zuverlässiger als Koordinaten." },
                     // Before x/y: the tool grammar of llama.cpp allows optional fields only in this order, so a coordinate
@@ -326,13 +328,13 @@ public static class BuiltInExtensionCatalog
                     button = new { type = "string", @enum = new[] { "left", "right", "middle" }, description = "Maustaste bei drag (Standard left). In 3D-Viewports: right schaut sich um, middle verschiebt die Sicht." },
                     modifiers = new { type = "string", description = "Gehaltene Tasten bei Mausaktionen: ctrl, shift, alt, verbunden mit + (alt+drag kreist im 3D-Viewport um das Ziel, ctrl+click wählt mehrere aus)." },
                     imageWidth = new { type = "integer" }, imageHeight = new { type = "integer" },
-                    text = new { type = "string", description = "Text für type oder set_value (ersetzt den Inhalt), Option für select; bei scroll auf Webseiten die Textstelle, zu der gesprungen wird (auch in nachgeladenen Bereichen)." },
+                    text = new { type = "string", description = "Text für type oder set_value (ersetzt den Inhalt; Regler: Zahl, Kontrollkästchen: true oder false), Name der Option für select (auch einer, die erst nach dem Scrollen zu sehen wäre); bei scroll auf Webseiten die Textstelle, zu der gesprungen wird (auch in nachgeladenen Bereichen)." },
                     submit = new { type = "boolean", description = "Webseiten: bei type danach Enter drücken (Suche oder Formular abschicken)." },
                     url = new { type = "string", description = "Adresse für navigate." },
                     key = new { type = "string", description = "Taste oder Kombination, z. B. enter, tab, escape, ctrl+s, alt+f4, win, win+r, f5." },
-                    scrollY = new { type = "integer", description = "Vertikal scrollen: positiv nach unten, negativ nach oben (Programme: 120 je Mausradrastung, Webseiten: Pixel)." },
+                    scrollY = new { type = "integer", description = "Vertikal scrollen: positiv nach unten, negativ nach oben (Programme: 120 je Mausradrastung an der Stelle elementIndex oder x/y, Webseiten: Pixel)." },
                     scrollX = new { type = "integer", description = "Horizontal scrollen: positiv nach rechts." },
-                    seconds = new { type = "integer", minimum = 1, maximum = 10, description = "Wartezeit bei wait (Standard 2)." },
+                    seconds = new { type = "integer", minimum = 1, maximum = ComputerMaximumWaitSeconds, description = "Wartezeit bei wait in Sekunden (Standard 2); für langsam startende Programme ruhig 30 oder mehr." },
                     windowId = new { type = "string", description = "Fenster aus windows für focus oder window. Ohne windowId gilt window dem Arbeitsfenster, auf Webseiten dem Fenster des Missum-Browsers." },
                     windowAction = new { type = "string", @enum = ComputerWindowActions,
                         description = "Für kind window: maximize füllt den Bildschirm, resize setzt die Größe mit width und height, restore stellt die vorige Größe her." },
@@ -344,23 +346,14 @@ public static class BuiltInExtensionCatalog
                     actions = new
                     {
                         type = "array", minItems = 1, maxItems = ComputerMaximumBatchActions,
-                        description = "Mehrere Schritte nacheinander zur selben Beobachtung (etwa Formular ausfüllen und absenden, Tasten einer Rechnung); bricht beim ersten Fehler ab. Jeder Schritt hat kind und dieselben Felder wie eine einzelne Aktion.",
+                        description = "Mehrere Schritte nacheinander zur selben Beobachtung (etwa Formular ausfüllen und absenden, Tasten einer Rechnung); bricht beim ersten Fehler ab. Jeder Schritt hat kind und dieselben Felder wie eine einzelne Aktion, etwa {\"kind\":\"set_value\",\"elementIndex\":5,\"text\":\"7\"} oder {\"kind\":\"click\",\"coordinateSpace\":\"pixels\",\"x\":310,\"y\":120}.",
+                        // The tool grammar of llama.cpp takes the listed fields of a nested object only in their order: a model
+                        // that wrote scrollY or text first could no longer say where. Only kind is listed, the other fields come
+                        // in any order; the app checks them.
                         items = new
                         {
-                            type = "object", properties = new
-                            {
-                                kind = new { type = "string", @enum = ComputerActionKinds },
-                                elementIndex = new { type = "integer", minimum = 1 },
-                                coordinateSpace = new { type = "string", @enum = new[] { "pixels", "normalized1000" } },
-                                x = new { type = "number" }, y = new { type = "number" },
-                                endX = new { type = "number" }, endY = new { type = "number" }, button = new { type = "string" }, modifiers = new { type = "string" },
-                                text = new { type = "string" }, submit = new { type = "boolean" }, url = new { type = "string" }, key = new { type = "string" },
-                                scrollY = new { type = "integer" }, scrollX = new { type = "integer" }, seconds = new { type = "integer", minimum = 1, maximum = 10 },
-                                windowId = new { type = "string" }, windowAction = new { type = "string", @enum = ComputerWindowActions },
-                                width = new { type = "integer" }, height = new { type = "integer" }, target = new { type = "string" },
-                                arguments = new { type = "string" },
-                            },
-                            required = new[] { "kind" }, additionalProperties = false,
+                            type = "object", properties = new { kind = new { type = "string", @enum = ComputerActionKinds } },
+                            required = new[] { "kind" }, additionalProperties = true,
                         },
                     },
                 },

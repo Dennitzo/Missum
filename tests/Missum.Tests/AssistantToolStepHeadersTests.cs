@@ -239,28 +239,48 @@ public sealed class AssistantToolStepHeadersTests
     }
 
     [Theory]
-    // Every Computer-Use row says what it did, running (no result yet) or done.
+    // Every Computer-Use row says what it does, running (no result yet) or done.
     [InlineData("computer.act", """{"kind":"click","elementIndex":21}""", "", "Klick · Element 21")]
     [InlineData("computer.act", """{"kind":"click","elementIndex":21}""", """{"surface":"web","changes":{"title":"Formen"}}""", "Klick · Element 21")]
-    [InlineData("computer.act", """{"kind":"navigate","url":"http://localhost:5173/lernen"}""", "", "Geöffnet · http://localhost:5173/lernen")]
+    // The result knows the name of the element.
+    [InlineData("computer.act", """{"kind":"click","elementIndex":21}""", """{"surface":"desktop","element":"Bestellung speichern"}""", "Klick · Bestellung speichern")]
+    [InlineData("computer.act", """{"kind":"type","elementIndex":3,"text":"Ada"}""", """{"surface":"desktop","element":"Name"}""", "Text eingeben · Name · „Ada“")]
+    [InlineData("computer.act", """{"kind":"navigate","url":"http://localhost:5173/lernen"}""", "", "Seite öffnen · http://localhost:5173/lernen")]
     [InlineData("computer.act", """{"kind":"scroll","text":"Ausprobieren"}""", "", "Scrollen zu „Ausprobieren“")]
     [InlineData("computer.act", """{"kind":"scroll","scrollY":600}""", "", "Scrollen · nach unten")]
+    [InlineData("computer.act", """{"kind":"drag","x":10,"y":20,"endX":30,"endY":40}""", "", "Ziehen · 10, 20 → 30, 40")]
     [InlineData("computer.act", """{"kind":"type","elementIndex":3,"text":"Spiegel","submit":true}""", "", "Text eingeben · Element 3 · „Spiegel“ · absenden")]
     [InlineData("computer.act", """{"kind":"keypress","key":"Enter"}""", "", "Taste · Enter")]
     [InlineData("computer.act", """{"kind":"back"}""", """{"status":"completed","result":{"surface":"web","page":{"title":"Start"}}}""", "Zurück · Start")]
     [InlineData("computer.act", """{"kind":"launch","target":"calc"}""", "", "Programm starten · calc")]
     [InlineData("computer.act", """{"kind":"window","windowAction":"maximize"}""", "", "Fenster maximieren")]
+    [InlineData("computer.act", """{"kind":"window","windowAction":"focus","windowId":"window-1"}""", """{"surface":"desktop","after":{"foregroundTitle":"Fenster · Rechner"}}""", "Fenster wechseln · Rechner")]
     [InlineData("computer.act", """{"kind":"window","windowAction":"resize","width":1200,"height":800}""", "", "Fenstergröße ändern · 1200 × 800")]
     [InlineData("computer.act", """{"actions":[{"kind":"click","elementIndex":25},{"kind":"click","elementIndex":31},{"kind":"click","elementIndex":32},{"kind":"type","text":"x"},{"kind":"click","elementIndex":21}]}""", "",
         "5 Aktionen: Klick · Element 25, 31, 32; Text eingeben · „x“; Klick · Element 21")]
-    [InlineData("computer.act", """{"kind":"click","x":120,"y":40}""", """{"error":"Kein Fenster"}""", "Klick · 120, 40")]
-    [InlineData("computer.observe", """{"query":"Spiegel"}""", "", "Seite durchsucht · „Spiegel“")]
-    [InlineData("computer.observe", """{"query":"Andere Figur"}""", """{"surface":"web","search":{"query":"Andere Figur","found":"exact","hits":[{"i":42,"tag":"button","text":"Andere Figur"}]}}""", "Seite durchsucht · „Andere Figur“ · gefunden (Element 42)")]
-    [InlineData("computer.observe", """{"query":"Geheim"}""", """{"surface":"web","search":{"found":"hidden","hits":[{"tag":"p","text":"Geheim","revealBy":{"i":7,"text":"Reiter"}}]}}""", "Seite durchsucht · „Geheim“ · verborgen (öffnen mit Element 7)")]
-    [InlineData("computer.observe", """{"query":"Mehr Aufklapper"}""", """{"surface":"web","search":{"found":"words","section":"Mehr Details"}}""", "Seite durchsucht · „Mehr Aufklapper“ · nur die Wörter in „Mehr Details“")]
-    [InlineData("computer.observe", """{"query":"Gibt es nicht"}""", """{"surface":"web","search":{"found":"none","note":"…"}}""", "Seite durchsucht · „Gibt es nicht“ · nicht auf der Seite")]
-    [InlineData("computer.observe", """{"image":true}""", """{"surface":"web","page":{"title":"Formen und Muster"}}""", "Seite gelesen · mit Bild · Formen und Muster")]
-    [InlineData("computer.observe", "{}", """{"surface":"desktop","foregroundTitle":"Rechner"}""", "Bildschirm beobachtet · Rechner")]
+    [InlineData("computer.act", """{"actions":[{"kind":"click","elementIndex":25},{"kind":"click","elementIndex":31},{"kind":"select","elementIndex":7,"text":"Paket"}]}""",
+        """{"surface":"desktop","steps":[{"element":"Sieben"},{"element":"Mal"},{"element":"Versandart"}]}""", "3 Aktionen: Klick · Sieben, Mal; Auswahl · Versandart „Paket“")]
+    [InlineData("computer.act", """{"actions":[{"kind":"set_value","elementIndex":3,"text":"Ada Lovelace"},{"kind":"set_value","elementIndex":4,"text":"7"},{"kind":"keypress","key":"tab"},{"kind":"keypress","key":"enter"},{"kind":"back"}]}""",
+        """{"surface":"desktop","steps":[{"element":"Name"},{"element":"Menge"},{},{},{}]}""", "5 Aktionen: Wert setzen · Name „Ada Lovelace“, Menge „7“; Taste · tab, enter; Zurück")]
+    [InlineData("computer.act", """{"actions":[{"kind":"scroll","x":310,"y":310,"scrollY":300},{"kind":"scroll","x":310,"y":310,"scrollY":300},{"kind":"wait","seconds":1},{"kind":"click","elementIndex":3},{"kind":"click","elementIndex":3}]}""",
+        """{"surface":"desktop","steps":[{"element":"Artikel"},{"element":"Artikel"},{}]}""", "5 Aktionen: Scrollen · Artikel · nach unten (2-mal); Warten · 1 s; Klick · Element 3 (2-mal)")]
+    [InlineData("computer.act", """{"actions":[{"kind":"click","elementIndex":25}]}""", "", "Klick · Element 25")]
+    // A failure says why, in a chain also where.
+    [InlineData("computer.act", """{"kind":"click","x":120,"y":40}""", """{"error":"Kein Fenster"}""", "Klick · 120, 40 · Kein Fenster")]
+    [InlineData("computer.act", """{"kind":"click","elementIndex":4}""", """{"failed":true,"toolStatus":"failed","errorCode":"client.tool_failed","message":"Veraltete Beobachtung"}""", "Klick · Element 4 · Veraltete Beobachtung")]
+    [InlineData("computer.act", """{"actions":[{"kind":"click","elementIndex":4},{"kind":"set_value","elementIndex":5,"text":"40"},{"kind":"keypress","key":"enter"}]}""",
+        """{"surface":"desktop","errorCode":"computer.action_not_executed","message":"Höchstens 10.","steps":[{"status":"completed","element":"Menge"},{"status":"failed","message":"Höchstens 10.","element":"Stufe"}]}""",
+        "3 Aktionen · Schritt 2: Wert setzen · Stufe · „40“ · Höchstens 10.")]
+    [InlineData("computer.observe", "{}", """{"errorCode":"computer.in_use","error":"Computer-Use wird gerade von Subagent „Seite prüfen“ verwendet. Maus und Tastatur kann nur ein Agent zur selben Zeit bedienen."}""",
+        "wird gerade von Subagent „Seite prüfen“ verwendet")]
+    [InlineData("computer.observe", """{"query":"Spiegel"}""", "", "Seite durchsuchen · „Spiegel“")]
+    [InlineData("computer.observe", """{"query":"Andere Figur"}""", """{"surface":"web","search":{"query":"Andere Figur","found":"exact","hits":[{"i":42,"tag":"button","text":"Andere Figur"}]}}""", "Seite durchsuchen · „Andere Figur“ · gefunden (Element 42)")]
+    [InlineData("computer.observe", """{"query":"Geheim"}""", """{"surface":"web","search":{"found":"hidden","hits":[{"tag":"p","text":"Geheim","revealBy":{"i":7,"text":"Reiter"}}]}}""", "Seite durchsuchen · „Geheim“ · verborgen (öffnen mit Element 7)")]
+    [InlineData("computer.observe", """{"query":"Mehr Aufklapper"}""", """{"surface":"web","search":{"found":"words","section":"Mehr Details"}}""", "Seite durchsuchen · „Mehr Aufklapper“ · nur die Wörter in „Mehr Details“")]
+    [InlineData("computer.observe", """{"query":"Gibt es nicht"}""", """{"surface":"web","search":{"found":"none","note":"…"}}""", "Seite durchsuchen · „Gibt es nicht“ · nicht auf der Seite")]
+    [InlineData("computer.observe", """{"image":true}""", """{"surface":"web","page":{"title":"Formen und Muster"}}""", "Seite lesen · mit Bild · Formen und Muster")]
+    [InlineData("computer.observe", "{}", """{"surface":"desktop","foregroundTitle":"Fenster · Rechner"}""", "Fenster ansehen · Rechner")]
+    [InlineData("computer.observe", """{"scope":"desktop"}""", """{"surface":"desktop","foregroundTitle":"Fenster · Rechner"}""", "Bildschirm ansehen")]
     public void ComputerUseRowsAlwaysDescribeTheirStep(string tool, string input, string output, string expected)
     {
         var step = new AssistantToolStep("c", tool, output.Length == 0 ? "running" : "completed",
@@ -269,15 +289,32 @@ public sealed class AssistantToolStepHeadersTests
     }
 
     [Theory]
-    [InlineData("completed", """{"kind":"click"}""", """{"surface":"web"}""", 1, null)]
-    [InlineData("running", """{"actions":[{"kind":"click"},{"kind":"click"}]}""", "", 2, null)]
-    [InlineData("failed", """{"actions":[{"kind":"click"},{"kind":"click"},{"kind":"click"}]}""", """{"error":"Element fehlt","steps":[{},{}]}""", 2, "Element fehlt")]
-    [InlineData("failed", """{"actions":[{"kind":"click"},{"kind":"click"}]}""", """{"message":"Veraltete Beobachtung"}""", 1, "Veraltete Beobachtung")]
-    [InlineData("failed", "{}", """{"error":"Ein anderer Agent arbeitet am PC.","errorCode":"computer.in_use"}""", 0, "Ein anderer Agent arbeitet am PC.")]
-    public void ComputerUseHeadersCarryTheirActionsAndTheReasonOfAFailure(string status, string input, string output, int actions, string? error)
+    // The step reads the same before and after its result: files are named as the call names them.
+    [InlineData("media.analyze", """{"files":["bilder/haus.jpg",{"file":"wald.png","prompt":"Welcher Baum?"}]}""", "", "bilder/haus.jpg\nwald.png", "2 Dateien: haus.jpg, wald.png")]
+    [InlineData("media.analyze", """{"files":["bilder/haus.jpg","wald.png"]}""",
+        """{"files":[{"file":"bilder/haus.jpg","name":"haus.jpg","status":"completed"},{"file":"wald.png","status":"failed","error":"Die Datei fehlt."}]}""",
+        "bilder/haus.jpg\nwald.png", "2 Dateien: haus.jpg, wald.png")]
+    [InlineData("media.analyze", """{"files":["a.png","b.png","c.png","d.png"],"prompt":"Was zeigen sie?"}""", "", "a.png\nb.png\nc.png\nd.png", "4 Dateien: a.png, b.png, c.png …")]
+    // An id tells a reader nothing; the result knows the name.
+    [InlineData("media.analyze", """{"files":["upload-1","upload-2"]}""", "", "upload-1\nupload-2", "2 Dateien")]
+    [InlineData("media.analyze", """{"files":["upload-1"]}""", """{"files":[{"file":"upload-1","uploadId":"upload-1","name":"haus.jpg"}]}""", "haus.jpg", "haus.jpg")]
+    [InlineData("media.analyze", """{"uploadId":"upload-1"}""", """{"analysis":"Ein Haus.","primaryUpload":{"uploadId":"upload-1","fileName":"haus.jpg"}}""", "haus.jpg", "haus.jpg")]
+    [InlineData("media.inspect", """{"uploadId":"upload-1"}""", """{"error":"Zeitüberschreitung"}""", "upload-1", "Zeitüberschreitung")]
+    [InlineData("image.input", """{"operation":"file","path":"bilder/haus.jpg"}""", """{"uploadId":"upload-1"}""", "bilder/haus.jpg", "haus.jpg")]
+    [InlineData("media.analyze", """{"files":["window:Rechner"]}""", "", "window:Rechner", "Fenster „Rechner“")]
+    [InlineData("media.analyze", "{}", "", "", "")]
+    public void MediaStepsNameTheirFiles(string tool, string input, string output, string names, string summary)
     {
-        var header = AssistantToolStepHeaders.Create(new("c", "computer.act", status, InputJson: input, OutputJson: output.Length == 0 ? null : output));
-        Assert.Equal((actions, error), (header.ComputerActions, header.ComputerError));
+        var header = AssistantToolStepHeaders.Create(new("media", tool, "completed", InputJson: input, OutputJson: output));
+        Assert.Equal((names, summary, null), (header.MediaNames, header.Summary, header.LoadsMedia));
+    }
+
+    [Fact]
+    public void TheAppsPartOfAMediaStepIsMarkedAndOtherToolsNameNoMedia()
+    {
+        var load = AssistantToolStepHeaders.Create(new("load", "image.input", "running", InputJson: """{"operation":"files","paths":["a.png"]}"""));
+        Assert.True(load.LoadsMedia);
+        Assert.Null(AssistantToolStepHeaders.Create(new("read", "coding.read", "completed", InputJson: """{"path":"a.py"}""")).MediaNames);
     }
 
     [Fact]
@@ -286,5 +323,13 @@ public sealed class AssistantToolStepHeadersTests
         var step = new AssistantToolStep("image", "image.generate", "running",
             InputJson: """{"images":[{"prompt":"Ein Fuchs","name":"fuchs"},{"prompt":"Ein Dachs","name":"dachs"}]}""");
         Assert.Contains("2 Bilder: fuchs, dachs", AssistantToolStepHeaders.Create(step).Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AVideoOrderNamesItsVideosAndTheFilm()
+    {
+        var step = new AssistantToolStep("video", "video.generate", "running",
+            InputJson: """{"videos":[{"prompt":"Dawn","name":"morgen"},{"prompt":"Noon","name":"mittag"}],"join":true,"name":"hafen"}""");
+        Assert.Contains("2 Videos: morgen, mittag, dazu hafen aus 2 Videos", AssistantToolStepHeaders.Create(step).Summary, StringComparison.Ordinal);
     }
 }

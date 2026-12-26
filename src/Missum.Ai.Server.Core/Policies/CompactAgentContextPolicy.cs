@@ -78,10 +78,11 @@ public static class CompactAgentContextPolicy
         """;
 
     private const string GeneralVisual = """
-        Sichtprüfung: image.input lädt das Bild ins Gespräch; dort selbst ansehen, sonst media.analyze mit konkreter
-        Frage. Sichtbare Bilder nicht erneut laden, nach visuellen Änderungen neu prüfen.
-        Behaupte Sichtbefunde nur aus Bildern. Upload-IDs aus aktuellen Nutzeranhängen oder erfolgreichen
-        image.input-Ergebnissen dieses Laufs verwenden; historische Dateien mit image.input neu laden.
+        Sichtprüfung: media.analyze zeigt beliebig viele Bilder, Videos und Tonaufnahmen des Projekts und offene
+        Programmfenster (window:<Titel>); alle Dateien eines Schritts zusammen in einem Aufruf nennen. Im Gespräch sichtbare
+        Bilder selbst auswerten und nicht erneut laden, nach visuellen Änderungen neu prüfen.
+        Behaupte Sichtbefunde nur aus Bildern. Upload-IDs gelten nur im aktuellen Lauf;
+        frühere Dateien über ihren Projektpfad neu ansehen.
         Ohne Bild vorhandene Befunde nutzen, keine neue Sichtprüfung behaupten.
         """;
 
@@ -97,11 +98,11 @@ public static class CompactAgentContextPolicy
         """;
 
     private const string ReadOnlyVisual = """
-        Sichtprüfung: Bilder im Gespräch direkt ansehen und auswerten; andere Nutzeranhänge über ihre Upload-ID mit
-        media.analyze und konkreter Frage prüfen. Behaupte Sichtbefunde nur aus Bildern; ohne Bild vorhandene Befunde nutzen.
+        Sichtprüfung: Bilder im Gespräch direkt ansehen und auswerten; andere Nutzeranhänge, Videos und
+        Tonaufnahmen gebündelt über ihre Upload-IDs mit media.analyze und konkreter Frage prüfen. Behaupte Sichtbefunde nur aus Bildern; ohne Bild vorhandene Befunde nutzen.
         """;
 
-    /// <summary>General rules without document.create or image.input, for runs lacking those tools.</summary>
+    /// <summary>General rules without document.create and files of a project, for runs lacking those tools.</summary>
     private const string GeneralReadOnly = GeneralResearch + ReadOnlyDocuments + ReadOnlyVisual;
 
     private const string FastAnswer = """
@@ -158,8 +159,8 @@ public static class CompactAgentContextPolicy
         {SubagentAgentPolicy.Rules}
         Delegiere keinen Gesamtauftrag und arbeite nicht an derselben Teilaufgabe. mode=parallel: eigene Arbeit
         fortsetzen, wait erst, wenn das Resultat benötigt wird. mode=sequential: das Ergebnis liegt bereits vor. Hole
-        und verarbeite alle Ergebnisse vor Abschluss. Rechnungen macht der zuständige Agent mit Rechenwerkzeugen, nicht
-        durch Schätzen.
+        und verarbeite alle Ergebnisse vor Abschluss. Rechnungen macht der zuständige Agent, wo möglich mit einem Skript,
+        nicht durch Schätzen.
         """;
 
     public static string Build(RunRequest request, IReadOnlyList<string> toolNames)

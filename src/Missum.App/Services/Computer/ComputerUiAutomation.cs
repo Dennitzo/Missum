@@ -11,7 +11,7 @@ internal enum ComputerUiSource { Popup = 0, Window = 1, Taskbar = 2 }
 
 /// <summary>A UI Automation element found during an observation (physical screen coordinates).</summary>
 internal sealed record ComputerUiCandidate(string Type, string Name, string? Value, bool Enabled,
-    int X, int Y, int Width, int Height, ComputerUiSource Source, object? Element = null);
+    int X, int Y, int Width, int Height, ComputerUiSource Source, object? Element = null, ComputerControlState? State = null);
 
 /// <summary>A numbered element of an observation: what the model sees and how Missum reaches it again.</summary>
 internal sealed record ComputerUiTarget(int Index, ComputerUiCandidate Candidate, int ImageX, int ImageY, int ImageWidth, int ImageHeight)
@@ -22,8 +22,8 @@ internal sealed record ComputerUiTarget(int Index, ComputerUiCandidate Candidate
 
 /// <summary>
 /// UI Automation (UIA3 via FlaUI) for Computer-Use: collects actionable controls of the observed
-/// windows in one cached request, and uses patterns (Value, Focus) for robust input. Calls run on
-/// thread-pool (MTA) threads so the WinUI thread is never blocked by another process.
+/// windows in one cached request and moves the keyboard focus; <see cref="ComputerControls"/> sets their values. Calls
+/// run on thread-pool (MTA) threads so the WinUI thread is never blocked by another process.
 /// </summary>
 internal static class ComputerUiAutomation
 {
@@ -105,17 +105,20 @@ internal static class ComputerUiAutomation
             }
         }
         finally { activation?.Dispose(); }
-        // Current values only for fields (one extra call each); a provider error never drops the element.
-        return found.Select(item =>
+        // The current state only for controls that hold one (an extra call each).
+        return found.Select(static item =>
         {
-            if (item.Password || item.Candidate.Type is not ("Edit" or "ComboBox" or "Spinner" or "Slider")) return item.Candidate;
-            try
-            {
-                var value = Clean(item.Element.Patterns.Value.PatternOrDefault?.Value.ValueOrDefault);
-                return value.Length == 0 ? item.Candidate : item.Candidate with { Value = value };
-            }
-            catch (Exception exception) when (exception is System.Runtime.InteropServices.COMException or InvalidOperationException) { return item.Candidate; }
+            if (item.Password || !ComputerControls.HoldsState(item.Candidate.Type)) return item.Candidate;
+            var state = ComputerControls.Read(item.Element, item.Candidate.Type);
+            return item.Candidate with { Value = state.Value, State = state };
         }).ToList();
+    }
+
+    /// <summary>The element of a window, such as an open menu; null when it has closed.</summary>
+    internal static AutomationElement? FromHandle(nint handle)
+    {
+        try { return Automation.Value.FromHandle(handle); }
+        catch (Exception exception) when (IsUiaFailure(exception)) { return null; }
     }
 
     /// <summary>
@@ -162,24 +165,7 @@ internal static class ComputerUiAutomation
             : candidate with { X = left, Y = top, Width = right - left, Height = bottom - top };
     }
 
-    /// <summary>Sets an edit's value through the UIA Value pattern; false when the control has none.</summary>
-    public static Task<bool> TrySetValueAsync(object? element, string text) => Task.Run(() =>
-    {
-        if (element is not AutomationElement automationElement) return false;
-        // An element from an older observation may have been re-rendered since: FlaUI then throws its own
-        // exceptions (ElementNotAvailableException and others), and the caller falls back to click and typing.
-        try
-        {
-            var pattern = automationElement.Patterns.Value.PatternOrDefault;
-            if (pattern is null || pattern.IsReadOnly.ValueOrDefault) return false;
-            try { automationElement.Focus(); } catch (Exception exception) when (IsUiaFailure(exception)) { }
-            pattern.SetValue(text);
-            return true;
-        }
-        catch (Exception exception) when (IsUiaFailure(exception)) { return false; }
-    });
-
-    private static bool IsUiaFailure(Exception exception) =>
+    internal static bool IsUiaFailure(Exception exception) =>
         exception is not (OperationCanceledException or OutOfMemoryException);
 
     /// <summary>Gives an element keyboard focus; false if the provider refuses.</summary>
@@ -203,7 +189,7 @@ internal static class ComputerUiAutomation
         catch (Exception exception) when (IsUiaFailure(exception)) { return null; }
     });
 
-    private static string Clean(string? text)
+    internal static string Clean(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return "";
         var single = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));

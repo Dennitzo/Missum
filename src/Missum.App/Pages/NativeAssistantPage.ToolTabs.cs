@@ -8,7 +8,7 @@ public sealed partial class NativeAssistantPage
 {
     private readonly List<NativeToolTab> _toolTabs = [];
     private NativeToolTab? _activeToolTab;
-    private bool IsConversationActiveView => _activeToolTab is null && _activeSectionTab is null && BodyGrid.Visibility == Visibility.Visible;
+    private bool IsConversationActiveView => _activeToolTab is null && BodyGrid.Visibility == Visibility.Visible;
     private readonly ContentControl _toolDetailsHost = new()
     {
         Visibility = Visibility.Collapsed,
@@ -38,11 +38,17 @@ public sealed partial class NativeAssistantPage
         return Task.CompletedTask;
     }
 
-    /// <summary>The step of a tool tab: a stored one, or the receipt the chat makes of a run of Computer-Use steps.</summary>
-    private JsonElement FindToolStep(JsonElement message, string stepId) =>
-        (Services.ComputerStepBundling.IsGroup(stepId)
-            ? VisibleSteps(OrderNativeArtifactSteps(MessageSteps(message)), PlanDisplayContent(message)) : MessageSteps(message))
-        .FirstOrDefault(item => S(item, "id") == stepId);
+    /// <summary>
+    /// The step of a tool tab as the chat shows it: a stored one, or the receipt it makes of several media steps.
+    /// </summary>
+    private JsonElement FindToolStep(JsonElement message, string stepId)
+    {
+        var stored = MessageSteps(message).FirstOrDefault(item => S(item, "id") == stepId);
+        if (stored.ValueKind == JsonValueKind.Object && !Missum.Core.Models.AssistantToolStepHeaders.IsMediaTool(S(stored, "tool"))) return stored;
+        var shown = VisibleSteps(OrderNativeArtifactSteps(MessageSteps(message)), PlanDisplayContent(message), ShowsReasoning)
+            .FirstOrDefault(item => S(item, "id") == stepId);
+        return shown.ValueKind == JsonValueKind.Object ? shown : stored;
+    }
 
     private NativeToolTab CreateToolTab(Guid sessionId, string messageId, string stepId, string? agentId)
     {
@@ -111,7 +117,6 @@ public sealed partial class NativeAssistantPage
             tab.Details.ShowHeaderOnly(tab.Step);
         }
         _activeToolTab = null;
-        HidePublicationSectionTab();
         _toolDetailsHost.Visibility = Visibility.Collapsed;
     }
 
@@ -131,7 +136,6 @@ public sealed partial class NativeAssistantPage
         if (_activeToolTab is { } tab && tab.SessionId != _session) ShowChatView();
         foreach (var hidden in _toolTabs.Where(item => item.SessionId != _session))
             SessionTabsPanel.Children.Remove(hidden.Container);
-        SyncPublicationSectionTabsSession();
     }
 
     private void ClearToolTabs(bool returnToChat = true)
@@ -186,11 +190,17 @@ public sealed partial class NativeAssistantPage
     private void ObserveToolTabDetails(JsonElement data)
     {
         if (S(data, "sessionId") != _session.ToString() || !data.TryGetProperty("toolStep", out var step)) return;
-        foreach (var tab in _toolTabs.Where(item => item.SessionId == _session && item.MessageId == S(data, "messageId")
-            && item.StepId == S(step, "id"))) SetToolTabStep(tab, step);
+        foreach (var tab in _toolTabs.Where(item => item.SessionId == _session && item.MessageId == S(data, "messageId")))
+        {
+            if (Services.MediaStepBundling.WithDetails(tab.Step, step) is { ValueKind: JsonValueKind.Object } joined) SetToolTabStep(tab, joined);
+            else if (tab.StepId == S(step, "id")) SetToolTabStep(tab, step);
+        }
     }
 
-    private async Task<bool> LoadToolTabDetailsAsync(NativeToolTab tab)
+    private async Task<bool> LoadToolTabDetailsAsync(NativeToolTab tab) =>
+        (await Task.WhenAll(Services.MediaStepBundling.MissingDetails(tab.Step).Select(id => LoadToolTabDetailsAsync(tab, id)))).All(loaded => loaded);
+
+    private async Task<bool> LoadToolTabDetailsAsync(NativeToolTab tab, string stepId)
     {
         if (_disposed || tab.SessionId != _session || !ReferenceEquals(_activeToolTab, tab)) return false;
         if (tab.AgentId is { } agentId && _subagents.TryGetValue(agentId, out var child)
@@ -207,19 +217,19 @@ public sealed partial class NativeAssistantPage
                 if (_disposed || tab.SessionId != _session || generation != _toolDetailGeneration
                     || !ReferenceEquals(_activeToolTab, tab)) return false;
                 return await CommandAsync("tool.details", new { sessionId = tab.SessionId, messageId = tab.MessageId,
-                    stepId = tab.StepId, parentMessageId = S(child.Snapshot, "parentMessageId"), agentId });
+                    stepId, parentMessageId = S(child.Snapshot, "parentMessageId"), agentId });
             }
             finally { _toolDetailGate.Release(); }
         }
-        return await LoadToolStepDetailsAsync(tab.MessageId, tab.StepId);
+        return await LoadToolStepDetailsAsync(tab.MessageId, stepId);
     }
 
     private void SetToolTabStep(NativeToolTab tab, JsonElement incoming)
     {
         if (tab.Step.Equals(incoming)) return;
-        // A Computer-Use receipt is made anew on every look; the same text needs no new rendering.
-        if (Services.ComputerStepBundling.IsGroup(tab.StepId) && tab.Step.ValueKind == JsonValueKind.Object
-            && tab.Step.GetRawText() == incoming.GetRawText()) return;
+        // A receipt of several steps is made anew on every look; the same text needs no new rendering.
+        if (Services.MediaStepBundling.IsJoined(incoming)
+            && tab.Step.ValueKind == JsonValueKind.Object && tab.Step.GetRawText() == incoming.GetRawText()) return;
         if (tab.Step.ValueKind == JsonValueKind.Object)
         {
             if (DateTimeOffset.TryParse(S(tab.Step, "updatedAt"), out var currentAt)

@@ -13,7 +13,7 @@ public sealed partial class RunProcessor
     /// A client tool that hands back pictures of its own work (a multi-view capture of a 3D scene) asks
     /// for them to be looked at by adding <c>sight</c> to its result; Missum has already uploaded the
     /// pictures. The gateway analyses them right here and returns the finding with the capture, so the
-    /// model spends one step on a visual check instead of four (capture, image.input, media.analyze,
+    /// model spends one step on a visual check instead of three (capture, media.analyze,
     /// report). The analysis is journaled as a media.analyze step and written back to the stored result:
     /// a restart reads the finding instead of analysing again, and the completion check can rely on it.
     /// </summary>
@@ -207,7 +207,7 @@ internal static class SightReview
     {
         ["verdict"] = "unavailable",
         ["reason"] = reason,
-        ["next"] = "Ersatzweg: imagePath mit image.input laden und mit media.analyze prüfen.",
+        ["next"] = "Ersatzweg: imagePath mit media.analyze prüfen.",
     };
 
     private static string? Text(JsonElement source, string name) =>

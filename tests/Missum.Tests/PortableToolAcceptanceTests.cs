@@ -45,6 +45,17 @@ internal static class PortableToolAcceptance
         Assert.Equal("none", ReasoningEffort());
     }
 
+    /// <summary>A run of the model that looks at one uploaded file with media.analyze and answers the question about it.</summary>
+    public static RunRequest MediaRequest(UploadCompleted upload, string prompt, string? modelId, string reasoningEffort) => new(
+        MissumAiProtocol.Version, RunMode.General,
+        [new("user", [new("text", $"Rufe genau einmal media.analyze mit files [\"{upload.UploadId}\"] auf und beantworte danach: {prompt}")])],
+        UploadIds: [upload.UploadId], AllowedServerTools: ["media.analyze"], PreferredGeneralModelId: modelId, ReasoningEffort: reasoningEffort);
+
+    /// <summary>The answer of a run, as its reader sees it.</summary>
+    public static string AnswerText(IEnumerable<RunEvent> events) => events.Where(static item => item.Type == RunEventTypes.TextDelta)
+        .Select(static item => item.Data.Deserialize<TextDeltaEvent>(MissumAiProtocol.CreateJsonOptions()))
+        .Aggregate("", MissumAiAssistantService.ApplyTextDelta);
+
     public static IReadOnlyDictionary<string, string> BuiltInCoverage { get; } =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -53,11 +64,10 @@ internal static class PortableToolAcceptance
             [BuiltInActionIds.Lean] = "native-lean-tool-contracts",
             [BuiltInActionIds.WebSearch] = "gateway-server-media-speech",
             [BuiltInActionIds.DeepResearch] = "explicit-deep-research",
-            [BuiltInActionIds.ImageAnalysis] = "gateway-server-media-speech+workspace-image-input",
-            [BuiltInActionIds.AudioAnalysis] = "gateway-server-media-speech",
-            [BuiltInActionIds.VideoAnalysis] = "gateway-server-media-speech",
+            [BuiltInActionIds.MediaAnalysis] = "gateway-server-media-speech+workspace-image-input",
             [BuiltInActionIds.CreateDocument] = "documents-and-audiobook",
             [BuiltInActionIds.GenerateImage] = "gateway-server-media-speech",
+            [BuiltInActionIds.GenerateVideo] = "video-generation-tool-contract",
             [BuiltInActionIds.ComputerUse] = "native-computer-use-contracts",
             [BuiltInActionIds.SelfImprovement] = "self-improvement-tool-contract",
         };
@@ -228,10 +238,8 @@ public sealed class PortableToolAcceptanceTests(ITestOutputHelper output)
         CancellationToken cancellationToken)
     {
         var upload = await client.UploadFileAsync(path, mediaType, cancellationToken: cancellationToken);
-        var accepted = await client.AnalyzeMediaAsync(
-            new MediaJobRequest(upload.UploadId, prompt, PreferredModelId: modelId, ReasoningEffort: reasoningEffort),
-            "native-capture-analysis-" + Guid.NewGuid().ToString("N"),
-            cancellationToken);
+        var accepted = await client.CreateRunAsync(PortableToolAcceptance.MediaRequest(upload, prompt, modelId, reasoningEffort),
+            "native-capture-analysis-" + Guid.NewGuid().ToString("N"), cancellationToken);
         var events = new List<RunEvent>();
         long cursor = 0;
         var terminal = false;
@@ -267,7 +275,6 @@ public sealed class PortableToolAcceptanceTests(ITestOutputHelper output)
                 && item.Data.TryGetProperty("tool", out var tool) && tool.GetString() == "media.analyze");
             var result = completed.Data.GetProperty("result").Clone();
             Assert.False(string.IsNullOrWhiteSpace(result.GetProperty("analysis").GetString()));
-            Assert.Equal(reasoningEffort, result.GetProperty("reasoningEffort").GetString());
             if (result.TryGetProperty("visionReasoningEffort", out var visionEffort))
                 Assert.Equal(reasoningEffort, visionEffort.GetString());
             return result;

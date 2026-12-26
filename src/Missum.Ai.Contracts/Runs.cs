@@ -32,6 +32,7 @@ public enum RunWorkloadKind
 {
     Conversation,
     ImageGeneration,
+    /// <summary>Only in stored runs of earlier versions; media.analyze is a tool of ordinary runs now.</summary>
     MediaAnalysis,
 }
 
@@ -71,7 +72,9 @@ public sealed record RunRequest(
     // default) keeps reasoning private and sends phase changes only. Only true is sent, so older gateways keep working.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? IncludeReasoningText = null,
     // The text-to-image model chosen in Missum; unset takes the first complete one of the model directory.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PreferredImageModelId = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PreferredImageModelId = null,
+    // The text-to-video model chosen in Missum; unset takes the first complete one of the model directory.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PreferredVideoModelId = null);
 
 /// <summary>
 /// Personal context, separate from the user prompt. <see cref="Text"/> is the stable profile; the
@@ -221,8 +224,7 @@ public sealed record RunWorkload(
     int? Count = null,
     string? OutputFormat = null,
     int? DurationSeconds = null,
-    IReadOnlyDictionary<string, string>? Options = null,
-    IReadOnlyList<MediaTimeWindow>? DetailWindows = null);
+    IReadOnlyDictionary<string, string>? Options = null);
 
 public sealed record RunMessage(
     string Role,

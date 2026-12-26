@@ -136,7 +136,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
     {
         if (_initialised) { if (!_selectionInputSmokeActive || !IsMessageFooterSmoke) await RefreshForExternalActivationAsync(); return; }
         _initialised = true;
-        AttachPublicationSectionTabs();
         await CommandAsync("app.ready", new { });
         var navigationSmokeVisits = 0;
         if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MISSUM_SMOKE_INSTANCE_KEY")))
@@ -1041,7 +1040,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
             _reasoningFlyout?.Hide();
             if (!await CommitContextLimitBeforeSendAsync()) return false;
             if (_disposed || _session != session || !string.Equals(Composer.Text, draft, StringComparison.Ordinal)) return false;
-            if (!await EnsureRequiredMediaCaptureAsync(session, prompt, selectedActions)) return false;
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return false; }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -1284,7 +1282,6 @@ public sealed partial class NativeAssistantPage : Page, IDisposable
         _ = StopNativeDictationAsync();
         DisposeMessageActions();
         ClearToolTabs(returnToChat: false);
-        DetachPublicationSectionTabs();
         ClearPlanModeTabs(returnToChat: false);
         DisposeScienceViews();
         DisposeLeanView();

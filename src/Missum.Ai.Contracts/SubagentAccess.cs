@@ -60,7 +60,7 @@ public static class SubagentAccess
     // Looking at the computer belongs to the agent that may also act on it.
     private static bool IsReadTool(string toolName, ToolRiskClass riskClass) => riskClass == ToolRiskClass.ReadOnly
         && !IsProcessTool(toolName)
-        && toolName is not ("image.generate" or "speech.synthesize" or "context.embed" or ComputerUseTools.Observe);
+        && toolName is not ("image.generate" or "video.generate" or "speech.synthesize" or "context.embed" or ComputerUseTools.Observe);
 
     private static bool IsRunTool(string toolName) => IsProcessTool(toolName)
         || toolName is ClientToolNames.CodingCommand or ClientToolNames.MathSymbolic or ClientToolNames.MathNumeric

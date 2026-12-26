@@ -50,9 +50,9 @@ public sealed partial class AssistantArtifactOriginalResolver : IDisposable
             var message = await _chats.GetMessageAsync(artifact.MessageId, token).ConfigureAwait(false);
             var step = message?.ToolSteps?.FirstOrDefault(item => item.Id == artifact.StepId
                 && item.Tool is "media.analyze" or "media.inspect");
-            if (JsonString(step?.OutputJson, "kind", unwrapResult: true) is { } kind && kind != "image") return artifact;
-            var uploadId = JsonString(step?.OutputJson, "resolvedUploadId", unwrapResult: true)
-                ?? artifact.Metadata?.GetValueOrDefault("sourceUploadId")
+            if ((ListedFile(step?.OutputJson, artifact.Metadata?.GetValueOrDefault("sourceUploadId"), "kind")
+                ?? JsonString(step?.OutputJson, "kind", unwrapResult: true)) is { } kind && kind != "image") return artifact;
+            var uploadId = SourceUpload(artifact, step)
                 ?? JsonString(step?.InputJson, "uploadId", unwrapResult: false);
             if (step is null || string.IsNullOrWhiteSpace(uploadId))
                 throw new InvalidOperationException("Das Originalbild ist für diese ältere Bildvorschau nicht mehr zugeordnet. Die Miniatur ist kein Originalbild.");
@@ -85,15 +85,19 @@ public sealed partial class AssistantArtifactOriginalResolver : IDisposable
         IReadOnlyList<AssistantToolStep>? steps = null)
     {
         var originals = artifacts.Where(item => item.Metadata?.GetValueOrDefault("role") == "original").ToArray();
+        // Older chats keep every frame the model saw of a video; the first one stands for it.
+        var videos = new HashSet<(string?, string?)>();
         return artifacts.Where(item => !originals.Any(original => original.MessageId == item.MessageId && original.Id != item.Id
             && (original.Metadata?.GetValueOrDefault("replacesArtifactId") == item.Id.ToString("D")
                 || IsThumbnail(item) && (item.Metadata?.GetValueOrDefault("originalArtifactId") == original.ServerArtifactId
-                    || RecordedUpload(item, steps) is { } upload && original.Metadata?.GetValueOrDefault("sourceUploadId") == upload)))).ToArray();
+                    || RecordedUpload(item, steps) is { } upload && original.Metadata?.GetValueOrDefault("sourceUploadId") == upload))))
+            .Where(item => item.Metadata?.ContainsKey("timecodeSeconds") != true
+                || videos.Add((item.StepId, item.Metadata.GetValueOrDefault("sourceUploadId")))).Select(Presented).ToArray();
     }
 
     /// <summary>
     /// The media worker names every exported original "original.png". The chat shows the name the
-    /// image had when image.input loaded it: media.analyze reports it as primaryUpload.fileName,
+    /// image had when Missum loaded it: media.analyze reports it as primaryUpload.fileName,
     /// and the loading step itself still knows the file path.
     /// </summary>
     internal static string DisplayFileName(ChatArtifact artifact, IReadOnlyList<AssistantToolStep>? steps)
@@ -103,12 +107,12 @@ public sealed partial class AssistantArtifactOriginalResolver : IDisposable
             || !Path.GetFileNameWithoutExtension(artifact.FileName).StartsWith(role, StringComparison.OrdinalIgnoreCase))
             return artifact.FileName;
         var step = steps.FirstOrDefault(item => item.Id == artifact.StepId && item.Tool is "media.analyze" or "media.inspect");
-        var name = PrimaryUploadFileName(step?.OutputJson);
+        var name = ListedFile(step?.OutputJson, artifact.Metadata?.GetValueOrDefault("sourceUploadId"), "name") ?? PrimaryUploadFileName(step?.OutputJson);
         if (string.IsNullOrWhiteSpace(name) && RecordedUpload(artifact, steps) is { } uploadId)
         {
-            var input = steps.LastOrDefault(item => item.Tool == "image.input"
-                && JsonString(item.OutputJson, "uploadId", true) == uploadId);
-            name = JsonString(input?.OutputJson, "sourcePath", true) ?? JsonString(input?.InputJson, "path", false);
+            var input = steps.LastOrDefault(item => item.Tool == "image.input" && LoadedUpload(item, uploadId));
+            name = ListedFile(input?.OutputJson, uploadId, "sourcePath") ?? JsonString(input?.OutputJson, "sourcePath", true)
+                ?? JsonString(input?.InputJson, "path", false);
         }
         name = string.IsNullOrWhiteSpace(name) ? null : Path.GetFileName(name.Replace('\\', '/').TrimEnd('/'));
         return string.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ? artifact.FileName : name;
@@ -132,8 +136,37 @@ public sealed partial class AssistantArtifactOriginalResolver : IDisposable
     private static string? RecordedUpload(ChatArtifact artifact, IReadOnlyList<AssistantToolStep>? steps)
     {
         var step = steps?.FirstOrDefault(item => item.Id == artifact.StepId && item.Tool is "media.analyze" or "media.inspect");
-        return JsonString(step?.OutputJson, "resolvedUploadId", true) ?? artifact.Metadata?.GetValueOrDefault("sourceUploadId")
-            ?? JsonString(step?.InputJson, "uploadId", false);
+        return SourceUpload(artifact, step) ?? JsonString(step?.InputJson, "uploadId", false);
+    }
+
+    /// <summary>The upload a picture was made from. A step with several files names one of them; each picture knows its own.</summary>
+    private static string? SourceUpload(ChatArtifact artifact, AssistantToolStep? step)
+    {
+        var own = artifact.Metadata?.GetValueOrDefault("sourceUploadId");
+        return own is not null && ListedFile(step?.OutputJson, own, "uploadId") is not null ? own
+            : JsonString(step?.OutputJson, "resolvedUploadId", true) ?? own;
+    }
+
+    private static bool LoadedUpload(AssistantToolStep step, string uploadId) =>
+        JsonString(step.OutputJson, "uploadId", true) == uploadId || ListedFile(step.OutputJson, uploadId, "uploadId") is not null;
+
+    /// <summary>A text field of the file with this upload in a step that lists several files.</summary>
+    private static string? ListedFile(string? json, string? uploadId, string field)
+    {
+        if (string.IsNullOrWhiteSpace(json) || uploadId is null) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("result", out var result)) root = result;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("files", out var files) || files.ValueKind != JsonValueKind.Array) return null;
+            foreach (var file in files.EnumerateArray())
+                if (file.ValueKind == JsonValueKind.Object && file.TryGetProperty("uploadId", out var id) && id.ValueKind == JsonValueKind.String
+                    && id.GetString() == uploadId)
+                    return file.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            return null;
+        }
+        catch (JsonException) { return null; }
     }
 
     private static bool IsThumbnail(ChatArtifact artifact) => artifact.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)

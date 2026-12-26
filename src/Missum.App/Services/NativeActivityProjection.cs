@@ -68,8 +68,6 @@ internal static class NativeActivityProjection
             slot = "activity:after:" + id;
             thinking = false;
             completedTool = tool != "assistant.narration" && Text(step, "status") is not ("running" or "pending");
-            // The Computer-Use receipt shows the text between its steps itself.
-            if (ComputerStepBundling.ContentEnd(step) is { } end) cursor = Math.Clamp(end, cursor, contentLength);
         }
         var thinkingAtTail = thinking && thinkingOffset >= contentLength;
         var completedAtTail = completedTool && cursor >= contentLength;

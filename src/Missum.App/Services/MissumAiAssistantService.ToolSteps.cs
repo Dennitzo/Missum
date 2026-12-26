@@ -261,7 +261,7 @@ public sealed partial class MissumAiAssistantService
                 continue;
             if (mutationTools.Contains(step.Tool) && ChangesTheView(step))
                 return $"Nach der letzten Aufnahme wurde mit {step.Tool} geändert: erneut mit {captureTool} aufnehmen, "
-                    + "mit image.input laden und mit media.analyze prüfen.";
+                    + "das Bild mit media.analyze prüfen.";
             if (step.Tool == captureTool)
             {
                 var capture = ReadToolOutputObject(step.OutputJson);
@@ -274,7 +274,7 @@ public sealed partial class MissumAiAssistantService
                 if (!string.IsNullOrWhiteSpace(hash) && !string.Equals(hash, captureHash, StringComparison.OrdinalIgnoreCase))
                     return $"analyzedSha256 gehört nicht zur letzten Aufnahme (sha256 {captureHash}).";
                 return analyzed.Contains(captureHash) ? null
-                    : "Die letzte Aufnahme wurde noch nicht ausgewertet: mit image.input laden und mit media.analyze prüfen.";
+                    : "Die letzte Aufnahme wurde noch nicht ausgewertet: das Bild mit media.analyze prüfen.";
             }
             if (step.Tool != "media.analyze") continue;
 
@@ -292,8 +292,13 @@ public sealed partial class MissumAiAssistantService
                 && analysis.GetValueOrDefault("analysis") is { ValueKind: JsonValueKind.String } findings
                 && !string.IsNullOrWhiteSpace(findings.GetString()))
                 analyzed.Add(uploadHash);
+            // Several files in one call: each one that was looked at, by the content it had.
+            if (analysis.GetValueOrDefault("files") is { ValueKind: JsonValueKind.Array } files)
+                foreach (var file in files.EnumerateArray())
+                    if (StringProperty(file, "status") == "completed" && StringProperty(file, "sha256") is { Length: > 0 } fileHash)
+                        analyzed.Add(fileHash);
         }
-        return $"Keine Aufnahme seit Laufbeginn: mit {captureTool} aufnehmen, mit image.input laden und mit media.analyze prüfen.";
+        return $"Keine Aufnahme seit Laufbeginn: mit {captureTool} aufnehmen, das Bild mit media.analyze prüfen.";
     }
 
     private static string? CompleteToolOutput(AssistantToolStep step, string status, CodingCommandProgress? progress)
@@ -340,7 +345,9 @@ public sealed partial class MissumAiAssistantService
         "web.search" => "Ich suche passende Quellen" + (target is null ? "." : ": " + target),
         "web.fetch" => "Ich lese die Quelle" + (target is null ? "." : ": " + target),
         "web.deepResearch" => "Ich recherchiere mehrere Quellen und prüfe ihre Belege.",
+        Missum.Ai.Contracts.MediaFiles.ToolName => "Ich sehe und höre mir die Dateien an" + (target is null ? "." : ": " + target),
         BackgroundProcessTools.ImageTool => "Ich erstelle ein Bild.",
+        BackgroundProcessTools.VideoTool => "Ich erstelle ein Video.",
         "process.wait" => "Ich warte, bis ein Hintergrundprozess endet.",
         _ => "Ich führe " + tool + (target is null ? " aus." : " für „" + target + "“ aus."),
     };

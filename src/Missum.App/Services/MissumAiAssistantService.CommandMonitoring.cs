@@ -18,10 +18,10 @@ public sealed partial class MissumAiAssistantService
         return true;
     }
 
-    /// <summary>State of a finished server tool step; a subagent that was stopped on purpose did not fail.</summary>
+    /// <summary>State of a finished server tool step; one that the user stopped or steered away from did not fail.</summary>
     internal static string ServerToolStatus(System.Text.Json.JsonElement data) =>
         !data.TryGetProperty("success", out var success) || success.ValueKind != System.Text.Json.JsonValueKind.False ? "completed"
-        : StringProperty(data, "errorCode") == "subagent.stopped_by_user" ? "cancelled" : "failed";
+        : StringProperty(data, "errorCode") is "subagent.stopped_by_user" or "run.steered" ? "cancelled" : "failed";
 
     /// <summary>
     /// Executes a detachable client tool (see <see cref="BackgroundProcessTools"/>) under process supervision:

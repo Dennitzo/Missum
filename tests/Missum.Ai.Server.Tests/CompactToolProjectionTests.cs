@@ -159,7 +159,7 @@ public sealed class CompactToolProjectionTests
         var request = new RunRequest(MissumAiProtocol.Version, RunMode.Coding,
             [new RunMessage("user", [new ContentPart("text", Text: "Research")])],
             ClientCapabilities: ["coding", "coding.evidence", "coding.process", "workspace", "workspace.open", "visual-tools", "documents", "documentIo", "research.sandbox", "research.deliverables"],
-            AllowedServerTools: ["web.search", "web.fetch", "web.deepResearch", "math.evaluate"],
+            AllowedServerTools: ["web.search", "web.fetch", "web.deepResearch", "context.retrieve"],
             ResearchOptions: new(ProtocolVersion: 2));
         var tools = new AgentToolCatalog().GetAvailableTools(request)
             .Select(static tool => tool.ToLmDefinition() with { ContextProfileVersion = ToolContextProfiles.Current }).ToArray();

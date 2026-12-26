@@ -8,16 +8,17 @@ using Missum.Ai.Contracts;
 namespace Missum.Core.Models;
 
 /// <summary>Small display-only facts. Large tool inputs, outputs and code remain independently deferred.</summary>
+/// <param name="MediaNames">The files a media step looks at, one per line; null only for steps of other tools.</param>
+/// <param name="LoadsMedia">The step only loads files for a media.analyze step, which the chat shows for both.</param>
 public sealed record ToolStepDisplayHeader(int Version = 1, string Summary = "", string FilePath = "",
     long? AddedLines = null, long? RemovedLines = null, string? PlanReceiptKind = null, long? SteeringSequence = null,
-    string? Agent = null, string? Access = null, string? Mode = null, int? ComputerActions = null, string? ComputerError = null);
+    string? Agent = null, string? Access = null, string? Mode = null, string? MediaNames = null, bool? LoadsMedia = null);
 
 public static class AssistantToolStepHeaders
 {
     public const int CurrentVersion = 1;
     public const int MaximumSummaryCharacters = 320;
     public const int MaximumFilePathCharacters = 1024;
-    public const int MaximumComputerErrorCharacters = 800;
     private static readonly ConditionalWeakTable<AssistantToolStep, ToolStepDisplayHeader> Headers = new();
     private static readonly string[] PlanArrayFields =
         ["storedSteps", "storedAcceptanceCriteria", "steps", "acceptanceCriteria", "plan", "updatedSteps", "updatedAcceptanceCriteria"];
@@ -55,11 +56,10 @@ public static class AssistantToolStepHeaders
         if (step.Tool is "coding.write" or "coding.edit" or "coding.undo"
             && diff.Length > 0 && !Flag(output, "diffTruncated") && !Flag(output, "isBinary"))
             counts = UnifiedDiffCounts(diff);
-        // The chat shows a run of Computer-Use steps as one receipt, made from these headers alone.
-        if (ComputerUseTools.Contains(step.Tool))
-            return new(CurrentVersion, Summary(step.Tool, input, output),
-                ComputerActions: ComputerStepDescriptions.CountActions(step.Status, input, output),
-                ComputerError: OneLine(ComputerStepDescriptions.Failure(step.Status, output), MaximumComputerErrorCharacters) is { Length: > 0 } failure ? failure : null);
+        // The chat shows media steps that follow each other as one receipt, made from these headers alone.
+        if (IsMediaTool(step.Tool))
+            return new(CurrentVersion, Summary(step.Tool, input, output), MediaNames: string.Join('\n', MediaNames(input, output)),
+                LoadsMedia: step.Tool == WorkspaceTools.ImageInput && Text(input, "operation") == MediaFiles.LoadOperation ? true : null);
         return new(CurrentVersion, Summary(step.Tool, input, output, path),
             OneLine(path, MaximumFilePathCharacters), counts?.Added, counts?.Removed,
             step.Tool == "coding.updatePlan" ? GetPlanReceiptKind(step.Status, output, input) : null,
@@ -68,6 +68,30 @@ public static class AssistantToolStepHeaders
         // Which agent a call starts, what it may do and where it works. The view names these values in its language.
         string? AgentFact(string name) => step.Tool is "subagent.spawn" or "agent.run"
             && OneLine(Text(output, name, Text(input, name)), 32) is { Length: > 0 } fact ? fact : null;
+    }
+
+    /// <summary>The tools that look at pictures, videos and recordings; image.input is how files were loaded for them.</summary>
+    public static bool IsMediaTool(string tool) => tool is MediaFiles.ToolName or "media.inspect" or WorkspaceTools.ImageInput;
+
+    /// <summary>"haus.jpg", or for several files "6 Dateien: haus.jpg, weg.jpg, wald.jpg …".</summary>
+    public static string DescribeMedia(IReadOnlyCollection<string> names)
+    {
+        // An id tells a reader nothing; the result brings the name.
+        var readable = names.Where(static name => !MediaFiles.IsId(name))
+            .Select(static name => MediaFiles.WindowOf(name) is null ? name.Replace('\\', '/').TrimEnd('/').Split('/')[^1] : MediaFiles.Describe(name)).ToArray();
+        return names.Count <= 1 ? string.Concat(readable) : names.Count.ToString(CultureInfo.CurrentCulture) + " Dateien" + (readable.Length == 0 ? ""
+            : ": " + string.Join(", ", readable.Take(3)) + (names.Count > 3 ? " …" : ""));
+    }
+
+    /// <summary>The files as the call names them, so that a step reads the same before and after its result.</summary>
+    private static string[] MediaNames(JsonElement input, JsonElement output)
+    {
+        var names = Property(output, MediaFiles.Batch) is { ValueKind: JsonValueKind.Array } files
+            ? files.EnumerateArray().Select(static file => Text(file, "file", Text(file, "path")) is { Length: > 0 } asked && !MediaFiles.IsId(asked)
+                ? asked : Text(file, "name", Text(file, "uploadId")))
+            : Text(Property(output, "primaryUpload"), "fileName") is { Length: > 0 } single ? [single]
+            : MediaFiles.Orders(input).Select(static order => order.File);
+        return [.. names.Select(static name => OneLine(name, 200)).Where(static name => name.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)];
     }
 
     public static string GetPlanReceiptKind(string status, JsonElement output, JsonElement input = default) =>
@@ -112,10 +136,13 @@ public static class AssistantToolStepHeaders
         if (tool == Coding.BackgroundProcessTools.ImageTool
             && (Text(input, "prompt").Length > 0 || Property(input, "images").ValueKind == JsonValueKind.Array))
             return ImageSettings.DescribeOrder(input);
+        if (tool == Coding.BackgroundProcessTools.VideoTool && VideoSettings.DescribeOrder(input) is { Length: > 0 } video)
+            return video;
 
         var path = Text(output, "path", Text(output, "file", Text(input, "path")));
         if (path.Length == 0) path = fallbackPath ?? "";
-        var target = path.Length > 0 ? path.Replace('\\', '/') : Text(input, "query", Text(input, "url"));
+        var target = IsMediaTool(tool) ? DescribeMedia(MediaNames(input, output))
+            : path.Length > 0 ? path.Replace('\\', '/') : Text(input, "query", Text(input, "url"));
         // Document envelopes name the document instead of carrying a filesystem path.
         if (target.Length == 0) target = Text(output, "fileName");
         if (tool is "coding.command" or "research.code.execute" or "research.code.test" or "research.code.benchmark")

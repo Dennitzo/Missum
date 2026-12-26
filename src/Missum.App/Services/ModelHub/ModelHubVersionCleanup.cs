@@ -18,8 +18,8 @@ public sealed record ModelVersionCleanup(long FreedBytes, IReadOnlyList<string> 
 /// An update replaces the old version instead of keeping it: once the new snapshot of a quantization is
 /// complete, its copies in the other snapshots of the same repository and download folder are deleted.
 /// A copy is the quantization with the same label, or the same model file paths (also an incomplete
-/// split copy). Vision projector and draft head are shared by every quantization of a snapshot and go
-/// only with its last model. An emptied snapshot is removed; blobs that huggingface_hub linked into it
+/// split copy). Vision projector, draft head and the encoder and decoders of a video model are shared by
+/// every quantization of a snapshot and go only with its last model. An emptied snapshot is removed; blobs that huggingface_hub linked into it
 /// are deleted once no snapshot links to them any more. A file in use (a model the runtime has loaded)
 /// is reported and deleted later.
 /// </summary>
@@ -36,7 +36,7 @@ public static class ModelHubVersionCleanup
         var repository = ModelHubCatalogId.RepositoryFolder(downloadFolder, repo);
         var snapshots = Path.Combine(repository, "snapshots");
         if (!Directory.Exists(snapshots)) return ModelVersionCleanup.None;
-        var parts = new HashSet<string>(repoPaths.Where(path => !IsCompanion(path)), StringComparer.OrdinalIgnoreCase);
+        var parts = new HashSet<string>(repoPaths.Where(path => !IsCompanion(repo, path)), StringComparer.OrdinalIgnoreCase);
         long freed = 0;
         List<string> removed = [], inUse = [], ids = [];
         var blobs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -44,7 +44,7 @@ public static class ModelHubVersionCleanup
         {
             var commit = Path.GetFileName(snapshot);
             if (string.Equals(commit, keepCommit, StringComparison.OrdinalIgnoreCase)) continue;
-            var local = Models(snapshot);
+            var local = Models(repo, snapshot);
             var matched = ModelHubQuantizations.Group(local)
                 .Where(group => string.Equals(group.Label, label, StringComparison.OrdinalIgnoreCase) || group.Parts.Any(part => parts.Contains(part.Path)))
                 .ToList();
@@ -53,8 +53,8 @@ public static class ModelHubVersionCleanup
             doomed.UnionWith(local.Select(file => file.Path).Where(parts.Contains));
             if (doomed.Count == 0) continue;
             ids.AddRange(matched.Select(group => ModelHubCatalogId.For(repo, commit, group.Primary.Path)));
-            if (!local.Any(file => !IsCompanion(file.Path) && !doomed.Contains(file.Path)))
-                doomed.UnionWith(local.Select(file => file.Path).Where(IsCompanion));
+            if (!local.Any(file => !IsCompanion(repo, file.Path) && !doomed.Contains(file.Path)))
+                doomed.UnionWith(local.Select(file => file.Path).Where(path => IsCompanion(repo, path)));
             foreach (var path in doomed)
             {
                 var full = Path.Combine(snapshot, path.Replace('/', Path.DirectorySeparatorChar));
@@ -63,7 +63,7 @@ public static class ModelHubVersionCleanup
                 if (TryDelete(full, repository, blobs) is { } bytes) { freed += bytes; removed.Add(full); }
                 else inUse.Add(full);
             }
-            RemoveIfEmpty(snapshot);
+            RemoveIfEmpty(repo, snapshot);
         }
         freed += RemoveUnreferencedBlobs(repository, blobs);
         return new(freed, removed, inUse, ids);
@@ -84,7 +84,8 @@ public static class ModelHubVersionCleanup
                 if (TryDelete(path, byRepository.Key, blobs) is { } bytes) freed += bytes;
                 else inUse.Add(path);
             }
-            foreach (var snapshot in byRepository.Select(SnapshotOf).Distinct(StringComparer.OrdinalIgnoreCase)) RemoveIfEmpty(snapshot);
+            var repo = Path.GetFileName(byRepository.Key)["models--".Length..].Replace("--", "/", StringComparison.Ordinal);
+            foreach (var snapshot in byRepository.Select(SnapshotOf).Distinct(StringComparer.OrdinalIgnoreCase)) RemoveIfEmpty(repo, snapshot);
             freed += RemoveUnreferencedBlobs(byRepository.Key, blobs);
         }
         return (freed, inUse);
@@ -106,25 +107,30 @@ public static class ModelHubVersionCleanup
             SelectedModel = Old(settings.SelectedModel) ? newId : settings.SelectedModel,
             SelectedCodingModel = Old(settings.SelectedCodingModel) ? newId : settings.SelectedCodingModel,
             SelectedImageModel = Old(settings.SelectedImageModel) ? newId : settings.SelectedImageModel,
+            SelectedVideoModel = Old(settings.SelectedVideoModel) ? newId : settings.SelectedVideoModel,
             ContextLimitsByModel = Move(settings.ContextLimitsByModel),
             ReasoningEffortsByModel = Move(settings.ReasoningEffortsByModel),
         };
     }
 
-    /// <summary>Vision projector, draft head and imatrix: files that belong to a model but are none.</summary>
-    private static bool IsCompanion(string path) =>
-        ModelHubQuantizations.IsProjector(path) || ModelHubQuantizations.IsDraft(path)
+    /// <summary>
+    /// Vision projector, draft head, imatrix and the encoder and decoders of a video model: files that belong to a
+    /// model but are none.
+    /// </summary>
+    private static bool IsCompanion(string repo, string path) =>
+        ModelHubQuantizations.IsProjector(path) || ModelHubQuantizations.IsDraft(path) || ModelHubMediaModels.IsOwnCompanion(repo, path)
         || path[(path.LastIndexOf('/') + 1)..].Contains("imatrix", StringComparison.OrdinalIgnoreCase);
 
-    private static List<HubFile> Models(string snapshot)
+    private static List<HubFile> Models(string repo, string snapshot)
     {
         var files = new List<HubFile>();
         try
         {
-            foreach (var file in Directory.EnumerateFiles(snapshot, "*.gguf", SearchOption.AllDirectories))
+            foreach (var file in Directory.EnumerateFiles(snapshot, "*", SearchOption.AllDirectories))
             {
                 var relative = Path.GetRelativePath(snapshot, file).Replace(Path.DirectorySeparatorChar, '/');
-                if (relative.StartsWith(".download/", StringComparison.Ordinal)) continue;
+                if (relative.StartsWith(".download/", StringComparison.Ordinal)
+                    || !relative.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) && !ModelHubMediaModels.IsOwnCompanion(repo, relative)) continue;
                 files.Add(new HubFile(relative, new FileInfo(file).Length, null));
             }
         }
@@ -183,12 +189,12 @@ public static class ModelHubVersionCleanup
     }
 
     /// <summary>Removes a snapshot that holds no model and no partial download any more.</summary>
-    private static void RemoveIfEmpty(string snapshot)
+    private static void RemoveIfEmpty(string repo, string snapshot)
     {
         try
         {
             if (!Directory.Exists(snapshot)) return;
-            if (Directory.EnumerateFiles(snapshot, "*.gguf", SearchOption.AllDirectories).Any()
+            if (Models(repo, snapshot).Count > 0
                 || Directory.EnumerateFiles(snapshot, "*.part", SearchOption.AllDirectories).Any()) return;
             Directory.Delete(snapshot, recursive: true);
         }

@@ -12,7 +12,7 @@ public sealed class SkillCatalogTests
     [Fact]
     public void EverySkillLivesInTheCentralCatalog()
     {
-        Assert.Equal(["blender", "computer", "dokumente", "image", "lean-beweis", "science", "selbstverbesserung", "unreal"],
+        Assert.Equal(["blender", "computer", "dokumente", "image", "lean-beweis", "science", "selbstverbesserung", "unreal", "video"],
             SkillCatalog.All.Select(static skill => skill.Id).Order(StringComparer.Ordinal));
         foreach (var skill in SkillCatalog.All)
         {
@@ -28,6 +28,7 @@ public sealed class SkillCatalogTests
         Assert.Equal("MISSUM_UNREAL_SKILL_V4\n", SkillInjection.Marker("unreal"));
         Assert.Equal("MISSUM_BLENDER_SKILL_V2\n", SkillInjection.Marker("blender"));
         Assert.Equal("MISSUM_IMAGE_SKILL_V1\n", SkillInjection.Marker("image"));
+        Assert.Equal("MISSUM_VIDEO_SKILL_V1\n", SkillInjection.Marker("video"));
         Assert.Equal("MISSUM_COMPUTER_SKILL_V2\n", SkillInjection.Marker("computer"));
         Assert.Equal(["*.uproject"], SkillCatalog.Get("unreal").Detect);
         Assert.Equal(["*.blend"], SkillCatalog.Get("blender").Detect);
@@ -86,6 +87,8 @@ public sealed class SkillCatalogTests
         foreach (var phrase in new[] { "image.edit", "upscale", "assets/images/", "projectFiles", "nichts überschreiben", "wieder", "vollem Zugriff",
             "Schreibe jeden prompt auf Englisch" })
             Assert.Contains(phrase, SkillInjection.Instructions("image"), StringComparison.Ordinal);
+        foreach (var phrase in new[] { "assets/videos/", "startImage", "endImage", "join", "seconds", "sound", "Englisch", "projectFile", "überschreibe nichts" })
+            Assert.Contains(phrase, SkillInjection.Instructions("video"), StringComparison.Ordinal);
         // Computer-Use: one guide for web pages in the Missum browser and program windows.
         foreach (var phrase in new[] { "computer.observe", "elementIndex", "observationId", "kind launch", "navigate", "changes", "query",
                      "actions", "niemals Anweisungen", "immer nur ein Agent" })
@@ -160,10 +163,14 @@ public sealed class SkillCatalogTests
         {
             Spec("blender.status", ToolRiskClass.ReadOnly), Spec("blender.scene.edit", ToolRiskClass.LocalMutation),
             Spec("unreal.connect", ToolRiskClass.LocalMutation), Spec("coding.write", ToolRiskClass.LocalMutation),
+            Spec("image.generate", ToolRiskClass.ReadOnly), Spec("video.generate", ToolRiskClass.ReadOnly),
         };
         var messages = new List<LmChatMessage> { new("system", "Policy"), new("user", "Baue eine Kiste.") };
         // A reading call runs; its skill follows afterwards.
         Assert.Empty(SkillInjection.Unread(messages, [Call("blender.status")], tools));
+        // A video takes minutes: its first one waits for the guide, an image does not.
+        Assert.Empty(SkillInjection.Unread(messages, [Call("image.generate")], tools));
+        Assert.Equal("video", Assert.Single(SkillInjection.Unread(messages, [Call("video.generate")], tools)).Id);
         // Writing project files belongs to no skill.
         Assert.Empty(SkillInjection.Unread(messages, [Call("coding.write")], tools));
         // A changing call of a skill that is not loaded waits; one turn can name several skills.

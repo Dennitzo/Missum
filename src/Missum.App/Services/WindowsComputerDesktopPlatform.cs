@@ -18,7 +18,8 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
     // Local vision models read a 1920 px image quickly and precisely; marks keep small controls addressable.
     private const int MaxImageSide = 1920;
     private static readonly TimeSpan AutomationBudget = TimeSpan.FromSeconds(4);
-    private static readonly JsonSerializerOptions ElementJson = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions ElementJson = new(JsonSerializerDefaults.Web)
+        { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
 
     public Task<ComputerFrame> CaptureAsync(CancellationToken cancellationToken) => CaptureAsync(false, cancellationToken);
 
@@ -109,6 +110,8 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
             type = mark.Candidate.Type,
             name = mark.Candidate.Name,
             value = mark.Candidate.Value,
+            @checked = mark.Candidate.State?.Checked,
+            min = mark.Candidate.State?.Minimum, max = mark.Candidate.State?.Maximum,
             enabled = mark.Candidate.Enabled ? (bool?)null : false,
             area = mark.Candidate.Source switch { ComputerUiSource.Popup => "popup", ComputerUiSource.Taskbar => "taskbar", _ => (string?)null },
             x = mark.ImageX, y = mark.ImageY, w = mark.ImageWidth, h = mark.ImageHeight,
@@ -172,7 +175,7 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
         cancellationToken.ThrowIfCancellationRequested();
         EnsureInteractiveDesktop();
         var kind = action.Kind.ToLowerInvariant();
-        if (kind == "wait") { await Task.Delay(1500, cancellationToken).ConfigureAwait(false); return; }
+        if (kind == "wait") { await Task.Delay(TimeSpan.FromSeconds(action.WaitSeconds), cancellationToken).ConfigureAwait(false); return; }
         if (kind == "launch")
         {
             var launch = ComputerAppRecognizer.ResolveLaunch(action.Target!, action.Arguments);
@@ -192,12 +195,13 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
             catch (InvalidOperationException) { } // The launcher may hand over to an already running instance and exit.
             return;
         }
-        var desktop = screenshots.ListTargets().SingleOrDefault(t => t.Kind == DesktopCaptureTargetKind.VirtualDesktop) ?? throw Changed();
+        var windows = screenshots.ListTargets();
+        var desktop = windows.SingleOrDefault(t => t.Kind == DesktopCaptureTargetKind.VirtualDesktop) ?? throw Changed();
         var view = frame.Public;
         if (kind is "focus" or "window")
         {
             var handle = action.WindowId is { Length: > 0 } id ? ParseHandle(id) : ParseHandle(frame.Subject?.Id ?? "");
-            if (handle == 0) throw new InvalidOperationException("Kein Fenster für diese Aktion gefunden. Beobachte erneut.");
+            if (handle == 0 || !IsWindow(handle)) throw new InvalidOperationException("Dieses Fenster gibt es nicht mehr. Beobachte erneut.");
             EnsureNotMissum(handle);
             if (kind == "window" && action.WindowAction == "resize")
             {
@@ -218,36 +222,47 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
             y = ToScreenCoordinate(action.Y.Value, view.Height, region.Y, region.Height);
         }
         var pointAction = kind is "move" or "click" or "double_click" or "right_click" or "middle_click" or "drag" or "scroll";
+        // An element belongs to the observed window, a point too when the picture showed that window alone.
+        var subject = target is { Candidate.Source: ComputerUiSource.Taskbar } || target is null && view.ImageRegion is null ? null : frame.Subject;
+        var (movedX, movedY) = subject is null ? (0, 0) : MovedBy(subject, windows);
+        (x, y) = (x + movedX, y + movedY);
+        if (subject is not null && (pointAction || target is not null)) UncoverWindow(ParseHandle(subject.Id), x, y);
         if (pointAction && IsMissumPoint(x, y)) throw new UnauthorizedAccessException("Missum kann sich nicht selbst steuern.");
         // The window under the target gets the focus first: a click would otherwise only activate a background
         // window, and keys would go to whatever window happens to be in front.
         if (kind != "move" && (pointAction || target is not null)) FocusWindowAt(x, y);
 
-        if (kind is "type" or "keypress" or "set_value")
+        void PressLeft(int atX, int atY) { Move(atX, atY, desktop); Click(0x0002, 0x0004); }
+        if (kind is "set_value" or "select")
         {
-            // Keyboard input goes to the subject: give the chosen element focus, otherwise make sure
-            // the observed window (not Missum) is in front.
-            if (target is not null)
+            BringToFront(ParseHandle(frame.Subject?.Id ?? ""));
+            var control = target!.Candidate with { X = target.Candidate.X + movedX, Y = target.Candidate.Y + movedY };
+            IReadOnlyList<nint> Popups() => frame.Subject is { } window ? PopupWindows(window) : [];
+            if (kind == "select") await ComputerControls.SelectAsync(control, action.Text!, Popups, PressLeft, cancellationToken).ConfigureAwait(false);
+            else if (!await ComputerControls.SetAsync(control, action.Text!, Popups, PressLeft, cancellationToken).ConfigureAwait(false))
             {
-                if (kind == "set_value")
-                {
-                    BringToFront(ParseHandle(frame.Subject?.Id ?? ""));
-                    if (await ComputerUiAutomation.TrySetValueAsync(target.Candidate.Element, action.Text!).ConfigureAwait(false)) return;
-                    Move(x, y, desktop); Click(0x0002, 0x0004);
-                    PressKey("ctrl+a", cancellationToken);
-                    if (action.Text!.Length > 0) TypeText(action.Text, cancellationToken); else PressKey("delete", cancellationToken);
-                    return;
-                }
-                if (!await ComputerUiAutomation.TryFocusAsync(target.Candidate.Element).ConfigureAwait(false)) { Move(x, y, desktop); Click(0x0002, 0x0004); }
+                if (action.Text!.Length > ComputerDesktopBroker.MaximumTypedCharacters)
+                    throw new InvalidOperationException($"Dieses Feld nimmt Text nur über die Tastatur an, dafür sind {action.Text.Length} Zeichen zu viel "
+                        + $"(höchstens {ComputerDesktopBroker.MaximumTypedCharacters} je Aktion). Es wurde nichts eingetragen.");
+                PressLeft(x, y);
+                PressKey("ctrl+a", cancellationToken);
+                if (action.Text!.Length > 0) TypeText(action.Text, cancellationToken); else PressKey("delete", cancellationToken);
             }
-            else if (frame.Subject is { } subject && GetForegroundProcessId() != subject.ProcessId)
+            return;
+        }
+
+        if (kind is "type" or "keypress")
+        {
+            // The owner may work in another window meanwhile: keys go to the observed program, never to
+            // whatever happens to be in front (its own dialogs and popups belong to the same process).
+            if (target?.Candidate.Source != ComputerUiSource.Taskbar && TypingTarget(frame, RememberedAgentWindow(windows), RememberedAt()) is { } program
+                && GetForegroundProcessId() != program.ProcessId)
             {
-                // The owner may work in another window meanwhile: keys go to the observed program, never to
-                // whatever happens to be in front (its own dialogs and popups belong to the same process).
-                BringToFront(ParseHandle(subject.Id));
-                if (GetForegroundProcessId() != subject.ProcessId)
+                BringToFront(ParseHandle(program.Id));
+                if (GetForegroundProcessId() != program.ProcessId)
                     throw new InvalidOperationException("Das beobachtete Fenster ließ sich nicht in den Vordergrund holen. Bitte erneut beobachten.");
             }
+            if (target is not null && !await ComputerUiAutomation.TryFocusAsync(target.Candidate.Element).ConfigureAwait(false)) PressLeft(x, y);
             if (GetForegroundProcessId() == Environment.ProcessId) throw new UnauthorizedAccessException("Missum kann sich nicht selbst steuern.");
             if (kind == "type") TypeText(action.Text!, cancellationToken); else PressKey(action.Key!, cancellationToken);
             return;
@@ -270,8 +285,8 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
             case "middle_click": Move(x, y, desktop); Click(0x0020, 0x0040); break;
             case "drag":
                 var dragRegion = GetImageRegion(view);
-                var endX = ToScreenCoordinate(action.EndX!.Value, view.Width, dragRegion.X, dragRegion.Width);
-                var endY = ToScreenCoordinate(action.EndY!.Value, view.Height, dragRegion.Y, dragRegion.Height);
+                var endX = ToScreenCoordinate(action.EndX!.Value, view.Width, dragRegion.X, dragRegion.Width) + movedX;
+                var endY = ToScreenCoordinate(action.EndY!.Value, view.Height, dragRegion.Y, dragRegion.Height) + movedY;
                 if (IsMissumPoint(endX, endY)) throw new UnauthorizedAccessException("Missum kann sich nicht selbst steuern.");
                 var (press, release) = action.Button?.ToLowerInvariant() switch
                 {
@@ -329,7 +344,8 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
         var foreground = CurrentForeground(targets);
         var focus = await ComputerUiAutomation.DescribeFocusAsync().ConfigureAwait(false);
         return new ComputerAfter(foreground?.Title ?? "", foreground?.Process ?? "",
-            windows.Where(window => !before.Contains(window.Id)).Select(window => window.DisplayName).Take(10).ToArray(),
+            // Without an observation before it nobody knows which windows are new.
+            before.Count == 0 ? [] : windows.Where(window => !before.Contains(window.Id)).Select(window => window.DisplayName).Take(10).ToArray(),
             frame.Public.Windows.Where(window => !now.Contains(window.Id)).Select(window => window.Title).Take(10).ToArray(),
             focus);
     }
@@ -459,6 +475,57 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
         return root != 0 && GetWindowThreadProcessId(root, out var pid) != 0 && pid == (uint)Environment.ProcessId;
     }
 
+    public async Task<ComputerTargetState?> DescribeTargetAsync(ComputerFrame frame, ComputerAction action, CancellationToken cancellationToken)
+    {
+        // A click at coordinates reached the smallest element around the point, the wheel what scrolls there.
+        var target = action.ElementIndex is { } index ? frame.Targets?.FirstOrDefault(item => item.Index == index)
+            : action is { X: { } x, Y: { } y } ? frame.Targets?.Where(item => x >= item.ImageX && x < item.ImageX + item.ImageWidth
+                && y >= item.ImageY && y < item.ImageY + item.ImageHeight
+                && (action.Kind != "scroll" || item.Candidate.Type is "List" or "Tree" or "Table" or "DataGrid" or "Document" or "Edit" or "Pane"))
+                .MinBy(static item => item.ImageWidth * item.ImageHeight) : null;
+        if (target is null) return null;
+        if (action.Kind == "scroll")
+            return new(target.Candidate.Name, null, target.Candidate.Type is "List" or "ListItem" or "Tree" or "TreeItem" or "Table" or "DataGrid" or "DataItem");
+        string? held = null;
+        if (action.Kind is "click" or "double_click" or "type" or "keypress" or "set_value" or "select")
+            try
+            {
+                held = await ComputerControls.DescribeAsync(target.Candidate, action.Kind == "select" ? action.Text : null)
+                    .WaitAsync(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException) { } // a busy program: its control is named without its state
+        return new(target.Candidate.Name, held);
+    }
+
+    /// <summary>How far a window has been moved since the observation; a window of another size is laid out anew.</summary>
+    private static (int X, int Y) MovedBy(ComputerWindow subject, IReadOnlyList<DesktopCaptureTarget> windows) =>
+        windows.FirstOrDefault(window => window.Kind == DesktopCaptureTargetKind.Window && window.Id == subject.Id) is { } now
+            && now.Width == subject.Width && now.Height == subject.Height ? (now.X - subject.X, now.Y - subject.Y) : (0, 0);
+
+    /// <summary>
+    /// The owner works in parallel and may have put another window over the observed one: it comes to the front again, so
+    /// that a click never lands in a window the model did not mean.
+    /// </summary>
+    private static void UncoverWindow(nint window, int x, int y)
+    {
+        if (window == 0 || IsPartOf(window, x, y)) return;
+        BringToFront(window);
+        if (!IsPartOf(window, x, y))
+            throw new InvalidOperationException("An dieser Stelle liegt inzwischen ein anderes Fenster, oder das beobachtete hat sich verändert. Die Aktion wurde nicht ausgeführt; beobachte erneut.");
+    }
+
+    /// <summary>Whether a screen point shows the window itself, a dialog of it, or an open menu or list of its program.</summary>
+    private static bool IsPartOf(nint window, int x, int y)
+    {
+        var root = GetAncestor(WindowFromPoint(new Point(x, y)), 2);
+        if (root == 0) return false;
+        if (root == window || GetAncestor(root, 3) == window) return true;
+        // Menus and drop-down lists are windows without a title bar; a second main window of the program is another window.
+        const int TitleBar = 0x00C00000;
+        return GetWindowThreadProcessId(root, out var pid) != 0 && GetWindowThreadProcessId(window, out var own) != 0 && pid == own
+            && (GetWindowLong(root, -16) & TitleBar) != TitleBar;
+    }
+
     /// <summary>Brings the top-level window at a screen point to the front, unless it already belongs to the program in front.</summary>
     private static void FocusWindowAt(int x, int y)
     {
@@ -537,6 +604,16 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
         Volatile.Write(ref _agentWindow, handle);
         Volatile.Write(ref _agentWindowTicks, Environment.TickCount64);
     }
+
+    private static DateTimeOffset RememberedAt() =>
+        DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64 - Volatile.Read(ref _agentWindowTicks));
+
+    /// <summary>
+    /// The window that gets typed text: the observed one. A picture of the whole desktop shows many; there it is the one the
+    /// agent has worked in since, not the one that happened to be in front when the picture was taken.
+    /// </summary>
+    internal static ComputerWindow? TypingTarget(ComputerFrame frame, ComputerWindow? worked, DateTimeOffset workedAt) =>
+        frame.Public.ImageRegion is null && worked is not null && workedAt >= frame.CapturedAt ? worked : frame.Subject;
 
     private static ComputerWindow? RememberedAgentWindow(IReadOnlyList<DesktopCaptureTarget> targets)
     {
@@ -710,6 +787,8 @@ internal sealed class WindowsComputerDesktopPlatform(DesktopScreenshotService sc
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool EnumWindows(EnumWindowsProc callback, nint parameter);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsIconic(nint window);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindow(nint window);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(nint window, int index);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsZoomed(nint window);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);

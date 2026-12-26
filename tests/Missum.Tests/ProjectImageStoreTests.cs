@@ -15,6 +15,9 @@ public sealed class ProjectImageStoreTests
         Assert.Equal("assets/images/hafen-20261129-140509.png", ProjectImageStore.Save(source, workspace, metadata));
         Assert.Equal("assets/images/hafen-20261129-140509-2.png", ProjectImageStore.Save(source, workspace, metadata));
         Assert.True(File.Exists(Path.Combine(workspace, "assets", "images", "hafen-20261129-140509-2.png")));
+        // Generated videos have a folder of their own.
+        metadata["projectPath"] = "assets/videos/hafen-20261129-140509.mp4";
+        Assert.Equal("assets/videos/hafen-20261129-140509.mp4", ProjectImageStore.Save(source, workspace, metadata));
     }
 
     [Theory]

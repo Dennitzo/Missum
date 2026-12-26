@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Missum.App.Services;
@@ -6,33 +5,53 @@ using Missum.Core.Contracts;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
+using Windows.Media.Editing;
 using Windows.Storage;
 using Windows.System;
 
 namespace Missum.App.Controls;
 
-/// <summary>Native image previews and links to locally stored output files. Payload URLs are never opened.</summary>
+/// <summary>
+/// The files of a tool step or a message as a row of small thumbnails. A click opens the stored original in its default
+/// program; payload URLs are never opened.
+/// </summary>
 public sealed partial class NativeArtifactLinks : StackPanel
 {
     private const int MaximumPreviewRetries = 2;
+    private const int KnownPictureCount = 160;
+
+    // Pictures shown before are there at once when the reader scrolls back or returns to a chat. Only the display thread uses them.
+    private static readonly Dictionary<(Guid? Message, Guid File), KnownPicture> KnownPictures = [];
+    private static readonly Queue<(Guid? Message, Guid File)> KnownOrder = new();
+    // Videos open a decoder each; a chat with many of them loads them a few at a time.
+    private static readonly SemaphoreSlim Decoding = new(3, 3);
+
     private readonly IChatArtifactRepository _artifacts;
     private readonly AssistantArtifactPreviewService _previews;
     private readonly Guid? _messageId;
-    private readonly StackPanel _links = new() { Spacing = 6 };
-    private readonly InfoBar _error = new() { Severity = InfoBarSeverity.Error, IsClosable = true, IsOpen = false };
-    private readonly Dictionary<Guid, ArtifactLinkView> _views = [];
+    private readonly NativeThumbnailRow _row = new();
+    // Collapsed while closed: a closed bar still takes the gap to the row.
+    private readonly InfoBar _error = new() { Severity = InfoBarSeverity.Error, IsClosable = true, IsOpen = false, Visibility = Visibility.Collapsed };
+    private readonly Dictionary<Guid, NativeArtifactThumbnail> _tiles = [];
     private readonly HashSet<Guid> _opening = [];
     private Func<StorageFile, Task<bool>>? _openFileSmokeAdapter;
     private Func<Guid, CancellationToken, Task>? _beforePreviewSmokeAdapter;
 
-    /// <summary>
-    /// Opens a publication chapter preview (PDF path, card title) in an in-app tab. Set by the assistant page;
-    /// without it the chapter opens in the default program like any other file.
-    /// </summary>
-    internal static Func<string, string, bool>? OpenPublicationSection { get; set; }
+    private sealed record KnownPicture(BitmapImage Source, double Ratio, double Scale);
+
+    /// <summary>The tiles in the order they are shown.</summary>
+    internal IReadOnlyList<NativeArtifactThumbnail> Thumbnails =>
+        [.. _row.Children.Select(button => _tiles.Values.Single(tile => ReferenceEquals(tile.Button, button)))];
+
+    /// <summary>The height of a row before its first layout, from the number of files and a common shape.</summary>
+    internal static double EstimatedHeight(int files, double width)
+    {
+        var perLine = Math.Max(1, (int)((width + NativeThumbnailRow.Gap) / (120 + NativeThumbnailRow.Gap)));
+        var lines = Math.Max(1, (files + perLine - 1) / perLine);
+        return lines * NativeArtifactThumbnail.TileHeight + (lines - 1) * NativeThumbnailRow.Gap;
+    }
 
     internal Func<StorageFile, Task<bool>>? OpenFileSmokeAdapter
     {
@@ -47,7 +66,7 @@ public sealed partial class NativeArtifactLinks : StackPanel
     private static void RequireSmokeAdapter(Delegate? adapter)
     {
         if (adapter is not null && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MISSUM_SMOKE_INSTANCE_KEY")))
-            throw new InvalidOperationException("Bildkarten-Testadapter sind ausschließlich im isolierten Portable-Smoke erlaubt.");
+            throw new InvalidOperationException("Testadapter der Dateivorschau sind ausschließlich im isolierten Portable-Smoke erlaubt.");
     }
 
     /// <param name="artifactsArray">The message's artifacts JSON array, or an absent/null value.</param>
@@ -63,28 +82,29 @@ public sealed partial class NativeArtifactLinks : StackPanel
         _messageId = messageId;
         Spacing = 8;
         NativeNotice.Attach(_error);
-        Children.Add(_links);
+        _error.Closed += (_, _) => _error.Visibility = Visibility.Collapsed;
+        Children.Add(_row);
         Children.Add(_error);
         Loaded += (_, _) =>
         {
             if (!IsLoaded) return;
-            foreach (var (id, view) in _views)
+            foreach (var (id, tile) in _tiles)
             {
-                view.PreviewFailed = false;
-                StartImagePreview(id, view);
+                tile.GaveUp = false;
+                StartPreview(id, tile);
             }
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
-            foreach (var view in _views.Values) view.CancelPreview();
+            foreach (var tile in _tiles.Values) tile.CancelLoading();
         };
         UpdateArtifacts(artifacts);
     }
 
     public void UpdateArtifacts(JsonElement artifactsArray) => UpdateArtifacts(ReadArray(artifactsArray));
 
-    /// <summary>Updates labels while preserving existing buttons during response streaming.</summary>
+    /// <summary>Updates the files while preserving existing tiles during response streaming.</summary>
     public void UpdateArtifacts(JsonElement[] artifacts)
     {
         ArgumentNullException.ThrowIfNull(artifacts);
@@ -93,45 +113,50 @@ public sealed partial class NativeArtifactLinks : StackPanel
         foreach (var artifact in artifacts)
         {
             if (!Guid.TryParse(ReadString(artifact, "id"), out var id) || id == Guid.Empty || !seen.Add(id)) continue;
-            if (!_views.TryGetValue(id, out var view))
+            if (!_tiles.TryGetValue(id, out var tile))
             {
-                view = new ArtifactLinkView();
-                _views.Add(id, view);
-                AutomationProperties.SetAutomationId(view.Button, "artifact-" + id.ToString("N"));
-                var currentView = view;
                 // OpenArtifactAsync handles expected failures in the inline InfoBar.
-                view.Button.Click += (_, _) => { _ = OpenArtifactAsync(id, currentView); };
+                _tiles.Add(id, tile = new NativeArtifactThumbnail(() => _ = OpenArtifactAsync(id)));
+                AutomationProperties.SetAutomationId(tile.Button, "artifact-" + id.ToString("N"));
             }
             long? length = artifact.TryGetProperty("length", out var size) && size.ValueKind == JsonValueKind.Number
                 && size.TryGetInt64(out var count) && count >= 0 ? count : null;
-            view.Update(ReadString(artifact, "fileName", "Erzeugte Datei"), ReadString(artifact, "contentType"), length,
-                ReadString(artifact, "sha256"));
-            StartImagePreview(id, view);
-            desired.Add(view.Button);
+            tile.Update(ReadString(artifact, "fileName"), ReadString(artifact, "contentType"), length, ReadString(artifact, "sha256"));
+            StartPreview(id, tile);
+            desired.Add(tile.Button);
         }
-        foreach (var stale in _views.Keys.Where(id => !seen.Contains(id)).ToArray())
+        foreach (var stale in _tiles.Keys.Where(id => !seen.Contains(id)).ToArray())
         {
-            _views[stale].Dispose();
-            _links.Children.Remove(_views[stale].Button);
-            _views.Remove(stale);
+            _tiles[stale].Dispose();
+            _row.Children.Remove(_tiles[stale].Button);
+            _tiles.Remove(stale);
         }
         for (var index = 0; index < desired.Count; index++)
         {
-            if (index < _links.Children.Count && ReferenceEquals(_links.Children[index], desired[index])) continue;
-            _links.Children.Remove(desired[index]);
-            _links.Children.Insert(index, desired[index]);
+            if (index < _row.Children.Count && ReferenceEquals(_row.Children[index], desired[index])) continue;
+            _row.Children.Remove(desired[index]);
+            _row.Children.Insert(index, desired[index]);
         }
         Visibility = desired.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void StartImagePreview(Guid id, ArtifactLinkView view)
+    private void StartPreview(Guid id, NativeArtifactThumbnail tile)
     {
-        if (!IsLoaded || !view.IsImage || view.Preview.HasImage || view.PreviewLoading || view.PreviewFailed) return;
-        var (version, token) = view.BeginPreview();
-        _ = LoadImagePreviewAsync(id, view, version, token);
+        if (!IsLoaded || !tile.IsVisual || tile.HasPicture || tile.IsLoadingPicture || tile.GaveUp) return;
+        KnownPicture? known = null;
+        if (_beforePreviewSmokeAdapter is null && KnownPictures.TryGetValue((_messageId, id), out known) && known.Scale >= DisplayScale)
+        {
+            tile.Show(known.Source, known.Ratio);
+            return;
+        }
+        var (version, token) = tile.BeginLoading();
+        if (known is not null) tile.ExpectShape(known.Ratio);
+        _ = LoadPreviewAsync(id, tile, version, token);
     }
 
-    private async Task LoadImagePreviewAsync(Guid id, ArtifactLinkView view, long version, CancellationToken token)
+    private double DisplayScale => XamlRoot?.RasterizationScale ?? 1;
+
+    private async Task LoadPreviewAsync(Guid id, NativeArtifactThumbnail tile, long version, CancellationToken token)
     {
         try
         {
@@ -139,76 +164,130 @@ public sealed partial class NativeArtifactLinks : StackPanel
             {
                 try
                 {
-                    await LoadImagePreviewAttemptAsync(id, view, version, token);
+                    await LoadPreviewAttemptAsync(id, tile, version, token);
                     return;
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
                 catch (Exception exception) when (exception is not OutOfMemoryException)
                 {
-                    if (!IsCurrentPreview(id, view, version, token)) return;
+                    if (!IsCurrentPreview(id, tile, version, token)) return;
                     var transient = IsTransientImageFailure(exception);
                     var message = DescribeImageFailure(exception);
                     if (!transient || retry >= MaximumPreviewRetries)
                     {
-                        view.PreviewFailed = true;
-                        view.Preview.ShowFailure(message + (transient ? "\nBitte „Öffnen“ erneut versuchen." : ""));
+                        tile.GaveUp = true;
+                        tile.ShowNamed(NativeText.Format("Keine Vorschau: {0}", "No preview: {0}", message)
+                            + (transient ? "\n" + NativeText.Select("Ein Klick versucht es erneut.", "Click to try again.") : ""));
                         return;
                     }
                     var delay = TimeSpan.FromSeconds(1 << retry);
                     var seconds = (int)delay.TotalSeconds;
-                    view.Preview.ShowFailure(message + $"\nErneuter Versuch in {seconds} {(seconds == 1 ? "Sekunde" : "Sekunden")} …");
+                    tile.ShowRetry(message + "\n" + (seconds == 1 ? NativeText.Select("Erneuter Versuch in 1 Sekunde …", "Trying again in 1 second…")
+                        : NativeText.Format("Erneuter Versuch in {0} Sekunden …", "Trying again in {0} seconds…", seconds)));
                     await Task.Delay(delay, token);
-                    if (!IsCurrentPreview(id, view, version, token)) return;
+                    if (!IsCurrentPreview(id, tile, version, token)) return;
                 }
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        finally { view.EndPreview(version); }
+        finally { tile.EndLoading(version); }
     }
 
-    private async Task LoadImagePreviewAttemptAsync(Guid id, ArtifactLinkView view, long version, CancellationToken token)
+    private async Task LoadPreviewAttemptAsync(Guid id, NativeArtifactThumbnail tile, long version, CancellationToken token)
     {
         // Image URLs and paths in a model payload never authorize access.
         // The repository and owning message select the original local blob.
         var sourceArtifact = await _artifacts.GetAsync(id, token)
-            ?? throw new InvalidOperationException("Das Originalbild ist nicht mehr lokal vorhanden.");
+            ?? throw new InvalidOperationException((tile.IsVideo ? "Das Video" : "Das Originalbild") + " ist nicht mehr lokal vorhanden.");
         if (_messageId is { } expectedSourceMessage && sourceArtifact.MessageId != expectedSourceMessage)
-            throw new InvalidOperationException("Das Bild gehört nicht zu dieser Nachricht.");
-        if (!IsCurrentPreview(id, view, version, token)) return;
-        var artifact = await _previews.ResolveOriginalArtifactAsync(id, token);
+            throw new InvalidOperationException((tile.IsVideo ? "Das Video" : "Das Bild") + " gehört nicht zu dieser Nachricht.");
+        if (!IsCurrentPreview(id, tile, version, token)) return;
+        // Only pictures can have a smaller stand-in whose original is still to be fetched. An analyzed video brings its picture.
+        var artifact = tile.IsVideo ? sourceArtifact : await _previews.ResolveOriginalArtifactAsync(id, token);
+        var shown = AssistantArtifactOriginalResolver.Presented(artifact);
         if (_messageId is { } expectedMessage && artifact.MessageId != expectedMessage)
             throw new InvalidOperationException("Das Bild gehört nicht zu dieser Nachricht.");
-        if (!IsCurrentPreview(id, view, version, token)) return;
-        view.UpdateResolvedLabels(artifact.FileName, artifact.ContentType, artifact.Length);
-        if (!artifact.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        if (!IsCurrentPreview(id, tile, version, token)) return;
+        tile.UpdateResolvedLabels(shown.FileName, shown.ContentType, shown.Length);
+        if (!shown.ContentType.StartsWith(tile.IsVideo ? "video/" : "image/", StringComparison.OrdinalIgnoreCase))
         {
-            view.DisableImagePreview();
+            tile.GaveUp = true;
+            tile.ShowNamed();
             return;
         }
         if (_beforePreviewSmokeAdapter is { } beforePreview) await beforePreview(id, token);
-        if (!IsCurrentPreview(id, view, version, token)) return;
-        var path = await _previews.MaterializeOriginalAsync(artifact.Id, token);
-        var file = await StorageFile.GetFileFromPathAsync(path).AsTask(token);
+        if (!IsCurrentPreview(id, tile, version, token)) return;
+        var file = await StorageFile.GetFileFromPathAsync(await _previews.MaterializeAsync(artifact, token)).AsTask(token);
+        var scale = DisplayScale;
+        await Decoding.WaitAsync(token);
+        KnownPicture? picture;
+        try
+        {
+            picture = artifact.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase)
+                ? await ReadPosterAsync(file, scale, token) : await ReadPictureAsync(file, scale, token);
+        }
+        finally { Decoding.Release(); }
+        if (!IsCurrentPreview(id, tile, version, token)) return;
+        if (picture is null)
+        {
+            tile.GaveUp = true;
+            tile.ShowNamed();
+            return;
+        }
+        Remember((_messageId, id), picture);
+        tile.Show(picture.Source, picture.Ratio);
+    }
+
+    private static void Remember((Guid? Message, Guid File) key, KnownPicture picture)
+    {
+        if (!KnownPictures.ContainsKey(key)) KnownOrder.Enqueue(key);
+        KnownPictures[key] = picture;
+        if (KnownOrder.Count > KnownPictureCount) KnownPictures.Remove(KnownOrder.Dequeue());
+    }
+
+    private static async Task<KnownPicture> ReadPictureAsync(StorageFile file, double scale, CancellationToken token)
+    {
         using var stream = await file.OpenAsync(FileAccessMode.Read).AsTask(token);
         var decoder = await BitmapDecoder.CreateAsync(stream).AsTask(token);
-        var width = decoder.OrientedPixelWidth;
-        var height = decoder.OrientedPixelHeight;
+        var (width, height) = (decoder.OrientedPixelWidth, decoder.OrientedPixelHeight);
         if (width == 0 || height == 0) throw new InvalidOperationException("Das Bild hat keine gültige Größe.");
-        if (!IsCurrentPreview(id, view, version, token)) return;
-        // Decode from the original, but bound display memory even for tall
-        // or very large images. Opening retains the untouched original.
-        var scale = Math.Min(1d, Math.Min(2048d / width, 2048d / height));
+        var (decodeWidth, decodeHeight) = DecodeSize(width, height, scale);
         var bitmap = new BitmapImage
         {
-            DecodePixelType = DecodePixelType.Physical,
-            DecodePixelWidth = Math.Max(1, (int)Math.Round(width * scale)),
-            DecodePixelHeight = Math.Max(1, (int)Math.Round(height * scale)),
-            CreateOptions = BitmapCreateOptions.IgnoreImageCache,
+            DecodePixelType = DecodePixelType.Physical, DecodePixelWidth = decodeWidth, DecodePixelHeight = decodeHeight,
         };
         stream.Seek(0);
         await bitmap.SetSourceAsync(stream).AsTask(token);
-        if (!IsCurrentPreview(id, view, version, token)) return;
-        view.Preview.Show(bitmap, width, height, artifact.FileName);
+        return new(bitmap, (double)width / height, scale);
+    }
+
+    /// <summary>A frame from the start of the video; null without a decoder for it. The file can still be opened.</summary>
+    private static async Task<KnownPicture?> ReadPosterAsync(StorageFile file, double scale, CancellationToken token)
+    {
+        try
+        {
+            var clip = await MediaClip.CreateFromFileAsync(file).AsTask(token);
+            var size = clip.GetVideoEncodingProperties();
+            if (size.Width == 0 || size.Height == 0) return null;
+            var composition = new MediaComposition();
+            composition.Clips.Add(clip);
+            var (width, height) = DecodeSize(size.Width, size.Height, scale);
+            // A little after the start: some videos fade in from black.
+            var time = TimeSpan.FromSeconds(Math.Min(.5, composition.Duration.TotalSeconds / 2));
+            using var frame = await composition.GetThumbnailAsync(time, width, height, VideoFramePrecision.NearestFrame).AsTask(token);
+            var poster = new BitmapImage();
+            await poster.SetSourceAsync(frame).AsTask(token);
+            return new(poster, (double)size.Width / size.Height, scale);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException && !token.IsCancellationRequested) { return null; }
+    }
+
+    /// <summary>As many pixels as the tile shows, so that many large pictures stay cheap. Opening uses the untouched original.</summary>
+    private static (int Width, int Height) DecodeSize(uint width, uint height, double scale)
+    {
+        var factor = Math.Max(NativeArtifactThumbnail.WidthOf((double)width / height) / width, NativeArtifactThumbnail.TileHeight / height) * scale;
+        factor = Math.Min(Math.Min(1, factor), 4096d / Math.Max(width, height));
+        return (Math.Max(1, (int)Math.Round(width * factor)), Math.Max(1, (int)Math.Round(height * factor)));
     }
 
     private static bool IsTransientImageFailure(Exception exception) => exception switch
@@ -238,13 +317,13 @@ public sealed partial class NativeArtifactLinks : StackPanel
         _ => exception.Message,
     };
 
-    private bool IsCurrentPreview(Guid id, ArtifactLinkView view, long version, CancellationToken token) =>
-        !token.IsCancellationRequested && IsCurrent(id, view) && view.PreviewVersion == version;
+    private bool IsCurrentPreview(Guid id, NativeArtifactThumbnail tile, long version, CancellationToken token) =>
+        !token.IsCancellationRequested && IsCurrent(id, tile) && tile.Version == version;
 
-    private async Task OpenArtifactAsync(Guid id, ArtifactLinkView view)
+    private async Task OpenArtifactAsync(Guid id)
     {
-        if (!_opening.Add(id)) return;
-        view.Button.IsEnabled = false;
+        if (!_tiles.TryGetValue(id, out var tile) || !_opening.Add(id)) return;
+        tile.Button.IsEnabled = false;
         _error.IsOpen = false;
         try
         {
@@ -254,181 +333,52 @@ public sealed partial class NativeArtifactLinks : StackPanel
                 ?? throw new InvalidOperationException("Die erzeugte Datei ist nicht mehr lokal vorhanden.");
             if (_messageId is { } expectedSourceMessage && sourceArtifact.MessageId != expectedSourceMessage)
                 throw new InvalidOperationException("Die erzeugte Datei gehört nicht zu dieser Nachricht.");
-            if (!IsCurrent(id, view)) return;
+            if (!IsCurrent(id, tile)) return;
             var artifact = await _previews.ResolveOriginalArtifactAsync(id, CancellationToken.None);
             if (_messageId is { } expectedMessage && artifact.MessageId != expectedMessage)
                 throw new InvalidOperationException("Die erzeugte Datei gehört nicht zu dieser Nachricht.");
-            if (!IsCurrent(id, view)) return;
-            view.UpdateResolvedLabels(artifact.FileName, artifact.ContentType, artifact.Length);
+            if (!IsCurrent(id, tile)) return;
+            var shown = AssistantArtifactOriginalResolver.Presented(artifact);
+            tile.UpdateResolvedLabels(shown.FileName, shown.ContentType, shown.Length);
             var path = await _previews.MaterializeOriginalAsync(artifact.Id, CancellationToken.None);
-            if (!IsCurrent(id, view)) return;
-            if (artifact.Provider == PublicationSectionPreviewService.Provider && OpenPublicationSection is { } openSection
-                && openSection(path, Path.GetFileNameWithoutExtension(artifact.FileName))) return;
+            if (!IsCurrent(id, tile)) return;
             var file = await StorageFile.GetFileFromPathAsync(path);
-            if (!IsCurrent(id, view)) return;
+            if (!IsCurrent(id, tile)) return;
             if (!await (_openFileSmokeAdapter is { } openFile ? openFile(file) : Launcher.LaunchFileAsync(file).AsTask()))
                 throw new InvalidOperationException("Die Datei konnte nicht geöffnet werden. Prüfe, ob ein Standardprogramm für dieses Dateiformat eingerichtet ist.");
-            if (IsCurrent(id, view) && view.IsImage && !view.Preview.HasImage)
+            if (IsCurrent(id, tile) && tile.IsVisual && !tile.HasPicture)
             {
                 // Resolving/opening the original can have started the gateway
                 // or recovered a legacy upload after the preview exhausted its
-                // limited retry budget. Reuse this card and the successful file.
-                view.CancelPreview();
-                view.PreviewFailed = false;
-                StartImagePreview(id, view);
+                // limited retry budget. Reuse this tile and the successful file.
+                tile.CancelLoading();
+                tile.GaveUp = false;
+                StartPreview(id, tile);
             }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            if (IsCurrent(id, view))
+            if (IsCurrent(id, tile))
             {
                 _error.Title = NativeText.Get("Datei konnte nicht geöffnet werden");
                 _error.Message = DescribeImageFailure(exception);
+                _error.Visibility = Visibility.Visible;
                 _error.IsOpen = true;
             }
         }
         finally
         {
             _opening.Remove(id);
-            view.Button.IsEnabled = true;
+            tile.Button.IsEnabled = true;
         }
     }
 
-    private bool IsCurrent(Guid id, ArtifactLinkView view) => IsLoaded
-        && _views.TryGetValue(id, out var current) && ReferenceEquals(current, view);
+    private bool IsCurrent(Guid id, NativeArtifactThumbnail tile) => IsLoaded
+        && _tiles.TryGetValue(id, out var current) && ReferenceEquals(current, tile);
 
     private static JsonElement[] ReadArray(JsonElement value) => value.ValueKind == JsonValueKind.Array ? value.EnumerateArray().ToArray() : [];
 
     private static string ReadString(JsonElement value, string property, string fallback = "") =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(property, out var text) && text.ValueKind == JsonValueKind.String
             ? text.GetString() ?? fallback : fallback;
-
-    private sealed class ArtifactLinkView : IDisposable
-    {
-        private readonly FontIcon _icon = new() { Glyph = "\uE8A5", FontSize = 20, Foreground = NativeIconPalette.BrushFor("document"), VerticalAlignment = VerticalAlignment.Center };
-        private readonly TextBlock _name = new() { FontSize = 14, Foreground = NativeThemeBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis };
-        private readonly TextBlock _details = new() { FontSize = 12, Foreground = NativeThemeBrushes.MutedText, TextTrimming = TextTrimming.CharacterEllipsis };
-        private string? _previewSignature;
-        private CancellationTokenSource? _previewCancellation;
-        private bool _resolvedLabels;
-
-        public ArtifactLinkView()
-        {
-            var row = new Grid { ColumnSpacing = 12 };
-            row.ColumnDefinitions.Add(new() { Width = new GridLength(24) });
-            row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-            row.Children.Add(_icon);
-            var labels = new StackPanel { Spacing = 3 };
-            labels.Children.Add(_name); labels.Children.Add(_details);
-            Grid.SetColumn(labels, 1); row.Children.Add(labels);
-            var open = new TextBlock { Text = NativeText.Get("Öffnen"), FontSize = 12, Foreground = NativeThemeBrushes.MutedText, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(open, 2); row.Children.Add(open);
-            var content = new Grid();
-            content.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            content.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            content.Children.Add(Preview);
-            Grid.SetRow(row, 1); content.Children.Add(row);
-            Button = new Button
-            {
-                Content = content,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(12),
-                CornerRadius = new CornerRadius(12),
-                BorderThickness = new Thickness(1),
-                BorderBrush = NativeThemeBrushes.Resource("MissumStrokeBrush", 55),
-                Background = NativeThemeBrushes.Resource("MissumLayerBrush", 33),
-            };
-        }
-
-        public Button Button { get; }
-        internal NativeArtifactImagePreview Preview { get; } = new();
-        internal bool IsImage { get; private set; }
-        internal bool PreviewLoading { get; private set; }
-        internal bool PreviewFailed { get; set; }
-        internal long PreviewVersion { get; private set; }
-
-        public void Update(string name, string contentType, long? length, string sha256)
-        {
-            var signature = name + "\0" + contentType + "\0" + length + "\0" + sha256;
-            if (_previewSignature != signature)
-            {
-                _previewSignature = signature;
-                CancelPreview();
-                _resolvedLabels = false;
-                IsImage = contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
-                PreviewFailed = false;
-                Preview.Reset(IsImage);
-            }
-            if (!_resolvedLabels) UpdateLabels(name, contentType, length);
-        }
-
-        internal (long Version, CancellationToken Token) BeginPreview()
-        {
-            CancelPreview();
-            _previewCancellation = new CancellationTokenSource();
-            PreviewLoading = true;
-            Preview.Reset(IsImage);
-            return (PreviewVersion, _previewCancellation.Token);
-        }
-
-        public void Dispose() => CancelPreview();
-
-        internal void CancelPreview()
-        {
-            PreviewVersion++;
-            _previewCancellation?.Cancel();
-            _previewCancellation?.Dispose();
-            _previewCancellation = null;
-            PreviewLoading = false;
-        }
-
-        internal void EndPreview(long version)
-        {
-            if (PreviewVersion != version) return;
-            _previewCancellation?.Dispose();
-            _previewCancellation = null;
-            PreviewLoading = false;
-        }
-
-        internal void DisableImagePreview()
-        {
-            IsImage = false;
-            Preview.Reset(false);
-        }
-
-        internal void UpdateResolvedLabels(string name, string contentType, long? length)
-        {
-            _resolvedLabels = true;
-            UpdateLabels(name, contentType, length);
-        }
-
-        public void UpdateLabels(string name, string contentType, long? length)
-        {
-            _name.Text = string.IsNullOrWhiteSpace(name) ? "Erzeugte Datei" : name;
-            var iconKey = NativeIconPalette.FileKey(name);
-            _icon.Foreground = NativeIconPalette.BrushFor(iconKey);
-            _icon.Glyph = iconKey switch
-            {
-                "pdf" => "\uEA90", "image" => "\uEB9F", "audio" => "\uE767", "video" => "\uE714",
-                "code" => "\uE943", _ => "\uE8A5",
-            };
-            var extension = Path.GetExtension(name).TrimStart('.');
-            var format = extension.Length is > 0 and <= 12 && extension.All(char.IsLetterOrDigit)
-                ? extension.ToUpperInvariant() : string.IsNullOrWhiteSpace(contentType) ? "Datei" : contentType;
-            _details.Text = length is { } bytes ? format + " · " + FormatSize(bytes) : format;
-            AutomationProperties.SetName(Button, $"{_name.Text}, {_details.Text}, öffnen");
-            ToolTipService.SetToolTip(Button, _name.Text + "\n" + _details.Text);
-        }
-
-        private static string FormatSize(long bytes) => bytes switch
-        {
-            < 1024 => bytes.ToString("N0", CultureInfo.CurrentCulture) + " B",
-            < 1024 * 1024 => (bytes / 1024d).ToString("N1", CultureInfo.CurrentCulture) + " KB",
-            < 1024L * 1024 * 1024 => (bytes / (1024d * 1024)).ToString("N1", CultureInfo.CurrentCulture) + " MB",
-            _ => (bytes / (1024d * 1024 * 1024)).ToString("N1", CultureInfo.CurrentCulture) + " GB",
-        };
-    }
 }
-

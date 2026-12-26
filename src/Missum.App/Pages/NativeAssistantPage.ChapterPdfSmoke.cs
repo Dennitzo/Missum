@@ -16,16 +16,16 @@ using Microsoft.UI.Xaml.Controls;
 namespace Missum.App.Pages;
 
 /// <summary>
-/// MISSUM_SMOKE_UI_SECTIONTAB=1: renders one chapter of a small publication with the real chapter renderer,
-/// posts it as a card under a coding.edit step and opens it in its own tab, then closes the tab again.
-/// Writes sectiontab-*.png and native-sectiontab-validation.json into the data directory.
+/// MISSUM_SMOKE_UI_CHAPTERPDF=1: renders one chapter of a small publication with the real chapter renderer, posts it
+/// under a coding.edit step and opens it there. Writes chapterpdf-chat.png and native-chapterpdf-validation.json into
+/// the data directory.
 /// </summary>
 public sealed partial class NativeAssistantPage
 {
-    private async Task VerifySectionTabSmokeAsync()
+    private async Task VerifyChapterPdfSmokeAsync()
     {
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MISSUM_SMOKE_INSTANCE_KEY")))
-            throw new InvalidOperationException("Der Kapitel-Tab-Smoke ist ausschließlich im isolierten Portable-Smoke erlaubt.");
+            throw new InvalidOperationException("Der Kapitel-PDF-Smoke ist ausschließlich im isolierten Portable-Smoke erlaubt.");
         if (App.Current.MainWindow is { } window) window.AppWindow.Resize(SmokeWindowSize(1440, 960));
         var report = new Dictionary<string, object?>();
         var checks = new Dictionary<string, object?>();
@@ -46,7 +46,7 @@ public sealed partial class NativeAssistantPage
 
         var chats = App.Current.GetService<IChatRepository>();
         var artifacts = App.Current.GetService<IChatArtifactRepository>();
-        var session = await chats.CreateSessionAsync("Kapitel-Tab-Smoke", _lifetime.Token);
+        var session = await chats.CreateSessionAsync("Kapitel-PDF-Smoke", _lifetime.Token);
         const string text = "Ich habe die Herleitung ergänzt.\n\n";
         var message = await chats.AddMessageAsync(session.Id, ChatRole.Assistant, text, MessageStatus.Completed, cancellationToken: _lifetime.Token);
         const string stepId = "section-edit";
@@ -82,26 +82,21 @@ public sealed partial class NativeAssistantPage
             .FirstOrDefault(item => AutomationProperties.GetAutomationId(item) == "artifact-" + card.Id.ToString("N"));
         checks["cardUnderEdit"] = button is not null;
         report["card"] = card.FileName;
-        report["chat"] = await CaptureWindowAsync("sectiontab-1-card.png");
+        report["chat"] = await CaptureWindowAsync("chapterpdf-chat.png");
         if (button is not null)
         {
+            var opened = "";
+            links!.OpenFileSmokeAdapter = file => { opened = file.Path; return Task.FromResult(true); };
             ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
-            await WaitForAsync(() => _activeSectionTab is not null, "Der Kapitel-Tab wurde nicht geöffnet");
-            await WaitForAsync(() => _activeSectionTab?.View.HasCompletedNavigation == true, "Das Kapitel-PDF wurde nicht geladen");
-            await Task.Delay(1200);
-            checks["tabOpen"] = _activeSectionTab is { } tab && SessionTabsPanel.Children.Contains(tab.Container)
-                && BodyGrid.Visibility == Visibility.Collapsed && ReferenceEquals(_toolDetailsHost.Content, tab.View);
-            checks["tabTitle"] = _activeSectionTab?.Title == Path.GetFileNameWithoutExtension(card.FileName);
-            report["tab"] = await CaptureWindowAsync("sectiontab-2-tab.png");
-            ClosePublicationSectionTab(_activeSectionTab!);
-            await Task.Delay(300);
-            checks["closedBackToChat"] = _activeSectionTab is null && _sectionTabs.Count == 0 && BodyGrid.Visibility == Visibility.Visible;
+            await WaitForAsync(() => opened.Length > 0, "Das Kapitel-PDF wurde nicht geöffnet");
+            var openedBytes = await File.ReadAllBytesAsync(opened, _lifetime.Token);
+            checks["opensPdf"] = Path.GetFileName(opened) == card.FileName && bytes.AsSpan().SequenceEqual(openedBytes);
         }
 
         report["checks"] = checks;
-        await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-sectiontab-validation.json"),
+        await File.WriteAllTextAsync(Path.Combine(App.Current.DataDirectory, "native-chapterpdf-validation.json"),
             JsonSerializer.Serialize(report, SmokeJsonIndented));
         var failed = checks.Where(pair => pair.Value is false).Select(pair => pair.Key).ToArray();
-        if (failed.Length > 0) throw new InvalidOperationException("Kapitel-Tab-Smoke fehlgeschlagen: " + string.Join(", ", failed));
+        if (failed.Length > 0) throw new InvalidOperationException("Kapitel-PDF-Smoke fehlgeschlagen: " + string.Join(", ", failed));
     }
 }

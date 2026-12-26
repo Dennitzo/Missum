@@ -42,6 +42,30 @@ public sealed class NativeToolResultFormatterTests
     }
 
     [Fact]
+    public void AVideoOrderShowsEachVideoTheFilmAndWhatFailed()
+    {
+        static JsonElement Json(object value) => JsonSerializer.SerializeToElement(value);
+        var input = Json(new { videos = new object[] { new { prompt = "Dawn", name = "morgen" }, new { prompt = "Noon", name = "mittag" } }, join = true, name = "hafen" });
+        var running = Assert.Single(NativeToolResultFormatter.Receipt("video.generate", input, Json(new { progress = "Video 1 von 2 · Schritt 3 von 11" }), "running"),
+            static block => block.Title == "Status");
+        Assert.Equal("Video 1 von 2 · Schritt 3 von 11", running.Text);
+        var blocks = NativeToolResultFormatter.Receipt("video.generate", input, Json(new
+        {
+            success = true, summary = "1 von 2 Videos erstellt.",
+            videos = new object[]
+            {
+                new { name = "morgen", success = true, projectFile = "assets/videos/morgen.mp4", seconds = 5.04, width = 1280, height = 720 },
+                new { name = "mittag", success = false, error = "Der Grafikspeicher reichte nicht." },
+            },
+            film = new { name = "hafen", success = false, error = "Nicht zusammengefügt, weil Teile fehlen: mittag" },
+        }), "completed").ToArray();
+        Assert.Equal(["Ergebnis", "morgen", "mittag", "Film · hafen"], blocks.Select(static block => block.Title));
+        Assert.Contains("1280 × 720 · assets/videos/morgen.mp4", blocks[1].Text, StringComparison.Ordinal);
+        Assert.StartsWith("Der Grafikspeicher reichte nicht.", blocks[2].Text, StringComparison.Ordinal);
+        Assert.Contains("mittag", blocks[3].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ReadReceiptShowsOnlyExactSourceWithFileAndLines()
     {
         var input = JsonSerializer.SerializeToElement(new { path = "work/check.py" });

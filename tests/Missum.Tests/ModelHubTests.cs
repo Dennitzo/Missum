@@ -376,6 +376,93 @@ public sealed class ModelHubTests
         finally { try { Directory.Delete(root, true); } catch (IOException) { } }
     }
 
+    private const string Ltx = "unsloth/LTX-2.5-GGUF";
+    private static readonly string[] LtxCompanions = ["text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors", "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+        "vae/ltx-2.5-audio-vae-bf16.safetensors", "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"];
+
+    /// <summary>The real layout of unsloth/LTX-2.5-GGUF: two transformers and everything they need, beside files nobody needs.</summary>
+    [Fact]
+    public async Task AVideoModelBringsItsEncoderDecodersAndUpscalerFromItsOwnRepository()
+    {
+        Assert.Equal(("Text to Video", "Text to Image"), (ModelHubMediaModels.Label(ModelHubMediaModels.KindOf(Ltx)!.Value), ModelHubMediaModels.Label(HubMediaKind.Image)));
+        // Known by the task Hugging Face lists, but only what the runtime draws counts as supported.
+        Assert.Equal(HubMediaKind.Video, ModelHubMediaModels.KindOf("unsloth/Other-GGUF", "image-to-video"));
+        Assert.Null(ModelHubMediaModels.KindOf("unsloth/Qwen3.8-GGUF", "image-text-to-text"));
+        Assert.Equal((true, false), (ModelHubMediaModels.IsSupported(Ltx), ModelHubMediaModels.IsSupported("unsloth/Other-GGUF")));
+
+        string[] files = ["README.md", "ltx-2.5-22b-dev-Q4_K_M.gguf", "distilled/ltx-2.5-22b-distilled-Q8_0.gguf", "distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf",
+            "vae/ltx-2.5-video-vae-bf16.safetensors", "text_encoders/gemma4-12b-with-proj-ltx-2.5-fp8.safetensors", .. LtxCompanions];
+        using var client = new HuggingFaceHubClient(new HubApi(Ltx, files));
+        var details = await client.GetDetailsAsync(Ltx, CancellationToken.None);
+        Assert.Equal(LtxCompanions, details.Extras!.Select(static file => file.Path));
+        // They belong to the model's snapshot: no other repository, no other commit.
+        Assert.All(details.Extras!, static file => Assert.Null(file.Repo));
+        var quantizations = ModelHubQuantizations.Group(details.Files, details.Extras);
+        Assert.Equal(3, quantizations.Count);
+        Assert.All(quantizations, quantization => Assert.Equal(LtxCompanions, quantization.Companions.Select(static file => file.Path)));
+
+        // The id the supervisor computes for the model in the snapshot of this PC.
+        Assert.Matches("^video/ltx-2\\.5-22b-distilled-Q8_0~[0-9a-f]{12}$", ModelHubCatalogId.For(Ltx, "commit", "distilled/ltx-2.5-22b-distilled-Q8_0.gguf"));
+        var gpu = new SystemResourceSnapshot([new GpuInfo(0, "RTX", 48L << 30, 0), new GpuInfo(1, "RTX", 48L << 30, 0)], 224L << 30, 200L << 30);
+        var quant = new HubQuantization("Q8_0", [new HubFile("m.gguf", 22 * Gb, null)], [new HubFile("text_encoders/e.safetensors", 25 * Gb, null), new HubFile("vae/v.safetensors", 2 * Gb, null)]);
+        Assert.Equal(ModelFitLevel.SingleGpu, ModelFitEstimator.Media(HubMediaKind.Video, quant, gpu).Level);
+        Assert.Equal(ModelFitLevel.Insufficient, ModelFitEstimator.Media(HubMediaKind.Video, quant with { Parts = [new HubFile("m.gguf", 60 * Gb, null)] }, gpu).Level);
+    }
+
+    [Fact]
+    public void AVideoModelInTheFolderIsFoundAndCleanedUpWithItsFiles()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "missum-hub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            void Write(string commit, params string[] paths)
+            {
+                foreach (var path in paths)
+                {
+                    var file = ModelHubCatalogId.FilePath(root, Ltx, commit, path);
+                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                    File.WriteAllBytes(file, Bytes(1_000, 3));
+                }
+            }
+            const string q8 = "distilled/ltx-2.5-22b-distilled-Q8_0.gguf", q4 = "distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf";
+            var quant = new HubQuantization("Q8_0", [new HubFile(q8, 1_000, null)], [.. LtxCompanions.Select(static path => new HubFile(path, 1_000, null))]);
+            // The files alone are no model; the model alone is not complete.
+            Write("old", LtxCompanions);
+            Assert.Empty(LocalHubModels.Scan(root));
+            Write("old", q8, q4, "vae/ltx-2.5-video-vae-bf16.safetensors");
+            var local = Assert.Single(LocalHubModels.Scan(root));
+            Assert.True(local.Has(quant));
+            Assert.DoesNotContain(local.Files, static file => file.RepoPath == "vae/ltx-2.5-video-vae-bf16.safetensors");
+
+            // A new version replaces one quantization; the shared files stay for the other one and go with the last.
+            Write("new", [q8, .. LtxCompanions]);
+            ModelHubVersionCleanup.RemoveOlderCopies(root, Ltx, "new", "Q8_0", [q8, .. LtxCompanions]);
+            Assert.False(File.Exists(ModelHubCatalogId.FilePath(root, Ltx, "old", q8)));
+            Assert.All(LtxCompanions, path => Assert.True(File.Exists(ModelHubCatalogId.FilePath(root, Ltx, "old", path))));
+            Write("new", q4);
+            ModelHubVersionCleanup.RemoveOlderCopies(root, Ltx, "new", "Q4_K_M", [q4, .. LtxCompanions]);
+            Assert.All(LtxCompanions, path => Assert.False(File.Exists(ModelHubCatalogId.FilePath(root, Ltx, "old", path))));
+            Assert.All(LtxCompanions, path => Assert.True(File.Exists(ModelHubCatalogId.FilePath(root, Ltx, "new", path))));
+        }
+        finally { try { Directory.Delete(root, true); } catch (IOException) { } }
+        var settings = new Missum.Core.Models.AppSettings { SelectedVideoModel = "video/ltx~old", SelectedImageModel = "image/h3~1" };
+        var moved = ModelHubVersionCleanup.MoveModelSettings(settings, ["video/ltx~old"], "video/ltx~new");
+        Assert.Equal(("video/ltx~new", "image/h3~1"), (moved.SelectedVideoModel, moved.SelectedImageModel));
+    }
+
+    /// <summary>The two answers of the Hugging Face API a model page needs.</summary>
+    private sealed class HubApi(string repo, string[] files) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            object answer = path == "/api/models/" + repo ? new { sha = "commit", lastModified = "2026-12-01T00:00:00Z", pipeline_tag = "text-to-video" }
+                : path == $"/api/models/{repo}/tree/commit" ? files.Select(static file => new { type = "file", path = file, size = 1_000 }).ToArray()
+                : throw new InvalidOperationException("Unexpected request: " + path);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(answer)) });
+        }
+    }
+
     [Fact]
     public void AnUnchangedImageModelIsCompleteOnlyWithItsEncoderInAnySnapshot()
     {

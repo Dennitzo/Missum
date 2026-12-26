@@ -10,7 +10,7 @@ namespace Missum.Ai.Server.Tests;
 public sealed class ChatGptModePolicyTests
 {
     private static readonly string[] ChatGptServerTools =
-        ["math.evaluate", "context.embed", "context.retrieve", "web.search", "web.fetch", "web.deepResearch", "media.inspect", "media.analyze"];
+        ["context.embed", "context.retrieve", "web.search", "web.fetch", "web.deepResearch", "media.analyze"];
 
     private static readonly string[] QueryRequired = ["query"];
 
@@ -56,7 +56,7 @@ public sealed class ChatGptModePolicyTests
         Assert.Contains("media.analyze", tools);
         Assert.Equal(memory, tools.Contains(SessionMemoryToolContract.Name));
         foreach (var forbidden in new[] { ClientToolNames.DocumentCreate, ClientToolNames.DocumentRead, WorkspaceTools.ImageInput,
-                     WorkspaceTools.Open, ClientToolNames.MathFormalProof, "image.generate", "speech.synthesize" })
+                     WorkspaceTools.Open, ClientToolNames.MathFormalProof, "image.generate", "video.generate", "speech.synthesize" })
             Assert.DoesNotContain(forbidden, tools);
         Assert.DoesNotContain(tools, static name => name.StartsWith("coding.", StringComparison.Ordinal)
             || name.StartsWith("computer.", StringComparison.Ordinal));
@@ -70,7 +70,7 @@ public sealed class ChatGptModePolicyTests
         var request = ChatGptRequest(memory: true);
         var readOnly = GeneralAgentPolicies.ForConversation("general", request,
             [ClientToolNames.DocumentsSearch, "web.search", "web.fetch", SessionMemoryToolContract.Name]);
-        foreach (var fileRule in new[] { "Workspace-Werkzeuge", "document.create", "image.input", "Schreib-Operationen" })
+        foreach (var fileRule in new[] { "Workspace-Werkzeuge", "document.create", "Bilder, Videos und Tonaufnahmen des Projekts", "Schreib-Operationen" })
             Assert.DoesNotContain(fileRule, readOnly, StringComparison.Ordinal);
         Assert.Contains("Schneller Antwortmodus", readOnly, StringComparison.Ordinal);
         Assert.Contains("keine Computersteuerung", readOnly, StringComparison.Ordinal);
@@ -83,11 +83,11 @@ public sealed class ChatGptModePolicyTests
         Assert.DoesNotContain("memory.sessions.search", withoutMemory, StringComparison.Ordinal);
 
         // A general run with project tools (Meetings) keeps its file and document rules.
-        var project = GeneralAgentPolicies.ForConversation("general", request with { ClientCapabilities = ["documentIo", "workspace", "coding"] },
-            [ClientToolNames.DocumentRead, ClientToolNames.DocumentCreate, WorkspaceTools.ImageInput, ClientToolNames.CodingWrite]);
+        var project = GeneralAgentPolicies.ForConversation("general", request with { ClientCapabilities = ["documentIo", "workspace", "coding", "visual-tools"] },
+            [ClientToolNames.DocumentRead, ClientToolNames.DocumentCreate, MediaFiles.ToolName, ClientToolNames.CodingWrite]);
         Assert.Contains("Workspace-Werkzeuge", project, StringComparison.Ordinal);
         Assert.Contains("document.create angeboten ist", project, StringComparison.Ordinal);
-        Assert.Contains("image.input lädt ein Projektbild", project, StringComparison.Ordinal);
+        Assert.Contains("media.analyze zeigt dir Bilder, Videos und Tonaufnahmen des Projekts", project, StringComparison.Ordinal);
         Assert.DoesNotContain("Schneller Antwortmodus", project, StringComparison.Ordinal);
     }
 }

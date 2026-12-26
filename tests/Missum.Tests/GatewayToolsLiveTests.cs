@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Buffers.Binary;
 using System.Net;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Missum.Ai.Client;
 using Missum.Ai.Contracts;
@@ -76,30 +75,6 @@ public sealed class GatewayToolsLiveTests(ITestOutputHelper output)
             Assert.True(source.IsUntrusted);
             Assert.Contains("WAL", source.Content, StringComparison.OrdinalIgnoreCase);
             await File.WriteAllTextAsync(Path.Combine(root, "research.json"), JsonSerializer.Serialize(new { search, source }, Json), ct);
-        });
-
-        await Check("model-invokes-real-math-tool", async () =>
-        {
-            var accepted = await client.CreateRunAsync(new(MissumAiProtocol.Version, RunMode.General,
-                [new("user", [new("text", "Rufe genau einmal math.evaluate mit operation=add, left=[2], right=[3] auf. Antworte danach nur mit dem berechneten Ergebnis.")])],
-                AllowedServerTools: ["math.evaluate"], PreferredGeneralModelId: generalModelId,
-                ReasoningEffort: requestedReasoning, Limits: new(1_024, 32_768, 180)), "math-tools-" + Guid.NewGuid().ToString("N"), ct);
-            await Complete(accepted.RunId);
-            var events = completedEvents[accepted.RunId];
-            var execution = Assert.Single(events, item => item.Type == RunEventTypes.ServerToolCompleted
-                && item.Data.TryGetProperty("tool", out var tool) && tool.GetString() == "math.evaluate");
-            Assert.True(execution.Data.GetProperty("success").GetBoolean());
-            var calculation = execution.Data.GetProperty("result");
-            Assert.Equal("add", calculation.GetProperty("operation").GetString());
-            Assert.Equal(5d, Assert.Single(calculation.GetProperty("result").EnumerateArray()).GetDouble());
-            var answer = new StringBuilder();
-            foreach (var item in events.Where(item => item.Type == RunEventTypes.TextDelta))
-            {
-                var delta = item.Data.Deserialize<TextDeltaEvent>(Json)!;
-                if (delta.ReplaceFrom is { } offset) answer.Length = Math.Min(answer.Length, offset);
-                answer.Append(delta.Delta);
-            }
-            Assert.Matches(@"(?<!\d)5(?!\d)", answer.ToString());
         });
 
         string? speechFile = null;
@@ -184,32 +159,23 @@ public sealed class GatewayToolsLiveTests(ITestOutputHelper output)
         await Check("image-analysis", async () =>
         {
             var upload = await client.UploadFileAsync(imagePath, "image/png", cancellationToken: ct);
-            var accepted = await client.AnalyzeMediaAsync(new(upload.UploadId,
+            var accepted = await client.CreateRunAsync(PortableToolAcceptance.MediaRequest(upload,
                 "Welche Farbe hat das große Quadrat in der Bildmitte? Antworte auf Deutsch.",
-                PreferredModelId: Environment.GetEnvironmentVariable("MISSUM_AI_NATIVE_VISION_MODEL"),
-                ReasoningEffort: requestedReasoning), "image-analysis-" + Guid.NewGuid().ToString("N"), ct);
+                Environment.GetEnvironmentVariable("MISSUM_AI_NATIVE_VISION_MODEL"), requestedReasoning), "image-analysis-" + Guid.NewGuid().ToString("N"), ct);
             await Complete(accepted.RunId);
-            var result = MediaResult(accepted.RunId, "image", "frames + vision");
-            Assert.Contains("rot", result.GetProperty("analysis").GetString(), StringComparison.OrdinalIgnoreCase);
-            Assert.False(string.IsNullOrWhiteSpace(result.GetProperty("visionModelId").GetString()));
-            Assert.Equal(requestedReasoning, result.GetProperty("visionReasoningEffort").GetString());
-            Assert.Equal(requestedReasoning, result.GetProperty("reasoningEffort").GetString());
+            MediaResult(accepted.RunId, "image");
+            Assert.Contains("rot", PortableToolAcceptance.AnswerText(completedEvents[accepted.RunId]), StringComparison.OrdinalIgnoreCase);
         });
 
         await Check("audio-analysis", async () =>
         {
             Assert.True(speechFile is not null, "The real synthesis fixture is required.");
             var upload = await client.UploadFileAsync(speechFile!, "audio/wav", cancellationToken: ct);
-            var accepted = await client.AnalyzeMediaAsync(new(upload.UploadId, "Transkribiere den gesprochenen Inhalt.",
-                    PreferredModelId: generalModelId, ReasoningEffort: requestedReasoning),
-                "audio-analysis-" + Guid.NewGuid().ToString("N"), ct);
+            var accepted = await client.CreateRunAsync(PortableToolAcceptance.MediaRequest(upload, "Gib den gesprochenen Inhalt wörtlich wieder.",
+                generalModelId, requestedReasoning), "audio-analysis-" + Guid.NewGuid().ToString("N"), ct);
             await Complete(accepted.RunId);
-            var result = MediaResult(accepted.RunId, "audio", "speech-to-text + general");
-            Assert.Equal(generalModelId, result.GetProperty("modelId").GetString());
-            Assert.Contains("Apfel", result.GetProperty("analysis").GetString(), StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("Apfel", result.GetProperty("transcription").GetProperty("text").GetString(), StringComparison.OrdinalIgnoreCase);
-            Assert.Equal("whisper-large-v3", result.GetProperty("transcription").GetProperty("provider").GetString());
-            Assert.Equal(requestedReasoning, result.GetProperty("reasoningEffort").GetString());
+            Assert.Contains("Apfel", MediaResult(accepted.RunId, "audio").GetProperty("transcript").GetString(), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Apfel", PortableToolAcceptance.AnswerText(completedEvents[accepted.RunId]), StringComparison.OrdinalIgnoreCase);
         });
 
         await Check("video-analysis", async () =>
@@ -219,16 +185,12 @@ public sealed class GatewayToolsLiveTests(ITestOutputHelper output)
                 "missum-ai/media:2.0.0", "-nostdin", "-v", "error", "-y", "-loop", "1", "-i", "/fixtures/red-square.png",
                 "-t", "3", "-vf", "scale=256:256", "-pix_fmt", "yuv420p", "/fixtures/red-square.mp4"], ct);
             var upload = await client.UploadFileAsync(Path.Combine(root, "red-square.mp4"), "video/mp4", cancellationToken: ct);
-            var accepted = await client.AnalyzeMediaAsync(new(upload.UploadId,
+            var accepted = await client.CreateRunAsync(PortableToolAcceptance.MediaRequest(upload,
                 "Beschreibe die sichtbare Farbe des Quadrats mit Zeitangabe. Das Video hat keinen Ton.",
-                PreferredModelId: Environment.GetEnvironmentVariable("MISSUM_AI_NATIVE_VISION_MODEL"),
-                ReasoningEffort: requestedReasoning), "video-analysis-" + Guid.NewGuid().ToString("N"), ct);
+                Environment.GetEnvironmentVariable("MISSUM_AI_NATIVE_VISION_MODEL"), requestedReasoning), "video-analysis-" + Guid.NewGuid().ToString("N"), ct);
             await Complete(accepted.RunId);
-            var result = MediaResult(accepted.RunId, "video", "frames + vision");
-            Assert.Contains("rot", result.GetProperty("analysis").GetString(), StringComparison.OrdinalIgnoreCase);
-            Assert.False(string.IsNullOrWhiteSpace(result.GetProperty("visionModelId").GetString()));
-            Assert.Equal(requestedReasoning, result.GetProperty("visionReasoningEffort").GetString());
-            Assert.Equal(requestedReasoning, result.GetProperty("reasoningEffort").GetString());
+            MediaResult(accepted.RunId, "video");
+            Assert.Contains("rot", PortableToolAcceptance.AnswerText(completedEvents[accepted.RunId]), StringComparison.OrdinalIgnoreCase);
         });
 
         await Check("image-generation-and-download", async () =>
@@ -330,7 +292,7 @@ public sealed class GatewayToolsLiveTests(ITestOutputHelper output)
             finally { if (!runFinished) await Cleanup("run " + runId, token => client.CancelRunAsync(runId, token)); }
         }
 
-        JsonElement MediaResult(string runId, string kind, string pipeline)
+        JsonElement MediaResult(string runId, string kind)
         {
             // Media summaries are persisted tool results; decoded source frames are intentionally internal artifacts.
             var completed = Assert.Single(completedEvents[runId], item => item.Type == RunEventTypes.ServerToolCompleted
@@ -339,10 +301,9 @@ public sealed class GatewayToolsLiveTests(ITestOutputHelper output)
             Assert.False(result.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.False,
                 "Media analysis reported failure: " + result.GetRawText());
             Assert.Equal(kind, result.GetProperty("kind").GetString());
-            Assert.Equal(pipeline, result.GetProperty("metadata").GetProperty("pipeline").GetString());
-            Assert.False(string.IsNullOrWhiteSpace(result.GetProperty("modelId").GetString()));
-            Assert.False(string.IsNullOrWhiteSpace(result.GetProperty("analysis").GetString()));
-            return result;
+            var file = Assert.Single(result.GetProperty("files").EnumerateArray());
+            Assert.Equal("completed", file.GetProperty("status").GetString());
+            return file;
         }
     }
 

@@ -57,9 +57,7 @@ public sealed class ProtocolTests
     [Fact]
     public void DefaultMediaPromptsDescribeTheProvidedContentWithoutAnIndustryPreset()
     {
-        Assert.Contains("anhand seines Inhalts", GeneralAgentPolicies.DefaultTranscriptAnalysis, StringComparison.Ordinal);
         Assert.Contains("tatsächlichen Inhalt", GeneralAgentPolicies.DefaultMediaAnalysis, StringComparison.Ordinal);
-        Assert.Contains("sichtbaren Vorgänge", GeneralAgentPolicies.DefaultVideoAnalysis, StringComparison.Ordinal);
         Assert.DoesNotContain("Planung", GeneralAgentPolicies.DefaultMediaAnalysis, StringComparison.OrdinalIgnoreCase);
     }
 

@@ -23,7 +23,13 @@ public sealed record DesktopCaptureTarget(
     int Width,
     int Height,
     nint Handle = 0,
-    int ProcessId = 0);
+    int ProcessId = 0)
+{
+    internal const string WindowLabel = "Fenster · ";
+
+    /// <summary>The title of a window as its title bar shows it.</summary>
+    public string Title => DisplayName.StartsWith(WindowLabel, StringComparison.Ordinal) ? DisplayName[WindowLabel.Length..] : DisplayName;
+}
 
 public sealed record DesktopScreenshot(
     string FileName,
@@ -113,7 +119,7 @@ public sealed class DesktopScreenshotService(ILogger<DesktopScreenshotService> l
                 windows.Add(new(
                     $"window-{handle:X}",
                     DesktopCaptureTargetKind.Window,
-                    $"Fenster · {label}",
+                    DesktopCaptureTarget.WindowLabel + label,
                     bounds.Left,
                     bounds.Top,
                     width,

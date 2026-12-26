@@ -9,12 +9,17 @@ public static class ToolSelectionIds
     public const char Separator = ';';
     public const int MaximumCount = 16;
 
+    /// <summary>The present ID of a tool: images, videos and recordings once had an entry each, now one tool takes them all.</summary>
+    public static string Current(string actionId) => actionId is BuiltInExtensionIds.Media + "/image-analysis"
+        or BuiltInExtensionIds.Media + "/video-analysis" or BuiltInExtensionIds.Media + "/audio-analysis"
+            ? BuiltInActionIds.MediaAnalysis : actionId;
+
     public static IReadOnlyList<string> Parse(string? stored)
     {
         if (string.IsNullOrWhiteSpace(stored)) return [];
         var result = new List<string>();
         foreach (var part in stored.Split(Separator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            if (!result.Contains(part, StringComparer.Ordinal)) result.Add(part);
+            if (Current(part) is var id && !result.Contains(id, StringComparer.Ordinal)) result.Add(id);
         return result;
     }
 
@@ -26,7 +31,7 @@ public static class ToolSelectionIds
         foreach (var actionId in actionIds)
         {
             if (string.IsNullOrWhiteSpace(actionId)) continue;
-            var id = PromptActionExtensionIds.EnsureValid(actionId.Trim());
+            var id = PromptActionExtensionIds.EnsureValid(Current(actionId.Trim()));
             if (!result.Contains(id, StringComparer.Ordinal)) result.Add(id);
         }
         if (result.Count > MaximumCount)

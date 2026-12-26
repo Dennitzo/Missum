@@ -1,3 +1,4 @@
+using Missum.Core.Extensions;
 using System.Globalization;
 using Missum.Core.Chat;
 using Missum.Core.Contracts;
@@ -8,7 +9,7 @@ namespace Missum.Infrastructure.Storage;
 
 public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
 {
-    public const int CurrentSchemaVersion = 71;
+    public const int CurrentSchemaVersion = 72;
     private static readonly Action<ILogger, string, Exception?> DatabaseInitialized = LoggerMessage.Define<string>(
         LogLevel.Information, new EventId(1000, nameof(DatabaseInitialized)), "SQLite-Datenbank {DatabasePath} wurde initialisiert.");
     private static readonly Action<ILogger, string?, Exception?> IntegrityCheckFailed = LoggerMessage.Define<string?>(
@@ -135,6 +136,8 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
             await BackupBeforeMigrationAsync(connection, 70, cancellationToken).ConfigureAwait(false);
             await ApplyMigrationSeventyAsync(connection, cancellationToken).ConfigureAwait(false);
             await ApplyMigrationSeventyOneAsync(connection, cancellationToken).ConfigureAwait(false);
+            await BackupBeforeMigrationAsync(connection, 72, cancellationToken).ConfigureAwait(false);
+            await ApplyMigrationSeventyTwoAsync(connection, cancellationToken).ConfigureAwait(false);
             // A full scan belongs to migrations/recovery and explicit diagnostics, not every ordinary launch.
             if (previousVersion != CurrentSchemaVersion
                 || previousSchema != await ReadSchemaCookieAsync(connection, cancellationToken).ConfigureAwait(false))
@@ -2951,6 +2954,56 @@ public sealed class SqliteDatabase : IMissumDatabase, IAsyncDisposable
                 WHERE tool_selection IS NULL AND persistent_extension_action_id IS NOT NULL;
                 INSERT INTO schema_migrations(version,applied_at) VALUES(71,$now);
                 """;
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// „Bild analysieren“, „Video analysieren“ and „Audio analysieren“ became the one tool „Medien analysieren“. Prompt
+    /// triggers keep their phrase, sessions and runs their selection; a tool chosen twice this way is stored once.
+    /// </summary>
+    private static async Task ApplyMigrationSeventyTwoAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE version=72;";
+        if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) == 0)
+        {
+            const string retired = "('builtin.media/image-analysis','builtin.media/video-analysis','builtin.media/audio-analysis')";
+            // One phrase starts one tool once: of equal phrases the trigger that would have won stays.
+            command.CommandText = $"""
+                DELETE FROM prompt_triggers WHERE extension_action_id IN {retired} AND EXISTS(
+                    SELECT 1 FROM prompt_triggers other
+                    WHERE other.extension_action_id IN {retired} AND other.id<>prompt_triggers.id
+                      AND other.phrase=prompt_triggers.phrase COLLATE NOCASE
+                      AND (other.is_enabled,other.priority,other.id)>(prompt_triggers.is_enabled,prompt_triggers.priority,prompt_triggers.id));
+                UPDATE prompt_triggers SET extension_action_id='builtin.media/analyze' WHERE extension_action_id IN {retired};
+                UPDATE prompt_triggers SET action='mediaAnalysis' WHERE action IN ('imageAnalysis','videoAnalysis','audioAnalysis');
+                UPDATE missum_ai_runs SET extension_action_id='builtin.media/analyze' WHERE extension_action_id IN {retired};
+                UPDATE missum_ai_runs SET action='mediaAnalysis' WHERE action IN ('imageAnalysis','videoAnalysis','audioAnalysis');
+                UPDATE chat_sessions SET persistent_extension_action_id='builtin.media/analyze' WHERE persistent_extension_action_id IN {retired};
+                """;
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var (table, column) in new[] { ("chat_sessions", "tool_selection"), ("missum_ai_runs", "additional_action_ids") })
+            {
+                var selections = new List<string>();
+                command.CommandText = $"SELECT DISTINCT {column} FROM {table} WHERE {column} LIKE '%builtin.media/%-analysis%';";
+                await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) selections.Add(reader.GetString(0));
+                command.CommandText = $"UPDATE {table} SET {column}=$new WHERE {column}=$old;";
+                foreach (var selection in selections)
+                {
+                    command.Parameters.Clear();
+                    command.Parameters.AddWithValue("$new", string.Join(ToolSelectionIds.Separator, ToolSelectionIds.Parse(selection)));
+                    command.Parameters.AddWithValue("$old", selection);
+                    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+                command.Parameters.Clear();
+            }
+            command.CommandText = "INSERT INTO schema_migrations(version,applied_at) VALUES(72,$now);";
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }

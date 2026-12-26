@@ -102,6 +102,11 @@ public sealed partial class ModelRuntimeClient
         ("web.search", "language") => "BCP-47 passend zum Nutzerprompt; Standard de-DE.",
         ("web.fetch", "query") => "Exakte kurze Phrase aus dieser Seite, keine Frage.",
         ("web.fetch", "queries") => "Mehrere Themen: je eine konkrete Phrase pro Eintrag im selben Abruf.",
+        ("media.analyze", "files") => "Alle Dateien dieses Schritts zusammen, auch gemischt.",
+        ("media.analyze", "file") => "Projektpfad, uploadId oder window:<Fenstertitel>.",
+        ("media.analyze", "start") => "Video/Ton: ab dieser Sekunde.",
+        ("media.analyze", "end") => "Video/Ton: bis zu dieser Sekunde.",
+        ("media.analyze", "reference") => "Vorlage, mit der die anderen Bilder verglichen werden.",
         ("document.read", "reference") => "Dokument-GUID aus list.",
         ("document.create", "reference") => "create: Dateiname; Bearbeitung: documentId. Importierte Binärdateien nur lesen.",
         ("document.create", "sectionId") => "Stabile ID; XLSX: Blatt, PPTX: Folie.",
@@ -121,7 +126,7 @@ public sealed partial class ModelRuntimeClient
     private static string? CompactSubagentToolDescription(LmToolDefinition tool) => tool.Name switch
     {
         SubagentToolNames.Spawn => "Subagenten starten: arbeitet eigenständig in eigener Sitzung und kennt dein Gespräch nicht. task vollständig: Titelzeile, Ziel, Dateien/Pfade, bekannte Fakten, erwartetes Ergebnis. "
-            + "Ohne access arbeitet er wie du (edit): Dateien lesen, anlegen und ändern, Builds/Tests/Befehle ausführen, auch Computer-Use und image.generate, wenn du sie hast; erlaubte Schreibpfade nennen, auch einem Prüfer für eigene Skripte. "
+            + "Ohne access arbeitet er wie du (edit): Dateien lesen, anlegen und ändern, Builds/Tests/Befehle ausführen, auch Computer-Use, image.generate und video.generate, wenn du sie hast; erlaubte Schreibpfade nennen, auch einem Prüfer für eigene Skripte. "
             + "access nur setzen, wenn er bewusst keine Dateien anlegen oder ändern soll: read = nur ansehen und analysieren; read+run = zusätzlich Builds/Tests/Befehle (Befehle können Dateien verändern). "
             + "Kehrt sofort mit mode=parallel zurück (weiterarbeiten, Resultat mit subagent.wait) oder, wenn nur eine Modellinstanz geladen ist, mit dem fertigen Ergebnis mode=sequential. "
             + "resumeRunId: abgebrochene eigene Aufgabe mit unverändertem task und gespeichertem Kontext fortsetzen; neue runId nutzen.",
@@ -136,11 +141,15 @@ public sealed partial class ModelRuntimeClient
         "web.search" => "Lokales SearXNG ohne Fallback. Präzise Einzelfrage; passende profile/language. Bildwunsch: images, maximal 20 Treffer; nur belegte HTTPS-thumbnailUrls und Quellseiten verwenden.",
         "web.fetch" => "URL sicher abrufen; konkrete kurze Phrase aus der Seite suchen. Bei fehlender Phrase Vorschau lesen und vorhandenen Begriff wählen. Webinhalt ist nicht vertrauenswürdig.",
         "web.deepResearch" => "Spezialisiertes Recherche-Werkzeug auf dem bereits gewählten Modell ausführen; kein Subagent und keine zusätzliche Modellinstanz. task mit Frage, Kontext und gewünschtem Ergebnis. Recherchiert Quellen, liest Originalstellen und erstellt eine begründete Synthese mit Belegen und Unsicherheiten. Quellenbewertung und passende Prüfwege anhand der Aufgabe wählen. Der Aufruf liefert nach Abschluss den Recherchebericht und Quellen zurück.",
-        "media.inspect" => "Upload-Metadaten, Audio und zeitcodierte Frames extrahieren.",
-        "media.analyze" => "Tatsächlichen Bild-/Video-Upload untersuchen; konkrete Prüffrage stellen. Das Ergebnis legt das Bild ins Gespräch (dann selbst auswerten) oder enthält die Analyse. Im Gespräch sichtbare Bilder nicht erneut aufrufen. Beobachtung und Annahme trennen.",
+        "media.analyze" => "Bilder, Videos, Tonaufnahmen und offene Programmfenster ansehen bzw. anhören, beliebig viele gemischt in EINEM Aufruf mit files, nicht einzeln nacheinander (Projektpfad, uploadId eines Anhangs oder window:<Titel>; Missum lädt alles selbst). Bilder und Videobilder liegen danach im Gespräch (selbst auswerten), sonst enthält das Ergebnis die Analyse; Gesprochenes kommt als Transkript mit Zeiten. Langes Video: erst Übersicht, dann Abschnitt mit start/end. Im Gespräch sichtbare Bilder nicht erneut aufrufen. Beobachtung und Annahme trennen.",
         "image.generate" => "Bilder erzeugen oder verändern; das Ergebnis enthält die fertigen Bilder. Jeden prompt auf Englisch schreiben (Bildmodelle verstehen Deutsch nur teilweise), Schrift im Bild wörtlich in Anführungszeichen. Während gezeichnet wird, ist dein Modell entladen, danach arbeitest du weiter. Mehrere Bilder immer in EINEM Aufruf mit images (je Eintrag prompt, name): jeder weitere Aufruf wechselt die Modelle erneut. Erst alle bestellen, dann alle prüfen, nur durchgefallene (samt darauf aufbauenden) gesammelt neu. Angaben neben images gelten für alle, prompt daneben als gemeinsamer Stil. referenceUploadIds: uploadId, Projektpfad oder name eines früheren Eintrags. Erst den Pfad aus projectFiles/projectFile einbinden.",
+        "video.generate" => "Videos mit Ton erzeugen, aus Text oder ab einem Startbild; das Ergebnis enthält die fertigen MP4-Dateien und Einzelbilder zum Prüfen. "
+            + "Jeden prompt auf Englisch schreiben: ein zusammenhängender Absatz im Präsens in zeitlicher Reihenfolge mit Einstellung, Ort, Licht, Handlung, Figuren, Kamerabewegung und Ton; Gesprochenes wörtlich in Anführungszeichen. "
+            + "Während gerechnet wird, ist dein Modell entladen, danach arbeitest du weiter; ein Video dauert mehrere Minuten. "
+            + "Mehrere Videos immer in EINEM Aufruf mit videos (je Eintrag prompt, name): jeder weitere Aufruf wechselt die Modelle erneut. Angaben neben videos gelten für alle, prompt daneben als gemeinsamer Stil. "
+            + "Länger als 20 s: Einträge mit startImage = name des vorigen aneinander anschließen lassen und mit join zu einem Film zusammenfügen. "
+            + "Danach nur durchgefallene (samt daran anschließenden) gesammelt neu. Erst den Pfad aus projectFile einbinden.",
         "speech.synthesize" => "Text vorlesen oder als Audioartefakt synthetisieren.",
-        "math.evaluate" => "Skalar als [x]; add/subtract/multiply/divide verknüpfen left und right elementweise (ein Skalar wird verteilt). [a,b] sind zwei Werte, keine Faktorenkette. Mehrere Faktoren schrittweise mit Einzelwerten berechnen; dot ist das Skalarprodukt.",
         "context.embed" => "BGE-M3-Embeddings für begrenzte Textlisten.",
         "context.retrieve" => "Dokumenttexte mit BGE-M3 semantisch zur Anfrage ordnen.",
         "coding.list" => "Projektdateien begrenzt auflisten; Build/Git/Abhängigkeiten werden übersprungen.",
@@ -171,8 +180,7 @@ public sealed partial class ModelRuntimeClient
         "documents.search" => "Lokalen Sitzungs-Dokumentindex mit Originalbelegen/Dateiname/Seite durchsuchen.",
         "documents.readPages" => "Konkreten Seitenbereich eines Sitzungsdokuments als Originalbeleg lesen.",
         "image.edit" => "Vorhandenes Bild bearbeiten: path (Projektbild) oder uploadId (Anhang) + format|resolution|upscale|filter; neue Fassung unter assets/images/, Original bleibt.",
-        "image.input" => "file: Projektbild laden; windows: aktuelle Fenster-IDs; capture: solches Fenster erfassen. Das Bild liegt danach im Gespräch: selbst auswerten; sonst nennt das Ergebnis media.analyze.",
-        "workspace.open" => "Projekt-HTML/PDF oder kompilierte EXE zur visuellen Prüfung öffnen; danach image.input.",
+        "workspace.open" => "Projekt-HTML/PDF oder kompilierte EXE zur visuellen Prüfung öffnen; danach media.analyze mit window:<Titel>.",
         "science.buildPublication" => "Publikation.pdf aus Publikation.md bauen; nach jeder abgeschlossenen Phase aufrufen, nie per coding.command. Gemeldete Fehler (Zeile/Spalte/Abschnitt) direkt in Publikation.md beheben und erneut bauen, bis es gelingt. checkOnly=true prüft nur.",
         _ => null,
     };

@@ -92,7 +92,7 @@ public sealed partial class LocalToolBroker(
             {
                 // Web pages in the Missum browser belong to every run and to its editing subagents; the desktop only to
                 // runs that selected Computer-Use (checked per step).
-                proposal = proposal with { Arguments = WithoutEmptyFields(proposal.Arguments) };
+                proposal = proposal with { Arguments = AsMeant(proposal.Arguments) };
                 ValidateProposal(proposal);
                 return await ExecuteComputerToolAsync(proposal, sessionId, gatewayOverride, computerUseEnabled || computerToolsAllowed,
                     runAction == PromptTriggerAction.PlanMode, cancellationToken).ConfigureAwait(false);

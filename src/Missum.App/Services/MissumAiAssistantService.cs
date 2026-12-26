@@ -1335,29 +1335,9 @@ public sealed partial class MissumAiAssistantService(
         Func<MissumAiAssistantUpdate, Task> update,
         CancellationToken cancellationToken)
     {
-        // Sonderdienste gelten ausschliesslich fuer den aktuell erkannten Datenbank-Trigger.
-        // Medien aus einer vorherigen Nachricht duerfen keinen Folgelauf umdeuten.
         var action = trigger?.Trigger.Action;
         using var client = await CreateClientForActionAsync(action, cancellationToken).ConfigureAwait(false);
-        var isMediaAnalysis = action is PromptTriggerAction.AudioAnalysis
-            or PromptTriggerAction.VideoAnalysis
-            or PromptTriggerAction.ImageAnalysis;
-        var hasDocumentContext = isMediaAnalysis
-            && (await documents.ListAsync(assistant.SessionId, cancellationToken).ConfigureAwait(false)).Count > 0;
-        var selectedMedia = isMediaAnalysis && !hasDocumentContext
-            ? FindMediaAttachment(action!.Value, sessionAttachments)
-            : null;
-        if (isMediaAnalysis && !hasDocumentContext && selectedMedia is null)
-        {
-            throw new InvalidOperationException(MissingMediaContextMessage(action!.Value));
-        }
-        IReadOnlyList<AssistantAttachment> uploadSource = action switch
-        {
-            PromptTriggerAction.AudioAnalysis or PromptTriggerAction.VideoAnalysis or PromptTriggerAction.ImageAnalysis =>
-                selectedMedia is null ? [] : [selectedMedia],
-            _ => sessionAttachments,
-        };
-        var uploaded = await UploadAttachmentsAsync(client, uploadSource, update, assistant, cancellationToken).ConfigureAwait(false);
+        var uploaded = await UploadAttachmentsAsync(client, sessionAttachments, update, assistant, cancellationToken).ConfigureAwait(false);
         var retainUploadsForResume = false;
         MissumAiRunRecord? localRun = null;
         try
@@ -1437,51 +1417,22 @@ public sealed partial class MissumAiAssistantService(
                     && id != PromptActionExtensionIds.CodingRun).Distinct(StringComparer.Ordinal)) };
             localRun = await runs.BeginAttemptAsync(attempt, cancellationToken).ConfigureAwait(false);
             await StartFileChangesAsync(localRun, assistant, resume: false, update, cancellationToken).ConfigureAwait(false);
-            if (isMediaAnalysis && selectedMedia is not null)
+            var request = await BuildRunRequestAsync(
+                client,
+                assistant.SessionId,
+                originalPrompt,
+                trigger,
+                sessionAttachments,
+                historyBeforePrompt,
+                uploaded,
+                assistant,
+                async progress => { assistant = progress.Message; await update(progress).ConfigureAwait(false); },
+                cancellationToken,
+                memoryNote, computerTools).ConfigureAwait(false);
+            accepted = await client.CreateRunAsync(request, idempotencyKey, cancellationToken).ConfigureAwait(false);
+            if (localRun.WorkspacePath is { } workspace)
             {
-                var selected = uploaded.Single(item => item.Attachment.Id == selectedMedia!.Id);
-                var requestedAnalysis = trigger is null ? originalPrompt : trigger.RemainingPrompt;
-                var analysisPrompt = string.IsNullOrWhiteSpace(requestedAnalysis)
-                    ? action switch
-                    {
-                        PromptTriggerAction.ImageAnalysis => "Analysiere dieses Bild. Beschreibe relevante sichtbare Inhalte und kennzeichne Unsicherheiten.",
-                        PromptTriggerAction.VideoAnalysis => "Analysiere diesen Bildschirm- oder Videoclip. Beschreibe relevante Vorgänge mit Zeitangaben und kennzeichne Unsicherheiten.",
-                        _ => "Analysiere diese Audioaufnahme. Fasse Inhalte, Entscheidungen, offene Punkte und Unsicherheiten zusammen.",
-                    }
-                    : requestedAnalysis;
-                accepted = await client.AnalyzeMediaAsync(
-                    new MediaJobRequest(
-                        selected.Upload.UploadId,
-                        analysisPrompt,
-                        PreferredModelId: ResolvePreferredModel(CurrentSettings),
-                        ReasoningEffort: await ResolveRequestedReasoningAsync(
-                            client,
-                            ResolvePreferredModel(CurrentSettings)
-                                ?? throw new InvalidOperationException("In den Einstellungen ist kein General-AI-Modell ausgewählt."),
-                            "general",
-                            cancellationToken).ConfigureAwait(false)),
-                    idempotencyKey,
-                    cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                var request = await BuildRunRequestAsync(
-                    client,
-                    assistant.SessionId,
-                    originalPrompt,
-                    trigger,
-                    sessionAttachments,
-                    historyBeforePrompt,
-                    uploaded,
-                    assistant,
-                    async progress => { assistant = progress.Message; await update(progress).ConfigureAwait(false); },
-                    cancellationToken,
-                    memoryNote, computerTools).ConfigureAwait(false);
-                accepted = await client.CreateRunAsync(request, idempotencyKey, cancellationToken).ConfigureAwait(false);
-                if (localRun.WorkspacePath is { } workspace)
-                {
-                    _codingWorkspaces[accepted.RunId] = workspace;
-                }
+                _codingWorkspaces[accepted.RunId] = workspace;
             }
 
             localRun = localRun with { ServerRunId = accepted.RunId, State = ToStorage(accepted.State), UpdatedAt = DateTimeOffset.UtcNow };
@@ -2751,13 +2702,6 @@ public sealed partial class MissumAiAssistantService(
                                 RunDiagnostic(logger, item.RunId, "Deep-Research-Ergebnis konnte nicht vollständig persistiert werden.", exception);
                             }
                         }
-                        var extracted = ExtractToolResultText(item.Data);
-                        if (!UsesCodingAgent(localRun.Action) && !string.IsNullOrWhiteSpace(extracted))
-                        {
-                            content = AppendContent(content, extracted);
-                            await PersistContentAsync(MessageStatus.Streaming, cancellationToken).ConfigureAwait(false);
-                            await update(new(MissumAiAssistantUpdateKind.Delta, assistant)).ConfigureAwait(false);
-                        }
                         break;
                     case RunEventTypes.DeepResearchProgress:
                         await ObserveDeepResearchActivityAsync(item, assistant).ConfigureAwait(false);
@@ -3218,8 +3162,8 @@ public sealed partial class MissumAiAssistantService(
     internal static AssistantToolStep CompleteOpenToolStep(AssistantToolStep step, string status, CodingCommandProgress? lastProgress) =>
         step with
         {
-            // The end of the run ends an image that is still being drawn; it was not completed.
-            Status = step.Tool is "context.compact" or BackgroundProcessTools.ImageTool && status == "completed" ? "interrupted" : status,
+            // The end of the run ends an image or video that is still being made; it was not completed.
+            Status = step.Tool is "context.compact" or BackgroundProcessTools.ImageTool or BackgroundProcessTools.VideoTool && status == "completed" ? "interrupted" : status,
             OutputJson = CompleteToolOutput(step, status, lastProgress),
             CompletedAt = step.CompletedAt ?? DateTimeOffset.UtcNow,
             UpdatedAt = NextToolStepUpdate(step),
@@ -4037,6 +3981,7 @@ public sealed partial class MissumAiAssistantService(
                 AllowedServerTools: GetAllowedServerTools(isScienceSession && !isPlanMode ? PromptTriggerAction.Coding : action),
                 PreferredCodingModelId: codingModel,
                 PreferredImageModelId: CurrentSettings.SelectedImageModel,
+                PreferredVideoModelId: CurrentSettings.SelectedVideoModel,
                 CodingOptions: serverCapabilities.SupportsCodingSessionContext ? (codingConfiguration.Options ?? new CodingRunOptions()) with
                 {
                     WorkspacePath = Path.GetFullPath(_activeCodingWorkspace).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
@@ -4107,10 +4052,7 @@ public sealed partial class MissumAiAssistantService(
         assistant = preparedAssistant;
         var messages = sessionContext.Messages.ToList();
 
-        var transformed = TransformPrompt(
-            originalPrompt,
-            trigger,
-            hasDocumentContext: documentContext is not null);
+        var transformed = TransformPrompt(originalPrompt, trigger);
         var latestParts = new List<ContentPart> { new("text", Text: transformed) };
         foreach (var item in uploaded)
         {
@@ -4161,6 +4103,7 @@ public sealed partial class MissumAiAssistantService(
                 : GetAllowedServerTools(action, originalPrompt, codingSession.ChatMode),
             PreferredGeneralModelId: selectedModel,
             PreferredImageModelId: CurrentSettings.SelectedImageModel,
+            PreferredVideoModelId: CurrentSettings.SelectedVideoModel,
             DocumentContext: documentContext?.Descriptor,
             SessionContext: sessionContext.Descriptor,
             ConversationProfile: ConversationProfile.General,
@@ -4327,6 +4270,9 @@ public sealed partial class MissumAiAssistantService(
             : $"Nutze für diesen Auftrag die ausdrücklich ausgewählten Erweiterungswerkzeuge {names}. Führe sie aus, statt ihre Wirkung nur zu beschreiben.\n\n";
     }
 
+    private const string MediaAnalysisOrder = "Werte die angehängten oder im Auftrag genannten Bilder, Videos und Tonaufnahmen aus. "
+        + "Bilder, die du schon im Gespräch siehst, beurteilst du direkt; alles andere rufst du zusammen in einem Aufruf von media.analyze ab (files)";
+
     /// <summary>
     /// Built-in tools selected next to the one that decided the run: the run already offers their server tools, the
     /// hint tells the model the owner wants them used for this order.
@@ -4341,9 +4287,7 @@ public sealed partial class MissumAiAssistantService(
                 BuiltInActionIds.WebSearch => "Websuche (web.search, web.fetch): recherchiere aktuelle Quellen und belege Aussagen mit ihnen",
                 BuiltInActionIds.DeepResearch => "Deep Research (web.deepResearch): gründliche, quellenbelegte Recherche",
                 BuiltInActionIds.CreateDocument => chatGpt ? null : "Dokumente erstellen: liefere das Ergebnis als Dokument",
-                BuiltInActionIds.ImageAnalysis => "Bildanalyse: werte angehängte Bilder aus; sichtbare direkt im Gespräch, andere mit media.analyze",
-                BuiltInActionIds.VideoAnalysis => "Videoanalyse (media.analyze): werte angehängte Videos aus",
-                BuiltInActionIds.AudioAnalysis => "Audioanalyse (media.analyze): werte angehängte Audioaufnahmen aus",
+                BuiltInActionIds.MediaAnalysis => "Medien analysieren: " + MediaAnalysisOrder,
                 BuiltInActionIds.Lean => chatGpt ? null : "Lean 4 (math.formalProof): formalisiere und prüfe mathematische Aussagen, soweit das Werkzeug angeboten wird",
                 // The settings the owner names travel as arguments of the order.
                 BuiltInActionIds.GenerateImage => chatGpt ? null
@@ -4351,6 +4295,12 @@ public sealed partial class MissumAiAssistantService(
                         + "dieses Bild gewünscht. Mehrere Bilder bestelle zusammen in einem Aufruf mit images, damit das Bildmodell nur einmal lädt. Soll sich ein angehängtes oder vorhandenes Bild ändern, gib es als referenceUploadIds mit; geht es "
                         + "nur um Format, Auflösung, Upscale oder Filter, nimm image.edit (Anhang: uploadId, Projektbild: path). Gib Angaben des Nutzers zu Format, Auflösung, "
                         + "Upscale und Filter als format, resolution, upscale und filter weiter und schreibe sie nicht in den prompt",
+                BuiltInActionIds.GenerateVideo => chatGpt ? null
+                    : "Video erstellen (video.generate): Nennt der Auftrag nur ein Motiv, ist genau ein Video gewünscht. "
+                        + "Mehrere Videos und die Teile eines längeren Films bestelle zusammen in einem Aufruf mit videos, damit das Videomodell nur einmal lädt; "
+                        + "ein Film über 20 Sekunden entsteht aus Einträgen mit startImage = name des vorigen und join. Soll sich ein angehängtes oder vorhandenes Bild bewegen "
+                        + "oder ein Video weitergehen, gib es als startImage mit. Gib Angaben des Nutzers zu Dauer, Format, Auflösung und Ton als "
+                        + "seconds, format, resolution und sound weiter und schreibe sie nicht in den prompt",
                 BuiltInActionIds.ComputerUse => "Computer-Use (computer.observe, computer.act): sieh und bediene den Desktop und beliebige Programme",
                 _ => null,
             };
@@ -4801,18 +4751,18 @@ public sealed partial class MissumAiAssistantService(
         // analysis as well as retrieval; ordinary web search stays restricted.
         // Existing accepted requests are restored from their frozen payload.
         PromptTriggerAction.WebSearch when chatMode == ChatMode.ClaudeScience =>
-            ["web.search", "web.fetch", "media.inspect", "media.analyze"],
-        PromptTriggerAction.Coding => ["web.search", "web.fetch", "web.deepResearch", "media.inspect", "media.analyze", "image.generate", "speech.synthesize", "math.evaluate", "context.embed", "context.retrieve"],
+            ["web.search", "web.fetch", "media.analyze"],
+        PromptTriggerAction.Coding => ["web.search", "web.fetch", "web.deepResearch", "media.analyze", "image.generate", "video.generate", "speech.synthesize", "context.embed", "context.retrieve"],
         // Same list as coding: plan and implementation must advertise identical tools; the
         // gateway refuses generating or mutating tools while planning.
-        PromptTriggerAction.PlanMode => ["web.search", "web.fetch", "web.deepResearch", "media.inspect", "media.analyze", "image.generate", "speech.synthesize", "math.evaluate", "context.embed", "context.retrieve"],
-        // ChatGPT reads, researches and analyzes; it generates no images or audio files.
+        PromptTriggerAction.PlanMode => ["web.search", "web.fetch", "web.deepResearch", "media.analyze", "image.generate", "video.generate", "speech.synthesize", "context.embed", "context.retrieve"],
+        // ChatGPT reads, researches and analyzes; it generates no images, videos or audio files.
         _ when chatMode == ChatMode.General => ChatGptServerTools,
-        _ => ["math.evaluate", "context.embed", "context.retrieve", "web.search", "web.fetch", "web.deepResearch", "media.inspect", "media.analyze", "image.generate", "speech.synthesize"],
+        _ => ["context.embed", "context.retrieve", "web.search", "web.fetch", "web.deepResearch", "media.analyze", "image.generate", "video.generate", "speech.synthesize"],
     };
 
     internal static readonly string[] ChatGptServerTools =
-        ["math.evaluate", "context.embed", "context.retrieve", "web.search", "web.fetch", "web.deepResearch", "media.inspect", "media.analyze"];
+        ["context.embed", "context.retrieve", "web.search", "web.fetch", "web.deepResearch", "media.analyze"];
 
     /// <summary>
     /// Client capabilities of a non-Codex run. ChatGPT receives only attachment reading (plus subagents):
@@ -5043,17 +4993,17 @@ public sealed partial class MissumAiAssistantService(
                     try { File.Delete(processedPath); } catch (IOException) { }
                 }
             }
-            // Generated images of a project run go into the project (assets/images/, name chosen by the gateway).
+            // Generated images and videos of a project run go into the project (assets/images/ or assets/videos/, name chosen by the gateway).
             if (metadata?.TryGetValue(ProjectImageStore.MetadataKey, out var projectPath) == true && mediaType == "image/png")
                 metadata = new Dictionary<string, string>(metadata, StringComparer.Ordinal) { [ProjectImageStore.MetadataKey] = Path.ChangeExtension(projectPath, ".png").Replace('\\', '/') };
             try
             {
                 if (ProjectImageStore.Save(temporaryPath, workspace, metadata) is { } saved)
-                    RunDiagnostic(logger, descriptor.ArtifactId, "generated image saved in the project as " + saved, null);
+                    RunDiagnostic(logger, descriptor.ArtifactId, "generated file saved in the project as " + saved, null);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                RunDiagnostic(logger, descriptor.ArtifactId, "generated image could not be saved in the project", exception);
+                RunDiagnostic(logger, descriptor.ArtifactId, "generated file could not be saved in the project", exception);
             }
             await using var input = new FileStream(temporaryPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81_920, true);
             return await artifacts.ImportAsync(
@@ -5075,70 +5025,9 @@ public sealed partial class MissumAiAssistantService(
         }
     }
 
-    private static AssistantAttachment? FindMediaAttachment(
-        PromptTriggerAction action,
-        IReadOnlyList<AssistantAttachment> source)
-    {
-        return source.LastOrDefault(item => action switch
-        {
-            PromptTriggerAction.ImageAnalysis => item.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase),
-            PromptTriggerAction.VideoAnalysis => item.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase),
-            _ => item.ContentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase),
-        });
-    }
-
-    private static string MissingMediaContextMessage(PromptTriggerAction action) => action switch
-    {
-        PromptTriggerAction.ImageAnalysis => "Hänge ein Bild oder Dokument an oder nimm zuerst ein Bild auf.",
-        PromptTriggerAction.VideoAnalysis => "Hänge ein Video oder Dokument an oder nimm zuerst ein Video auf.",
-        _ => "Hänge eine Audiodatei oder ein Dokument an oder nimm zuerst Audio auf.",
-    };
-
-    internal static PromptTriggerAction? InferMediaAnalysisAction(
-        string prompt,
-        IReadOnlyList<AssistantAttachment> source)
-    {
-        if (source.Count == 0 || string.IsNullOrWhiteSpace(prompt))
-        {
-            return null;
-        }
-
-        var normalized = prompt.Trim().ToLowerInvariant();
-        var asksAboutMedia = normalized.Contains("zu sehen", StringComparison.Ordinal)
-            || normalized.Contains("analysier", StringComparison.Ordinal)
-            || normalized.Contains("beschreib", StringComparison.Ordinal)
-            || normalized.Contains("erkennst du", StringComparison.Ordinal)
-            || normalized.Contains("auf dem bild", StringComparison.Ordinal)
-            || normalized.Contains("im bild", StringComparison.Ordinal)
-            || normalized.Contains("im video", StringComparison.Ordinal)
-            || normalized.Contains("im clip", StringComparison.Ordinal)
-            || normalized.Contains("in der aufnahme", StringComparison.Ordinal);
-        if (!asksAboutMedia)
-        {
-            return null;
-        }
-
-        var latestMedia = source.LastOrDefault(static item =>
-            item.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-            || item.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase)
-            || item.ContentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase));
-        if (latestMedia is null)
-        {
-            return null;
-        }
-        if (latestMedia.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
-        {
-            return PromptTriggerAction.ImageAnalysis;
-        }
-        return latestMedia.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase)
-            ? PromptTriggerAction.VideoAnalysis
-            : PromptTriggerAction.AudioAnalysis;
-    }
-
     private static string TransformPrompt(
         string original,
-        PromptTriggerMatch? trigger,
-        bool hasDocumentContext = false)
+        PromptTriggerMatch? trigger)
     {
         if (trigger is null)
         {
@@ -5149,24 +5038,7 @@ public sealed partial class MissumAiAssistantService(
             PromptTriggerAction.WebSearch =>
                 BuildWebResearchPrompt(
                     RequireRemaining(trigger, "Gib einen Such- und Antwortauftrag an.")),
-            PromptTriggerAction.AudioAnalysis =>
-                (hasDocumentContext
-                    ? "Analysiere vorrangig den angehängten Dokumentkontext."
-                    : "Analysiere die bereitgestellte Audioaufnahme vollständig.")
-                + " Fasse fachliche Inhalte, Entscheidungen, offene Punkte und Unsicherheiten zusammen.\n\nAnalyseauftrag:\n"
-                + AnalysisRequest(trigger, original),
-            PromptTriggerAction.VideoAnalysis =>
-                (hasDocumentContext
-                    ? "Analysiere vorrangig den angehängten Dokumentkontext."
-                    : "Analysiere die bereitgestellte Videoaufnahme vollständig.")
-                + " Beschreibe relevante Abläufe, Befunde, Unsicherheiten und erforderliche Prüfungen.\n\nAnalyseauftrag:\n"
-                + AnalysisRequest(trigger, original),
-            PromptTriggerAction.ImageAnalysis =>
-                (hasDocumentContext
-                    ? "Analysiere vorrangig den angehängten Dokumentkontext."
-                    : "Analysiere das bereitgestellte Bild vollständig.")
-                + " Nenne relevante Befunde, Unsicherheiten und erforderliche fachliche Prüfungen.\n\nAnalyseauftrag:\n"
-                + AnalysisRequest(trigger, original),
+            PromptTriggerAction.MediaAnalysis => MediaAnalysisOrder + ".\n\nAuftrag:\n" + AnalysisRequest(trigger, original),
             PromptTriggerAction.Lean => "Formalisiere den folgenden Auftrag mit dem Werkzeug math.formalProof in Lean 4. "
                 + "Lege bei Bedarf die projektlokale Lean-Umgebung an. Verwende Mathlib und überprüfe jeden Beweis mit operation=check; "
                 + "Compilerfehler lesen, gezielt korrigieren und erneut prüfen. Kein sorry, admit oder erfundenes Axiom. "
@@ -5181,27 +5053,6 @@ public sealed partial class MissumAiAssistantService(
         string.IsNullOrWhiteSpace(trigger.RemainingPrompt)
             ? original
             : trigger.RemainingPrompt;
-
-    private static string ExtractToolResultText(JsonElement data)
-    {
-        if (!data.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object)
-        {
-            return string.Empty;
-        }
-        if (result.TryGetProperty("analysis", out var analysis) && analysis.ValueKind == JsonValueKind.String)
-        {
-            var text = analysis.GetString() ?? string.Empty;
-            if (result.TryGetProperty("transcription", out var transcription)
-                && transcription.ValueKind == JsonValueKind.Object
-                && transcription.TryGetProperty("text", out var transcriptText)
-                && transcriptText.ValueKind == JsonValueKind.String)
-            {
-                text += "\n\n### Transkript\n\n" + transcriptText.GetString();
-            }
-            return text;
-        }
-        return string.Empty;
-    }
 
     private static string FormatTranscription(TranscriptionResponse response, string? instruction)
     {

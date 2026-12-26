@@ -156,6 +156,7 @@ public static class BuiltInExtensionIds
     public const string Web = "builtin.web";
     public const string Media = "builtin.media";
     public const string Image = "builtin.image";
+    public const string Video = "builtin.video";
     public const string Speech = "builtin.speech";
     public const string Documents = "builtin.documents";
     public const string Workspace = "builtin.workspace";
@@ -164,7 +165,7 @@ public static class BuiltInExtensionIds
 
     public static IReadOnlyList<string> All { get; } =
     [
-        Coding, Web, Media, Image, Speech, Documents, Workspace, Math, Computer,
+        Coding, Web, Media, Image, Video, Speech, Documents, Workspace, Math, Computer,
     ];
 }
 
@@ -173,11 +174,10 @@ public static class BuiltInActionIds
     public const string AttachFilesAndFolders = BuiltInExtensionIds.Workspace + "/attach-files-and-folders";
     public const string WebSearch = BuiltInExtensionIds.Web + "/web-search";
     public const string DeepResearch = BuiltInExtensionIds.Web + "/deep-research";
-    public const string ImageAnalysis = BuiltInExtensionIds.Media + "/image-analysis";
-    public const string AudioAnalysis = BuiltInExtensionIds.Media + "/audio-analysis";
-    public const string VideoAnalysis = BuiltInExtensionIds.Media + "/video-analysis";
+    public const string MediaAnalysis = BuiltInExtensionIds.Media + "/analyze";
     public const string CreateDocument = BuiltInExtensionIds.Documents + "/create";
     public const string GenerateImage = BuiltInExtensionIds.Image + "/generate";
+    public const string GenerateVideo = BuiltInExtensionIds.Video + "/generate";
     public const string PlanMode = BuiltInExtensionIds.Coding + "/plan-mode";
     public const string Lean = BuiltInExtensionIds.Math + "/lean";
     public const string ComputerUse = BuiltInExtensionIds.Computer + "/use";

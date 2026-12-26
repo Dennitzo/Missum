@@ -28,9 +28,7 @@ public static class PromptActionExtensionIds
     {
         PromptTriggerAction.ImageGeneration => BuiltInActionIds.GenerateImage,
         PromptTriggerAction.Transcription => Transcribe,
-        PromptTriggerAction.AudioAnalysis => BuiltInActionIds.AudioAnalysis,
-        PromptTriggerAction.VideoAnalysis => BuiltInActionIds.VideoAnalysis,
-        PromptTriggerAction.ImageAnalysis => BuiltInActionIds.ImageAnalysis,
+        PromptTriggerAction.MediaAnalysis => BuiltInActionIds.MediaAnalysis,
         PromptTriggerAction.WebSearch => BuiltInActionIds.WebSearch,
         PromptTriggerAction.VoiceInput => VoiceInput,
         PromptTriggerAction.Coding => CodingRun,
@@ -46,9 +44,7 @@ public static class PromptActionExtensionIds
         {
             BuiltInActionIds.GenerateImage => PromptTriggerAction.ImageGeneration,
             Transcribe => PromptTriggerAction.Transcription,
-            BuiltInActionIds.AudioAnalysis => PromptTriggerAction.AudioAnalysis,
-            BuiltInActionIds.VideoAnalysis => PromptTriggerAction.VideoAnalysis,
-            BuiltInActionIds.ImageAnalysis => PromptTriggerAction.ImageAnalysis,
+            BuiltInActionIds.MediaAnalysis => PromptTriggerAction.MediaAnalysis,
             BuiltInActionIds.WebSearch => PromptTriggerAction.WebSearch,
             VoiceInput => PromptTriggerAction.VoiceInput,
             CodingRun => PromptTriggerAction.Coding,
@@ -59,9 +55,7 @@ public static class PromptActionExtensionIds
         };
         return extensionActionId is BuiltInActionIds.GenerateImage
             or Transcribe
-            or BuiltInActionIds.AudioAnalysis
-            or BuiltInActionIds.VideoAnalysis
-            or BuiltInActionIds.ImageAnalysis
+            or BuiltInActionIds.MediaAnalysis
             or BuiltInActionIds.WebSearch
             or VoiceInput
             or CodingRun

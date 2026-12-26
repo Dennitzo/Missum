@@ -1,14 +1,14 @@
 ﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-Installs the program that draws Missum's images: the pinned stable-diffusion.cpp build with its CUDA libraries.
+Installs the program that draws Missum's images and videos: the pinned stable-diffusion.cpp build with its CUDA libraries.
 
 .DESCRIPTION
 Downloads the release archives named below from GitHub (length and SHA-256 checked, resumable), unpacks them next to
 each other and moves the finished folder to <InstallRoot>\versions\<release>. A build that is already there is kept,
-so the script can run any number of times. The Missum installer calls it for "Bildgenerierung"; otherwise the native
-supervisor (workers\coding\image_runtime.py) calls it as soon as an image model is installed.
-The image models themselves come from Missum's Model Hub.
+so the script can run any number of times. The Missum installer calls it for "Bild- und Videogenerierung"; otherwise the
+native supervisor (workers\coding\image_runtime.py) calls it as soon as an image or video model is installed.
+The models themselves come from Missum's Model Hub.
 #>
 [CmdletBinding()]
 param(
@@ -41,7 +41,7 @@ function Enter-InstallLock {
         try { return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
         catch [IO.IOException] { Start-Sleep -Milliseconds 500 }
     }
-    throw "Eine andere Installation der Bildlaufzeit ist nicht fertig geworden ($path)."
+    throw "Eine andere Installation der Laufzeit für Bilder und Videos ist nicht fertig geworden ($path)."
 }
 
 function Save-Archive {
@@ -76,7 +76,7 @@ try {
     if (-not (Test-Build $target)) {
         if (Test-Path -LiteralPath $target) { throw "Unter $target liegt ein unvollständiger Build. Entferne den Ordner und versuche es erneut." }
         $free = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($InstallRoot)).AvailableFreeSpace
-        if ($free -lt $RequiredSpace) { throw ('Für die Bildlaufzeit fehlt Speicherplatz: {0:N1} GB frei, {1:N1} GB nötig.' -f ($free / 1GB), ($RequiredSpace / 1GB)) }
+        if ($free -lt $RequiredSpace) { throw ('Für die Laufzeit für Bilder und Videos fehlt Speicherplatz: {0:N1} GB frei, {1:N1} GB nötig.' -f ($free / 1GB), ($RequiredSpace / 1GB)) }
 
         $downloads = Join-Path $InstallRoot 'downloads'
         New-Item -ItemType Directory -Path $downloads -Force | Out-Null

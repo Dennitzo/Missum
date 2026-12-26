@@ -14,92 +14,6 @@ public sealed partial class AgentToolExecutor
     private static bool IsImage(UploadCompleted upload) =>
         upload.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// media.analyze for a model that sees pictures: the media worker only decodes them, and the next model turn looks at
-    /// them itself, with everything it knows about the task. This saves the separate request over the same model, and the
-    /// picture stays available for later questions. A picture the conversation already shows is not attached again.
-    /// </summary>
-    private async Task<AgentToolExecutionResult> ShowPicturesAsync(JsonElement arguments, string runId, UploadCompleted upload,
-        string requestedUploadId, string? modelId, IReadOnlyList<ConversationPicture> shownPictures,
-        MediaOperationContext context, CancellationToken cancellationToken)
-    {
-        var references = ReadReferenceUploadIds(arguments);
-        var further = ReadUploadIds(arguments, "additionalUploadIds")
-            .Where(id => !string.Equals(id, upload.UploadId, StringComparison.Ordinal)).ToArray();
-        var pictures = new List<ConversationPicture>();
-        var listed = new List<object>();
-        IReadOnlyList<ArtifactDescriptor> artifacts = [];
-        JsonElement? metadata = null;
-
-        foreach (var id in references)
-            _ = await AddAsync(await ResolveImageUploadAsync(id, "referenceUploadIds").ConfigureAwait(false), "Referenz").ConfigureAwait(false);
-        if (await AddAsync(upload, references.Count > 0 ? "zu prüfendes Bild" : null).ConfigureAwait(false) is { } processed)
-        {
-            artifacts = VisibleMediaArtifacts(processed.Artifacts);
-            metadata = processed.Metadata;
-        }
-        foreach (var id in further)
-            _ = await AddAsync(await ResolveImageUploadAsync(id, "additionalUploadIds").ConfigureAwait(false), "weitere Ansicht").ConfigureAwait(false);
-
-        var exact = string.Equals(requestedUploadId, upload.UploadId, StringComparison.Ordinal);
-        var result = Result(new
-        {
-            kind = "image",
-            directVision = true,
-            metadata = new { media = metadata, pipeline = "conversation" },
-            analysis = DirectVisionAnalysis,
-            primaryUpload = new { uploadId = upload.UploadId, upload.Sha256, upload.FileName, upload.MediaType, upload.Length, exactRequestedUpload = exact },
-            referenceImages = references.Count,
-            analyzedImages = further.Length + 1,
-            images = listed,
-            visionModelId = modelId,
-            modelId,
-            artifacts,
-            requestedUploadId = exact ? null : requestedUploadId,
-            resolvedUploadId = exact ? null : upload.UploadId,
-        }, artifacts, modelId);
-        return result with
-        {
-            Pictures = pictures.Count == 0 ? null : pictures,
-            ModelResult = JsonSerializer.SerializeToElement(new
-            {
-                status = "completed",
-                directVision = true,
-                images = listed,
-                primaryUpload = new { uploadId = upload.UploadId, upload.Sha256, upload.FileName },
-                resolvedUploadId = exact ? null : upload.UploadId,
-                instruction = DirectVisionInstruction(pictures.Count, listed.Count, references.Count, GetString(arguments, "prompt")),
-            }, _jsonOptions),
-        };
-
-        async Task<UploadCompleted> ResolveImageUploadAsync(string id, string property)
-        {
-            context.Stage = "reference_resolution";
-            var found = await _uploads.GetCompletedAsync(id, cancellationToken).ConfigureAwait(false)
-                ?? throw new KeyNotFoundException($"Completed upload {id} not found.");
-            return IsImage(found) ? found : throw new InvalidDataException(property + " must reference image uploads.");
-        }
-
-        async Task<ProcessedMediaResult?> AddAsync(UploadCompleted item, string? note)
-        {
-            var known = Known(shownPictures.Concat(pictures), item);
-            ProcessedMediaResult? media = null;
-            if (known is null)
-            {
-                context.Stage = "media_processing";
-                (var picture, media) = await PreparePictureAsync(item, runId, note, cancellationToken).ConfigureAwait(false);
-                pictures.Add(picture);
-            }
-            listed.Add(new
-            {
-                uploadId = item.UploadId, name = item.FileName, role = note,
-                // The model finds it by the line in front of the picture.
-                alreadyShownAs = known is null ? null : $"{known.Name} ({known.UploadId})",
-            });
-            return media;
-        }
-    }
-
     internal static string DirectVisionInstruction(int attached, int requested, int references, string? prompt)
     {
         var instruction = attached == 0 ? (requested == 1 ? "Dieses Bild liegt" : "Diese Bilder liegen")
@@ -153,49 +67,93 @@ public sealed partial class AgentToolExecutor
         return (new(file.Descriptor.ArtifactId, upload.UploadId, upload.FileName, upload.Sha256, note), media);
     }
 
+    /// <summary>The pictures and videos an image or video order builds on, without the names of its own entries.</summary>
+    private static IEnumerable<string> ReferencesOf(string tool, JsonElement arguments)
+    {
+        var video = tool == RunProcessor.VideoToolName;
+        var orders = video ? VideoSettings.Orders(arguments) : ImageSettings.Orders(arguments);
+        return (video
+                ? VideoSettings.Parts(arguments).Concat(orders.SelectMany(static order => new[] { VideoSettings.StartImage, VideoSettings.EndImage }
+                    .Select(name => LegacyResearchContext.Text(order, name)).Where(static file => file.Length > 0)))
+                : orders.SelectMany(ReadReferenceUploadIds))
+            .Where(file => !orders.Any(order => IsNamed(order, file)));
+    }
+
     /// <summary>
-    /// The source pictures of one image.generate order: an upload, an image generated earlier (its project path or
-    /// artifactId), or the name of an earlier order of the same call. A mistyped id means the picture attached to the
-    /// prompt when there is exactly one, as in media.analyze.
+    /// The source pictures of one image.generate order: an upload, a picture of the project, an image generated earlier (its
+    /// project path or artifactId), or the name of an earlier order of the same call. A mistyped id means the picture
+    /// attached to the prompt when there is exactly one, as in media.analyze.
     /// </summary>
     internal async Task<IReadOnlyList<ImageReference>> ResolveImageReferencesAsync(IReadOnlyList<JsonElement> orders, int index,
-        IReadOnlyList<string>? currentUploadIds, CancellationToken cancellationToken)
+        IReadOnlyList<string>? currentUploadIds, IReadOnlyList<MediaFiles.Loaded> loaded, CancellationToken cancellationToken)
     {
         var references = new List<ImageReference>();
         foreach (var id in ReadReferenceUploadIds(orders[index]))
         {
-            var earlier = Enumerable.Range(0, index).LastOrDefault(item => IsNamed(orders[item], id), -1);
-            var reference = earlier >= 0 ? new ImageReference(id, Order: earlier) : await FindAsync(id).ConfigureAwait(false);
-            if (reference is null && Enumerable.Range(index, orders.Count - index).Any(item => IsNamed(orders[item], id)))
-                throw new ImageRuntimeException($"image.reference_order: {id}");
-            if (reference is null) throw new ImageRuntimeException("image.reference_missing: " + id);
+            var reference = await ResolveReferenceAsync(orders, index, id, currentUploadIds, loaded, images: true, videos: false, cancellationToken).ConfigureAwait(false);
             if (references.All(known => known.Key != reference.Key)) references.Add(reference);
         }
         return references;
+    }
 
-        static bool IsNamed(JsonElement order, string id) => order.TryGetProperty("name", out var name) && name.GetString() is { } text
-            && (string.Equals(text.Trim(), id.Trim(), StringComparison.OrdinalIgnoreCase)
-                || string.Equals(ImageSettings.FileSlug(text, ""), id.Trim(), StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// What the order at <paramref name="index"/> means with one id: an earlier order of the same call by its name, an upload,
+    /// a file of the project the app has loaded, or a generated file by its project path or artifactId. Only the allowed
+    /// kinds are found.
+    /// </summary>
+    internal async Task<ImageReference> ResolveReferenceAsync(IReadOnlyList<JsonElement> orders, int index, string id,
+        IReadOnlyList<string>? currentUploadIds, IReadOnlyList<MediaFiles.Loaded> loaded, bool images, bool videos, CancellationToken cancellationToken)
+    {
+        var earlier = Enumerable.Range(0, index).LastOrDefault(item => IsNamed(orders[item], id), -1);
+        if (earlier >= 0) return new(id, Order: earlier);
+        if (await FindAsync().ConfigureAwait(false) is { } found) return found;
+        throw new ImageRuntimeException((Enumerable.Range(index, orders.Count - index).Any(item => IsNamed(orders[item], id))
+            ? "image.reference_order: " : "image.reference_missing: ") + id + (LoadedFile(loaded, id)?.Error is { } reason ? $" ({reason.TrimEnd('.')})" : ""));
 
-        async Task<ImageReference?> FindAsync(string id)
+        bool Fits(string mediaType) => images && mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+            || videos && mediaType.StartsWith("video/", StringComparison.OrdinalIgnoreCase);
+
+        async Task<ImageReference?> FindAsync()
         {
             if (await _uploads.GetCompletedAsync(id, cancellationToken).ConfigureAwait(false) is { } upload)
-                return IsImage(upload) ? new(upload.UploadId, upload) : null;
+                return Fits(upload.MediaType) ? new(upload.UploadId, upload) : null;
+            // As it lies in the project now; the store keeps a generated file as it was drawn.
+            if (LoadedFile(loaded, id)?.UploadId is { } uploadId
+                && await _uploads.GetCompletedAsync(uploadId, cancellationToken).ConfigureAwait(false) is { } project)
+                return Fits(project.MediaType) ? new(project.UploadId, project) : null;
             var path = id.Trim().Replace('\\', '/');
-            var folder = path.LastIndexOf(ProjectImageFiles.Folder + "/", StringComparison.OrdinalIgnoreCase);
+            var folder = Math.Max(path.LastIndexOf(ProjectImageFiles.Folder + "/", StringComparison.OrdinalIgnoreCase),
+                path.LastIndexOf(ProjectVideoFiles.Folder + "/", StringComparison.OrdinalIgnoreCase));
             var artifact = folder >= 0
                 ? await _artifacts.FindByMetadataAsync(ProjectImageFiles.MetadataKey, path[folder..], cancellationToken).ConfigureAwait(false)
                 : await _artifacts.ResolveAsync(id, cancellationToken).ConfigureAwait(false);
-            if (artifact?.Descriptor.MediaType.StartsWith("image/", StringComparison.Ordinal) == true)
-                return new(artifact.Descriptor.ArtifactId, Artifact: artifact);
-            // A path names one certain file; another picture in its place would be wrong.
+            if (artifact is not null && Fits(artifact.Descriptor.MediaType)) return new(artifact.Descriptor.ArtifactId, Artifact: artifact);
+            // A path names one certain file; another one in its place would be wrong.
             if (path.Contains('/', StringComparison.Ordinal)) return null;
             var attached = new List<UploadCompleted>();
             foreach (var candidate in (currentUploadIds ?? []).Distinct(StringComparer.Ordinal))
-                if (await _uploads.GetCompletedAsync(candidate, cancellationToken).ConfigureAwait(false) is { } known && IsImage(known)) attached.Add(known);
+                if (await _uploads.GetCompletedAsync(candidate, cancellationToken).ConfigureAwait(false) is { } known && Fits(known.MediaType)) attached.Add(known);
             return attached.Count == 1 ? new(attached[0].UploadId, attached[0]) : null;
         }
     }
+
+    internal static bool IsNamed(JsonElement order, string id) => order.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String
+        && name.GetString() is { } text && (string.Equals(text.Trim(), id.Trim(), StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ImageSettings.FileSlug(text, ""), id.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The file of a reference as the media worker takes it.</summary>
+    internal static MediaSource SourceOf(ImageReference reference) => reference.Upload is { } upload
+        ? new("", upload.MediaType.StartsWith("video/", StringComparison.OrdinalIgnoreCase), upload.UploadId)
+        : new(reference.Artifact!.Path, reference.Artifact.Descriptor.MediaType.StartsWith("video/", StringComparison.OrdinalIgnoreCase));
+
+    internal async Task<MediaStill> GetStillAsync(MediaSource source, (int Width, int Height)? size, CancellationToken cancellationToken) =>
+        await _workers.GetStillAsync(source, size, cancellationToken).ConfigureAwait(false);
+
+    internal string SharedVideoFolder => _workers.SharedVideoFolder;
+
+    internal Task<ArtifactDescriptor> EncodeVideoAsync(IReadOnlyList<MediaSource> sources, int width, int height, bool sound, string fileName,
+        IReadOnlyDictionary<string, string> metadata, CancellationToken cancellationToken) =>
+        _workers.EncodeVideoAsync(sources, width, height, sound, fileName, metadata, cancellationToken);
 
     internal async Task<ImageReference> ResolveGeneratedImageAsync(string artifactId, CancellationToken cancellationToken) =>
         new(artifactId, Artifact: await _artifacts.ResolveAsync(artifactId, cancellationToken).ConfigureAwait(false)

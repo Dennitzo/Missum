@@ -931,10 +931,24 @@ def transcribe(request: TranscriptionRequest) -> dict:
         _release_process_slots(slots)
 
 
+def _recording(source: Path) -> np.ndarray:
+    """The sound of a recording or a video as Whisper expects it: one channel with 16 kHz.
+
+    Whisper's own reader stopped working when the library behind it changed its interface; ffmpeg needs neither."""
+    decoded = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=900,
+    )
+    if decoded.returncode != 0 or not decoded.stdout:
+        raise HTTPException(422, detail={"errorCode": "speech.no_sound"})
+    return np.frombuffer(decoded.stdout, dtype="<f4").copy()
+
+
 def _transcribe_file(source: Path, language: str | None) -> dict:
+    recording = _recording(source)
     model = models.load_stt()
     segments, info = model.transcribe(
-        str(source),
+        recording,
         language=language,
         beam_size=WHISPER_FILE_BEAM_SIZE,
         best_of=WHISPER_BEST_OF,
@@ -1025,7 +1039,7 @@ def _transcribe_live_audio(
         else:
             temporary = Path("/tmp") / f"caption-{uuid.uuid4().hex}.wav"
             temporary.write_bytes(audio)
-            transcription_input = str(temporary)
+            transcription_input = _recording(temporary)
 
         segments, info = model.transcribe(
             transcription_input,

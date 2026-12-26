@@ -68,6 +68,6 @@ public sealed class MediaArtifactVisibilityTests
         Assert.Equal("media.upload_unavailable", AgentToolExecutor.DescribeMediaFailure(exception).ErrorCode);
         Assert.True(AgentToolExecutor.IsRecoverableMediaFailure(
             "media.analyze", new InvalidOperationException("Unsupported reasoning effort.")));
-        Assert.False(AgentToolExecutor.IsRecoverableMediaFailure("math.evaluate", exception));
+        Assert.False(AgentToolExecutor.IsRecoverableMediaFailure("context.embed", exception));
     }
 }

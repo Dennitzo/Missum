@@ -97,8 +97,8 @@ public sealed partial class NativeAssistantPage
                     throw new InvalidOperationException("Das Nachrichtenende enthält doppelte Bilder oder verliert das unabhängige PDF-Artefakt.");
             }
             AssertOrder(false);
-            await WaitArtifactImageSmokeAsync(() => Descendants(firstContainer).OfType<NativeArtifactImagePreview>().Any(view => view.HasImage)
-                && Descendants(secondContainer).OfType<NativeArtifactImagePreview>().Any(view => view.HasImage));
+            await WaitArtifactImageSmokeAsync(() => firstContainer.Thumbnails.Any(tile => tile.HasPicture)
+                && secondContainer.Thumbnails.Any(tile => tile.HasPicture));
             // The live first receipt was not persisted yet and is appended
             // after the saved second receipt. Its earlier offset still owns
             // the first image, independent of the incoming list order.
@@ -143,7 +143,7 @@ public sealed partial class NativeAssistantPage
                 throw new InvalidOperationException("Originalwiederherstellung hat die Bildkarte an das Nachrichtenende versetzt.");
             await WaitArtifactImageSmokeAsync(() => Descendants(firstContainer).OfType<Button>()
                 .Any(button => AutomationProperties.GetAutomationId(button) == "artifact-" + recovered.Id.ToString("N"))
-                && Descendants(firstContainer).OfType<NativeArtifactImagePreview>().Any(view => view.HasImage));
+                && firstContainer.Thumbnails.Any(tile => tile.HasPicture));
             var imageCardIds = Descendants(MessageBody(_messageViews[key].View)).OfType<Button>()
                 .Select(AutomationProperties.GetAutomationId).Where(id => id.StartsWith("artifact-", StringComparison.Ordinal)).ToArray();
             if (imageCardIds.Length != 3 || imageCardIds.Contains("artifact-" + thumbnail.Id.ToString("N")))

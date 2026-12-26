@@ -5,6 +5,7 @@ namespace Missum.Ai.Contracts;
 /// <summary>Shared schema validation for native workspace tools.</summary>
 public static class WorkspaceTools
 {
+    /// <summary>The app's part of a step that looks at files: it loads them and captures windows. No tool of the model.</summary>
     public const string ImageInput = "image.input";
     public const string ImageEdit = "image.edit";
     public const string Open = "workspace.open";
@@ -13,9 +14,13 @@ public static class WorkspaceTools
     public static void Validate(string name, JsonElement args)
     {
         if (args.ValueKind != JsonValueKind.Object) throw new ArgumentException("Werkzeugargumente müssen ein Objekt sein.");
+        if (name == ImageInput)
+        {
+            if (MediaFiles.Orders(MediaFiles.FromImageInput(args)).Count == 0) throw new ArgumentException("Nenne mindestens eine Datei oder ein Fenster.");
+            return;
+        }
         string[] allowed = name switch
         {
-            ImageInput => ["operation", "path", "windowId"],
             ImageEdit => ["path", "uploadId", "name", "format", "resolution", "upscale", "filter"],
             Open => ["path"],
             _ => throw new ArgumentException("Unbekanntes Workspace-Werkzeug."),
@@ -23,18 +28,10 @@ public static class WorkspaceTools
         if (args.EnumerateObject().Any(p => !allowed.Contains(p.Name, StringComparer.Ordinal)))
             throw new ArgumentException("Unbekannte Werkzeugeigenschaft.");
         if (name == Open) { Text(args, "path", 1024); return; }
-        if (name == ImageEdit)
-        {
-            if (AttachedImage(args) is null) Text(args, "path", 1024);
-            Optional(args, "name", 80);
-            ImageSettings.Validate(args);
-            if (ImageSettings.FromArguments(args).IsEmpty) throw new ArgumentException("image.edit braucht mindestens format, resolution, upscale oder filter.");
-            return;
-        }
-        var operation = Text(args, "operation", 20);
-        if (operation == "file") Text(args, "path", 1024);
-        else if (operation == "capture") Text(args, "windowId", 100);
-        else if (operation != "windows") throw new ArgumentException("Ungültige Bildoperation.");
+        if (AttachedImage(args) is null) Text(args, "path", 1024);
+        Optional(args, "name", 80);
+        ImageSettings.Validate(args);
+        if (ImageSettings.FromArguments(args).IsEmpty) throw new ArgumentException("image.edit braucht mindestens format, resolution, upscale oder filter.");
     }
 
     /// <summary>The upload an image.edit call changes instead of a project file; an upload id given as path counts as well.</summary>

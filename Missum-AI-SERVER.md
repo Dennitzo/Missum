@@ -1,6 +1,6 @@
 # Missum AI Hybrid-Stack
 
-Missum betreibt Gateway, Orchestrierung, SQLite, SearXNG sowie Speech- und Media-Worker in Docker. Bilder zeichnet der native Supervisor mit stable-diffusion.cpp und dem im Modell Hub geladenen Text-to-Image-Modell (Laufzeit unter `%LOCALAPPDATA%\Missum\NativeRuntime\stable-diffusion.cpp\versions\<Version>`).
+Missum betreibt Gateway, Orchestrierung, SQLite, SearXNG sowie Speech- und Media-Worker in Docker. Bilder und Videos zeichnet der native Supervisor mit stable-diffusion.cpp und dem im Modell Hub geladenen Text-to-Image- oder Text-to-Video-Modell (Laufzeit unter `%LOCALAPPDATA%\Missum\NativeRuntime\stable-diffusion.cpp\versions\<Version>`); aus den Einzelbildern und dem Ton macht der Media-Worker mit ffmpeg eine MP4-Datei.
 General, Coding, Vision und Embeddings verwenden Missums nativen Windows-`llama-server.exe`
 und lesen die lokalen GGUF-Dateien direkt.
 Datei- und Prozesswerkzeuge des Coding-Agenten führt der Missum-Client im ausgewählten Projekt aus.

@@ -35,14 +35,16 @@ internal static class SessionPrompt
 
     /// <summary>
     /// The checkpoint a chat continues with: the same one while its rules and tools are the present ones, otherwise its
-    /// conversation behind the rules of a new chat. Without stored definitions the run uses the present tools, and plan
-    /// instructions of earlier runs give way to the ones each run adds itself.
+    /// conversation behind the rules of a new chat. Without stored definitions the run uses the present tools, plan
+    /// instructions of earlier runs give way to the ones each run adds itself, and calls of a former tool read as the
+    /// present ones.
     /// </summary>
     internal static AgentRunCheckpoint Continue(AgentRunCheckpoint saved, string signature,
         IReadOnlyList<LmChatMessage> initial, string? contextProfileVersion) =>
         saved.PromptSignature == signature ? saved : saved with
         {
-            Messages = [.. initial.TakeWhile(IsRule), .. saved.Messages.SkipWhile(IsRule).Where(static message => !CodingPlanFormat.IsSteering(message))],
+            Messages = [.. initial.TakeWhile(IsRule), .. saved.Messages.SkipWhile(IsRule).Where(static message => !CodingPlanFormat.IsSteering(message))
+                .Select(MediaToolCalls.Present)],
             ContextTools = null,
             LastModelTools = null,
             ToolCatalogSignature = null,

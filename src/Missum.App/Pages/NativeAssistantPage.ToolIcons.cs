@@ -28,7 +28,7 @@ public sealed partial class NativeAssistantPage
         "media.analyze" or "media.inspect" or "image.generate" or "image.edit" or "image.input" => "image",
         "context.embed" or "context.retrieve" => "research",
         "workspace.open" => "project",
-        "computer.session" or "computer.observe" or "computer.act" => "computer",
+        "computer.observe" or "computer.act" => "computer",
         "speech.translate" => "translate",
         _ when tool.StartsWith("research.code.", StringComparison.OrdinalIgnoreCase) => "code",
         _ when tool.StartsWith("coding.", StringComparison.OrdinalIgnoreCase) => "code",
